@@ -24,7 +24,7 @@ fn title_of(label: &str) -> String {
     label.trim_end_matches(['…', '.']).to_owned()
 }
 
-use super::workshop_ui::{tool_counts, tool_details, tool_summary};
+use super::workshop_ui::{timing_duration, tool_counts, tool_details, tool_summary};
 
 #[path = "song_workshop/chat_input.rs"]
 mod input;
@@ -1264,6 +1264,30 @@ impl AurisApp {
                                     .child(preview)
                             },
                         ))
+                        // A project attached for a medley or mashup is kept by the
+                        // conversation rather than as a file reference, so it shows by title.
+                        .children(
+                            snapshot
+                                .document
+                                .inputs
+                                .iter()
+                                .filter(|input| input.message == i)
+                                .map(|input| {
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .when(message.user, |column| column.items_end())
+                                        .child(atelier::agent::ContextChip::new(
+                                            gpui::ElementId::Name(
+                                                format!("song-input-{}", input.id).into(),
+                                            ),
+                                            IconName::Folder,
+                                            self.t(Key::WorkshopInputProject)
+                                                .replace("{title}", &input.title),
+                                        ))
+                                }),
+                        )
                         .into_any_element();
                 // The person's own words are already in an opaque bubble.
                 transcript = transcript.child(if message.user {
@@ -1666,6 +1690,12 @@ impl AurisApp {
         let audition = s.audition(index);
         let running = snapshot.progress.contains_key(&id);
         let selected = snapshot.document.selected == Some(id);
+        let production = candidate.production;
+        let now = std::time::Instant::now();
+        let live_timing = snapshot.live_timings.get(&id);
+        let timing = live_timing.map_or(production.timing, |live| {
+            live.breakdown(production.timing, now)
+        });
         use super::workshop_ui::{CandidateBadge, candidate_badges};
         let badges = candidate_badges(
             snapshot,
@@ -1810,6 +1840,34 @@ impl AurisApp {
                     ),
             );
         }
+        if timing.elapsed_us > 0 {
+            let parts = [
+                (Key::WorkshopModelTime, timing.model_wait_us),
+                (Key::WorkshopToolsTime, timing.tool_us),
+                (Key::WorkshopHostTime, timing.other_us()),
+            ];
+            card = card.child(
+                div()
+                    .id(("song-timing", index))
+                    .debug_selector(move || format!("song-timing-{index}"))
+                    .flex()
+                    .flex_wrap()
+                    .gap(spacing.sm)
+                    .tooltip(super::tooltip::text_tip(
+                        self.t(Key::WorkshopTimingTip).to_owned(),
+                    ))
+                    .children(parts.map(|(key, duration)| {
+                        let share = duration as f64 * 100.0 / timing.elapsed_us as f64;
+                        Label::new(
+                            self.t(key)
+                                .replace("{time}", &timing_duration(duration))
+                                .replace("{percent}", &format!("{share:.0}")),
+                        )
+                        .size(TextSize::Small)
+                        .color(TextColor::Muted)
+                    })),
+            );
+        }
         if !candidate.tools.is_empty() {
             let opened = s.expanded_tools.contains(&id);
             let thread = snapshot.document.thread_id.clone();
@@ -1847,7 +1905,7 @@ impl AurisApp {
                     spacing.xs,
                     Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
                         .size(TextSize::Small),
-                    |name, usage| {
+                    |name, usage, duration| {
                         div()
                             .flex()
                             .items_center()
@@ -1868,10 +1926,20 @@ impl AurisApp {
                                     .min_w_0()
                                     .text_size(theme.atelier.typography.size_sm)
                                     .child(div().child(name.to_owned()))
-                                    .child(div().text_color(theme.text_muted).child(tool_counts(
-                                        self.t(Key::WorkshopToolCounts),
-                                        usage,
-                                    ))),
+                                    .child(
+                                        div().text_color(theme.text_muted).child(tool_counts(
+                                            self.t(Key::WorkshopToolCounts),
+                                            usage,
+                                        )),
+                                    )
+                                    .when(duration > 0, |row| {
+                                        row.child(
+                                            div().text_color(theme.text_muted).child(
+                                                self.t(Key::WorkshopToolElapsed)
+                                                    .replace("{time}", &timing_duration(duration)),
+                                            ),
+                                        )
+                                    }),
                             )
                     },
                 )
@@ -2575,12 +2643,14 @@ mod tests {
                 preview_errors: Default::default(),
                 progress: Default::default(),
                 running_since: Default::default(),
+                live_timings: Default::default(),
                 status: Default::default(),
                 tool_failures: Default::default(),
                 planning: false,
                 preferences: Default::default(),
                 error: None,
                 working: Default::default(),
+                composition: Default::default(),
                 handled: 0,
             });
         });
@@ -2609,12 +2679,14 @@ mod tests {
             preview_errors: Default::default(),
             progress: Default::default(),
             running_since: Default::default(),
+            live_timings: Default::default(),
             status: Default::default(),
             tool_failures: Default::default(),
             planning,
             preferences: Default::default(),
             error: None,
             working: Default::default(),
+            composition: Default::default(),
             handled: 0,
         }
     }
@@ -2730,6 +2802,7 @@ mod tests {
                                 instructions: String::new(),
                                 protected_tracks: Vec::new(),
                                 sources: Vec::new(),
+                                inputs: Vec::new(),
                             },
                         })
                         .collect(),
@@ -3233,6 +3306,7 @@ mod tests {
                                 instructions: String::new(),
                                 protected_tracks: vec![],
                                 sources: vec![],
+                                inputs: Vec::new(),
                             },
                         })
                         .collect(),
@@ -3314,6 +3388,7 @@ mod tests {
                         instructions: "Private composer instructions".into(),
                         protected_tracks: vec![],
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -3407,6 +3482,7 @@ mod tests {
                             instructions: String::new(),
                             protected_tracks: Vec::new(),
                             sources: vec![],
+                            inputs: Vec::new(),
                         },
                     })
                     .collect(),
@@ -3419,6 +3495,7 @@ mod tests {
                     succeeded: 1,
                     failed: 1,
                     interrupted: 0,
+                    elapsed_us: 5_000_000,
                 },
             );
             snapshot.planning = true;
@@ -3757,6 +3834,7 @@ mod tests {
                         instructions: String::new(),
                         protected_tracks: Vec::new(),
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -3947,6 +4025,11 @@ mod tests {
                         seconds: 125.0,
                         input_tokens: 48_000,
                         output_tokens: 2_000,
+                        timing: auris_session::workshop::ProductionTiming {
+                            elapsed_us: 125_000_000,
+                            model_wait_us: 50_000_000,
+                            tool_us: 60_000_000,
+                        },
                     },
                     direction: Direction {
                         title: "Draft".into(),
@@ -3954,6 +4037,7 @@ mod tests {
                         instructions: "Continue".into(),
                         protected_tracks: vec![],
                         sources: vec![],
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -4004,6 +4088,7 @@ mod tests {
         // The card says what the song has cost rather than how long it lasts; the player's
         // own readout already says that.
         assert!(cx.debug_bounds("song-production-time-0").is_some());
+        assert!(cx.debug_bounds("song-timing-0").is_some());
         assert!(cx.debug_bounds("song-tokens-0").is_some());
         // The notes say which part is which by colour; no list of names under them, which
         // a narrow card would only cut off.
@@ -4592,6 +4677,7 @@ mod tests {
                         instructions: String::new(),
                         protected_tracks: Vec::new(),
                         sources: Vec::new(),
+                        inputs: Vec::new(),
                     },
                 }],
             });
@@ -4668,6 +4754,7 @@ mod tests {
                         instructions: String::new(),
                         protected_tracks: Vec::new(),
                         sources: Vec::new(),
+                        inputs: Vec::new(),
                     },
                 }],
             });

@@ -143,15 +143,28 @@ struct Approval {
 impl Approval {
     fn from_event(event: &Value, editor: &Editor) -> Option<Self> {
         let tool = event["tool"].as_str()?;
-        if tool == auris_toolbox::internet_search::NAME {
+        if matches!(
+            tool,
+            auris_toolbox::internet_search::NAME | auris_toolbox::web_page::NAME
+        ) {
             let command = event["args"].clone();
-            let (operation, summary) = agent_modes::search_permission(&command)?;
+            let (label, (operation, summary)) = if tool == auris_toolbox::web_page::NAME {
+                (
+                    "reading a web page",
+                    agent_modes::page_permission(&command)?,
+                )
+            } else {
+                (
+                    "searching the internet",
+                    agent_modes::search_permission(&command)?,
+                )
+            };
             return Some(Self {
                 operation,
                 workspace_allowed: true,
                 needs_confirmation: true,
                 id: event["id"].as_u64()?,
-                label: "searching the internet",
+                label,
                 summary,
                 command,
                 document: editor.session().agent_document(),
@@ -253,16 +266,35 @@ impl Approval {
                 ),
             ),
             Command::Listen {
+                section,
+                instance,
                 start_bar,
                 bars,
+                tracks,
+                include_tail,
                 compare_to,
             } => {
                 let lang = ui_language();
-                let mut summary = format!(
-                    "{} · {} · WAV",
-                    Key::ProblemsMix.get(lang),
-                    bar_range(*start_bar, *bars)
-                );
+                let scope = if let Some(section) = section {
+                    format!("{section} #{}", instance.unwrap_or(1))
+                } else if let (Some(start), Some(count)) = (start_bar, bars) {
+                    bar_range(*start, *count)
+                } else {
+                    Key::MobileWholeSong.get(lang).to_owned()
+                };
+                let mix = if tracks.is_empty() {
+                    Key::ProblemsMix.get(lang).to_owned()
+                } else {
+                    tracks
+                        .iter()
+                        .map(|id| track_name(*id))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                let mut summary = format!("{mix} / {scope} / WAV");
+                if *include_tail {
+                    summary.push_str(&format!(" / {}", Key::MobileListenTail.get(lang)));
+                }
                 if compare_to.is_some() {
                     summary.push_str(&format!(
                         " · {} + {}",
@@ -623,76 +655,6 @@ impl Approval {
                 "changing instrument controls",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::PerformancePresets { operation } => {
-                use auris_session::live_agent::performance::presets::PresetOperation;
-                let lang = ui_language();
-                let target = |clip: u64, voice: &Option<String>| {
-                    let mut scope = format!("{} #{clip}", Key::InspectorClip.get(lang));
-                    if let Some(voice) = voice {
-                        scope.push_str(&format!(" · {voice}"));
-                    }
-                    scope
-                };
-                let title = Key::PerformPresetMenu.get(lang);
-                match operation {
-                    PresetOperation::List { name, family, clip } => {
-                        let mut text = title.to_owned();
-                        if let Some(id) = clip {
-                            text.push_str(&format!(" · {}", target(*id, &None)));
-                        }
-                        if let Some(family) = family {
-                            text.push_str(&format!(
-                                " · {}",
-                                crate::gpui_roll::preset_picker::family_key(*family).get(lang)
-                            ));
-                        }
-                        if let Some(name) = name {
-                            text.push_str(&format!(" · {name}"));
-                        }
-                        ("listing performance presets", text)
-                    }
-                    PresetOperation::Apply {
-                        clip,
-                        preset,
-                        drum_voice,
-                    } => {
-                        let listed = editor.session().performance_preset(preset)?;
-                        (
-                            "applying a performance preset",
-                            format!(
-                                "{title} · {} → {}",
-                                crate::gpui_roll::preset_picker::label(&listed, lang),
-                                target(*clip, drum_voice)
-                            ),
-                        )
-                    }
-                    PresetOperation::Save {
-                        name,
-                        family,
-                        clip,
-                        drum_voice,
-                        replace,
-                        ..
-                    } => {
-                        let action = if *replace { Key::Replace } else { Key::CmdSave };
-                        let source = clip
-                            .map(|id| target(id, drum_voice))
-                            .unwrap_or_else(|| Key::PerformHeading.get(lang).to_string());
-                        (
-                            "saving a performance preset",
-                            format!(
-                                "{title} · {} · {} · {source} → “{name}”",
-                                action.get(lang),
-                                crate::gpui_roll::preset_picker::family_key(*family).get(lang)
-                            ),
-                        )
-                    }
-                    PresetOperation::Delete { name } => (
-                        "deleting a performance preset",
-                        format!("{title} · {} · “{name}”", Key::MenuDelete.get(lang)),
-                    ),
-                }
-            }
             Command::InspectPerformance { .. } => (
                 "reading performance settings",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
@@ -700,6 +662,14 @@ impl Approval {
             Command::SetPerformance { .. } => (
                 "changing performance settings",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
+            Command::SearchVoices { .. } | Command::MeasureVoiceRange { .. } => (
+                "measuring installed singing voices",
+                format!(
+                    "{}\n{}",
+                    Key::VoiceMap.get(ui_language()),
+                    serde_json::to_string_pretty(&command).ok()?
+                ),
             ),
             Command::ListVoices { .. } | Command::SetSingerVoice { .. } | Command::Sing { .. } => (
                 match &parsed {
@@ -767,10 +737,10 @@ impl Approval {
                     key.get(ui_language())
                 })?,
             ),
-            Command::MelodyShape { track } => (
+            Command::MelodyShape { track, score } => (
                 "analyzing the melody",
                 format!(
-                    "{} · {} · melody_shape",
+                    "{} · {} · melody_shape (score={score})",
                     Key::WorkshopMelody.get(ui_language()),
                     track_name(*track)
                 ),
@@ -804,9 +774,11 @@ impl Approval {
             } => (
                 "generating a phrase",
                 format!(
-                    "{} · {} · {part} · bar {start_bar} (+{bars}) · seed {seed}",
+                    "{} · {} · {part} · bar {start_bar} (+{bars}) · seed {}",
                     Key::EditGenerateClip.get(ui_language()),
-                    track_name(*track)
+                    track_name(*track),
+                    seed.map(|s| s.to_string())
+                        .unwrap_or_else(|| Key::MobileAutoSeed.get(ui_language()).into())
                 ),
             ),
             Command::EditRecipe {
@@ -1879,7 +1851,10 @@ impl AgentPanel {
         let withheld_tools = auris_toolbox::live_agent::definitions()
             .into_iter()
             .map(|tool| tool.name)
-            .chain([auris_toolbox::internet_search::NAME.into()])
+            .chain([
+                auris_toolbox::internet_search::NAME.into(),
+                auris_toolbox::web_page::NAME.into(),
+            ])
             .filter(|name| {
                 !agent_modes::available(
                     name,
@@ -2038,6 +2013,41 @@ impl AgentPanel {
         Ok(())
     }
 
+    fn generation_status(&self) -> Option<String> {
+        use crate::agent_stream::AgentPhase;
+
+        let stage = if self.stop_requested {
+            Key::WorkshopStopping
+        } else if self.review.is_some() {
+            Key::AgentReviewing
+        } else if self.pending.is_some() {
+            Key::AgentAwaitingApproval
+        } else if self.compacting {
+            Key::AgentCompacting
+        } else if self.busy && self.phase != AgentPhase::Idle {
+            self.phase.key()
+        } else if self.busy {
+            Key::MobileGeneration
+        } else if self.history.pending() && self.generation.active() {
+            Key::MobileGenerationUpdatingConversation
+        } else {
+            return None;
+        };
+        let lang = ui_language();
+        let stage = stage.get(lang);
+        let completed = self.tool_history.completed();
+        Some(if completed > 0 {
+            format!(
+                "{stage} · {}",
+                Key::MobileGenerationToolsCompleted
+                    .get(lang)
+                    .replace("{count}", &completed.to_string())
+            )
+        } else {
+            stage.into()
+        })
+    }
+
     fn finish(&mut self, editor: &mut Editor) {
         editor.session().cancel_execution_calls();
         self.tool_history = Default::default();
@@ -2098,6 +2108,9 @@ impl AgentPanel {
     }
 
     fn fail_turn(&mut self, editor: &mut Editor, error: String) {
+        if !self.manual_compact && !self.stop_requested {
+            self.generation.failed(1);
+        }
         self.queue_paused = true;
         self.history.push(
             ConversationContent::Error {
@@ -2927,16 +2940,8 @@ impl PianoRoll {
                         if let Ok(editor) = &mut view.editor {
                             view.agent.poll(editor);
                             let agent = &mut view.agent;
-                            let state = if agent.pending.is_some() && agent.review.is_none() {
-                                Some(Key::AgentAwaitingApproval)
-                            } else if agent.busy
-                                || (agent.history.pending() && agent.generation.active())
-                            {
-                                Some(Key::MobileGeneration)
-                            } else {
-                                None
-                            };
-                            agent.generation.update(state);
+                            let status = agent.generation_status();
+                            agent.generation.update(status);
                         } else {
                             if let Some(picker) = &mut view.agent.models {
                                 picker.poll();

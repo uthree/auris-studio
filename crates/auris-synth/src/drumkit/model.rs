@@ -122,6 +122,38 @@ impl Projection {
 }
 
 impl Resonators {
+    /// Two damped resonant circuits excited together, measured on the Fischer 808 snares.
+    pub(super) fn electronic_snare(rate: f32, fundamental: f32) -> Self {
+        let mut modes = [Mode::default(); MODES];
+        for (index, (frequency, gain)) in
+            [(fundamental, 1.0), (339.0, 0.55)].into_iter().enumerate()
+        {
+            let angle = 2.0 * PI * frequency / rate;
+            modes[index] = Mode {
+                frequency,
+                angle,
+                cosine: angle.cos(),
+                sine: angle.sin(),
+                loss: 1.5 * std::f32::consts::LN_10 / (0.118 * rate),
+                pickup: gain,
+                strike: std::array::from_fn(|i| {
+                    if index == 0 {
+                        1.0
+                    } else {
+                        0.5 + i as f32 / 7.0
+                    }
+                }),
+                ..Mode::default()
+            };
+        }
+        Self {
+            modes,
+            count: 2,
+            glide: 0.0,
+            glide_loss: 0.0,
+        }
+    }
+
     /// `t30` gives each mode the seconds its frequency takes to fall 30 dB; `second` the same
     /// for its second decay, with that decay's amplitude against the first.
     pub(super) fn prepared(

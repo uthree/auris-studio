@@ -12,7 +12,7 @@ use auris_core::AudioBuffer;
 use auris_core::param::db_to_gain;
 use auris_core::plugin::NoteEvent;
 use auris_core::project::{
-    AudioClip, AudioSourceBank, ClipCurve, ClipId, FadeCurve, LayerShape, MidiClip, NoteTransform,
+    AudioClip, AudioSourceBank, ClipCurve, ClipId, FadeCurve, LayerShape, MidiClip,
 };
 use auris_core::time::{SignatureMap, TempoMap, Ticks};
 
@@ -63,17 +63,6 @@ fn reserve_events(
         })
 }
 
-fn pitch_contour_points(transforms: &[NoteTransform]) -> u128 {
-    transforms
-        .iter()
-        .map(|transform| match transform {
-            NoteTransform::Pitch { settings } => settings.volume_contour.points().len() as u128,
-            NoteTransform::ForDrumVoice { transforms, .. } => pitch_contour_points(transforms),
-            _ => 0,
-        })
-        .fold(0, u128::saturating_add)
-}
-
 fn curve_event_upper_bound(
     clip: &MidiClip,
     which: ClipCurve,
@@ -89,9 +78,7 @@ fn curve_event_upper_bound(
 
     if clip.has_generated_curve(which) {
         let notes = clip.looped_note_instances()? as u128;
-        events = events
-            .saturating_add(notes.saturating_mul(4))
-            .saturating_add(notes.saturating_mul(pitch_contour_points(&clip.transforms)));
+        events = events.saturating_add(notes.saturating_mul(4));
         let start = tempo_map.ticks_to_seconds(clip.start).0;
         let end = tempo_map
             .ticks_to_seconds(clip.start + clip.sounding_length())
@@ -492,22 +479,41 @@ mod tests {
 
     #[test]
     fn articulated_events_follow_the_project_meter_and_the_shared_note_stream() {
-        use auris_core::{ClipId, NoteTransform, StrokeDirection, TimeSignature};
+        use auris_core::{
+            ClipId, Expression, GhostNotes, GhostPattern, NoteTransform, StrokeDirection, Strum,
+            StrumClock, TimeSignature,
+        };
         let mut clip = MidiClip::new(ClipId(1), "Guitar", Ticks(240), Ticks(2880));
         clip.notes = vec![
             Note::new(60, Ticks::ZERO, Ticks(480)),
             Note::new(64, Ticks::ZERO, Ticks(480)),
         ];
         clip.transforms = vec![
-            NoteTransform::Brush { amount: 0.5 },
-            NoteTransform::Mute { amount: 0.5 },
-            NoteTransform::Stroke {
-                spread_ms: 30.0,
-                direction: StrokeDirection::HighToLow,
+            NoteTransform::Ghost {
+                settings: GhostNotes {
+                    density: 1.0,
+                    velocity: 0.15,
+                    pattern: GhostPattern::Sixteenths,
+                    preserve_rests: false,
+                    ..GhostNotes::default()
+                },
             },
-            NoteTransform::Humanize {
-                amount: 0.5,
-                seed: 33,
+            NoteTransform::Strum {
+                settings: Strum {
+                    spread_ms: 30.0,
+                    direction: StrokeDirection::HighToLow,
+                    clock: StrumClock::Attacks,
+                    variation: 0.0,
+                    ..Strum::default()
+                },
+            },
+            NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.5,
+                    velocity: 0.5,
+                    seed: 33,
+                    ..Expression::default()
+                },
             },
         ];
         clip.loop_end = Ticks(4500);

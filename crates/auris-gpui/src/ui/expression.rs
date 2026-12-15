@@ -1,4 +1,4 @@
-//! Independent expression controls and MIDI groove reference selection.
+//! Independent expression controls.
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::performance::PerformDial;
@@ -84,37 +84,6 @@ impl AurisApp {
             )
             .into_any_element(),
         );
-        let reference = super::performance_dials::groove_reference(stack).map(str::to_owned);
-        rows.push(
-            self.picker_row(
-                "perform-groove-reference",
-                Key::PerformGrooveReference,
-                reference
-                    .clone()
-                    .unwrap_or_else(|| self.t(Key::PerformGrooveChoose).to_string()),
-                Self::opens_menu(cx, move |this, at| {
-                    let mut menu = ContextMenu::new(at, this.t(Key::PerformGrooveReference));
-                    for (source, label) in
-                        super::performance_dials::groove_sources(this.session.project(), clip)
-                    {
-                        menu = menu.item(
-                            label,
-                            MenuCommand::CaptureGroove {
-                                target: clip,
-                                source,
-                            },
-                        );
-                    }
-                    menu
-                }),
-            )
-            .into_any_element(),
-        );
-        if reference.is_some() {
-            for dial in [PerformDial::GrooveTiming, PerformDial::GrooveVelocity] {
-                rows.push(self.performance_slider(clip, dial, stack, cx));
-            }
-        }
         rows
     }
 }
@@ -122,82 +91,56 @@ impl AurisApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{choose, click, paint, resize};
+    use crate::harness::{click, paint, resize};
     use crate::ui::performance::{dial_fraction, with_dial};
     use gpui::{TestAppContext, px, size};
 
     #[gpui::test]
-    fn reference_picker_and_independent_controls_update_the_performance_layer(
-        cx: &mut TestAppContext,
-    ) {
-        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
-        let reference = app.update(cx, |this, _| {
+    fn independent_controls_update_the_performance_layer(cx: &mut TestAppContext) {
+        let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
+        app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.session
                 .add_note(clip, Note::new(60, Ticks(480), Ticks(120)))
                 .unwrap();
-            let reference = this
-                .session
-                .add_midi_clip(track, "Reference", Ticks(7680), Ticks(1920))
-                .unwrap();
-            this.session
-                .add_note(reference, Note::new(72, Ticks(540), Ticks(120)))
-                .unwrap();
             this.open_clip_in_editor(clip);
-            reference
         });
         resize(&app, cx, size(px(1920.0), px(2200.0)));
         click("score-performed", cx);
         click("perform-expression-details", cx);
         paint(&app, cx);
-        click("perform-groove-reference", cx);
-        paint(&app, cx);
-        choose(
-            &app,
-            cx,
-            &MenuCommand::CaptureGroove {
-                target: clip,
-                source: reference,
-            },
-        );
-        paint(&app, cx);
-        app.read_with(cx, |this, _| {
-            assert_eq!(this.score_preview_notes().unwrap()[0].start, Ticks(540));
-            assert_eq!(
-                this.session.midi_clip(clip).unwrap().notes[0].start,
-                Ticks(480)
-            );
-        });
         // No wander yet, so there is nothing for the balance to split and no row for it.
         assert!(cx.debug_bounds("perform-dial-12").is_none());
         app.update(cx, |this, _| {
             this.set_perform_dial(clip, PerformDial::Humanize, 0.5);
             this.set_perform_dial(clip, PerformDial::ExpressionBalance, 1.0);
+            this.set_perform_dial(clip, PerformDial::PerformanceDelay, 0.75);
         });
         paint(&app, cx);
         assert!(cx.debug_bounds("perform-dial-12").is_some());
-        // All velocity: the groove still places the note, and only its strength wanders.
+        // All velocity + delay: delay moves the note and only its strength wanders.
         app.read_with(cx, |this, _| {
-            assert_eq!(this.score_preview_notes().unwrap()[0].start, Ticks(540));
+            assert!(this.score_preview_notes().unwrap()[0].start > Ticks(480));
             assert_ne!(
                 this.score_preview_notes().unwrap()[0].velocity,
                 this.session.midi_clip(clip).unwrap().notes[0].velocity
             );
-        });
-        app.update(cx, |this, _| {
-            this.set_perform_dial(clip, PerformDial::GrooveTiming, 0.0)
-        });
-        paint(&app, cx);
-        app.read_with(cx, |this, _| {
-            assert_eq!(this.score_preview_notes().unwrap()[0].start, Ticks(480))
+            assert_eq!(
+                this.session.midi_clip(clip).unwrap().notes[0].start,
+                Ticks(480)
+            );
         });
     }
 
     #[test]
     fn independent_axes_keep_the_seed_and_master_preserves_their_ratio() {
-        let original = vec![NoteTransform::Humanize {
-            amount: 0.8,
-            seed: 91,
+        let original = vec![NoteTransform::Expression {
+            settings: Expression {
+                timing: 0.8,
+                velocity: 0.8,
+                seed: 91,
+                ..Expression::default()
+            },
         }];
         let leaning = with_dial(&original, PerformDial::ExpressionBalance, 0.75, 10);
         let settings = expression_settings(&leaning, 10);
@@ -210,6 +153,6 @@ mod tests {
         assert_eq!((settings.timing, settings.velocity), (0.2, 0.4));
         assert_eq!(dial_fraction(&master, PerformDial::ExpressionBalance), 0.75);
         let muted = with_dial(&master, PerformDial::Humanize, 0.0, 10);
-        assert!(matches!(&muted[0], NoteTransform::Expression { .. }));
+        assert!(muted.is_empty());
     }
 }

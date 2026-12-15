@@ -1802,10 +1802,15 @@ mod window_tests {
             this.session
                 .set_clip_transforms(
                     clip,
-                    vec![
-                        NoteTransform::Transpose { semitones: 55 },
-                        NoteTransform::Brush { amount: 1.0 },
-                    ],
+                    vec![NoteTransform::Ghost {
+                        settings: GhostNotes {
+                            density: 1.0,
+                            velocity: 0.3,
+                            pattern: GhostPattern::Sixteenths,
+                            preserve_rests: false,
+                            ..GhostNotes::default()
+                        },
+                    }],
                 )
                 .unwrap();
         });
@@ -1821,7 +1826,6 @@ mod window_tests {
         app.read_with(cx, |this, _| {
             assert!(this.editable_score());
             assert!(this.drum_rows().iter().any(|row| row.pitch == 36));
-            assert!(this.drum_rows().iter().any(|row| row.pitch == 91));
             assert!(this.score_preview_notes().unwrap().len() > 1);
         });
         let at = hit_point(&app, cx, Ticks::QUARTER * 2, 36);
@@ -1842,11 +1846,10 @@ mod window_tests {
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert!(!this.editable_score());
-            assert!(!this.drum_rows().iter().any(|row| row.pitch == 36));
-            assert!(this.drum_rows().iter().any(|row| row.pitch == 91));
+            assert!(this.drum_rows().iter().any(|row| row.pitch == 36));
         });
-        let from = hit_point(&app, cx, Ticks::ZERO, 91);
-        let to = hit_point(&app, cx, Ticks::QUARTER * 2, 91);
+        let from = hit_point(&app, cx, Ticks::ZERO, 36);
+        let to = hit_point(&app, cx, Ticks::QUARTER * 2, 36);
         drag(cx, from, to);
         click_at(cx, to, creating());
         harness::right_press(cx, from);

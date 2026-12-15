@@ -48,7 +48,7 @@ impl SongPlanner {
             crate::MUSICAL_DESIGN_INSTRUCTIONS,
             auris_toolbox::workshop::DIRECTOR
         );
-        let worker = route.worker(prefs.clone())?;
+        let worker = route.worker(prefs.clone(), None)?;
         // Tool requests are denied by poll_text. Do not advertise a document planning mode:
         // that context otherwise leaks into the assignments for authorized composer workers.
         worker.send(&serde_json::json!({"say":prompt,"attachments":attachments}).to_string())?;

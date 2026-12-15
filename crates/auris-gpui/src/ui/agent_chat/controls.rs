@@ -1392,6 +1392,12 @@ mod tests {
                 Some(Key::AgentApprovalInternet),
             ),
             (
+                "read_web_page",
+                false,
+                true,
+                Some(Key::AgentApprovalReadWebPage),
+            ),
+            (
                 "edit_project.remove_track",
                 true,
                 true,

@@ -38,15 +38,19 @@ pub use comment::{Comment, CommentId, Comments};
 mod curve;
 /// Stored drum sound assignments, separate from acoustic measurements.
 pub mod drum;
+mod excerpt;
+pub use excerpt::{
+    Carry, Excerpt, ExcerptAssets, MAX_EXCERPT_TRACKS, NoAssets, PlaceOptions, PlacedTrack,
+    Placement, SkippedPart,
+};
 mod expression;
 mod ghost;
 mod glissando;
-mod groove;
 mod interpretation;
 mod layer;
 mod lint_suppression;
 pub use expression::Expression;
-pub use groove::{GroovePoint, GrooveTemplate};
+pub use interpretation::Interpretation;
 pub use lint_suppression::{LintScope, LintSuppression};
 mod strum;
 pub use strum::{MAX_STRING_MS, Strum, StrumClock};
@@ -54,11 +58,9 @@ mod ornament;
 mod performance;
 mod performance_preset;
 mod pitch_performance;
-mod volume_contour;
 pub use ghost::{GhostNotes, GhostPattern};
 pub use glissando::{Glissando, GlissandoId, PitchClasses};
 pub use pitch_performance::PitchPerformance;
-pub use volume_contour::{VolumeContour, VolumeContourPreset};
 mod mixer_view;
 mod recipe;
 mod routing;
@@ -94,7 +96,9 @@ pub use track::{
     AudioTrack, Color, ConsonantLevels, ConsonantWidths, InstrumentTrack, SingerPitch, SingerTake,
     SingerTrack, SingerVoice, Track, TrackKind, default_frame_hop,
 };
-pub use transform::{NoteTransform, SUSTAIN_MAX_TICKS, StrokeDirection, performed, swing_position};
+pub use transform::{
+    NoteTransform, StrokeDirection, migrate_transforms_json, performed, swing_position,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,6 +240,10 @@ pub struct Project {
     pub tracks: Vec<Track>,
     /// Master bus strip.
     pub master: MixerStrip,
+    /// Utility gain owned by mix normalization. Older readers play the ordinary insert
+    /// unchanged. Only the identity needed to reuse it on the next edit is optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalization_slot: Option<EffectSlotId>,
     /// Mixer graph node positions and camera, restored independently of the audio graph.
     #[serde(default)]
     pub mixer_graph_view: MixerGraphView,
@@ -322,6 +330,9 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 42 simplifies clip performance transforms (merging humanize/lean into expression,
+    /// brush into ghost, stroke into strum, contour/voicing/articulate into interpretation, and
+    /// sustain into pedal; dropping octaves, slide, mute, groove, transpose and volume contour).
     /// Version 41 adds glissandi, runs written on a clip as a line; an older build would drop
     /// the line and play the clip without its runs.
     /// Version 40 merges the SoundFont player and the audio sampler into one sampler, whose
@@ -341,7 +352,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 41;
+    pub const FORMAT_VERSION: u32 = 42;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";
@@ -403,6 +414,7 @@ impl Project {
             automation: crate::automation::Automation::new(),
             tracks: Vec::new(),
             master: MixerStrip::default(),
+            normalization_slot: None,
             mixer_graph_view: MixerGraphView::default(),
             audio_sources: BTreeMap::new(),
             soundfonts: BTreeMap::new(),

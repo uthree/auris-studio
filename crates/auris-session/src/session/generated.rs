@@ -281,8 +281,12 @@ impl Session {
             // A sung line is written once and then carries lyrics: a recipe would let the next
             // regeneration discard them, so the take arrives frozen and the singer's feel comes
             // from the performance presets like any typed vocal.
+            // The voice's own comfortable range when it has been measured; a range is a fact
+            // about the voice, and the default is a guess about voices in general.
             let default = auris_compose::VocalRange::default();
-            let range = range.unwrap_or((default.low, default.high));
+            let range = range
+                .or_else(|| self.singer_voice_range(track)?.range.comfortable)
+                .unwrap_or((default.low, default.high));
             let shift = 12 * octaves_into(&candidate.notes, range);
             for note in &mut candidate.notes {
                 note.pitch = (i32::from(note.pitch) + shift).clamp(0, 127) as u8;
@@ -296,6 +300,22 @@ impl Session {
         candidate.looped_note_instances()?;
 
         self.record(Edit::GenerateClip);
+        if let Some(clips) = self
+            .project
+            .track_mut(track)
+            .and_then(|t| t.kind.note_clips_mut())
+        {
+            let end = start + length;
+            clips.retain(|existing| {
+                let overlaps = existing.start < end && existing.start + existing.length > start;
+                let empty_placeholder = existing.notes.is_empty()
+                    && existing.recipe.is_none()
+                    && existing.curves().next().is_none()
+                    && existing.comments.is_empty()
+                    && !existing.muted;
+                !(overlaps && empty_placeholder)
+            });
+        }
         let id = self
             .project
             .add_midi_clip(track, candidate.name.clone(), start, length)
@@ -698,9 +718,6 @@ pub(super) fn retake_performance(
 ) {
     for transform in transforms {
         match transform {
-            auris_core::NoteTransform::Humanize { seed, .. } if *seed == previous.seed => {
-                *seed = next.seed
-            }
             auris_core::NoteTransform::Expression { settings }
                 if settings.seed == previous.seed =>
             {
@@ -804,11 +821,105 @@ pub(crate) fn drum_groove_under(
     best.map(|(_, groove)| groove.to_string())
 }
 
+/// The largest seed [`Session::fresh_seed`] hands out: six digits, so one read off the screen can
+/// be typed back in.
+const FRESH_SEED_MAX: u64 = 999_999;
+
+impl Session {
+    /// A seed for a phrase nobody gave a seed to, drawn at random and used by no clip yet.
+    ///
+    /// Drawn rather than counted. What makes a take reproducible is the seed the clip stores,
+    /// not how it was chosen; a counted default instead handed every new project the same first
+    /// phrases, and every caller that left the seed out the same take. Rerolling still counts
+    /// on from here ([`Session::reroll_clip`]), so the take before is one less.
+    pub fn fresh_seed(&self) -> u64 {
+        unused_seed(&self.seeds_in_use(), random_seed)
+    }
+
+    /// The seed of every generated clip in the project.
+    fn seeds_in_use(&self) -> Vec<u64> {
+        self.project
+            .tracks
+            .iter()
+            // Every note clip, not only the instrument tracks': a generated clip dragged onto a
+            // singer track keeps its recipe, and clips move freely between the two kinds.
+            .filter_map(|track| track.kind.note_clips())
+            .flatten()
+            .filter_map(|clip| clip.recipe.as_ref())
+            .map(|recipe| recipe.seed)
+            .collect()
+    }
+}
+
+/// One draw from `1..=FRESH_SEED_MAX`, different on every call.
+fn random_seed() -> u64 {
+    use std::hash::BuildHasher;
+    // Each `RandomState` is keyed afresh; the clock is folded in for good measure.
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    1 + std::collections::hash_map::RandomState::new().hash_one(nanos) % FRESH_SEED_MAX
+}
+
+/// The first of `draw`'s seeds that is not in `used`.
+///
+/// A project holds a handful of seeds out of a million, so a collision is rare and two in a row
+/// rarer still; after a bounded number of tries the seed after the highest in use is taken
+/// instead, so a project that has somehow filled the range still gets an answer.
+fn unused_seed(used: &[u64], mut draw: impl FnMut() -> u64) -> u64 {
+    const TRIES: usize = 64;
+    (0..TRIES)
+        .map(|_| draw())
+        .find(|seed| !used.contains(seed))
+        .unwrap_or_else(|| {
+            used.iter()
+                .max()
+                .map_or(1, |highest| highest.wrapping_add(1))
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::session::fixtures::{BAR, Scratch, session, with_a_progression};
     use auris_core::{ClipPreset, NoteTransform};
+
+    #[test]
+    fn a_fresh_seed_skips_seeds_in_use() {
+        let mut draws = [7, 7, 3, 9].into_iter();
+        assert_eq!(unused_seed(&[7, 3], || draws.next().unwrap()), 9);
+        // A draw that never misses falls back to counting on from the highest.
+        assert_eq!(unused_seed(&[5, 11], || 5), 12);
+        assert_eq!(unused_seed(&[], || 4), 4);
+    }
+
+    #[test]
+    fn fresh_seeds_are_short_varied_and_unused() {
+        let (mut session, track) = with_a_progression();
+        let clip = session
+            .generate_clip(
+                track,
+                Ticks::ZERO,
+                BAR * 4,
+                ClipRecipe::new(ClipPreset::Lead, 1),
+            )
+            .unwrap();
+        let seeds: Vec<u64> = (0..32).map(|_| session.fresh_seed()).collect();
+        assert!(seeds.iter().all(|seed| (1..=FRESH_SEED_MAX).contains(seed)));
+        assert!(!seeds.contains(&1), "seed 1 belongs to {clip:?}");
+        let mut distinct = seeds.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert!(distinct.len() > 24, "{seeds:?}");
+
+        // A generated clip moved onto a singer track keeps its seed, and the survey still sees
+        // it: otherwise the "new" phrase could be the moved one, note for note.
+        let singer = session
+            .project
+            .add_singer_track("Voice", "auris.synth.vocal");
+        assert!(session.project.move_clip_to_track(clip, singer));
+        assert_eq!(session.seeds_in_use(), [1], "the moved seed still counts");
+    }
 
     #[test]
     fn set_clip_rhythm_preserves_authored_attacks_and_restores_automatic_generation() {
@@ -1353,7 +1464,15 @@ mod tests {
                 fixed_notes: Vec::new(),
             });
         }
-        (recipe, vec![NoteTransform::Lean { ticks: 6 }])
+        (
+            recipe,
+            vec![NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    delay_ms: 3.0,
+                    ..Default::default()
+                },
+            }],
+        )
     }
 
     #[test]
@@ -1542,9 +1661,10 @@ mod tests {
         // The feel the recipe used to bake: a lead leans and wanders, and the wander is seeded
         // by the take so the two are named by one number.
         assert!(
-            slow.transforms
-                .iter()
-                .any(|transform| matches!(transform, NoteTransform::Humanize { seed: 7, .. })),
+            slow.transforms.iter().any(|transform| matches!(
+                transform,
+                NoteTransform::Expression { settings } if settings.seed == 7
+            )),
             "a lead arrived unperformed: {:?}",
             slow.transforms
         );
@@ -1805,9 +1925,9 @@ mod tests {
             );
             // The wobble follows the take: one number names both.
             for transform in &after.transforms {
-                if let NoteTransform::Humanize { seed, .. } = transform {
+                if let NoteTransform::Expression { settings } = transform {
                     assert_eq!(
-                        *seed,
+                        settings.seed,
                         2,
                         "{}'s wander kept the old take's seed",
                         preset.name()

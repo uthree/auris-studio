@@ -163,6 +163,105 @@ impl Bar {
     }
 }
 
+/// The body control blends the bare comb into a boxed thumb piano.
+fn box_share(body: f32) -> f32 {
+    ((body - 0.25) / 0.35).clamp(0.0, 1.0)
+}
+
+/// Register and touch at note-on. The curves approximate the relative peaks
+/// of Iowa MIS single strikes and the FreePats boxed kalimba, not absolute SPL.
+struct Strike {
+    bar: Bar,
+    fundamental: f32,
+    velocity: f32,
+    box_share: f32,
+}
+
+impl Strike {
+    fn ratio(&self, mode: usize) -> f32 {
+        let f = self.fundamental;
+        match (self.bar, mode) {
+            // Iowa plastic mallet: the prominent upper bend moves from
+            // 7.2 times the note at C5 to 6.2 at C6.
+            (Bar::Glockenspiel, 2) => 5.2 + (1046.5 / f).min(2.0),
+            (Bar::Glockenspiel, 3) => 8.9 + 2.4 * ((800.0 - f) / 277.0).clamp(0.0, 1.0),
+            (Bar::Xylophone, 2) => 6.0 + 0.4 * ((660.0 - f) / 140.0).clamp(0.0, 1.0),
+            (Bar::Tine, 1) => 6.267 - 0.2 * self.box_share,
+            (Bar::Tine, 2) => 11.0 + 5.45 * self.box_share,
+            _ => self.bar.ratio(mode),
+        }
+    }
+
+    fn radiate(&self, mode: usize, struck: f32) -> f32 {
+        if mode == 0 {
+            return struck;
+        }
+        let f = self.fundamental;
+        let v = self.velocity;
+        let rolloff = |corner: f32| 1.0 / (1.0 + (f / corner).powi(8));
+        let bounded = |gain: f32| {
+            let limit = 2.8 * v.max(0.001);
+            limit * (struck * gain / limit).tanh()
+        };
+        match self.bar {
+            Bar::Marimba => {
+                // Yarn pp suppresses the upper bends even after level matching.
+                let touch = v * (1.0 - 0.7 * (1.0 - v) * (f / REFERENCE_HZ).min(1.0));
+                let low = rolloff(300.0);
+                match mode {
+                    1 => struck * (0.24 + 2.1 * low) * touch,
+                    2 => {
+                        let bass = (150.0 / f.max(150.0)).powi(3) * (f / 130.0).min(1.0).powi(2);
+                        bounded(0.25 + 27.0 * bass * low) * touch
+                    }
+                    _ => struck * (0.3 + 0.7 * low) * touch,
+                }
+            }
+            Bar::Vibraphone => {
+                // On the long bars the third bend speaks first. Around C5
+                // the second takes over before the short bars turn pure.
+                match mode {
+                    1 => {
+                        struck
+                            * (0.12
+                                + 0.6 * (1.0 - rolloff(225.0)) * rolloff(380.0)
+                                + 10.0 * (1.0 - rolloff(440.0)) * rolloff(625.0))
+                    }
+                    2 => bounded(0.2 + 50.0 * v * rolloff(310.0)),
+                    3 => bounded(0.2 + 28.0 * v * rolloff(165.0)),
+                    _ => struck * 0.4,
+                }
+            }
+            Bar::Xylophone => {
+                let low = rolloff(615.0);
+                struck
+                    * match mode {
+                        1 => 0.06 + 1.35 * low,
+                        2 => 0.15 + 10.0 * low * low,
+                        _ => 0.1 + 0.4 * low,
+                    }
+            }
+            Bar::Glockenspiel => {
+                struck
+                    * match mode {
+                        1 => 0.25,
+                        2 => 1.8 + 2.8 * rolloff(610.0),
+                        3 => 1.0,
+                        _ => 0.55,
+                    }
+            }
+            Bar::Tine => {
+                struck
+                    * match mode {
+                        1 => 0.08 + 2.02 * self.box_share,
+                        2 => 0.24 + 5.76 * self.box_share,
+                        _ => 1.0,
+                    }
+            }
+        }
+    }
+}
+
 /// Shape of bending mode `index` of a beam at `x` along it, from zero to one, scaled to about
 /// one at its largest. Free at both ends, or clamped at zero and free at one.
 fn mode_shape(index: usize, x: f32, clamped: bool) -> f32 {
@@ -213,6 +312,95 @@ pub(super) fn contact_spectrum(hz: f32, seconds: f32) -> f32 {
         return PI / 4.0;
     }
     ((PI * hz * seconds).cos() / denominator).abs()
+}
+
+/// A short, band-limited impact transient produced when a mallet, stick, clapper or hammer
+/// meets a bar, head, bell or wire. Zero-allocation, sample-rate safe and block-size exact.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Impact {
+    noise: u32,
+    hp_state: f32,
+    hp_prev: f32,
+    hp_pole: f32,
+    lp_state: f32,
+    lp_pole: f32,
+    env: f32,
+    peak: f32,
+    rise: f32,
+    decay: f32,
+    active: bool,
+}
+
+impl Impact {
+    /// Clears the transient back to silence.
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the transient still has energy to add.
+    pub(super) fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Triggers a band-limited impact burst. Re-triggering while active adds smoothly on top
+    /// of the existing envelope so rapid strokes (such as timpani rolls) never click.
+    pub(super) fn trigger(
+        &mut self,
+        seed: u32,
+        level: f32,
+        low_hz: f32,
+        high_hz: f32,
+        decay_s: f32,
+        rate: f32,
+    ) {
+        if level <= 1.0e-7 || rate <= 1.0 {
+            return;
+        }
+        let nyquist_cap = (rate * 0.44).max(1.0);
+        let low = low_hz.clamp(20.0_f32.min(nyquist_cap), nyquist_cap * 0.9);
+        let high = high_hz.clamp(low, nyquist_cap);
+        self.hp_pole = (-TAU * low / rate).exp();
+        self.lp_pole = (-TAU * high / rate).exp();
+        self.rise = 1.0 - (-1.0 / (0.000_25 * rate).max(1.0)).exp();
+        self.decay = (-1.0 / (decay_s.max(0.000_5) * rate)).exp();
+        if !self.active {
+            self.noise = (seed ^ 0xA341_316C) | 1;
+            self.hp_state = 0.0;
+            self.hp_prev = 0.0;
+            self.lp_state = 0.0;
+            self.env = 0.0;
+        } else {
+            self.noise = (self.noise ^ seed.wrapping_mul(0x9E37_79B9)) | 1;
+        }
+        self.peak += level;
+        self.active = true;
+    }
+
+    /// Advances the transient by one sample.
+    #[inline]
+    pub(super) fn next(&mut self) -> f32 {
+        if !self.active {
+            return 0.0;
+        }
+        self.peak *= self.decay;
+        self.env += (self.peak - self.env) * self.rise;
+        if self.peak < 1.0e-7 && self.env < 1.0e-7 {
+            self.peak = 0.0;
+            self.env = 0.0;
+            self.active = false;
+            return 0.0;
+        }
+        self.noise = self
+            .noise
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let white = (self.noise >> 8) as f32 / (1 << 23) as f32 - 1.0;
+        let hp = self.hp_pole * (self.hp_state + white - self.hp_prev);
+        self.hp_prev = white;
+        self.hp_state = hp;
+        self.lp_state += (1.0 - self.lp_pole) * (hp - self.lp_state);
+        self.lp_state * self.env
+    }
 }
 
 pub(super) fn descriptors() -> Vec<ParamDescriptor> {
@@ -312,6 +500,13 @@ struct Voice {
     moving: f32,
     loudest: f32,
     tuned: f32,
+    /// Brief mallet-or-nail contact knock at the onset of the strike.
+    impact: Impact,
+    /// Fraction of steady-state air motion and its approach per sample.
+    tube: f32,
+    tube_step: f32,
+    /// Soft wooden-box tap heard when a kalimba's tine is plucked over a resonant box.
+    body_tap: Impact,
 }
 
 impl Voice {
@@ -367,14 +562,11 @@ impl Bars {
         self.performance.damping() < 0.5
     }
 
-    /// How loud the tube makes the fundamental, with the discs as they stand.
-    fn tube_gain(&self, bar: Bar) -> f32 {
-        if !bar.has_tubes() {
-            return 1.0;
-        }
+    /// Additional gain from the tube, with the discs as they stand.
+    fn tube_gain(&self) -> f32 {
         // A disc across the mouth shuts the tube off; turning, it opens and shuts.
         let open = 1.0 - self.motor_depth() * (0.5 - 0.5 * (TAU * self.motor).cos());
-        1.0 + 2.5 * self.settings.tubes * open
+        2.5 * self.settings.tubes * open
     }
 
     fn set_rates(&mut self, index: usize) {
@@ -389,13 +581,32 @@ impl Bars {
             * (fundamental / REFERENCE_HZ).max(0.01).powf(slope)
             * (1.0 + 6.0 * settings.damping);
         for mode in 0..voice.modes {
-            let ratio = bar.ratio(mode);
+            let ratio = voice.hz[mode] / fundamental;
             let mut nepers = base * ratio.powf(slope);
             if mode == 0 && bar.has_tubes() {
                 // What the tube radiates, the bar has lost. The decay control is the time
                 // with the tubes as they are by default, which is how a marimba is measured.
                 nepers *= (1.0 + 0.6 * settings.tubes) / (1.0 + 0.6 * TUBES);
             }
+            // Fit the sustained note separately from its short-lived attack.
+            nepers *= match (bar, mode) {
+                (Bar::Marimba, 0) => 1.0 + 0.32 * (fundamental / 520.0 - 1.0).clamp(0.0, 1.0),
+                (Bar::Marimba, 1) => 1.95,
+                (Bar::Marimba, 2) => 2.6,
+                (Bar::Vibraphone, 0) => (0.5 * (REFERENCE_HZ / fundamental).sqrt()).min(1.0),
+                (Bar::Vibraphone, 1) => 2.5,
+                (Bar::Vibraphone, _) => 3.0 + 3.0 * ((fundamental - 130.0) / 130.0).clamp(0.0, 1.0),
+                (Bar::Xylophone, 0) => {
+                    0.46 + 0.54 * ((520.0 - fundamental) / 260.0).clamp(0.0, 1.0)
+                        + 0.27 * ((fundamental - 520.0) / 300.0).clamp(0.0, 1.0)
+                }
+                (Bar::Xylophone, _) => 1.4,
+                (Bar::Glockenspiel, 0) => 0.38,
+                (Bar::Glockenspiel, _) => 3.0,
+                (Bar::Tine, 0) => 0.8 + 0.2 * box_share(settings.tubes),
+                (Bar::Tine, _) => 2.5,
+                _ => 1.0,
+            };
             nepers += voice.damped * decay_rate(settings.release);
             voice.nepers[mode] = nepers;
         }
@@ -491,6 +702,8 @@ impl Engine for Bars {
             voice.declick = Declick::default();
             voice.mute.open();
             voice.last = 0.0;
+            voice.impact.reset();
+            voice.body_tap.reset();
         }
         self.motor = 0.0;
         self.hum = Hum {
@@ -541,12 +754,20 @@ impl Engine for Bars {
         // Softer mallets and longer bars keep it there longer.
         // A small bar throws the mallet back sooner, and no mallet a player would choose stays
         // on a bar for longer than it takes the bar to swing back.
+        let hardness = self.performance.hardness(settings.hardness);
         let seconds = (0.002_5
-            * 0.06_f32.powf(self.performance.hardness(settings.hardness))
+            * 0.06_f32.powf(hardness)
             * note.velocity.max(0.05).powf(-0.2)
             * (REFERENCE_HZ / fundamental).clamp(0.1, 8.0).powf(0.6))
-        .min(0.45 / fundamental);
+        .min(0.32 / fundamental);
         let amplitude = note.velocity;
+        // At speed the winding compresses against the core. A shorter component
+        // of the same impulse excites upper modes even at a null of the winding.
+        let core = if bar.has_tubes() {
+            1.6 * amplitude.powi(2) * hardness * (1.0 - hardness)
+        } else {
+            0.0
+        };
         let limit = rate * 0.45;
         let budget = if quality == Quality::Draft { 4 } else { MODES };
         let pan_width = self.performance.width;
@@ -559,6 +780,56 @@ impl Engine for Bars {
             Declick::default()
         };
         voice.rotors.clear();
+        voice.impact.reset();
+        voice.body_tap.reset();
+        let (impact_level, low_hz, high_hz, decay_s) = match bar {
+            Bar::Marimba => (
+                amplitude * (0.12 + 0.28 * hardness),
+                550.0,
+                2_200.0 + 3_000.0 * hardness,
+                0.008 - 0.004 * hardness,
+            ),
+            Bar::Vibraphone => (
+                amplitude * (0.09 + 0.22 * hardness),
+                700.0,
+                2_600.0 + 3_000.0 * hardness,
+                0.008 - 0.003 * hardness,
+            ),
+            Bar::Xylophone => (
+                amplitude * (0.20 + 0.38 * hardness),
+                1_100.0,
+                4_200.0 + 4_500.0 * hardness,
+                0.004_5 - 0.002 * hardness,
+            ),
+            Bar::Glockenspiel => (
+                amplitude * (0.16 + 0.32 * hardness),
+                2_800.0,
+                8_500.0 + 5_000.0 * hardness,
+                0.003_5 - 0.001_5 * hardness,
+            ),
+            Bar::Tine => (
+                amplitude * (0.14 + 0.26 * hardness),
+                1_600.0,
+                4_800.0 + 4_200.0 * hardness,
+                0.003_5 - 0.001_5 * hardness,
+            ),
+        };
+        voice
+            .impact
+            .trigger(note.seed, impact_level, low_hz, high_hz, decay_s, rate);
+        if bar == Bar::Tine {
+            let tap = ((settings.tubes - 0.25) / 0.75).clamp(0.0, 1.0);
+            if tap > 0.0 {
+                voice.body_tap.trigger(
+                    note.seed ^ 0x51A7_4B0C,
+                    amplitude * 0.16 * tap,
+                    220.0,
+                    650.0,
+                    0.012,
+                    rate,
+                );
+            }
+        }
         voice.mute.open();
         voice.bar = bar;
         voice.pitch = pitch;
@@ -571,9 +842,24 @@ impl Engine for Bars {
         voice.sounding = true;
         voice.touching = (seconds * rate) as usize;
         voice.blow = (seconds, amplitude);
+        // A slower build on rosewood leaves the initial knock exposed.
+        let cycles = if bar == Bar::Marimba { 4.0 } else { 2.0 };
+        voice.tube = 0.0;
+        voice.tube_step = 1.0 - (-fundamental / (cycles * rate)).exp();
+        let strike = Strike {
+            bar,
+            fundamental,
+            velocity: amplitude,
+            // A boxed thumb piano and a music box share the tine model.
+            box_share: if bar.is_clamped() {
+                box_share(settings.tubes)
+            } else {
+                0.0
+            },
+        };
         voice.modes = 0;
         for mode in 0..budget {
-            let hz = fundamental * bar.ratio(mode);
+            let hz = fundamental * strike.ratio(mode);
             if hz >= limit {
                 break;
             }
@@ -581,7 +867,9 @@ impl Engine for Bars {
             voice.modes = mode + 1;
             let struck = amplitude
                 * mode_shape(mode, contact, bar.is_clamped())
-                * contact_spectrum(hz, seconds);
+                * ((1.0 - core) * contact_spectrum(hz, seconds)
+                    + core * contact_spectrum(hz, seconds * 0.36));
+            let struck = strike.radiate(mode, struck);
             voice.struck[mode] = struck;
             // Struck into the velocity half and heard on the other, a mode starts from rest.
             voice.rotors.place(mode, struck, 0.0);
@@ -589,7 +877,7 @@ impl Engine for Bars {
         voice.rotors.set_len(voice.modes);
         self.set_rates(index);
         let cents = self.performance.bend * 100.0;
-        let gain = self.tube_gain(bar);
+
         let voice = &mut self.voices[index];
         voice.retune(cents, rate);
         for mode in 0..voice.modes {
@@ -601,7 +889,7 @@ impl Engine for Bars {
                     sine,
                     drive: 0.0,
                     listen_re: 0.0,
-                    listen_im: if mode == 0 { gain } else { 1.0 },
+                    listen_im: 1.0,
                 },
             );
         }
@@ -666,45 +954,47 @@ impl Engine for Bars {
         if tick {
             self.motor =
                 (self.motor + self.settings.tremolo_rate * TICK as f32 / self.rate).fract();
-            let turning = self.motor_depth() > 0.0;
+
             for index in 0..self.voices.len() {
                 if !self.voices[index].sounding {
                     continue;
                 }
-                let gain = self.tube_gain(self.voices[index].bar);
+
                 let voice = &mut self.voices[index];
                 voice.moving = voice.rotors.settle(FLOOR);
-                if voice.moving == 0.0 || voice.mute.is_closed() {
+                if (voice.moving == 0.0 && !voice.impact.is_active() && !voice.body_tap.is_active())
+                    || voice.mute.is_closed()
+                {
                     voice.sounding = false;
                     voice.deferred = false;
                     voice.rotors.rest();
+                    voice.impact.reset();
+                    voice.body_tap.reset();
                     continue;
-                }
-                if turning && voice.bar.has_tubes() {
-                    let (cosine, sine) = voice.rotors.pole(0);
-                    voice.rotors.set(
-                        0,
-                        Rotor {
-                            cosine,
-                            sine,
-                            drive: 0.0,
-                            listen_re: 0.0,
-                            listen_im: gain,
-                        },
-                    );
                 }
             }
         }
         self.render_machine(&mut mid[..frames], &mut side[..frames], width);
         let mut bar = [0.0_f32; TICK];
+        let tube_gain = self.tube_gain();
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let bar = &mut bar[..frames];
             bar.fill(0.0);
-            voice.rotors.ring(bar);
+            if voice.bar.has_tubes() {
+                voice.rotors.ring_with(bar, |motion| {
+                    voice.tube += voice.tube_step * (1.0 - voice.tube);
+                    motion
+                        .first()
+                        .map_or(0.0, |m| m[0] * voice.tube * tube_gain)
+                });
+            } else {
+                voice.rotors.ring(bar);
+            }
             voice.touching = voice.touching.saturating_sub(frames);
             let target = voice.pan * width;
             for ((sample, to_mid), to_side) in bar.iter().zip(mid.iter_mut()).zip(side.iter_mut()) {
-                let heard = sample * voice.mute.next() + voice.declick.next();
+                let struck = *sample + voice.impact.next() + voice.body_tap.next();
+                let heard = struck * voice.mute.next() + voice.declick.next();
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.last = heard;
                 *to_mid += heard;
@@ -742,7 +1032,7 @@ impl Engine for Bars {
             *point = (0..voice.modes)
                 .map(|mode| {
                     // Displacement is the turning phasor's other half over its frequency.
-                    voice.rotors.at(mode).1 / voice.bar.ratio(mode).sqrt()
+                    voice.rotors.at(mode).1 / (voice.hz[mode] / voice.hz[0]).sqrt()
                         * mode_shape(mode, x, clamped)
                 })
                 .sum::<f32>()

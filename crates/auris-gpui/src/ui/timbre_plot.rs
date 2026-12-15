@@ -2,7 +2,7 @@
 
 /// The current view angles and selected preset for the timbre map.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct TimbreView {
+pub(crate) struct TimbreView {
     pub azimuth: f32,
     pub elevation: f32,
     pub preset: Option<usize>,
@@ -36,7 +36,7 @@ impl TimbreView {
     }
 }
 
-pub(super) fn plot_data(positions: &[[f64; 3]]) -> (Vec<[f32; 3]>, f32) {
+pub(crate) fn plot_data(positions: &[[f64; 3]]) -> (Vec<[f32; 3]>, f32) {
     let points: Vec<_> = positions.iter().map(|p| p.map(|v| v as f32)).collect();
     let extent = points.iter().flatten().fold(1f32, |a, b| a.max(b.abs())) * 1.1;
     (points, extent)

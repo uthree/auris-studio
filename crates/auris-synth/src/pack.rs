@@ -234,9 +234,11 @@ mod tests {
                 buffer.channel(0).iter().all(|s| s.is_finite()),
                 "{id} produced a non-finite sample"
             );
-            // Every physical instrument places its notes across the stereo field, and so do
-            // the subtractive patches with a stereo width (all but the bass).
+            // Every physical instrument (including the physical drum kit) places its notes
+            // across the stereo field, and so do the subtractive patches with a stereo width
+            // (all but the bass).
             let stereo = id.starts_with("auris.physical.")
+                || id == crate::DrumKit::ID
                 || crate::AnalogPatch::from_id(&id).is_some_and(|p| !p.is_mono());
             if stereo {
                 assert!(buffer.channel(1).iter().all(|s| s.is_finite()));

@@ -208,6 +208,16 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// A short elapsed time for the tool details and production breakdown.
+pub(super) fn timing_duration(microseconds: u64) -> String {
+    let seconds = microseconds as f64 / 1_000_000.0;
+    if seconds < 10.0 {
+        format!("{seconds:.1}s")
+    } else {
+        clock(seconds)
+    }
+}
+
 /// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
 fn compact(count: u64) -> String {
     let count_f = count as f64;
@@ -273,14 +283,25 @@ pub(super) fn tool_details<E: IntoElement>(
     candidate: &Candidate,
     gap: gpui::Pixels,
     summary: impl IntoElement,
-    row: impl Fn(&str, &auris_session::workshop::ToolUsage) -> E,
+    row: impl Fn(&str, &auris_session::workshop::ToolUsage, u64) -> E,
 ) -> Div {
+    let now = std::time::Instant::now();
+    let live_timing = snapshot.live_timings.get(&candidate.id);
+    let mut tools_by_time: Vec<_> = candidate
+        .tools
+        .iter()
+        .map(|(name, usage)| {
+            let pending = live_timing.map_or(0, |live| live.pending_tool_us(name, now));
+            (name, usage, usage.elapsed_us.saturating_add(pending))
+        })
+        .collect();
+    tools_by_time.sort_by_key(|(_, _, duration)| std::cmp::Reverse(*duration));
     div()
         .flex()
         .flex_col()
         .gap(gap)
         .child(summary)
-        .children(candidate.tools.iter().map(|(name, usage)| {
+        .children(tools_by_time.into_iter().map(|(name, usage, duration)| {
             let reason = snapshot
                 .tool_failures
                 .get(&candidate.id)
@@ -292,7 +313,7 @@ pub(super) fn tool_details<E: IntoElement>(
                 .min_w_0()
                 .flex_shrink_0()
                 .gap(gap)
-                .child(row(name, usage))
+                .child(row(name, usage, duration))
                 .children(reason.map(|text| {
                     div()
                         .min_w_0()
@@ -471,7 +492,7 @@ pub(super) fn candidate_activity<'a>(
     )
 }
 
-fn stage_key(stage: &str) -> Key {
+pub(super) fn stage_key(stage: &str) -> Key {
     match stage {
         "harmony" => Key::WorkshopHarmonyProgress,
         "melody" => Key::WorkshopMelodyProgress,

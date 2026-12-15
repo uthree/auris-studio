@@ -98,6 +98,18 @@ final class ChatGptOAuth {
     }
 
     static final class Attempt {
+        private final java.util.function.Consumer<String> progress;
+        volatile String stage = "preparing";
+
+        Attempt(java.util.function.Consumer<String> progress) {
+            this.progress = progress;
+        }
+
+        void report(String next) {
+            stage = next;
+            progress.accept(next);
+        }
+
         private boolean cancelled;
         private ServerSocket listener;
 
@@ -153,8 +165,10 @@ final class ChatGptOAuth {
                 if (!idHint.isEmpty()) browser.appendQueryParameter("id_token_hint", idHint);
                 if (!email.isEmpty()) browser.appendQueryParameter("login_hint", email);
                 if (consent) browser.appendQueryParameter("prompt", "consent");
+                attempt.report("waiting");
                 openBrowser(activity, attempt, browser.build());
                 callback = awaitCallback(listener, state);
+                attempt.report("received");
             }
             if (callback.containsKey("error")) {
                 throw new Problem("access_denied".equals(callback.get("error")) ? "declined" : "auth");
@@ -172,6 +186,7 @@ final class ChatGptOAuth {
                 throw error;
             }
             String idToken = string(tokens, "id_token");
+            attempt.report("verifying");
             JSONObject identity = validateIdToken(idToken, client, nonce);
             String subject = string(identity, "sub");
             if (!savedSubject.isEmpty() && !savedSubject.equals(subject)) throw new Problem("identity");
@@ -282,10 +297,15 @@ final class ChatGptOAuth {
     }
 
     private static void sendCallbackPage(Socket socket, boolean valid) throws IOException {
-        byte[] page = ("<!doctype html><meta charset=utf-8><title>Auris Studio</title><p>"
-            + (valid ? "Return to Auris Studio to finish signing in. / Auris Studio に戻ってください。"
-                : "This sign-in request did not match. / この認証リクエストは一致しませんでした。")
-            + "</p>").getBytes(StandardCharsets.UTF_8);
+        // The return link carries no callback parameters and cannot authorize anything.
+        String body = valid
+            ? "<p>認証の応答を受け取りました。アプリで結果を確認してください。</p>"
+                + "<p><a href='intent://chatgpt/return#Intent;scheme=auris-studio;package=org.auris.studio.gpui;end'>"
+                + "Auris Studio に戻る / Return to Auris Studio</a></p>"
+                + "<p>開かない場合はアプリを手動で開いてください。<br>Or reopen Auris Studio manually.</p>"
+            : "<p>This sign-in request did not match. / この認証リクエストは一致しませんでした。</p>";
+        byte[] page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width, initial-scale=1'>"
+            + "<title>Auris Studio</title><h2>Auris Studio</h2>" + body).getBytes(StandardCharsets.UTF_8);
         String headers = (valid ? "HTTP/1.1 200 OK" : "HTTP/1.1 400 Bad Request")
             + "\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store"
             + "\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'"

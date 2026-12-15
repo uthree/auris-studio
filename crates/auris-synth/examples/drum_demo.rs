@@ -1,4 +1,4 @@
-//! Writes twelve isolated physical-kit sounds followed by an eight-bar listening probe.
+//! Writes isolated sounds and an eight-bar groove. Pass OUTPUT.wav --variants for alternate GM hits.
 
 use std::{
     error::Error,
@@ -51,10 +51,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut kit = DrumKit::new();
     kit.prepare(&PrepareContext::new(f64::from(RATE), BLOCK as usize, 2));
     let mut samples = Vec::new();
-    for key in [36, 38, 42, 46, 49, 51, 41, 43, 45, 47, 48, 50] {
+    let variants = std::env::args_os()
+        .nth(2)
+        .is_some_and(|arg| arg == "--variants");
+    let keys: &[u8] = if variants {
+        &[36, 35, 38, 37, 39, 40, 42, 44, 51, 53, 59, 49, 52, 55, 57]
+    } else {
+        &[36, 38, 42, 46, 49, 51, 41, 43, 45, 47, 48, 50]
+    };
+    for &key in keys {
         kit.reset();
         let start = samples.len();
-        render(&mut kit, RATE * 2, &[on(0, key, 0.9)], &mut samples);
+        render(
+            &mut kit,
+            if variants { RATE } else { RATE * 2 },
+            &[on(0, key, 0.9)],
+            &mut samples,
+        );
         let peak = samples[start..].iter().fold(0.0_f32, |a, s| a.max(s.abs()));
         println!("key {key}: peak {peak:.5}");
     }
@@ -78,6 +91,27 @@ fn main() -> Result<(), Box<dyn Error>> {
                 [50, 48, 45, 41][(beat - 28) as usize],
                 0.75,
             ));
+        }
+    }
+    if variants {
+        for event in &mut groove {
+            if let NoteEvent::NoteOn { key, frame, .. } = event {
+                let bar = *frame / (2 * RATE);
+                *key = match *key {
+                    36 => 35,
+                    38 => [37, 39, 40, 38][bar as usize % 4],
+                    42 if bar >= 4 => {
+                        if *frame % (RATE / 2) == 0 {
+                            53
+                        } else {
+                            59
+                        }
+                    }
+                    42 if *frame % (RATE / 2) == 0 => 44,
+                    49 => [55, 52, 57, 49][bar as usize / 2],
+                    other => other,
+                };
+            }
         }
     }
     groove.sort_by_key(NoteEvent::frame);

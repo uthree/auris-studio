@@ -748,15 +748,6 @@ pub enum Drag {
         /// Pointer x when the drag began.
         start_x: Pixels,
     },
-    /// Moving one point of a normalized long-note volume contour.
-    VolumeContourPoint {
-        /// Clip whose performance curve is edited.
-        clip: ClipId,
-        /// Index in the ordered point list.
-        index: usize,
-        /// Drawable graph bounds captured when the drag begins.
-        bounds: Bounds<Pixels>,
-    },
     /// Dragging the time-zoom slider.
     TimeZoom {
         /// Which time axis the slider zooms.
@@ -893,9 +884,7 @@ impl Drag {
                 Some(Edit::GenerateClip)
             }
             // One step for the sweep, named for the clip whose performance it shapes.
-            Drag::PerformDial { clip, .. } | Drag::VolumeContourPoint { clip, .. } => {
-                Some(Edit::SetClipTransforms(*clip))
-            }
+            Drag::PerformDial { clip, .. } => Some(Edit::SetClipTransforms(*clip)),
             // One step for the sweep, as every other slider is.
             Drag::LayerDial { .. } => Some(Edit::SetLayerShape),
             // undo stack until Write is pressed.
@@ -1541,6 +1530,8 @@ pub struct AurisApp {
     /// Audio-export choices being edited before the destination picker opens.
     pub(crate) export_dialog: Option<ExportDialog>,
     pub(crate) clip_processor: Option<crate::ui::audio_process_ui::ClipProcessor>,
+    /// Keeps the focused group of export settings visible in short windows.
+    pub(crate) export_scroll: gpui::ScrollHandle,
     pub(crate) export: Option<ExportState>,
     /// Each singer track's take freshness, cached under the document revision it was read at.
     ///
@@ -1614,6 +1605,7 @@ pub struct AurisApp {
     pub(crate) resonance_view: crate::ui::resonance_view::ResonanceView,
     pub(crate) track_grid: crate::ui::track_grid::TrackGrid,
     pub(crate) timbre_map: crate::ui::timbre_map::TimbreMapState,
+    pub(crate) voice_map: crate::ui::voice_map::VoiceMapState,
     /// Invalidates results started before a voice or its connection settings changed.
     pub(crate) sung_preview_generation: u64,
     /// Drum maps remembered per sound source and copied into each project that uses them.
@@ -1882,6 +1874,9 @@ fn session_options(settings: &Settings) -> SessionOptions {
         // configuration, nor read the ones somebody kept there.
         performance_presets: live
             .then(auris_session::performance_presets::PerformancePresetBook::path),
+        // Off in a test for the presets' reason: measured ranges are the installation's.
+        voice_ranges: live.then(auris_session::voice_ranges::VoiceRangeBook::path),
+        voice_timbres: live.then(auris_session::voice_timbres::VoiceTimbreBook::path),
         // Off in a test for the fonts' reason: a checkout with the dictionary fetched would
         // otherwise run a different suite than a CI machine without it.
         shipped_dictionary: live,
@@ -1932,6 +1927,7 @@ impl Drop for AurisApp {
         self.drum_analysis.reset();
         self.music_analysis.cancel();
         self.timbre_map.cancel();
+        self.voice_map.cancel();
         self.session.stop_output_preview();
     }
 }
@@ -2208,6 +2204,7 @@ impl AurisApp {
             soundfont_download: None,
             export_dialog: None,
             clip_processor: None,
+            export_scroll: gpui::ScrollHandle::new(),
             export: None,
             sung_badges: std::collections::HashMap::new(),
             sung_badges_revision: 0,
@@ -2233,6 +2230,7 @@ impl AurisApp {
             resonance_view: Default::default(),
             track_grid: Default::default(),
             timbre_map: Default::default(),
+            voice_map: Default::default(),
             sung_preview_generation: 0,
             sung_geometry: std::collections::HashMap::new(),
             sung_geometry_revision: 0,

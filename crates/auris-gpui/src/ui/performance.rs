@@ -9,9 +9,7 @@
 //! The panel is deliberately narrower than the model. A stack can hold any transforms in any
 //! order — the session and a file both honour that — but the panel offers one of each, kept in
 //! the order that reads musically: swing before humanise, so the swing still finds its offbeats
-//! on the grid before the wander moves them off it. A transpose set some other way survives
-//! everything this panel does, and so does the lean the composer installs on a generated part;
-//! neither has a dial here yet.
+//! on the grid before the wander moves them off it.
 
 pub use super::performance_dials::*;
 use auris_i18n::Key;
@@ -31,7 +29,6 @@ use crate::ui::widgets::{
 fn perform_keyboard_step(dial: PerformDial) -> f32 {
     match dial {
         PerformDial::Swing => 1.0 / f32::from(SWING_MAX - SWING_MIN),
-        PerformDial::Sustain => SUSTAIN_STEP_TICKS as f32 / SUSTAIN_MAX_TICKS as f32,
         _ => SLIDER_PERCENT_STEP,
     }
 }
@@ -446,16 +443,22 @@ mod tests {
     #[test]
     fn an_instrument_is_offered_its_own_techniques_and_keeps_any_already_on_it() {
         let empty: &[NoteTransform] = &[];
-        assert!(!offers_dial(PresetFamily::Keys, empty, PerformDial::Mute));
-        assert!(!offers_dial(PresetFamily::Keys, empty, PerformDial::Slide));
+        assert!(!offers_dial(
+            PresetFamily::Keys,
+            empty,
+            PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::Vibrato)
+        ));
         assert!(offers_dial(PresetFamily::Keys, empty, PerformDial::Pedal));
         assert!(!offers_dial(
             PresetFamily::Guitar,
             empty,
             PerformDial::Pedal
         ));
-        assert!(offers_dial(PresetFamily::Guitar, empty, PerformDial::Brush));
-        assert!(!offers_dial(PresetFamily::Bass, empty, PerformDial::Brush));
+        assert!(offers_dial(
+            PresetFamily::Guitar,
+            empty,
+            PerformDial::GhostLevel
+        ));
         assert!(!offers_dial(PresetFamily::Drums, empty, PerformDial::Gate));
         // Swing and the wander are every part's.
         for family in PresetFamily::ALL {
@@ -463,15 +466,32 @@ mod tests {
             assert!(offers_dial(family, empty, PerformDial::Humanize));
         }
         // A stage that got there some other way stays in reach, so it can be turned off.
-        let muted = [NoteTransform::Mute { amount: 0.5 }];
-        assert!(offers_dial(PresetFamily::Keys, &muted, PerformDial::Mute));
+        let pitched = [NoteTransform::Pitch {
+            settings: PitchPerformance {
+                vibrato: 0.4,
+                ..Default::default()
+            },
+        }];
+        assert!(offers_dial(
+            PresetFamily::Keys,
+            &pitched,
+            PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::Vibrato)
+        ));
     }
 
     #[test]
     fn the_shape_dial_scales_what_is_there_and_starts_from_the_line() {
         // Nothing yet: the contour, which reads the written line.
         let started = with_shape(&[], 0.6, 3, true);
-        assert_eq!(started, vec![NoteTransform::Contour { amount: 0.6 }]);
+        assert_eq!(
+            started,
+            vec![NoteTransform::Interpretation {
+                settings: Interpretation {
+                    contour: 0.6,
+                    ..Interpretation::default()
+                },
+            }]
+        );
         // A kit has no line, so its shape starts from the swell.
         let kit = with_shape(&[], 0.6, 3, false);
         assert_eq!(ShapeParts::of(&kit).swell, 0.6);
@@ -513,16 +533,33 @@ mod tests {
             .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::QUARTER * 4)
             .unwrap();
         let stack = vec![
-            NoteTransform::Humanize {
-                amount: 0.2,
-                seed: 9,
-            },
-            NoteTransform::Stroke {
-                spread_ms: 23.0,
-                direction: StrokeDirection::HighToLow,
-            },
-            NoteTransform::Brush { amount: 0.3 },
             NoteTransform::Gate { amount: 0.8 },
+            NoteTransform::Ghost {
+                settings: GhostNotes {
+                    density: 1.0,
+                    velocity: 0.09,
+                    pattern: GhostPattern::Sixteenths,
+                    preserve_rests: false,
+                    seed: 7,
+                    ..GhostNotes::default()
+                },
+            },
+            NoteTransform::Strum {
+                settings: Strum {
+                    spread_ms: 23.0,
+                    direction: StrokeDirection::HighToLow,
+                    clock: StrumClock::Attacks,
+                    ..Strum::default()
+                },
+            },
+            NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.2,
+                    velocity: 0.2,
+                    seed: 9,
+                    ..Expression::default()
+                },
+            },
         ];
         for (dial, fraction, settings) in [
             (
@@ -532,14 +569,9 @@ mod tests {
             ),
             (PerformDial::Gate, 0.5, serde_json::json!({"gate":0.5})),
             (
-                PerformDial::Sustain,
-                0.25,
-                serde_json::json!({"sustain_ticks":960}),
-            ),
-            (
                 PerformDial::Humanize,
                 0.4,
-                serde_json::json!({"humanize":0.4}),
+                serde_json::json!({"expression":{"timing":0.4,"velocity":0.4}}),
             ),
             (
                 PerformDial::ExpressionBalance,
@@ -551,7 +583,6 @@ mod tests {
                 0.6,
                 serde_json::json!({"strum":{"up_velocity":0.6}}),
             ),
-            (PerformDial::Brush, 0.4, serde_json::json!({"brush":0.4})),
             (PerformDial::Shape, 0.5, serde_json::json!({"shape":0.5})),
             (
                 PerformDial::Contour,
@@ -589,11 +620,6 @@ mod tests {
                 0.2,
                 serde_json::json!({"pitch":{"vibrato":0.2}}),
             ),
-            (
-                PerformDial::Pitch(PitchDial::OctaveAbove),
-                0.5,
-                serde_json::json!({"octave_above":0.5}),
-            ),
         ] {
             session.set_clip_transforms(clip, stack.clone()).unwrap();
             let expected = with_dial(&stack, dial, fraction, clip.0);
@@ -610,7 +636,7 @@ mod tests {
 
     #[gpui::test]
     fn performance_detail_sections_show_their_disclosure_state(cx: &mut TestAppContext) {
-        let (app, cx, _, clip) = with_a_clip(cx);
+        let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
         app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.open_clip_in_editor(clip);
@@ -670,7 +696,7 @@ mod tests {
                     .unwrap();
             }
             this.open_clip_in_editor(clip);
-            this.set_perform_dial(clip, PerformDial::Brush, 0.5);
+            this.set_perform_dial(clip, PerformDial::GhostLevel, 0.5);
         });
         crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(1800.0)));
         click("score-performed", cx);
@@ -711,15 +737,15 @@ mod tests {
             ..GhostNotes::default()
         };
         let stack = vec![
-            NoteTransform::Lean { ticks: 10 },
+            NoteTransform::Gate { amount: 0.7 },
             NoteTransform::Ghost {
                 settings: settings.clone(),
             },
         ];
-        let silent = with_dial(&stack, PerformDial::Brush, 0.0, 456);
-        let restored = with_dial(&silent, PerformDial::Brush, 1.0, 456);
+        let silent = with_dial(&stack, PerformDial::GhostLevel, 0.0, 456);
+        let restored = with_dial(&silent, PerformDial::GhostLevel, 1.0, 456);
         assert_eq!(ghost_settings(&restored, 0), settings);
-        assert!(matches!(restored[0], NoteTransform::Lean { ticks: 10 }));
+        assert!(matches!(restored[0], NoteTransform::Gate { .. }));
     }
 
     #[gpui::test]
@@ -727,10 +753,12 @@ mod tests {
         let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
         let original = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
-            for pitch in [60, 64, 67] {
-                this.session
-                    .add_note(clip, Note::new(pitch, Ticks::ZERO, Ticks::QUARTER))
-                    .unwrap();
+            for start in [0, 480, 960, 1440, 1920, 2400, 2880, 3360] {
+                for pitch in [60, 64, 67] {
+                    this.session
+                        .add_note(clip, Note::new(pitch, Ticks(start), Ticks(120)))
+                        .unwrap();
+                }
             }
             this.select_track(track);
             this.select_clip(Some(clip));
@@ -738,9 +766,7 @@ mod tests {
                 clip,
                 &[
                     crate::ui::techniques::Technique::Strum,
-                    crate::ui::techniques::Technique::Mute,
                     crate::ui::techniques::Technique::Ghost,
-                    crate::ui::techniques::Technique::Slide,
                 ],
             );
             this.session.midi_clip(clip).unwrap().notes.clone()
@@ -748,9 +774,7 @@ mod tests {
         paint(&app, cx);
         for (selector, dial) in [
             ("perform-dial-3", PerformDial::Stroke),
-            ("perform-dial-4", PerformDial::Mute),
-            ("perform-dial-5", PerformDial::Brush),
-            ("perform-dial-6", PerformDial::Slide),
+            ("perform-dial-5", PerformDial::GhostLevel),
         ] {
             let center = cx
                 .debug_bounds(selector)
@@ -813,27 +837,7 @@ mod tests {
         assert!(with_dial(&stack, PerformDial::Humanize, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Swing, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Gate, 1.0, 7).is_empty());
-        assert!(with_dial(&[], PerformDial::Sustain, 0.0, 7).is_empty());
-    }
-
-    #[test]
-    fn the_sustain_dial_steps_in_sixteenths_and_reads_in_beats() {
-        // A quarter of the way is a quarter note: four sixteenth steps of a whole-note range.
-        let stack = with_dial(&[], PerformDial::Sustain, 0.25, 7);
-        assert_eq!(stack, vec![NoteTransform::Sustain { ticks: 960 }]);
-        assert_eq!(dial_text(&stack, PerformDial::Sustain, ""), "+1 ♩");
-        // Between steps snaps to the nearer sixteenth, and reads back where it snapped.
-        let stack = with_dial(&[], PerformDial::Sustain, 0.4, 7);
-        assert_eq!(sustain_ticks(&stack), 1440);
-        assert_eq!(dial_text(&stack, PerformDial::Sustain, ""), "+1.5 ♩");
-        assert_eq!(dial_fraction(&stack, PerformDial::Sustain), 0.375);
-        assert_eq!(dial_text(&[], PerformDial::Sustain, ""), "0");
-        // The pedal joins after the wander, so it holds to the moved strike.
-        let stack = with_dial(&stack, PerformDial::Humanize, 0.3, 7);
-        assert!(
-            matches!(stack[1], NoteTransform::Sustain { .. }),
-            "{stack:?}"
-        );
+        assert!(with_dial(&[], PerformDial::Pedal, 0.0, 7).is_empty());
     }
 
     #[test]
@@ -843,7 +847,7 @@ mod tests {
         let stack = with_dial(&[], PerformDial::Humanize, 0.3, 7);
         let stack = with_dial(&stack, PerformDial::Swing, 1.0, 7);
         assert!(matches!(stack[0], NoteTransform::Swing { .. }), "{stack:?}");
-        assert!(matches!(stack[1], NoteTransform::Humanize { .. }));
+        assert!(matches!(stack[1], NoteTransform::Expression { .. }));
     }
 
     #[test]
@@ -853,13 +857,20 @@ mod tests {
                 percent: 60,
                 subdivision: Subdivision::Eighth,
             },
-            NoteTransform::Humanize {
-                amount: 0.2,
-                seed: 99,
+            NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.2,
+                    velocity: 0.2,
+                    seed: 99,
+                    ..Expression::default()
+                },
             },
         ];
         let moved = with_dial(&stack, PerformDial::Humanize, 0.7, 1);
-        assert!(matches!(moved[1], NoteTransform::Humanize { seed: 99, .. }));
+        assert!(matches!(
+            &moved[1],
+            NoteTransform::Expression { settings } if settings.seed == 99
+        ));
         let moved = with_dial(&moved, PerformDial::Swing, 1.0, 1);
         assert!(matches!(
             moved[0],
@@ -871,15 +882,18 @@ mod tests {
     }
 
     #[test]
-    fn a_transform_the_panel_does_not_know_survives_every_dial() {
-        let stack = vec![NoteTransform::Transpose { semitones: -12 }];
+    fn an_unrelated_stage_survives_every_dial() {
+        let stack = vec![NoteTransform::ForDrumVoice {
+            voice: "hat".into(),
+            transforms: vec![NoteTransform::Gate { amount: 0.5 }],
+        }];
         let stack = with_dial(&stack, PerformDial::Swing, 0.6, 7);
         let stack = with_dial(&stack, PerformDial::Gate, 0.4, 7);
         let stack = with_dial(&stack, PerformDial::Swing, 0.0, 7);
         assert!(
             stack
                 .iter()
-                .any(|transform| matches!(transform, NoteTransform::Transpose { semitones: -12 })),
+                .any(|transform| matches!(transform, NoteTransform::ForDrumVoice { voice, .. } if voice == "hat")),
             "{stack:?}"
         );
     }

@@ -64,7 +64,7 @@ fn family(instrument: impl Instrument, patches: &[Patch<'_>]) -> SoundFamily {
 /// Each family's first patch uses the instrument's existing defaults. Other patches override
 /// ordinary exposed controls, and use the same application and saving path as user sounds.
 /// A patch that changes how loud the instrument comes out carries its own `level` as well, set
-/// so that it plays at [`auris_synth::level_reference::REFERENCE_LUFS`] like its family's first.
+/// so that it plays at its [`auris_synth::level_reference::target`] like its family's first.
 pub fn factory_sound_families() -> &'static [SoundFamily] {
     static FAMILIES: OnceLock<Vec<SoundFamily>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
@@ -103,7 +103,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("vibrato", 0.4),
                             ("bow_pressure", 0.45),
                             ("release", 0.3),
-                            ("level", -13.0),
+                            ("level", -14.5),
                         ],
                     ),
                     (
@@ -116,7 +116,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("bow_pressure", 0.5),
                             ("bow_response", 0.06),
                             ("release", 0.35),
-                            ("level", -13.0),
+                            ("level", -14.1),
                         ],
                     ),
                     (
@@ -158,13 +158,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.15),
                             ("damping", 0.2),
                             ("sympathetic", 0.4),
-                            ("level", -11.0),
+                            ("level", -11.2),
                         ],
                     ),
-                    ("Bright piano", &[("hardness", 0.9), ("position", 0.1)]),
+                    (
+                        "Bright piano",
+                        &[("hardness", 0.9), ("position", 0.1), ("level", -12.2)],
+                    ),
                     (
                         "Honky-tonk piano",
-                        &[("detune", 7.0), ("hardness", 0.6), ("level", -10.9)],
+                        &[("detune", 7.0), ("hardness", 0.6), ("level", -10.6)],
                     ),
                 ],
             ),
@@ -221,7 +224,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("level", -10.0),
                         ],
                     ),
-                    ("Guitar harmonics", &[("technique", 1.0), ("level", -8.0)]),
+                    ("Guitar harmonics", &[("technique", 1.0), ("level", -5.5)]),
                 ],
             ),
             family(
@@ -249,7 +252,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.3),
                             ("position", 0.25),
                             ("decay", 7.0),
-                            ("level", -9.0),
+                            ("level", -10.8),
                         ],
                     ),
                     // The hand over the last fret, the bone of the thumb, fresh strings and
@@ -312,12 +315,12 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("bar", 1.0),
                             ("tremolo", 0.3),
                             ("release", 0.8),
-                            ("level", -16.0),
+                            ("level", -18.0),
                         ],
                     ),
                     (
                         "Xylophone",
-                        &[("bar", 2.0), ("hardness", 0.7), ("level", -9.5)],
+                        &[("bar", 2.0), ("hardness", 0.7), ("level", -15.0)],
                     ),
                     (
                         "Glockenspiel",
@@ -347,7 +350,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.9),
                             ("decay", 0.8),
                             ("damping", 0.2),
-                            ("level", -8.0),
+                            ("level", -6.0),
                         ],
                     ),
                     (
@@ -356,7 +359,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.3),
                             ("decay", 0.35),
                             ("damping", 0.8),
-                            ("level", 1.0),
+                            ("level", 6.0),
                         ],
                     ),
                 ],
@@ -375,7 +378,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("reed_stiffness", 0.32),
                             ("breath_noise", 0.07),
                             ("attack", 0.12),
-                            ("level", 2.5),
+                            ("level", 3.7),
                         ],
                     ),
                     (
@@ -432,7 +435,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 Physical::new(Model::Timpani),
                 &[
                     ("Timpani", &[]),
-                    ("Timpani roll", &[("technique", 1.0), ("level", -15.1)]),
+                    ("Timpani roll", &[("technique", 1.0), ("level", -13.7)]),
                     // Wooden sticks: a harder, shorter stroke.
                     (
                         "Hard-stick timpani",
@@ -615,7 +618,7 @@ mod tests {
 
     #[test]
     fn every_factory_patch_plays_at_the_built_in_reference_loudness() {
-        use auris_synth::level_reference::{REFERENCE_LUFS, beat, melody, phrase_loudness};
+        use auris_synth::level_reference::{beat, melody, phrase_loudness, target, velocity};
         // The same band as the instruments' own: a patch that changes the sound sets its own
         // `level` to make up what the change costs or adds, so that picking one never needs the
         // fader. The soft clarinet is the one whose breath was raised instead, from just under
@@ -630,15 +633,19 @@ mod tests {
             let events = if auris_synth::is_drum_kit(&sound.instrument_id) {
                 beat(&sound.instrument_id)
             } else {
-                melody(patch_register(&sound.name, &sound.instrument_id))
+                melody(
+                    patch_register(&sound.name, &sound.instrument_id),
+                    velocity(&sound.instrument_id),
+                )
             };
+            let target = target(&sound.instrument_id);
             let lufs = phrase_loudness(instrument.as_mut(), &events).unwrap_or(f32::NEG_INFINITY);
             table.push_str(&format!(
                 "{:24} {lufs:7.2} LUFS ({:+.2})\n",
                 sound.name,
-                lufs - REFERENCE_LUFS
+                lufs - target
             ));
-            if (lufs - REFERENCE_LUFS).abs() > TOLERANCE_DB {
+            if (lufs - target).abs() > TOLERANCE_DB {
                 outliers.push(sound.name);
             }
         }

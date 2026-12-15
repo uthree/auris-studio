@@ -12,14 +12,14 @@ use crate::{editor::Result, gpui_roll::PianoRoll, projects::ProjectLibrary};
 
 /// One activity can host both an agent conversation and Workshop jobs.
 #[derive(Default)]
-pub(crate) struct Generation<const WORKSHOP: bool>(Option<auris_i18n::Key>);
+pub(crate) struct Generation<const WORKSHOP: bool>(Option<String>);
 
 impl<const WORKSHOP: bool> Generation<WORKSHOP> {
     pub(crate) fn active(&self) -> bool {
         self.0.is_some()
     }
 
-    pub(crate) fn update(&mut self, status: Option<auris_i18n::Key>) {
+    pub(crate) fn update(&mut self, status: Option<String>) {
         use ::jni::objects::{JObject, JValue};
         use auris_i18n::Key;
         if self.0 == status {
@@ -31,10 +31,8 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
             let channel = env
                 .new_string(Key::MobileGeneration.get(lang))
                 .map_err(|e| e.to_string())?;
-            let message = match status {
-                Some(key) => {
-                    JObject::from(env.new_string(key.get(lang)).map_err(|e| e.to_string())?)
-                }
+            let message = match &status {
+                Some(text) => JObject::from(env.new_string(text).map_err(|e| e.to_string())?),
                 None => JObject::null(),
             };
             env.call_method(
@@ -53,6 +51,48 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
         match result {
             Ok(()) => self.0 = status,
             Err(error) => log::warn!("Generation status unavailable: {error}"),
+        }
+    }
+
+    pub(crate) fn failed(&self, count: u64) {
+        use ::jni::objects::JValue;
+        use auris_i18n::Key;
+
+        let lang = crate::gpui_roll::ui_language();
+        let title = if WORKSHOP {
+            Key::MobileWorkshopGenerationFailed
+        } else {
+            Key::MobileAgentGenerationFailed
+        };
+        let details = if count > 1 {
+            Key::MobileGenerationMultipleFailures
+                .get(lang)
+                .replace("{count}", &count.to_string())
+        } else {
+            Key::MobileGenerationFailureDetails.get(lang).into()
+        };
+        let result = jni::with_env(|env| {
+            let activity = jni::activity(env)?;
+            let mut string = |value: &str| env.new_string(value).map_err(|e| e.to_string());
+            let title = string(title.get(lang))?;
+            let details = string(&details)?;
+            let channel = string(Key::MobileGenerationFailureChannel.get(lang))?;
+            env.call_method(
+                &activity,
+                jni_str!("notifyGenerationFailure"),
+                jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                &[
+                    JValue::Bool(WORKSHOP.into()),
+                    JValue::Object(&title),
+                    JValue::Object(&details),
+                    JValue::Object(&channel),
+                ],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        });
+        if let Err(error) = result {
+            log::warn!("Generation failure notification unavailable: {error}");
         }
     }
 }
@@ -242,7 +282,9 @@ fn android_main(app: android_activity::AndroidApp) {
             let _ = tempfile::env::override_temp_dir(&cache.canonicalize()?);
             let mut options = SessionOptions::headless()
                 .with_soundfont_library(root.join("soundfonts.json"))
-                .with_performance_presets(root.join("performance-presets.json"));
+                .with_performance_presets(root.join("performance-presets.json"))
+                .with_voice_ranges(root.join("voice_ranges.json"))
+                .with_voice_timbres(root.join("voice_timbres.json"));
             let assets = app.asset_manager();
             let dictionary = root
                 .join(auris_session::library::DICTIONARY_FOLDER)

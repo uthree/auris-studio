@@ -331,6 +331,8 @@ section's own *Add Voice Folder…* row, remembered and never copied, the way pl
 are. **One click puts the voice on the selected singer track**, exactly as one click puts a
 sound on an instrument track, and the search box finds voices by name like everything else.
 **Track → Choose Voice…** remains as the file dialog for a one-off file somewhere unusual.
+**Find Voices**, beside Find Sounds at the top of the library, places every installed speaker by
+how it sounds and auditions it before choosing; see [Voice map](voice-map.md).
 DiffSinger, LeapSinger, and VOICEVOX entries carry backend badges on the shelf, and every
 singing style of a VOICEVOX Engine is a shelf row of its own. A
 LeapSinger voice enters through a `.leapsinger.json` file naming its exported acoustic model,

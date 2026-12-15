@@ -12,7 +12,7 @@ use auris_session::{SoundIcon, TimbreMap, TimbreMapControl, TimbreSound, prelude
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use std::sync::Arc;
 #[path = "timbre_plot.rs"]
-mod plot;
+pub(crate) mod plot;
 use plot::{TimbreView, plot_data};
 #[path = "timbre_envelope.rs"]
 mod envelope;
@@ -240,7 +240,9 @@ impl AurisApp {
             return *icon;
         }
         match &sound.source {
-            auris_session::TimbreSource::Builtin(_) | auris_session::TimbreSource::Font(_) => {
+            auris_session::TimbreSource::Builtin(_)
+            | auris_session::TimbreSource::BuiltinChoice { .. }
+            | auris_session::TimbreSource::Font(_) => {
                 self.library_sound_icon(&sound.instrument_id(), sound.preset(), &sound.name)
             }
             _ => SoundIcon::infer(&sound.name),

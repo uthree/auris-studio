@@ -1,9 +1,9 @@
-//! Typed, partial edits of the open clip's non-destructive performance.
+//! Typed, partial edits and preset application for non-destructive clip/track performance.
 mod effects;
-pub mod presets;
 #[cfg(test)]
 mod tests;
 use super::*;
+use auris_core::Interpretation;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -12,12 +12,6 @@ fn expression(stack: &[NoteTransform], seed: u64) -> Expression {
         .iter()
         .find_map(|stage| match stage {
             NoteTransform::Expression { settings } => Some(settings.clone()),
-            NoteTransform::Humanize { amount, seed } => Some(Expression {
-                timing: *amount,
-                velocity: *amount,
-                seed: *seed,
-                ..Default::default()
-            }),
             _ => None,
         })
         .unwrap_or(Expression {
@@ -26,20 +20,21 @@ fn expression(stack: &[NoteTransform], seed: u64) -> Expression {
         })
 }
 
+fn interpretation(stack: &[NoteTransform]) -> Interpretation {
+    stack
+        .iter()
+        .find_map(|stage| match stage {
+            NoteTransform::Interpretation { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 fn strum(stack: &[NoteTransform]) -> Strum {
     stack
         .iter()
         .find_map(|stage| match stage {
             NoteTransform::Strum { settings } => Some(settings.clone()),
-            NoteTransform::Stroke {
-                spread_ms,
-                direction,
-            } => Some(Strum {
-                spread_ms: *spread_ms,
-                direction: *direction,
-                clock: StrumClock::Attacks,
-                ..Default::default()
-            }),
             _ => None,
         })
         .unwrap_or_default()
@@ -50,14 +45,6 @@ fn ghost(stack: &[NoteTransform], seed: u64) -> GhostNotes {
         .iter()
         .find_map(|stage| match stage {
             NoteTransform::Ghost { settings } => Some(settings.clone()),
-            NoteTransform::Brush { amount } => Some(GhostNotes {
-                density: 1.0,
-                velocity: 0.3 * amount,
-                pattern: GhostPattern::Sixteenths,
-                preserve_rests: false,
-                seed,
-                ..Default::default()
-            }),
             _ => None,
         })
         .unwrap_or(GhostNotes {
@@ -70,44 +57,27 @@ fn family(stage: &NoteTransform) -> Option<ResetStage> {
     Some(match stage {
         NoteTransform::Swing { .. } => ResetStage::Swing,
         NoteTransform::Gate { .. } => ResetStage::Gate,
-        NoteTransform::Sustain { .. } => ResetStage::Sustain,
-        NoteTransform::Expression { .. } | NoteTransform::Humanize { .. } => ResetStage::Expression,
-        NoteTransform::Strum { .. } | NoteTransform::Stroke { .. } => ResetStage::Strum,
-        NoteTransform::Ghost { .. } | NoteTransform::Brush { .. } => ResetStage::Ghost,
-        NoteTransform::Mute { .. } => ResetStage::Mute,
-        NoteTransform::Contour { .. } => ResetStage::Contour,
-        NoteTransform::Voicing { .. } => ResetStage::Voicing,
-        NoteTransform::Articulate { .. } => ResetStage::Articulation,
+        NoteTransform::Interpretation { .. } => ResetStage::Interpretation,
+        NoteTransform::Ghost { .. } => ResetStage::Ghost,
+        NoteTransform::Strum { .. } => ResetStage::Strum,
+        NoteTransform::Expression { .. } => ResetStage::Expression,
         NoteTransform::Pedal { .. } => ResetStage::Pedal,
-        NoteTransform::Slide { .. } => ResetStage::Slide,
         NoteTransform::Pitch { .. } => ResetStage::Pitch,
-        NoteTransform::Octaves { .. } => ResetStage::Octaves,
-        NoteTransform::Groove { .. } => ResetStage::Groove,
-        NoteTransform::Transpose { .. } => ResetStage::Transpose,
-        NoteTransform::Lean { .. } => ResetStage::Lean,
         NoteTransform::ForDrumVoice { .. } => return None,
     })
 }
 
 fn rank(stage: &NoteTransform) -> usize {
     match stage {
-        NoteTransform::Groove { .. } | NoteTransform::Swing { .. } => 0,
-        NoteTransform::Transpose { .. } => 1,
-        NoteTransform::Gate { .. } => 2,
-        // The score-reading stages read the written line, so they come before anything that
-        // adds or moves notes; voicing last of them, since its melody lead splits the chord.
-        NoteTransform::Articulate { .. } | NoteTransform::Contour { .. } => 3,
-        NoteTransform::Voicing { .. } => 4,
-        NoteTransform::Brush { .. } | NoteTransform::Ghost { .. } => 5,
-        NoteTransform::Slide { .. } => 6,
-        NoteTransform::Mute { .. } => 7,
-        NoteTransform::Strum { .. } | NoteTransform::Stroke { .. } => 8,
-        NoteTransform::Lean { .. } | NoteTransform::ForDrumVoice { .. } => 9,
-        NoteTransform::Humanize { .. } | NoteTransform::Expression { .. } => 10,
-        // Both pedals hold what the timing stages left, and stop at the moved strikes.
-        NoteTransform::Sustain { .. } | NoteTransform::Pedal { .. } => 11,
-        NoteTransform::Pitch { .. } => 12,
-        NoteTransform::Octaves { .. } => 13,
+        NoteTransform::Swing { .. } => 0,
+        NoteTransform::Gate { .. } => 1,
+        NoteTransform::Interpretation { .. } => 2,
+        NoteTransform::Ghost { .. } => 3,
+        NoteTransform::Strum { .. } => 4,
+        NoteTransform::ForDrumVoice { .. } => 5,
+        NoteTransform::Expression { .. } => 6,
+        NoteTransform::Pedal { .. } => 7,
+        NoteTransform::Pitch { .. } => 8,
     }
 }
 
@@ -154,7 +124,7 @@ fn has_update(value: &serde_json::Value) -> bool {
     }
 }
 
-/// The three stages the window's shape dial and the agent's `shape` move together.
+/// The three shaping amounts the window's shape dial and the agent's `shape` move together.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeParts {
     /// The melodic contour's strength, 0 to 1.
@@ -168,18 +138,12 @@ pub struct ShapeParts {
 impl ShapeParts {
     /// The contour, swell and accent a stack holds.
     pub fn of(stack: &[NoteTransform]) -> ShapeParts {
-        let settings = expression(stack, 0);
-        let contour = stack
-            .iter()
-            .find_map(|stage| match stage {
-                NoteTransform::Contour { amount } => Some(*amount),
-                _ => None,
-            })
-            .unwrap_or(0.0);
+        let expr = expression(stack, 0);
+        let interp = interpretation(stack);
         ShapeParts {
-            contour: contour.clamp(0.0, 1.0),
-            swell: settings.swell.clamp(0.0, 1.0),
-            accent: settings.accent.clamp(-1.0, 1.0),
+            contour: interp.contour.clamp(0.0, 1.0),
+            swell: expr.swell.clamp(0.0, 1.0),
+            accent: expr.accent.clamp(-1.0, 1.0),
         }
     }
 
@@ -192,16 +156,6 @@ impl ShapeParts {
     }
 
     /// The three at a shape of `fraction`, rounded to whole percent.
-    ///
-    /// What is there is scaled, so the proportions between them survive and the strongest lands
-    /// on `fraction`. With none of them, the shape starts the contour — the one that reads the
-    /// written line and so has nothing to choose — or, where there is no line to read (`line`
-    /// false, a kit), the phrase swell.
-    ///
-    /// The contour alone is also what players do: in MAESTRO's piano performances a melody's
-    /// dynamics follow its pitch at about 0.62 of the contour's full strength and its phrase arch
-    /// at about 0.05 of the swell's (`tools/eval/performance_stats.py`), so starting the swell
-    /// alongside would add a shape nobody measured.
     pub fn scaled(self, fraction: f32, line: bool) -> ShapeParts {
         let fraction = fraction.clamp(0.0, 1.0);
         let round = |value: f32| (value * 100.0).round() / 100.0;
@@ -232,6 +186,27 @@ impl ShapeParts {
             accent: round(next.accent),
         }
     }
+}
+
+/// One target edit for `set_performance`: select one clip, one track, or a list of clips,
+/// optionally install a named `preset`, and optionally apply partial `settings` overrides.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct PerformanceEdit {
+    /// Stable MIDI clip ID (omit when targeting track or clips).
+    pub clip: Option<u64>,
+    /// Stable track ID: applies to every MIDI clip on that track in one Undo step.
+    pub track: Option<u64>,
+    /// 1..64 MIDI clip IDs to update together in one Undo step.
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub clips: Vec<u64>,
+    /// Exact drum writer name within a drum clip; omit for the whole clip.
+    pub drum_voice: Option<String>,
+    /// Optional preset name to replace the target stack before applying any `settings` overrides.
+    pub preset: Option<String>,
+    /// Partial performance control edits applied on top of existing stages (or `preset`).
+    pub settings: Option<PerformancePatch>,
 }
 
 impl Session {
@@ -266,7 +241,10 @@ impl Session {
                 .as_ref()
                 .is_some_and(|recipe| recipe.drum_voices.iter().any(|part| part.name == voice));
         if !known {
-            return Err("Unknown drum writer; use exact drum_voice names from inspect_performance or read_notes".into());
+            return Err(
+                "Unknown drum writer; use exact drum_voice names from inspect_performance or read_notes"
+                    .into(),
+            );
         }
         Ok((scoped.unwrap_or_default(), false))
     }
@@ -285,26 +263,20 @@ impl Session {
         voice: Option<&str>,
     ) -> Result<String, String> {
         let (stack, melodic) = self.performance_scope(clip, voice)?;
-        let (_, target) = self
+        let (track_id, target) = self
             .project()
             .midi_clip(clip)
             .ok_or("Unknown MIDI clip ID")?;
         let scalar = |kind: ResetStage| stack.iter().find(|stage| family(stage) == Some(kind));
-        let mut pitch = serde_json::to_value(
-            stack
-                .iter()
-                .find_map(|s| match s {
-                    NoteTransform::Pitch { settings } => Some(settings.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-        )
-        .map_err(|e| e.to_string())?;
-        let contour = pitch
-            .as_object_mut()
-            .and_then(|p| p.remove("volume_contour"));
+        let pitch = stack
+            .iter()
+            .find_map(|s| match s {
+                NoteTransform::Pitch { settings } => Some(settings.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let interp = interpretation(&stack);
         let swing = scalar(ResetStage::Swing);
-        let groove = scalar(ResetStage::Groove);
         let voices: std::collections::BTreeSet<_> = target
             .notes
             .iter()
@@ -326,6 +298,10 @@ impl Session {
             .get("pitch_effects")
             .cloned()
             .unwrap_or_else(|| serde_json::json!([]));
+        let suggested_preset = self
+            .project()
+            .track(track_id)
+            .and_then(|t| crate::performance_presets::suggested_preset(t, target));
         Ok(serde_json::json!({
             "clip": clip.0,
             "drum_voice": voice,
@@ -333,6 +309,7 @@ impl Session {
             "drum_voice_count": voices.len(),
             "melodic_pitch_supported": melodic,
             "instrument_family": self.performance_family(clip),
+            "suggested_preset": suggested_preset,
             "suited_stages": ResetStage::ALL
                 .into_iter()
                 .filter(|stage| crate::performance_presets::stage_suits(self.performance_family(clip), *stage))
@@ -345,13 +322,10 @@ impl Session {
                 "ratios": "0..1",
                 "swing_percent": "50..75 percent",
                 "times": "milliseconds",
-                "pitch_depths": "semitones",
-                "lean_ticks": "960 ticks per quarter note",
-                "sustain_ticks": "960 ticks per quarter note"
+                "pitch_depths": "semitones"
             },
             "settings": {
                 "humanize": match scalar(ResetStage::Expression) {
-                    Some(NoteTransform::Humanize { amount, .. }) => *amount,
                     Some(NoteTransform::Expression { settings }) => settings.timing.max(settings.velocity),
                     _ => 0.0
                 },
@@ -367,157 +341,304 @@ impl Session {
                     Some(NoteTransform::Gate { amount }) => *amount,
                     _ => 1.0
                 },
-                "sustain_ticks": match scalar(ResetStage::Sustain) {
-                    Some(NoteTransform::Sustain { ticks }) => *ticks,
-                    _ => 0
-                },
-                "shape": ShapeParts::of(&stack).peak(),
-                "contour": match scalar(ResetStage::Contour) {
-                    Some(NoteTransform::Contour { amount }) => *amount,
-                    _ => 0.0
-                },
-                "voicing": match scalar(ResetStage::Voicing) {
-                    Some(NoteTransform::Voicing { amount }) => *amount,
-                    _ => 0.0
-                },
-                "articulation": match scalar(ResetStage::Articulation) {
-                    Some(NoteTransform::Articulate { amount }) => *amount,
-                    _ => 0.0
-                },
                 "pedal": match scalar(ResetStage::Pedal) {
                     Some(NoteTransform::Pedal { amount }) => *amount,
                     _ => 0.0
                 },
-                "mute": match scalar(ResetStage::Mute) {
-                    Some(NoteTransform::Mute { amount }) => *amount,
-                    _ => 0.0
-                },
-                "brush": if scalar(ResetStage::Ghost).is_some() {
-                    (ghost(&stack, clip.0).velocity / 0.3).clamp(0.0, 1.0)
-                } else { 0.0 },
-                "slide": match scalar(ResetStage::Slide) {
-                    Some(NoteTransform::Slide { amount }) => *amount,
-                    _ => 0.0
-                },
-                "transpose": match scalar(ResetStage::Transpose) {
-                    Some(NoteTransform::Transpose { semitones }) => *semitones,
-                    _ => 0
-                },
-                "lean_ticks": match scalar(ResetStage::Lean) {
-                    Some(NoteTransform::Lean { ticks }) => *ticks,
-                    _ => 0
-                },
-                "octave_above": match scalar(ResetStage::Octaves) {
-                    Some(NoteTransform::Octaves { above, .. }) => *above,
-                    _ => 0.0
-                },
-                "octave_below": match scalar(ResetStage::Octaves) {
-                    Some(NoteTransform::Octaves { below, .. }) => *below,
-                    _ => 0.0
-                },
+                "shape": ShapeParts::of(&stack).peak(),
+                "contour": interp.contour,
+                "voicing": interp.voicing,
+                "articulation": interp.articulate,
                 "expression": scalar(ResetStage::Expression).map(|_| expression(&stack, clip.0)),
                 "strum": scalar(ResetStage::Strum).map(|_| strum(&stack)),
                 "ghost": scalar(ResetStage::Ghost).map(|_| ghost(&stack, clip.0)),
-                "pitch": scalar(ResetStage::Pitch).map(|_| pitch),
-                "groove": match groove {
-                    Some(NoteTransform::Groove { timing, velocity, .. }) =>
-                        Some(serde_json::json!({"timing": timing, "velocity": velocity})),
-                    _ => None
-                }
-            },
-            "groove_template": match groove {
-                Some(NoteTransform::Groove { template, .. }) => Some(serde_json::json!({
-                    "name": template.name,
-                    "length_ticks": template.length,
-                    "subdivision": template.subdivision,
-                    "point_count": template.points.len()
-                })),
-                _ => None
-            },
-            "volume_contour": {
-                "point_count": contour.as_ref().and_then(|c| c.as_array()).map_or(0, Vec::len),
-                "preserved": true
+                "pitch": scalar(ResetStage::Pitch).map(|_| pitch)
             },
             "non_destructive": true
-        }).to_string())
+        })
+        .to_string())
     }
 
-    pub(super) fn agent_set_performance(
-        &mut self,
-        clip: ClipId,
-        voice: Option<&str>,
-        patch: PerformancePatch,
-    ) -> Result<String, String> {
-        let swing_changed = patch.swing_percent.is_some()
-            || patch.swing_grid.is_some()
-            || patch.reset.contains(&ResetStage::Swing);
-        let held = |stack: &[NoteTransform]| -> Vec<ResetStage> {
-            stack.iter().filter_map(family).collect()
-        };
-        let before = held(&self.performance_scope(clip, voice)?.0);
-        let outer = self.prepare_agent_performance(clip, voice, patch)?;
-        self.begin_transaction(crate::Edit::SetClipTransforms(clip));
-        let result = self
-            .set_clip_transforms(clip, outer)
-            .map_err(|e| e.to_string());
-        self.end_transaction();
-        result?;
-        let instrument = self.performance_family(clip);
-        let mut unsuited: Vec<ResetStage> = held(&self.performance_scope(clip, voice)?.0)
-            .into_iter()
-            .filter(|stage| {
-                !before.contains(stage)
-                    && !crate::performance_presets::stage_suits(instrument, *stage)
-            })
-            .collect();
-        unsuited.dedup();
-        let report = self.agent_inspect_performance(clip, voice)?;
-        let swing = swing_changed.then(|| mixed_swing(self.project())).flatten();
-        if swing.is_none() && unsuited.is_empty() {
-            return Ok(report);
-        }
-        let mut report: serde_json::Value =
-            serde_json::from_str(&report).map_err(|e| e.to_string())?;
-        if let Some(warning) = swing {
-            report["swing_warning"] = warning.into();
-        }
-        if !unsuited.is_empty() {
-            let names = serde_json::to_value(&unsuited).map_err(|e| e.to_string())?;
-            report["instrument_warning"] = format!(
-                "Applied, but {names} is not a technique a {} instrument usually plays; suited_stages lists what is. Remove it with settings.reset unless it was deliberate.",
-                serde_json::to_value(instrument).map_err(|e| e.to_string())?.as_str().unwrap_or("this")
-            )
-            .into();
-        }
-        Ok(report.to_string())
-    }
-
-    pub(crate) fn prepare_agent_performance(
-        &self,
-        clip: ClipId,
-        voice: Option<&str>,
-        patch: PerformancePatch,
-    ) -> Result<Vec<NoteTransform>, String> {
-        patch.validate()?;
-        if !has_update(&serde_json::to_value(&patch).map_err(|e| e.to_string())?) {
-            return Err(
-                "Supply at least one performance setting or an explicit reset stage".into(),
-            );
-        }
-        let (stack, melodic) = self.performance_scope(clip, voice)?;
-        let stack = self.patched_stack(stack, melodic, clip.0, &patch)?;
-        let mut outer = self
-            .clip_transforms(clip)
-            .map_err(|e| e.to_string())?
-            .to_vec();
-        scope_into(&mut outer, voice, stack);
-        Ok(outer)
-    }
-
-    /// Applies a validated patch's edits to one stage list, which may be empty.
+    /// Applies one or more [`PerformanceEdit`] operations atomically in a single Undo step.
     ///
-    /// `seed` is the take a newly installed random stage starts from; `melodic` false refuses
-    /// the pitch and octave controls.
+    /// A single-clip edit returns the full `inspect_performance` report (plus any warnings);
+    /// track/multi-clip/batch edits return a compact summary.
+    pub(super) fn agent_set_performance_edits(
+        &mut self,
+        edits: Vec<PerformanceEdit>,
+    ) -> Result<String, String> {
+        if edits.is_empty() {
+            return Err("Supply at least one target edit (clip/track/clips or edits)".into());
+        }
+        if edits.len() > 64 {
+            return Err("Apply at most 64 performance edits at once".into());
+        }
+        self.reload_performance_presets();
+
+        // Phase 1: resolve and validate every edit before mutating the project.
+        struct PlannedClipEdit {
+            clip: ClipId,
+            voice: Option<String>,
+            outer: Vec<NoteTransform>,
+            preset_name: Option<String>,
+            skipped: Vec<&'static str>,
+            swing_changed: bool,
+            unsuited_before: Vec<ResetStage>,
+        }
+
+        // Track staged clip transforms in case the same clip appears twice in one batch.
+        let mut staged: std::collections::BTreeMap<ClipId, Vec<NoteTransform>> =
+            std::collections::BTreeMap::new();
+        let mut planned: Vec<PlannedClipEdit> = Vec::new();
+        let mut first_clip: Option<ClipId> = None;
+
+        for edit in edits {
+            let target_ways = usize::from(edit.clip.is_some())
+                + usize::from(edit.track.is_some())
+                + usize::from(!edit.clips.is_empty());
+            if target_ways != 1 {
+                return Err("Supply exactly one of clip, track or clips on each edit".into());
+            }
+            if edit.preset.is_none() && edit.settings.is_none() {
+                return Err("Supply preset, settings, or both on each edit".into());
+            }
+            if let Some(patch) = &edit.settings {
+                patch.validate()?;
+                if !has_update(&serde_json::to_value(patch).map_err(|e| e.to_string())?) {
+                    return Err(
+                        "Supply at least one performance setting or an explicit reset stage".into(),
+                    );
+                }
+            }
+            let listed_preset = if let Some(name) = &edit.preset {
+                Some(self.performance_preset(name).ok_or_else(|| {
+                    let names: Vec<_> = auris_core::builtin_performance_presets()
+                        .into_iter()
+                        .map(|p| p.name)
+                        .collect();
+                    format!(
+                        "No preset is named '{}'; built-ins: {}",
+                        name.trim(),
+                        names.join(", ")
+                    )
+                })?)
+            } else {
+                None
+            };
+
+            let target_clips: Vec<ClipId> = if let Some(cid) = edit.clip {
+                if self.project().midi_clip(ClipId(cid)).is_none() {
+                    return Err(format!("Unknown MIDI clip ID {cid}"));
+                }
+                vec![ClipId(cid)]
+            } else if let Some(tid) = edit.track {
+                let t = self
+                    .project()
+                    .track(TrackId(tid))
+                    .ok_or_else(|| format!("Unknown track ID {tid}"))?;
+                let list = t
+                    .kind
+                    .note_clips()
+                    .ok_or("Choose an instrument, drum or singer track")?;
+                if list.is_empty() {
+                    return Err(format!("Track {tid} has no MIDI clips"));
+                }
+                list.iter().map(|c| c.id).collect()
+            } else {
+                if edit.clips.len() > 64 {
+                    return Err("Apply at most 64 clips per edit".into());
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                let mut ids = Vec::with_capacity(edit.clips.len());
+                for id in edit.clips {
+                    if !seen.insert(id) {
+                        return Err(format!("Duplicate clip ID {id}"));
+                    }
+                    if self.project().midi_clip(ClipId(id)).is_none() {
+                        return Err(format!("Unknown MIDI clip ID {id}"));
+                    }
+                    ids.push(ClipId(id));
+                }
+                ids
+            };
+
+            let swing_changed = edit.preset.is_some()
+                || edit.settings.as_ref().is_some_and(|p| {
+                    p.swing_percent.is_some()
+                        || p.swing_grid.is_some()
+                        || p.reset.contains(&ResetStage::Swing)
+                });
+
+            for cid in target_clips {
+                first_clip.get_or_insert(cid);
+                let (base_scope, melodic) =
+                    self.performance_scope(cid, edit.drum_voice.as_deref())?;
+                let current_outer = staged
+                    .get(&cid)
+                    .cloned()
+                    .unwrap_or_else(|| self.clip_transforms(cid).unwrap_or_default().to_vec());
+                let current_scope = if let Some(voice) = edit.drum_voice.as_deref() {
+                    current_outer
+                        .iter()
+                        .find_map(|s| match s {
+                            NoteTransform::ForDrumVoice {
+                                voice: held,
+                                transforms,
+                            } if held == voice => Some(transforms.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or(base_scope)
+                } else {
+                    current_outer.clone()
+                };
+                let before_families: Vec<ResetStage> =
+                    current_scope.iter().filter_map(family).collect();
+
+                let (mut stack, skipped, preset_name) = if let Some(listed) = &listed_preset {
+                    let (mut stack, skipped) = listed.preset.stack_for(cid.0, melodic);
+                    if listed.builtin
+                        && listed.preset.name == "lead_guitar"
+                        && let Some((_, clip)) = self.project().midi_clip(cid)
+                    {
+                        effects::fit_lead_gestures(clip, self.project(), &mut stack);
+                    }
+                    if edit.drum_voice.is_some() {
+                        stack.retain(|s| !matches!(s, NoteTransform::ForDrumVoice { .. }));
+                    }
+                    (stack, skipped, Some(listed.preset.name.clone()))
+                } else {
+                    (current_scope, Vec::new(), None)
+                };
+
+                if let Some(patch) = &edit.settings {
+                    stack = self.patched_stack(stack, melodic, cid.0, patch)?;
+                }
+
+                let mut outer = current_outer;
+                scope_into(&mut outer, edit.drum_voice.as_deref(), stack);
+                staged.insert(cid, outer.clone());
+                planned.push(PlannedClipEdit {
+                    clip: cid,
+                    voice: edit.drum_voice.clone(),
+                    outer,
+                    preset_name,
+                    skipped,
+                    swing_changed,
+                    unsuited_before: before_families,
+                });
+            }
+        }
+
+        let single_clip_response = planned.len() == 1;
+        let any_swing_changed = planned.iter().any(|p| p.swing_changed);
+
+        // Phase 2: apply all updates in a single atomic Undo transaction.
+        let anchor = first_clip.expect("non-empty edits");
+        self.begin_transaction(crate::Edit::SetClipTransforms(anchor));
+        let mut updated_clips: Vec<u64> = Vec::new();
+        let mut applied_presets: Vec<String> = Vec::new();
+        let mut total_skipped: Vec<&'static str> = Vec::new();
+        let mut instrument_warnings: Vec<String> = Vec::new();
+
+        for item in &planned {
+            if let Err(err) = self.set_clip_transforms(item.clip, item.outer.clone()) {
+                self.revert_transaction();
+                return Err(err.to_string());
+            }
+            if !updated_clips.contains(&item.clip.0) {
+                updated_clips.push(item.clip.0);
+            }
+            if let Some(name) = &item.preset_name
+                && !applied_presets.contains(name)
+            {
+                applied_presets.push(name.clone());
+            }
+            for s in &item.skipped {
+                if !total_skipped.contains(s) {
+                    total_skipped.push(s);
+                }
+            }
+            if item
+                .outer
+                .iter()
+                .any(|t| matches!(t, NoteTransform::Strum { .. }))
+                && let Some((_, clip)) = self.project().midi_clip(item.clip)
+                && let Some(ms) =
+                    effects::written_stroke(clip, self.project().tempo_map.bpm_at(clip.start))
+            {
+                instrument_warnings.push(format!("Clip {} already spreads attacks by up to {ms:.1} ms. Inspect before layering strum. Use recipe strum=0 for alternating strokes, or preserve the written roll.",item.clip.0));
+            }
+            // Warn on newly introduced unsuited stages when explicit settings were supplied.
+            if item.preset_name.is_none() {
+                let instrument = self.performance_family(item.clip);
+                let after = self
+                    .performance_scope(item.clip, item.voice.as_deref())
+                    .map(|(s, _)| s.iter().filter_map(family).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let mut unsuited: Vec<ResetStage> = after
+                    .into_iter()
+                    .filter(|stage| {
+                        !item.unsuited_before.contains(stage)
+                            && !crate::performance_presets::stage_suits(instrument, *stage)
+                    })
+                    .collect();
+                unsuited.dedup();
+                if !unsuited.is_empty() {
+                    let names = serde_json::to_value(&unsuited).map_err(|e| e.to_string())?;
+                    instrument_warnings.push(format!(
+                        "Clip {}: applied {names}, which is not typical for {}; suited_stages lists what is.",
+                        item.clip.0,
+                        instrument.name()
+                    ));
+                }
+            }
+        }
+        self.end_transaction();
+
+        let swing_warning = any_swing_changed
+            .then(|| mixed_swing(self.project()))
+            .flatten();
+
+        if single_clip_response {
+            let item = &planned[0];
+            let mut report: serde_json::Value = serde_json::from_str(
+                &self.agent_inspect_performance(item.clip, item.voice.as_deref())?,
+            )
+            .map_err(|e| e.to_string())?;
+            if let Some(name) = &item.preset_name {
+                report["applied_preset"] = name.clone().into();
+            }
+            if !item.skipped.is_empty() {
+                report["skipped_stages"] = item.skipped.clone().into();
+            }
+            if let Some(warning) = swing_warning {
+                report["swing_warning"] = warning.into();
+            }
+            if let Some(warning) = instrument_warnings.into_iter().next() {
+                report["instrument_warning"] = warning.into();
+            }
+            return Ok(report.to_string());
+        }
+
+        let mut summary = serde_json::json!({
+            "clips_updated": updated_clips,
+            "count": updated_clips.len(),
+        });
+        if !applied_presets.is_empty() {
+            summary["applied_presets"] = applied_presets.into();
+        }
+        if !total_skipped.is_empty() {
+            summary["skipped_stages"] = total_skipped.into();
+        }
+        if let Some(warning) = swing_warning {
+            summary["swing_warning"] = warning.into();
+        }
+        if !instrument_warnings.is_empty() {
+            summary["instrument_warnings"] = instrument_warnings.into();
+        }
+        Ok(summary.to_string())
+    }
+
     pub(crate) fn patched_stack(
         &self,
         mut stack: Vec<NoteTransform>,
@@ -525,49 +646,30 @@ impl Session {
         seed: u64,
         patch: &PerformancePatch,
     ) -> Result<Vec<NoteTransform>, String> {
-        if !melodic
-            && (patch.pitch.is_some()
-                || patch.octave_above.is_some()
-                || patch.octave_below.is_some())
-        {
-            return Err(
-                "Automatic pitch and octave controls require a melodic instrument clip".into(),
-            );
+        if !melodic && patch.pitch.is_some() {
+            return Err("Automatic pitch controls require a melodic instrument clip".into());
         }
         stack.retain(|stage| !patch.reset.iter().any(|kind| family(stage) == Some(*kind)));
         if let Some(amount) = patch.humanize {
-            if stack
-                .iter()
-                .any(|s| matches!(s, NoteTransform::Expression { .. }))
-            {
-                let mut settings = expression(&stack, seed);
-                let peak = settings.timing.max(settings.velocity);
-                if peak > 0.0 {
-                    settings.timing *= amount / peak;
-                    settings.velocity *= amount / peak;
-                } else {
-                    settings.timing = amount;
-                    settings.velocity = amount;
-                }
-                replace(
-                    &mut stack,
-                    ResetStage::Expression,
-                    Some(NoteTransform::Expression { settings }),
-                );
+            let mut settings = expression(&stack, seed);
+            let peak = settings.timing.max(settings.velocity);
+            if peak > 0.0 {
+                settings.timing *= amount / peak;
+                settings.velocity *= amount / peak;
             } else {
-                let seed = match stack
-                    .iter()
-                    .find(|s| matches!(s, NoteTransform::Humanize { .. }))
-                {
-                    Some(NoteTransform::Humanize { seed, .. }) => *seed,
-                    _ => seed,
-                };
-                replace(
-                    &mut stack,
-                    ResetStage::Expression,
-                    (amount > 0.0).then_some(NoteTransform::Humanize { amount, seed }),
-                );
+                settings.timing = amount;
+                settings.velocity = amount;
             }
+            let keep = settings
+                != Expression {
+                    seed: settings.seed,
+                    ..Default::default()
+                };
+            replace(
+                &mut stack,
+                ResetStage::Expression,
+                keep.then_some(NoteTransform::Expression { settings }),
+            );
         }
         if let Some(update) = &patch.expression {
             let settings = merge(expression(&stack, seed), update)?;
@@ -605,71 +707,46 @@ impl Session {
                 (amount < 1.0).then_some(NoteTransform::Gate { amount }),
             );
         }
-        if let Some(ticks) = patch.sustain_ticks {
+        if let Some(amount) = patch.pedal {
             replace(
                 &mut stack,
-                ResetStage::Sustain,
-                (ticks > 0).then_some(NoteTransform::Sustain { ticks }),
+                ResetStage::Pedal,
+                (amount > 0.0).then_some(NoteTransform::Pedal { amount }),
             );
         }
-        for (value, kind, stage) in [
-            (
-                patch.contour,
-                ResetStage::Contour,
-                (|amount| NoteTransform::Contour { amount }) as fn(f32) -> NoteTransform,
-            ),
-            (patch.voicing, ResetStage::Voicing, |amount| {
-                NoteTransform::Voicing { amount }
-            }),
-            (patch.articulation, ResetStage::Articulation, |amount| {
-                NoteTransform::Articulate { amount }
-            }),
-            (patch.pedal, ResetStage::Pedal, |amount| {
-                NoteTransform::Pedal { amount }
-            }),
-        ] {
-            if let Some(amount) = value {
-                replace(&mut stack, kind, (amount > 0.0).then(|| stage(amount)));
+        if patch.contour.is_some() || patch.voicing.is_some() || patch.articulation.is_some() {
+            let mut settings = interpretation(&stack);
+            if let Some(v) = patch.contour {
+                settings.contour = v;
             }
-        }
-        if let Some(amount) = patch.mute {
+            if let Some(v) = patch.voicing {
+                settings.voicing = v;
+            }
+            if let Some(v) = patch.articulation {
+                settings.articulate = v;
+            }
             replace(
                 &mut stack,
-                ResetStage::Mute,
-                (amount > 0.0).then_some(NoteTransform::Mute { amount }),
-            );
-        }
-        if let Some(amount) = patch.slide {
-            replace(
-                &mut stack,
-                ResetStage::Slide,
-                (amount > 0.0).then_some(NoteTransform::Slide { amount }),
-            );
-        }
-        if let Some(semitones) = patch.transpose {
-            replace(
-                &mut stack,
-                ResetStage::Transpose,
-                (semitones != 0).then_some(NoteTransform::Transpose { semitones }),
-            );
-        }
-        if let Some(ticks) = patch.lean_ticks {
-            replace(
-                &mut stack,
-                ResetStage::Lean,
-                (ticks != 0).then_some(NoteTransform::Lean { ticks }),
+                ResetStage::Interpretation,
+                settings
+                    .is_active()
+                    .then_some(NoteTransform::Interpretation { settings }),
             );
         }
         if let Some(fraction) = patch.shape {
             let parts = ShapeParts::of(&stack);
             let next = parts.scaled(fraction, melodic);
-            replace(
-                &mut stack,
-                ResetStage::Contour,
-                (next.contour > 0.0).then_some(NoteTransform::Contour {
-                    amount: next.contour,
-                }),
-            );
+            if next.contour != parts.contour {
+                let mut settings = interpretation(&stack);
+                settings.contour = next.contour;
+                replace(
+                    &mut stack,
+                    ResetStage::Interpretation,
+                    settings
+                        .is_active()
+                        .then_some(NoteTransform::Interpretation { settings }),
+                );
+            }
             if next.swell != parts.swell || next.accent != parts.accent {
                 let mut settings = expression(&stack, seed);
                 settings.swell = next.swell;
@@ -689,16 +766,10 @@ impl Session {
                 Some(NoteTransform::Strum { settings }),
             );
         }
-        if patch.brush.is_some() || patch.ghost.is_some() {
-            let mut settings = ghost(&stack, seed);
-            if let Some(brush) = patch.brush {
-                settings.velocity = 0.3 * brush;
-            }
-            if let Some(update) = &patch.ghost {
-                settings = merge(settings, update)?;
-                if update.clear_target_pitch == Some(true) {
-                    settings.target_pitch = None;
-                }
+        if let Some(update) = &patch.ghost {
+            let mut settings = merge(ghost(&stack, seed), update)?;
+            if update.clear_target_pitch == Some(true) {
+                settings.target_pitch = None;
             }
             replace(
                 &mut stack,
@@ -721,53 +792,6 @@ impl Session {
                 Some(NoteTransform::Pitch { settings }),
             );
         }
-        if patch.octave_above.is_some() || patch.octave_below.is_some() {
-            let (above, below) = stack
-                .iter()
-                .find_map(|s| match s {
-                    NoteTransform::Octaves { above, below } => Some((*above, *below)),
-                    _ => None,
-                })
-                .unwrap_or((0.0, 0.0));
-            let above = patch.octave_above.unwrap_or(above);
-            let below = patch.octave_below.unwrap_or(below);
-            replace(
-                &mut stack,
-                ResetStage::Octaves,
-                (above > 0.0 || below > 0.0).then_some(NoteTransform::Octaves { above, below }),
-            );
-        }
-        if let Some(update) = &patch.groove {
-            let held = stack.iter().find_map(|s| match s {
-                NoteTransform::Groove {
-                    template,
-                    timing,
-                    velocity,
-                } => Some((template.clone(), *timing, *velocity)),
-                _ => None,
-            });
-            let template = if let Some(source) = update.reference_clip {
-                self.clip_groove_template(ClipId(source))
-                    .map_err(|e| e.to_string())?
-            } else {
-                held.as_ref()
-                    .map(|h| h.0.clone())
-                    .ok_or("Supply groove.reference_clip before changing groove strengths")?
-            };
-            let timing = update.timing.unwrap_or(held.as_ref().map_or(1.0, |h| h.1));
-            let velocity = update
-                .velocity
-                .unwrap_or(held.as_ref().map_or(1.0, |h| h.2));
-            replace(
-                &mut stack,
-                ResetStage::Groove,
-                Some(NoteTransform::Groove {
-                    template,
-                    timing,
-                    velocity,
-                }),
-            );
-        }
         Ok(stack)
     }
 }
@@ -775,9 +799,9 @@ impl Session {
 /// Writes `stack` into `outer`: as the whole clip's stages, or as one drum writer's scope.
 fn scope_into(outer: &mut Vec<NoteTransform>, voice: Option<&str>, stack: Vec<NoteTransform>) {
     if let Some(voice) = voice {
-        let at = outer
-            .iter()
-            .position(|s| matches!(s,NoteTransform::ForDrumVoice{voice:held,..} if held==voice));
+        let at = outer.iter().position(
+            |s| matches!(s, NoteTransform::ForDrumVoice { voice: held, .. } if held == voice),
+        );
         match (at, stack.is_empty()) {
             (Some(at), _) => {
                 outer[at] = NoteTransform::ForDrumVoice {
@@ -788,7 +812,7 @@ fn scope_into(outer: &mut Vec<NoteTransform>, voice: Option<&str>, stack: Vec<No
             (None, false) => {
                 let at = outer
                     .iter()
-                    .position(|s| rank(s) > 7)
+                    .position(|s| rank(s) > 5)
                     .unwrap_or(outer.len());
                 outer.insert(
                     at,
@@ -806,11 +830,6 @@ fn scope_into(outer: &mut Vec<NoteTransform>, voice: Option<&str>, stack: Vec<No
 }
 
 /// Says which tracks are swung differently, when the song's parts disagree about swing.
-///
-/// Swing is one decision for the whole band: a part swung alone, or at another amount, plays
-/// its offbeats against the others' at a different time, and that is heard as the part being
-/// out of time rather than as a feel. A track counts by the swing on its clips that hold notes;
-/// a clip-level swing is the only one there is, so a track whose clips disagree counts twice.
 pub(crate) fn mixed_swing(project: &auris_core::Project) -> Option<String> {
     let mut feels: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
     for track in &project.tracks {
@@ -852,21 +871,16 @@ pub(crate) fn mixed_swing(project: &auris_core::Project) -> Option<String> {
 #[serde(default, deny_unknown_fields)]
 pub struct PerformancePatch {
     /// Remove selected stage families before applying the supplied edits.
-    #[schemars(length(max = 17))]
+    #[schemars(length(max = 8))]
     pub reset: Vec<ResetStage>,
     /// Combined timing/velocity wander, 0..1; individual expression fields override it.
     #[schemars(range(min = 0, max = 1))]
     pub humanize: Option<f32>,
     /// How shaped the playing is, 0..1: scales contour, expression.swell and expression.accent
-    /// together, keeping their proportions, so the strongest becomes this value. With none set it
-    /// starts contour (swell on a drum clip). Not combinable with those three fields.
+    /// together. Not combinable with those three fields.
     #[schemars(range(min = 0, max = 1))]
     pub shape: Option<f32>,
-    /// Offbeat position, 50..75 percent; 50 is straight. Swing is the song's feel, not
-    /// seasoning: leave a straight song (most pop, rock, J-pop and EDM) at 50. Where the genre
-    /// swings (shuffle, jazz, funk), give every part sharing the grid, vocal included, the same
-    /// percent and grid. A part swung alone plays its offbeats late against the rest: 57% eighth
-    /// swing is about 35 ms at 120 BPM, which a listener hears as the part dragging.
+    /// Offbeat position, 50..75 percent; 50 is straight. Give every swung part the same swing.
     #[schemars(range(min = 50, max = 75))]
     pub swing_percent: Option<u8>,
     /// Swing subdivision.
@@ -875,64 +889,26 @@ pub struct PerformancePatch {
     /// Held fraction of written note lengths, 0.05..1.
     #[schemars(range(min = 0.05, max = 1))]
     pub gate: Option<f32>,
-    /// Ticks added to every release, like a held sustain pedal; 960 ticks is one quarter note
-    /// and 0 removes it. A note stops where the same pitch is struck again and at the clip end;
-    /// attacks do not move and no notes are added.
-    #[schemars(range(min = 0, max = 3840))]
-    pub sustain_ticks: Option<i64>,
-    /// Melodic contour strength, 0..1; 0 removes it. Read from the written line, no seed:
-    /// higher and longer notes are played stronger (about ±10% velocity per octave from the
-    /// phrase's mean pitch), and each phrase's last attack is 15% softer and up to 40 ms late.
-    #[schemars(range(min = 0, max = 1))]
-    pub contour: Option<f32>,
-    /// Chord voicing strength, 0..1; 0 removes it. In every chord the top note keeps its
-    /// velocity and sounds up to 15 ms early; inner notes are up to 25% softer, the lowest 10%.
-    #[schemars(range(min = 0, max = 1))]
-    pub voicing: Option<f32>,
-    /// Contextual articulation strength, 0..1; 0 removes it. Only written-legato connections
-    /// change: a step of up to 2 semitones overlaps the next note by up to 25 ms, a leap of 5
-    /// or more leaves up to 30 ms of silence, a repeated pitch is released up to 40 ms early.
-    #[schemars(range(min = 0, max = 1))]
-    pub articulation: Option<f32>,
-    /// Harmonic pedal strength, 0..1; 0 removes it. Pedals through each harmony read from the
-    /// clip's own notes and changes where a chord brings a new pitch class or bass: releases are
-    /// carried this fraction of the way to 30 ms after the next change, stopping where the same
-    /// pitch is struck again and at most a whole note past the written release.
+    /// Harmonic pedal strength, 0..1; 0 removes it. Writes CC64 and holds notes until harmony changes.
     #[schemars(range(min = 0, max = 1))]
     pub pedal: Option<f32>,
-    /// Muted retrigger strength, 0..1.
+    /// Melodic contour strength, 0..1 (part of Interpretation).
     #[schemars(range(min = 0, max = 1))]
-    pub mute: Option<f32>,
-    /// Ghost velocity at the panel's scale, 0..1 maps to 0..0.3 relative gain.
+    pub contour: Option<f32>,
+    /// Chord voicing strength, 0..1: brings out the top voice (part of Interpretation).
     #[schemars(range(min = 0, max = 1))]
-    pub brush: Option<f32>,
-    /// Discrete intermediate-note strength, 0..1. This inserts a short performed note between
-    /// eligible monophonic attacks; it is not a continuous pitch bend. Inspect `note_effects`
-    /// for the inserted-note count and ineligible transition reasons.
+    pub voicing: Option<f32>,
+    /// Contextual articulation strength, 0..1: steps overlap, leaps breathe, repeats lift (part of Interpretation).
     #[schemars(range(min = 0, max = 1))]
-    pub slide: Option<f32>,
-    /// Non-destructive transposition in semitones.
-    #[schemars(range(min = -127, max = 127))]
-    pub transpose: Option<i32>,
-    /// Fixed timing offset in ticks; 960 ticks is one quarter note.
-    #[schemars(range(min = -960, max = 960))]
-    pub lean_ticks: Option<i64>,
-    /// Relative velocity of upper-octave copies, 0..1.
-    #[schemars(range(min = 0, max = 1))]
-    pub octave_above: Option<f32>,
-    /// Relative velocity of lower-octave copies, 0..1.
-    #[schemars(range(min = 0, max = 1))]
-    pub octave_below: Option<f32>,
-    /// Independent timing, dynamics and ensemble settings.
+    pub articulation: Option<f32>,
+    /// Independent timing, velocity, phrase dynamics, ensemble motion and push/lay-back delay.
     pub expression: Option<ExpressionPatch>,
-    /// Chord-stroke settings.
+    /// Chord-stroke and strumming settings.
     pub strum: Option<StrumPatch>,
-    /// Ghost-note settings.
+    /// Ghost-note and brush settings.
     pub ghost: Option<GhostPatch>,
-    /// Automatic pitch/controller gestures for melodic instrument tracks.
+    /// Automatic pitch and brightness gestures for melodic instrument tracks.
     pub pitch: Option<PitchPatch>,
-    /// Reference groove snapshot and strengths.
-    pub groove: Option<GroovePatch>,
 }
 
 /// Independent expression edits; omitted fields preserve their current values.
@@ -956,7 +932,7 @@ pub struct ExpressionPatch {
     pub shared: Option<f32>,
     /// Ensemble group identity.
     pub group: Option<u64>,
-    /// Push (negative) or delay (positive) in milliseconds.
+    /// Push (negative) or lay-back delay (positive) in milliseconds, -50..50.
     #[schemars(range(min = -50, max = 50))]
     pub delay_ms: Option<f32>,
     /// Private random take identity.
@@ -967,13 +943,13 @@ pub struct ExpressionPatch {
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct StrumPatch {
-    /// Time between first and last struck pitches in milliseconds. Under about 15 ms the strings are heard as one hit.
+    /// Time between first and last struck pitches in milliseconds (under ~15 ms sounds simultaneous).
     #[schemars(range(min = 0, max = 100))]
     pub spread_ms: Option<f32>,
-    /// Time between adjacent struck pitches in milliseconds; when positive it replaces spread_ms, so wide chords take longer than power chords.
+    /// Time between adjacent struck pitches in ms; when positive it replaces spread_ms.
     #[schemars(range(min = 0, max = 30))]
     pub string_ms: Option<f32>,
-    /// How far each stroke's speed and string spacing wander, 0..1; zero strikes every chord identically.
+    /// How far each stroke's speed and string spacing wander, 0..1.
     #[schemars(range(min = 0, max = 1))]
     pub variation: Option<f32>,
     /// Stroke direction.
@@ -1026,7 +1002,7 @@ pub struct GhostPatch {
     pub seed: Option<u64>,
 }
 
-/// Automatic pitch/controller edits; existing authored curves and contour shapes are retained.
+/// Automatic pitch and brightness gesture edits.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct PitchPatch {
@@ -1051,47 +1027,18 @@ pub struct PitchPatch {
     /// Release fall duration in milliseconds.
     #[schemars(range(min = 10, max = 500))]
     pub fall_ms: Option<f32>,
-    /// Connection duration on each side of a qualifying melodic note boundary. This creates a
-    /// continuous pitch bend and is distinct from `slide`, which inserts an intermediate note.
-    /// Connections require a monophonic performed line, a gap of at most 60 ms, an interval of at
-    /// most two octaves, and notes at least 80 ms long. Inspect `note_effects` for curve ablation
-    /// (`glide_ms` enabled versus disabled); a stored setting alone is not evidence of effect.
+    /// Continuous pitch-bend connection duration on each side of a qualifying melodic boundary.
     #[schemars(range(min = 0, max = 250))]
     pub glide_ms: Option<f32>,
-    /// Modulation wheel depth, 0..1.
-    #[schemars(range(min = 0, max = 1))]
-    pub modulation: Option<f32>,
-    /// Long-note volume contour strength, 0..1.
-    #[schemars(range(min = 0, max = 1))]
-    pub volume_swell: Option<f32>,
-    /// How far soft playing darkens the sound, 0..1, through controller 74 (brightness). Read on
-    /// every attack, chords included: at 1 a velocity-0.5 attack sits a quarter of the travel
-    /// under the resting middle, and a long note's volume contour moves it with the swell. The
-    /// built-in SoundFont sampler answers it with a low-pass; other instruments may ignore it.
+    /// Velocity-mapped brightness darkening via CC74, 0..1.
     #[schemars(range(min = 0, max = 1))]
     pub brightness: Option<f32>,
-    /// How unevenly vibrato is played, 0..1: per-note rate ±8% and depth ±25%, depth opening
-    /// from 65% into each note and a ±4% rate drift. Needs `vibrato` above zero to be heard.
+    /// Uneven vibrato variation, 0..1.
     #[schemars(range(min = 0, max = 1))]
     pub vibrato_variation: Option<f32>,
-    /// Expressive intonation, 0..1: each monophonic note up to ±6 cents off equal temperament,
-    /// a note reached by a rising semitone 5 cents sharp and by a falling one 4 cents flat.
+    /// Expressive intonation, 0..1.
     #[schemars(range(min = 0, max = 1))]
     pub intonation: Option<f32>,
-}
-
-/// Reference groove edits; capture is a snapshot, not a live link.
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(default, deny_unknown_fields)]
-pub struct GroovePatch {
-    /// Capture the first performed pass of this MIDI clip on a sixteenth-note grid.
-    pub reference_clip: Option<u64>,
-    /// Timing transfer strength, 0..1.
-    #[schemars(range(min = 0, max = 1))]
-    pub timing: Option<f32>,
-    /// Relative dynamics transfer strength, 0..1.
-    #[schemars(range(min = 0, max = 1))]
-    pub velocity: Option<f32>,
 }
 
 /// A family of performance stages to remove explicitly.
@@ -1100,40 +1047,22 @@ pub struct GroovePatch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ResetStage {
-    /// Remove the swing family, including its legacy representation.
+    /// Remove swing.
     Swing,
-    /// Remove the gate family, including its legacy representation.
+    /// Remove gate.
     Gate,
-    /// Remove the sustain (held release) stage.
-    Sustain,
-    /// Remove the expression family, including its legacy representation.
-    Expression,
-    /// Remove the strum family, including its legacy representation.
-    Strum,
-    /// Remove the ghost family, including its legacy representation.
+    /// Remove score-reading interpretation (contour, voicing, articulation).
+    Interpretation,
+    /// Remove ghost notes / brushes.
     Ghost,
-    /// Remove the mute family, including its legacy representation.
-    Mute,
-    /// Remove the melodic contour stage.
-    Contour,
-    /// Remove the chord voicing stage.
-    Voicing,
-    /// Remove the contextual articulation stage.
-    Articulation,
-    /// Remove the harmonic pedal stage.
+    /// Remove chord strum / roll.
+    Strum,
+    /// Remove expression (wander, swell, accent, shared motion, delay).
+    Expression,
+    /// Remove harmonic pedal.
     Pedal,
-    /// Remove the slide family, including its legacy representation.
-    Slide,
-    /// Remove the pitch family, including its legacy representation.
+    /// Remove pitch and brightness gestures.
     Pitch,
-    /// Remove the octaves family, including its legacy representation.
-    Octaves,
-    /// Remove the groove family, including its legacy representation.
-    Groove,
-    /// Remove the transpose family, including its legacy representation.
-    Transpose,
-    /// Remove the lean family, including its legacy representation.
-    Lean,
 }
 
 impl ResetStage {
@@ -1143,24 +1072,15 @@ impl ResetStage {
     }
 
     /// Every stage family, in the order the stack plays them.
-    pub const ALL: [ResetStage; 17] = [
+    pub const ALL: [ResetStage; 8] = [
         Self::Swing,
-        Self::Groove,
-        Self::Transpose,
         Self::Gate,
-        Self::Articulation,
-        Self::Contour,
-        Self::Voicing,
+        Self::Interpretation,
         Self::Ghost,
-        Self::Slide,
-        Self::Mute,
         Self::Strum,
-        Self::Lean,
         Self::Expression,
-        Self::Sustain,
         Self::Pedal,
         Self::Pitch,
-        Self::Octaves,
     ];
 }
 
@@ -1173,11 +1093,11 @@ fn bounded(name: &str, value: f64, min: f64, max: f64) -> Result<(), String> {
 
 impl PerformancePatch {
     fn validate(&self) -> Result<(), String> {
-        if self.reset.len() > 17 {
-            return Err("reset accepts at most 17 stage families".into());
+        if self.reset.len() > 8 {
+            return Err("reset accepts at most 8 stage families".into());
         }
         let fields = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        for name in ["expression", "strum", "ghost", "pitch", "groove"] {
+        for name in ["expression", "strum", "ghost", "pitch"] {
             if !fields[name].is_null() && !has_update(&fields[name]) {
                 return Err(format!("Supply at least one {name} setting or omit {name}"));
             }
@@ -1202,9 +1122,6 @@ impl PerformancePatch {
         if let Some(value) = self.gate {
             bounded("PerformancePatch.gate", value as f64, 0.05, 1.0)?;
         }
-        if let Some(value) = self.sustain_ticks {
-            bounded("PerformancePatch.sustain_ticks", value as f64, 0.0, 3840.0)?;
-        }
         for (name, value) in [
             ("PerformancePatch.contour", self.contour),
             ("PerformancePatch.voicing", self.voicing),
@@ -1214,27 +1131,6 @@ impl PerformancePatch {
             if let Some(value) = value {
                 bounded(name, value as f64, 0.0, 1.0)?;
             }
-        }
-        if let Some(value) = self.mute {
-            bounded("PerformancePatch.mute", value as f64, 0.0, 1.0)?;
-        }
-        if let Some(value) = self.brush {
-            bounded("PerformancePatch.brush", value as f64, 0.0, 1.0)?;
-        }
-        if let Some(value) = self.slide {
-            bounded("PerformancePatch.slide", value as f64, 0.0, 1.0)?;
-        }
-        if let Some(value) = self.transpose {
-            bounded("PerformancePatch.transpose", value as f64, -127.0, 127.0)?;
-        }
-        if let Some(value) = self.lean_ticks {
-            bounded("PerformancePatch.lean_ticks", value as f64, -960.0, 960.0)?;
-        }
-        if let Some(value) = self.octave_above {
-            bounded("PerformancePatch.octave_above", value as f64, 0.0, 1.0)?;
-        }
-        if let Some(value) = self.octave_below {
-            bounded("PerformancePatch.octave_below", value as f64, 0.0, 1.0)?;
         }
         if let Some(patch) = &self.expression {
             patch.validate()?;
@@ -1246,9 +1142,6 @@ impl PerformancePatch {
             patch.validate()?;
         }
         if let Some(patch) = &self.pitch {
-            patch.validate()?;
-        }
-        if let Some(patch) = &self.groove {
             patch.validate()?;
         }
         Ok(())
@@ -1361,12 +1254,6 @@ impl PitchPatch {
         if let Some(value) = self.glide_ms {
             bounded("PitchPatch.glide_ms", value as f64, 0.0, 250.0)?;
         }
-        if let Some(value) = self.modulation {
-            bounded("PitchPatch.modulation", value as f64, 0.0, 1.0)?;
-        }
-        if let Some(value) = self.volume_swell {
-            bounded("PitchPatch.volume_swell", value as f64, 0.0, 1.0)?;
-        }
         for (name, value) in [
             ("PitchPatch.brightness", self.brightness),
             ("PitchPatch.vibrato_variation", self.vibrato_variation),
@@ -1375,18 +1262,6 @@ impl PitchPatch {
             if let Some(value) = value {
                 bounded(name, value as f64, 0.0, 1.0)?;
             }
-        }
-        Ok(())
-    }
-}
-
-impl GroovePatch {
-    fn validate(&self) -> Result<(), String> {
-        if let Some(value) = self.timing {
-            bounded("GroovePatch.timing", value as f64, 0.0, 1.0)?;
-        }
-        if let Some(value) = self.velocity {
-            bounded("GroovePatch.velocity", value as f64, 0.0, 1.0)?;
         }
         Ok(())
     }

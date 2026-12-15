@@ -226,6 +226,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
         "cli_file_read" => Some(Key::AgentApprovalReadOutside),
         "search_internet" => Some(Key::AgentApprovalInternet),
+        "read_web_page" => Some(Key::AgentApprovalReadWebPage),
         "edit_project.ignore_lint" => Some(Key::AgentApprovalIgnoreLint),
         _ if operation.mutating && (operation.confirm || replaces) => {
             Some(Key::AgentApprovalReplaces)

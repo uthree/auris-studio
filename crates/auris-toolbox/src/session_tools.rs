@@ -43,6 +43,8 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                     | "export_audio_attachment"
                     | "read_report"
                     | crate::script_tools::NAME
+                    // Saved projects have their own setup_tracks contract registered in catalog.rs.
+                    | crate::setup_tracks::NAME
                     // A card needs a window to draw it; a saved-project client has none.
                     | "offer_choices"
             )
@@ -90,18 +92,8 @@ pub(crate) fn definitions() -> Vec<ToolDefinition> {
                             .run(crate::cancellation::current().flag())?;
                         return serde_json::to_string(&report).map_err(|e| e.to_string());
                     }
-                    if let auris_session::live_agent::Command::Listen {
-                        start_bar,
-                        bars,
-                        compare_to,
-                    } = command
-                    {
-                        return crate::saved_listening::run(
-                            &mut session,
-                            start_bar,
-                            bars,
-                            compare_to.as_deref(),
-                        );
+                    if let Some(request) = command.listening_request() {
+                        return crate::saved_listening::run(&mut session, &request);
                     }
                     let before = command.is_mutating().then(|| session.project().clone());
                     let text = if command.needs_worker() {

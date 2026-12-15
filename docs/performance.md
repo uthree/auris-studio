@@ -11,26 +11,28 @@ Every clip has four dials: **Swing**, **Gate**, **Humanize** and **Shape**. Shap
 melodic contour, the phrase swell and the beat accent together, keeping the proportions
 between them, so its value is the strongest of the three; on a clip with none of them it starts
 the contour, or the swell on a drum clip. The three stay separately adjustable under
-**Expression & groove**.
+**Expression**.
 
-Everything else is a technique — sustain, harmonic pedal, articulation, voicing, ghost notes
-and brush, slide, mute, strum, and melodic expression — listed under **Techniques** only once
-the clip uses it. **+ Add a technique** lists the rest and starts the chosen one at a moderate
-setting; an added technique keeps its row at zero until another clip is selected.
+Everything else is a technique — articulation, voicing, ghost notes, strum, harmonic pedal,
+and melodic expression — listed under **Techniques** only once the clip uses it.
+**+ Add a technique** lists the rest and starts the chosen one at a moderate setting; an added
+technique keeps its row at zero until another clip is selected.
 
-Only the techniques the clip's instrument plays are offered: a keyboard has the sustain and
-harmonic pedals but no mute, slide or pitch bends; a guitar has strums, brushes and mutes but no
-pedal; a kit has neither gate nor phrase shaping. The family is read from the track's sound, as
-the preset picker reads it, and a synthesiser or an unrecognised instrument is offered
-everything. A technique already on a clip stays visible wherever it came from, so it can always
-be turned off. Agents read the same list from `inspect_performance`'s `suited_stages`.
+Only the techniques the clip's instrument plays are offered: a keyboard has the harmonic pedal
+and chord voicing/rolled strokes, but no pitch bends; a guitar has strums, ghost notes and
+pitch bends, but no pedal; a kit has neither gate nor phrase shaping. The family is read from
+the track's sound, as the preset picker reads it, and a synthesiser or an unrecognised
+instrument is offered everything. A technique already on a clip stays visible wherever it came
+from, so it can always be turned off. Agents read the same list from `inspect_performance`'s
+`suited_stages`.
 
-The piano roll and drum editor have two tabs: **Source** edits the stored notes;
-**Performance** previews the notes sent to playback, including inserted articulations,
-timing and velocity changes, and each loop pass. The preview updates while you drag an
-inspector control, and after undo or redo. It is read-only: switch to Source to edit notes.
-Both tabs share the same scroll and zoom so you can compare them in place. Singer pitch
-contours and editable expression lanes remain in Source.
+The piano roll and drum editor have three tabs: **Source** edits the stored notes, **Overlay**
+edits the stored notes with the performed notes drawn faintly behind them, and **Performance**
+previews the notes sent to playback, including inserted ghost notes, timing and velocity
+changes, and each loop pass. The preview updates while you drag an inspector control, and after
+undo or redo. Performance is read-only: switch to Source or Overlay to edit notes. All tabs
+share the same scroll and zoom so you can compare them in place. Singer pitch contours and
+editable expression lanes remain in Source.
 
 Under the ghost-note technique, open **Ghost note settings** for independent density, duration,
 and placement: sixteenth-note gaps, eighth-note offbeats, pickups before an attack,
@@ -39,14 +41,12 @@ fresh draw in a bar or loop pass. Density changes select more or fewer positions
 same seeded take; changing loudness does not reroll it. New ghosts default to pickups.
 **Preserve long rests and phrase endings** leaves the final tail and gaps over two quarter
 notes silent. **Ghost source** can restrict generation to one MIDI pitch (for example the
-snare); other kit voices can continue playing underneath it. Existing brush settings use
-the same placement engine with their original full-density sixteenth grid.
+snare); other kit voices can continue playing underneath it.
 
 **Strum settings** adds a continuous eighth- or sixteenth-note hand clock. With alternating
 direction, rests advance the hand too; inserting another chord does not flip all later
 strokes. The clock follows the project bar lines, including when a clip starts mid-bar.
-New strokes use the sixteenth-note clock; existing strokes retain their attack clock until
-changed. Upstrokes can strike only the highest one to four pitches and have their own
+Upstrokes can strike only the highest one to four pitches and have their own
 velocity scale. Downstrokes can emphasize lower pitches. This uses pitch order, not a
 guitar fingering model. Skipped pitches remain in Source; freezing explicitly removes
 those attacks from the visible phrase while preserving hidden notes outside the clip.
@@ -58,7 +58,7 @@ need about 15 to 20 ms to tell which of two sounds came first, so a whole-chord 
 about 10 ms is heard as every string at once; `lint_project` reports such a guitar part, and
 `inspect_performance` returns the measured spread of the performed chords.
 
-**Expression & groove** splits the Humanize wander between timing and velocity without
+**Expression** splits the Humanize wander between timing and velocity without
 changing the take's seed: the balance dial runs from all timing to all velocity, with both
 alike in the middle, and appears once there is a wander to split. Humanize sets how much;
 the balance sets what kind.
@@ -67,64 +67,50 @@ longer than a quarter note starts a new phrase. Beat accent is signed: positive 
 quarter-note beats, negative emphasizes eighth-note offbeats. Push / lay back moves the
 performance by up to 50 ms in either direction, bounded by the clip's start.
 
-**Shared motion** blends private variation with a timeline-aligned gesture. Clips using
-the same ensemble group share that gesture across tracks, pitches and loop boundaries;
+**Shared motion** blends private variation with a timeline-aligned gesture. Clips using the
+same ensemble group share that gesture across tracks, pitches and loop boundaries;
 their independent timing and velocity strengths still apply. This common pulse is measured
 in beats at the 120 BPM humanisation scale so clips with different start tempos agree.
 The private component retains its millisecond scale.
-
-**Groove reference** captures another MIDI clip's first performed pass on a sixteenth grid.
-It copies timing offsets and relative dynamics, not pitches, durations or note count.
-Chord attacks are averaged at each slot; empty reference slots leave the target unchanged.
-The pattern repeats over the reference clip's length, rounded up to the grid. Timing and
-dynamics have separate strengths. A new groove joins before other stages so it cannot
-collapse a later strum. The saved template is independent of its reference: editing or
-deleting that clip does not change the result. Select it again to refresh the snapshot.
 
 | Control | What it does |
 | --- | --- |
 | Swing | Delays offbeats on an eighth- or sixteenth-note grid. |
 | Gate | Shortens held notes, opening space for subsequent articulations. |
-| Brush strength | Repeats the most recent simultaneous chord on silent sixteenth-note grid positions, for 20 ms, at up to 30% of its velocity. The grid starts at each bar line in every meter. A brush is skipped if any written note occupies its interval. |
-| Slide strength | Inserts one intermediate MIDI pitch just before the next attack, at up to 65% of the previous note's velocity. The note lasts at most 60 ms or a quarter of the previous note's duration. Legato gives up that much of the previous note's tail; a short rest can hold it instead. |
-| Mute strength | Replaces the final 12 ms inside a note with a same-pitch retrigger at up to 35% of its velocity. The performed source ends where the retrigger starts, and the retrigger ends at the original release. Only notes held for at least an eighth note after earlier stages and clip clipping qualify; conflicting same-pitch tails are skipped. The stored score stays intact. |
-| Stroke spread | Spreads simultaneous notes from first to last across 0–100 ms. Choose low-to-high, high-to-low, or alternating directions. Release times are preserved, and a stroke is bounded by the next attack and its shortest note. |
-| Humanize | Adds related timing and velocity variation: a smooth four-beat gesture, a one-beat gesture, and a smaller individual difference. |
-| Shape | Scales the melodic contour, phrase swell and beat accent together. |
+| Interpretation | Combines melodic contour, chord voicing balance and phrase articulation on the written score. |
+| Ghost notes | Inserts quiet notes on silent grid positions according to pattern, density, velocity and length. |
+| Strum | Spreads simultaneous notes across 0–100 ms (or per string) in low-to-high, high-to-low or alternating directions. |
+| Expression | Adds smooth timing and velocity wander, phrase swell, beat accent, millisecond pocket delay and shared ensemble motion. |
+| Harmonic pedal | Carries releases towards the next change of the clip's harmony and emits CC64 sustain. |
+| Melodic expression | Generates continuous pitch bend (scoop, vibrato, intonation, fall, glide) and CC74 brightness on monophonic lines. |
 
-Articulation strengths at zero are off. Slide connects single-note lines with intervals of
-at least two semitones and gaps no longer than a quarter note. Chords and overlapping voices
-are left alone because their voice assignment is ambiguous. The intermediate pitch is the
-integer midpoint toward the previous pitch; it can be chromatic. Mute and brush are short
-MIDI notes, so the chosen sound determines whether they resemble muted strings or audible
-retriggered notes. They do not select an instrument's keyswitch articulations or send pitch bend.
-
-The inspector places new stages in the table's order, with stored transpose before gate and
-role-specific timing offsets before humanisation. Each stage sees the preceding stage's
-result, so brushes can be stroked and inserted notes can be humanised. An existing custom
+The inspector places new stages in the table's order. Each stage sees the preceding stage's
+result, so ghost notes can be strummed and inserted notes can be humanised. An existing custom
 stack keeps its order. Insertions do not feed back into their own stage.
 After timing changes, inserted notes are trimmed or omitted where they would overlap another
 note on the same pitch. Written notes take priority, including across scoped drum voices.
 
-Humanisation stores its seed. Reopening and replaying the same arrangement gives the same
+Expression stores its seed. Reopening and replaying the same arrangement gives the same
 result; different clip-loop passes have different variation. Nearby times share a gesture,
 but pitches retain small individual differences. The timing scale remains tempo-independent
 in milliseconds (nominal 6 ms at full strength, bounded to about 18 ms before tick rounding).
 The smooth mixture has less variance than independent per-note noise. The corresponding
 nominal velocity scale is 6% of the written velocity.
 
-**Keep the Performance** writes the first pass's performance, including inserted notes, into
-the score and clears all performance stages. It is undoable. A frozen loop repeats that take.
-Generated-clip recipe freezing is a separate control.
+**Keep the Performance** writes the first pass's performance, including inserted notes and
+generated curves, into the score and clears all performance stages. It is undoable. A frozen
+loop repeats that take. Generated-clip recipe freezing is a separate control.
 
 ## Automatic pitch gestures
 
 On an instrument clip, open **Melodic expression** in Performance. Scoop and fall have separate
-depth and duration controls. Vibrato has depth, rate in Hz, and onset delay; it fades in over
-100 ms and fades out toward the release. Melodic connection controls the duration on each
-side of a note change: the outgoing note bends toward the midpoint of the two pitches, and
-the incoming note starts at that same pitch and settles onto its own. Ascending and descending
-lines use the same rule. Connected ends use this transition instead of a scoop or fall.
+depth and duration controls. Vibrato has depth, rate in Hz, onset delay and natural variation;
+it fades in over 100 ms and fades out toward the release. Intonation adds subtle pitch lean off
+equal temperament, and **Brightness** emits CC74 tracking velocity dynamics. Melodic connection
+controls the duration on each side of a note change: the outgoing note bends toward the midpoint
+of the two pitches, and the incoming note starts at that same pitch and settles onto its own.
+Ascending and descending lines use the same rule. Connected ends use this transition instead of
+a scoop or fall.
 
 Use a monophonic instrument track: channel pitch bend affects every sounding voice on it.
 Overlapping notes, chords and notes shorter than 80 ms receive no generated gesture. Connections
@@ -135,49 +121,16 @@ and is added to the authored bend within the existing +/-12-semitone range.
 
 The **Performance** tab shows the resulting pitch line and a read-only bend lane, including
 loop repeats. Controls update both immediately. Source notes and hand-drawn curves remain
-unchanged until **Keep the Performance** writes the first pass's bend as editable points.
-Undo restores the original notes, points and controls. Gaps and clip/loop ends reset generated
-bend; written bend values still apply in gaps. MIDI export includes these curves and selects
-a +/-12-semitone range with RPN 0 when needed, so deep falls survive export and reimport.
-Built-in instruments and CLAP note-expression instruments receive bends in semitones.
-Live VST3 and MIDI-only CLAP playback retain the host's existing +/-2-semitone range;
+unchanged until **Keep the Performance** writes the first pass's bend, sustain and brightness
+as editable points. Undo restores the original notes, points and controls. Gaps and clip/loop
+ends reset generated bend; written bend values still apply in gaps. MIDI export includes these
+curves and selects a +/-12-semitone range with RPN 0 when needed, so deep falls survive export
+and reimport. Built-in instruments and CLAP note-expression instruments receive bends in
+semitones. Live VST3 and MIDI-only CLAP playback retain the host's existing +/-2-semitone range;
 the deeper control range is audible with instruments that accept it.
 
-Agents use `inspect_performance` before and after an edit to distinguish stored controls
-from measured effects. `slide` inserts an intermediate note; `pitch.glide_ms` produces the
-continuous connection described above. The first-pass diagnostics report note changes,
-controller contributions and inapplicable conditions. Audio comparison is still needed
-to verify the selected instrument's response.
-
-**Auto modulation** sends CC1 with the same monophonic eligibility, delay, 100 ms fade-in,
-and release fade as vibrato. Its depth is independent of pitch vibrato, so pitch depth can
-remain zero while the instrument's modulation wheel opens. The instrument determines the
-wheel's effect. Authored modulation is retained and added to the generated motion.
-
-**Long-note volume** sends CC7 on monophonic notes lasting at least 600 ms. It holds the
-attack briefly, dips early, stays low through the middle, rises to a late peak, and softens
-the release. Strength blends this contour with the existing volume curve, or full volume
-when none is written. Gaps retain authored volume and clip/loop ends restore full volume.
-SoundFonts and the built-in melodic synths respond to CC7; hosted instruments must support
-MIDI channel volume. The read-only Performance lanes show both generated controllers.
-
-**Volume shape** offers Bowed (the original shape), Central swell, Crescendo, Decrescendo,
-Soft attack, and Flat. Choosing a preset copies its points into an editable graph. Click
-the graph to add a point, drag a point to move it, or right-click an interior point to
-remove it. The first and last points stay at the start and release, but their volume can
-be changed. Escape cancels a drag; Undo restores a whole gesture or preset selection.
-The horizontal axis spans 0–100% of each note's duration and the top is full volume.
-Edits turn the preset label into **Custom**. The shape is saved with the clip and is shared
-by playback, MIDI export, the Performance preview and Keep the Performance. The separate
-strength control still blends toward the shape; choosing or editing a shape does not
-turn a zero strength on. Older settings retain the Bowed shape.
-
-**Upper octave** and **Lower octave** independently add copies at +12 and -12 semitones.
-Their percentages set velocity relative to the original. Out-of-range copies are skipped;
-existing notes take priority over overlapping copies at the same pitch. Exact octave layers
-with matching starts and releases share the melody's pitch and controller gestures. Other
-overlapping voices still suppress automatic channel gestures.
-All four controls default to zero (off). Source notes and curves remain editable; **Keep
-the Performance** writes the heard notes and controllers, and Undo restores the settings.
-
-Editable long-note volume contours are saved with the project.
+Agents use `set_performance` (single target or batch `edits`) to apply presets and tune
+settings, and `inspect_performance` before and after targeted edits to distinguish stored
+controls from measured effects. The first-pass diagnostics report note changes, controller
+contributions and inapplicable conditions. Audio comparison is still needed to verify the
+selected instrument's response.

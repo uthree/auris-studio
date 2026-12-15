@@ -612,6 +612,15 @@ fn a_stiff_string_runs_sharp_of_its_harmonics() {
 }
 
 #[test]
+fn a_held_bass_note_keeps_losing_energy_after_the_initial_beats() {
+    let mut piano = whole(Model::Piano);
+    piano.set_param("sympathetic", 0.0);
+    let audio = piano.render(12 * 48_000, &[on(37, 0.65)]);
+    let drop = level_db(&audio[..48_000]) - level_db(&audio[10 * 48_000..]);
+    assert!(drop > 12.0, "C#2 lost only {drop} dB over ten seconds");
+}
+
+#[test]
 fn a_piano_note_falls_fast_and_then_slow_and_longest_in_the_bass() {
     let mut piano = rig(Model::Piano, 48_000.0);
     let middle = piano.render(8 * 48_000, &[on(60, 0.65)]);
@@ -744,6 +753,31 @@ fn the_pedal_holds_released_keys_and_catches_one_already_fading() {
         level_db(&caught[tail.clone()]) > level_db(&stopped[tail]) + 20.0,
         "the pedal did not lift the damper"
     );
+}
+
+#[test]
+fn a_quick_pedal_change_catches_a_chord_before_the_felt_is_seated() {
+    let tail = |gap: u32| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("pedal_noise", 0.0);
+        piano.set_param("damper_noise", 0.0);
+        piano.set_param("sympathetic", 0.0);
+        let mut events = vec![controller(0, 64, 1.0)];
+        let chord = [55, 60, 64];
+        events.extend(chord.map(|key| on(key, 0.7)));
+        events.extend(chord.map(|key| off(4_800, key)));
+        if gap != 0 {
+            events.push(controller(9_600, 64, 0.0));
+            events.push(controller(9_600 + gap, 64, 1.0));
+        }
+        let audio = piano.render(36_000, &events);
+        level_db(&audio[19_200..])
+    };
+    let held = tail(0);
+    let caught = tail(960);
+    let stopped = tail(4_800);
+    assert!((0.4..2.5).contains(&(held - caught)), "{held} vs {caught}");
+    assert!(caught - stopped > 12.0, "{caught} vs {stopped}");
 }
 
 #[test]
@@ -1103,9 +1137,11 @@ fn a_blow_knocks_the_case_and_the_knock_is_gone_in_a_third_of_a_second() {
         knock(16_800) < knock(0) * 0.1,
         "still knocking after a third of a second"
     );
-    // The same blow under a bass note is nothing beside it.
-    let low = whole(Model::Piano).render(9_600, &[on(36, 0.8)]);
-    assert!(level_db(&low[..4_800]) > level_db(&audio[..4_800]) + 6.0);
+    // Struck hard, the recorded grand's C2 and C7 are within a decibel of each other over
+    // their first tenth of a second, the knock and all.
+    let hard = |key: u8| level_db(&whole(Model::Piano).render(4_800, &[on(key, 0.95)]));
+    let apart = hard(36) - hard(96);
+    assert!(apart.abs() < 4.0, "C2 stands {apart:+.1} dB over C7");
 }
 
 #[test]
@@ -1242,21 +1278,29 @@ fn a_bowed_string_moves_as_helmholtz_said_for_as_long_as_it_is_bowed() {
         for velocity in [0.3, 0.85] {
             let mut violin = rig(Model::Violin, rate);
             let audio = violin.render((rate * 8.0) as usize, &[on(62, velocity)]);
-            let early = &audio[rate as usize..(rate * 2.0) as usize];
-            let late = &audio[(rate * 6.0) as usize..(rate * 7.0) as usize];
+            let seconds = |from: f64, to: f64| &audio[(rate * from) as usize..(rate * to) as usize];
+            let late = seconds(6.0, 7.0);
             assert!(audio.iter().all(|sample| sample.is_finite()));
-            assert!(
-                (level_db(late) - level_db(early)).abs() < 1.5,
-                "level drifted {} dB at {rate}",
-                level_db(late) - level_db(early)
-            );
+            // Two seconds at a time, since the bow's speed sways through a stroke and one second's
+            // level moves by about a decibel with it, as a player's does.
+            let drift = level_db(seconds(5.0, 7.0)) - level_db(seconds(1.0, 3.0));
+            assert!(drift.abs() < 1.5, "level drifted {drift} dB at {rate}");
             let cents = peak_cents(late, rate, hz(62), -200..=200);
             assert!(
                 cents.abs() < 8.0,
                 "pitch {cents} cents at {rate}, velocity {velocity}"
             );
-            // A sawtooth at the bridge: every harmonic, falling about as one over its number.
-            let at = |n: f64| goertzel(late, rate, hz(62) * n * (cents / 1200.0).exp2());
+            // A sawtooth at the bridge: every harmonic, falling about as one over its number. Read
+            // a quarter of a second at a time and the powers added, since a bow turning over in
+            // the middle of a window turns the sawtooth over too, and a whole second's reading
+            // then cancels the half before against the half after.
+            let at = |n: f64| {
+                let f = hz(62) * n * (cents / 1200.0).exp2();
+                late.chunks((rate / 4.0) as usize)
+                    .map(|quarter| goertzel(quarter, rate, f).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+            };
             for (n, range) in [(2.0, 0.25..0.9), (3.0, 0.12..0.7), (4.0, 0.06..0.55)] {
                 let ratio = at(n) / at(1.0);
                 assert!(
@@ -1268,40 +1312,78 @@ fn a_bowed_string_moves_as_helmholtz_said_for_as_long_as_it_is_bowed() {
     }
 }
 
+/// The middle of `values`: what a contrast is across several notes, where any one of them
+/// may land its bow on a node or its partials in a gap of the body.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    (values[(values.len() - 1) / 2] + values[values.len() / 2]) / 2.0
+}
+
 #[test]
 fn where_and_how_hard_a_string_is_bowed_is_heard() {
-    // The open G string, so that the bow is where the control says along the sounding length.
-    let take = |key: &str, value: f32| {
+    let take = |pitch: u8, key: &str, value: f32| {
         let mut violin = rig(Model::Violin, 48_000.0);
         violin.set_param(key, value);
-        violin.render(72_000, &[on(55, 0.7)])[36_000..].to_vec()
+        violin.render(96_000, &[on(pitch, 0.7)])[36_000..].to_vec()
     };
+    // The open G string, so that the bow is where the control says along the sounding length.
     let at = |audio: &[f32], n: f64| goertzel(audio, 48_000.0, hz(55) * n);
-    // A bow a fifth of the way along sits on the fifth harmonic's node and leaves it out;
-    // nearer the bridge it is there, and the same bow stroke moves the bridge further.
-    let (near, far) = (take("position", 0.07), take("position", 0.2));
+    // A bow a fifth of the way along sits on the fifth harmonic's node and leaves most of it
+    // out — not all, since no arm holds a bow still on a node; nearer the bridge it is there,
+    // and the same bow stroke moves the bridge further.
+    let (near, far) = (take(55, "position", 0.07), take(55, "position", 0.2));
     assert!(
-        at(&far, 5.0) < at(&far, 4.0) * 0.35,
+        at(&far, 5.0) < at(&far, 4.0) * 0.6,
         "a fifth of the way along: {} against {}",
         at(&far, 5.0),
         at(&far, 4.0)
     );
     assert!(at(&near, 5.0) > at(&near, 4.0) * 0.5);
-    assert!(level_db(&near) > level_db(&far) + 2.0);
-    // Pressing harder sharpens the corner the bridge has rounded: the top of the spectrum
-    // comes up and the bottom stays where it was.
-    let top = |audio: &[f32]| {
-        let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
-        20.0 * (upper / at(audio, 1.0)).log10()
-    };
-    let (light, heavy) = (take("bow_pressure", 0.1), take("bow_pressure", 0.9));
-    assert!(
-        top(&heavy) > top(&light) + 3.0,
-        "light {} dB, heavy {} dB",
-        top(&light),
-        top(&heavy)
+    // The rest is heard across a handful of notes rather than on one: a single note's contrast
+    // swings by several decibels with where the bow happens to have wandered, and did so by
+    // which note it was before the bow wandered at all.
+    let pitches = [50_u8, 55, 60, 62, 67];
+    let louder = median(
+        pitches
+            .iter()
+            .map(|&pitch| {
+                level_db(&take(pitch, "position", 0.07)) - level_db(&take(pitch, "position", 0.2))
+            })
+            .collect(),
     );
-    assert!((level_db(&heavy) - level_db(&light)).abs() < 2.0);
+    assert!(louder > 2.0, "nearer the bridge by {louder} dB");
+    // Pressing harder sharpens the corner the bridge has rounded: the top of the spectrum
+    // comes up and the bottom stays where it was. A harmonic is read as the power a third of a
+    // semitone either side of it: the thirtieth of a note a few cents from its key is several
+    // hertz from where a single bin would look, and a reading there swings by ten decibels
+    // with where the player's ear happened to settle.
+    let pitches = [50_u8, 55, 60, 62, 67, 69, 74];
+    let (brighter, level): (Vec<f64>, Vec<f64>) = pitches
+        .iter()
+        .map(|&pitch| {
+            let at = |audio: &[f32], n: f64| {
+                (-15..=15)
+                    .map(|cents| {
+                        let f = hz(pitch) * n * (f64::from(cents) * 2.0 / 1200.0).exp2();
+                        goertzel(audio, 48_000.0, f).powi(2)
+                    })
+                    .sum::<f64>()
+            };
+            let top = |audio: &[f32]| {
+                let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
+                10.0 * (upper / at(audio, 1.0)).log10()
+            };
+            let light = take(pitch, "bow_pressure", 0.1);
+            let heavy = take(pitch, "bow_pressure", 0.9);
+            (
+                top(&heavy) - top(&light),
+                level_db(&heavy) - level_db(&light),
+            )
+        })
+        .unzip();
+    let (brighter, level) = (median(brighter), median(level));
+    assert!(brighter > 3.0, "heavier by {brighter} dB at the top");
+    assert!(level.abs() < 2.0, "heavier by {level} dB in all");
 }
 
 #[test]
@@ -1480,6 +1562,64 @@ fn a_marimba_bar_decays_as_measured_and_aluminium_rings_far_longer() {
 }
 
 #[test]
+fn the_marimba_bass_attack_rings_high_then_gives_way_to_the_fundamental() {
+    // Iowa yarn ff, first 60 ms: near 10x is strongest at C3, while
+    // even the first overtone at C5 is about 37 dB below the note.
+    let play = |key| whole(Model::Mallet).render(9_600, &[on(key, 1.0)]);
+    let relative = |samples: &[f32], key, ratio| {
+        let fundamental = hz(key);
+        goertzel(samples, 48_000.0, fundamental * ratio) / goertzel(samples, 48_000.0, fundamental)
+    };
+    let low = play(48);
+    let high = play(72);
+    assert!(relative(&low[..2_880], 48, 9.9) > 0.65);
+    assert!(relative(&low[2_880..], 48, 9.9) < 0.2);
+    assert!(relative(&high[..2_880], 72, 4.0) < 0.035);
+}
+
+#[test]
+fn soft_yarn_and_metal_bars_keep_distinct_attack_spectra() {
+    let level = |bar, hardness, body, key, velocity, ratio| {
+        let mut instrument = whole(Model::Mallet);
+        instrument.set_param("bar", bar);
+        instrument.set_param("hardness", hardness);
+        instrument.set_param("body", body);
+        let audio = instrument.render(2_880, &[on(key, velocity)]);
+        let f = hz(key);
+        goertzel(&audio, 48_000.0, f * ratio) / goertzel(&audio, 48_000.0, f)
+    };
+    // Relative to the fundamental, so reducing the volume alone cannot pass.
+    assert!(level(0.0, 0.35, 0.7, 60, 0.35, 4.0) < 0.04);
+    assert!(level(1.0, 0.35, 0.7, 60, 1.0, 10.0) > 0.5);
+    assert!(level(3.0, 0.8, 0.7, 72, 1.0, 7.2) > 0.5);
+    assert!(level(4.0, 0.5, 0.6, 60, 0.8, 6.067) > 0.2);
+    assert!(level(4.0, 0.85, 0.2, 84, 0.8, 6.267) < 0.06);
+}
+
+#[test]
+fn a_xylophones_low_register_keeps_ringing_after_the_knock() {
+    let mut instrument = whole(Model::Mallet);
+    instrument.set_param("bar", 2.0);
+    instrument.set_param("hardness", 0.7);
+    let audio = instrument.render(21_600, &[on(72, 1.0)]);
+    let loss = 20.0 * (rms(&audio[2_400..4_800]) / rms(&audio[19_200..])).log10();
+    assert!((16.0..28.0).contains(&loss), "C5 lost {loss} dB");
+}
+
+#[test]
+fn the_tube_builds_up_after_the_bar_is_struck() {
+    let play = |body| {
+        let mut mallet = rig(Model::Mallet, 48_000.0);
+        mallet.set_param("body", body);
+        mallet.render(2_400, &[on(60, 0.8)])
+    };
+    let dry = play(0.0);
+    let wet = play(0.7);
+    assert!(rms(&wet[..96]) < 1.4 * rms(&dry[..96]));
+    assert!(rms(&wet[1_200..]) > 2.0 * rms(&dry[1_200..]));
+}
+
+#[test]
 fn a_harder_mallet_is_brighter_and_the_middle_of_a_bar_is_purest() {
     let overtone = |hardness: f32, velocity: f32, position: f32| {
         let mut mallet = rig(Model::Mallet, 48_000.0);
@@ -1540,9 +1680,111 @@ fn a_cast_bell_hums_an_octave_under_its_note_and_a_chime_has_no_partial_on_it() 
         assert!(share(0.0, ratio) > 0.2, "a cast bell lacks {ratio}x");
     }
     assert!(share(1.0, 1.0) < 0.02, "a chime has a partial on its note");
-    for ratio in [2.0, 2.99, 4.17] {
+    // At G4 the measured bending modes lie below the ideal rod series.
+    for ratio in [2.007, 2.949, 4.035] {
         assert!(share(1.0, ratio) > 0.2, "a chime lacks {ratio}x");
     }
+}
+
+#[test]
+fn handbell_rim_yields_to_the_fundamental_as_the_bell_rings() {
+    let mut bell = rig(Model::Bell, 48_000.0);
+    bell.set_param("bell", 2.0);
+    bell.set_param("decay", 4.0);
+    bell.set_param("warble", 0.0);
+    let audio = bell.render(115_200, &[on(84, 0.8)]);
+    let rim_share = |start: usize| {
+        let band = |ratio| windowed(&audio[start..start + 19_200], 48_000.0, hz(84) * ratio);
+        band(3.2) / band(1.0)
+    };
+    let attack = rim_share(0);
+    let tail = rim_share(96_000);
+    assert!(attack > 2.0 && tail < 1.0, "attack {attack}, tail {tail}");
+}
+
+#[test]
+fn tubular_bell_loses_the_high_bending_modes_before_the_pitch_cue() {
+    let mut bell = rig(Model::Bell, 48_000.0);
+    bell.set_param("bell", 1.0);
+    bell.set_param("warble", 0.0);
+    let audio = bell.render(96_000, &[on(60, 0.8)]);
+    let band =
+        |start: usize, ratio| windowed(&audio[start..start + 19_200], 48_000.0, hz(60) * ratio);
+    let loss = |ratio| 20.0 * (band(0, ratio) / band(76_800, ratio)).log10();
+    let pitch = loss(2.966);
+    let bright = loss(8.287);
+    assert!(band(0, 8.287) > 0.2 * band(0, 2.966));
+    assert!((2.0..9.0).contains(&pitch), "pitch cue lost {pitch} dB");
+    assert!((30.0..45.0).contains(&bright), "high mode lost {bright} dB");
+}
+
+#[test]
+fn a_struck_bowl_keeps_the_fundamental_after_the_bright_attack() {
+    let mut bowl = rig(Model::Bell, 48_000.0);
+    bowl.set_param("bell", 3.0);
+    bowl.set_param("hardness", 0.3);
+    bowl.set_param("decay", 14.0);
+    bowl.set_param("warble", 0.0);
+    let audio = bowl.render(408_000, &[on(72, 0.8)]);
+    let band =
+        |start: usize, ratio| windowed(&audio[start..start + 24_000], 48_000.0, hz(72) * ratio);
+    // The C5 recording has a strong first overtone at impact. After
+    // eight seconds the fundamental has lost about 9 dB, the overtone 22.
+    let loss = |ratio| 20.0 * (band(0, ratio) / band(384_000, ratio)).log10();
+    let fundamental = loss(1.0);
+    let overtone = loss(2.685);
+    assert!(band(0, 2.685) > band(0, 1.0));
+    assert!((7.0..13.0).contains(&fundamental), "lost {fundamental} dB");
+    assert!((17.0..26.0).contains(&overtone), "lost {overtone} dB");
+}
+
+#[test]
+fn the_small_bowls_fundamental_beats_slowly_even_high_on_the_keyboard() {
+    let mut bowl = rig(Model::Bell, 48_000.0);
+    bowl.set_param("bell", 3.0);
+    bowl.set_param("decay", 14.0);
+    let audio = bowl.render(192_000, &[on(83, 0.8)]);
+    // Two peaks about 1.3 Hz apart, as on the 8 cm bowl.
+    let peak = |offset| windowed(&audio, 48_000.0, hz(83) + offset);
+    let centre = peak(0.0);
+    assert!(peak(-0.65) > 4.0 * centre);
+    assert!(peak(0.65) > 4.0 * centre);
+    assert!(peak(0.65) > 0.4 * peak(-0.65));
+}
+
+#[test]
+fn a_firm_cast_bell_strike_lights_up_the_rim_then_leaves_the_prime() {
+    let rim_share = |velocity, start: usize| {
+        let mut bell = rig(Model::Bell, 48_000.0);
+        bell.set_param("warble", 0.0);
+        let audio = bell.render(start + 4800, &[on(60, velocity)]);
+        let band = |ratio| windowed(&audio[start..], 48_000.0, hz(60) * ratio);
+        band(4.163) / band(1.0)
+    };
+    let firm = rim_share(1.0, 480);
+    let soft = rim_share(0.35, 480);
+    let late = rim_share(1.0, 105_600);
+    assert!(firm > 0.2, "weak upper rim mode: {firm}");
+    assert!(firm > 1.3 * soft, "firm {firm}, soft {soft}");
+    assert!(late < firm * 0.2, "early {firm}, late {late}");
+}
+
+#[test]
+fn a_cast_bell_keeps_its_hum_and_upper_rim_after_the_attack() {
+    // At Lyminge the fifth's 1.33 kHz rim mode is still distinct after
+    // 1.6 seconds, and the hum loses only about 7 dB in 3.5 seconds.
+    // Disable beating to measure the decay envelope independently.
+    let mut bell = rig(Model::Bell, 48_000.0);
+    bell.set_param("warble", 0.0);
+    let audio = bell.render(192_000, &[on(69, 0.8)]);
+    let loss = |ratio, start: usize| {
+        let level = |i: usize| windowed(&audio[i..i + 19_200], 48_000.0, hz(69) * ratio);
+        20.0 * (level(0) / level(start)).log10()
+    };
+    let hum = loss(0.5, 168_000);
+    let rim = loss(3.004, 76_800);
+    assert!((6.0..14.0).contains(&hum), "hum lost {hum} dB");
+    assert!((12.0..23.0).contains(&rim), "rim lost {rim} dB");
 }
 
 #[test]
@@ -1634,6 +1876,24 @@ fn every_note_of_a_clarinet_speaks_at_the_softest_breath() {
         let cents = peak_cents(&audio[24_000..], 48_000.0, hz(pitch), -300..=300);
         assert!(cents.abs() < 8.0, "MIDI {pitch}: {cents} cents");
     }
+}
+
+#[test]
+fn whistle_partials_recede_across_the_first_octave() {
+    // The ESMUC D scale in folk-notes.json has a prominent third at the
+    // bottom and a much weaker second at the octave.
+    let partials = |pitch| {
+        let mut whistle = rig(Model::TinWhistle, 48_000.0);
+        let audio = whistle.render(38_400, &[on(pitch, 0.8)]);
+        let body = &audio[14_400..];
+        let fundamental = hz(pitch);
+        let level = goertzel(body, 48_000.0, fundamental);
+        [2.0, 3.0].map(|n| goertzel(body, 48_000.0, n * fundamental) / level)
+    };
+    let low = partials(74);
+    let high = partials(86);
+    assert!(low[1] > 0.18 && low[1] > 1.7 * high[1], "{low:?} {high:?}");
+    assert!(high[0] < 0.35 * low[0], "{low:?} {high:?}");
 }
 
 #[test]
@@ -1978,6 +2238,16 @@ fn a_palm_at_the_bridge_shortens_a_held_note_and_takes_its_top_first() {
 }
 
 #[test]
+fn a_resting_palm_keeps_the_body_of_the_note_beyond_the_attack() {
+    // IDMT muted E and A strings still carry a low note after 200 ms.
+    for (model, key) in [(Model::ElectricGuitar, 45), (Model::Bass, 30)] {
+        let audio = rig(model, 48_000.0).render(24_000, &[controller(0, 75, 0.25), on(key, 0.7)]);
+        let drop = level_db(&audio[..1_440]) - level_db(&audio[10_560..12_960]);
+        assert!((3.0..19.0).contains(&drop), "{model:?}: {drop} dB");
+    }
+}
+
+#[test]
 fn a_palm_laid_on_a_ringing_string_stops_it_and_lifted_lets_the_next_ring() {
     let mut guitar = rig(Model::Guitar, 48_000.0);
     let e3 = hz(52);
@@ -2025,41 +2295,47 @@ fn letting_a_fretted_note_go_mutes_it_from_the_top_down() {
 
 #[test]
 fn controller_74_draws_the_bow_toward_the_bridge_or_over_the_fingerboard() {
-    let bowed = |events: &[NoteEvent]| {
+    let bowed = |pitch: u8, events: &[NoteEvent]| {
         let mut violin = rig(Model::Violin, 48_000.0);
         violin.set_param("vibrato", 0.0);
         let mut all = events.to_vec();
-        all.push(on(69, 0.7));
+        all.push(on(pitch, 0.7));
         violin.render(48_000, &all)
     };
-    // The spectral centroid, in harmonics: one band of partials would sit on a different
-    // notch of the bow's comb at every place.
-    let top = |audio: &[f32]| {
-        let steady = &audio[24_000..48_000];
-        let partials: Vec<f64> = (1..=30)
-            .map(|n| partial(steady, hz(69), f64::from(n)))
-            .collect();
-        let weighted: f64 = partials
-            .iter()
-            .enumerate()
-            .map(|(n, a)| (n + 1) as f64 * a)
-            .sum();
-        weighted / partials.iter().sum::<f64>()
-    };
-    let plain = bowed(&[]);
     // At its middle the controller is where the bow already was.
-    assert!(bowed(&[controller(0, 74, 0.5)]) == plain);
-    let (tasto, normal, ponticello) = (
-        top(&bowed(&[controller(0, 74, 0.0)])),
-        top(&plain),
-        top(&bowed(&[controller(0, 74, 1.0)])),
-    );
+    assert!(bowed(69, &[controller(0, 74, 0.5)]) == bowed(69, &[]));
+    // The spectral centroid, in harmonics: one band of partials would sit on a different
+    // notch of the bow's comb at every place. Read over several notes, since one note can
+    // put its brightest partials on a notch either way.
+    let (tasto, ponticello): (Vec<f64>, Vec<f64>) = [64_u8, 66, 67, 69, 71, 72, 74]
+        .into_iter()
+        .map(|pitch| {
+            let top = |audio: &[f32]| {
+                let steady = &audio[24_000..48_000];
+                let partials: Vec<f64> = (1..=30)
+                    .map(|n| partial(steady, hz(pitch), f64::from(n)))
+                    .collect();
+                let weighted: f64 = partials
+                    .iter()
+                    .enumerate()
+                    .map(|(n, a)| (n + 1) as f64 * a)
+                    .sum();
+                weighted / partials.iter().sum::<f64>()
+            };
+            let normal = top(&bowed(pitch, &[]));
+            (
+                top(&bowed(pitch, &[controller(0, 74, 0.0)])) / normal,
+                top(&bowed(pitch, &[controller(0, 74, 1.0)])) / normal,
+            )
+        })
+        .unzip();
+    let (tasto, ponticello) = (median(tasto), median(ponticello));
     // Toward the bridge the note is brighter by what a string that still sounds its note
     // can be. It read half as bright again while a bow drawn there crushed the note, and
     // most of that was the noise of the crushing.
     assert!(
-        tasto < normal * 0.9 && normal * 1.2 < ponticello,
-        "centroid sul tasto {tasto}, ordinario {normal}, sul ponticello {ponticello} harmonics"
+        tasto < 0.9 && 1.2 < ponticello,
+        "centroid sul tasto {tasto}, sul ponticello {ponticello} of ordinario"
     );
 }
 
@@ -2533,7 +2809,9 @@ fn a_tremolo_is_the_bow_going_back_and_forth_a_dozen_times_a_second() {
         };
         let (drawn, trembled) = (take(0.0), take(2.0));
         assert!(trembled.iter().all(|sample| sample.is_finite()));
-        assert!(swing_db(&drawn) < 2.5, "{pitch}: {} dB", swing_db(&drawn));
+        // A drawn bow is not still either: its speed sways through the stroke, and the
+        // level by a decibel or so with it.
+        assert!(swing_db(&drawn) < 3.0, "{pitch}: {} dB", swing_db(&drawn));
         assert!(
             swing_db(&trembled) > 3.5,
             "{pitch}: {} dB",
@@ -2975,6 +3253,27 @@ fn a_brass_note_speaks_within_a_tenth_of_a_second() {
 }
 
 #[test]
+fn brass_radiation_balances_the_partials_across_registers() {
+    // Ratios of partial amplitudes on steady Iowa MIS calibration notes.
+    // Compare with a neighbouring strong partial where the fundamental is weak.
+    let ratio = |instrument, pitch, velocity, a: f64, b: f64| {
+        let mut player = brass(instrument);
+        let audio = player.render(40_800, &[on(pitch, velocity)]);
+        let body = &audio[14_400..38_400];
+        let f = hz(pitch);
+        windowed(body, 48_000.0, a * f) / windowed(body, 48_000.0, b * f)
+    };
+    let trumpet = ratio(0.0, 68, 0.3, 3.0, 2.0);
+    assert!((0.95..1.4).contains(&trumpet), "trumpet: {trumpet}");
+    let horn = ratio(1.0, 66, 0.65, 8.0, 1.0);
+    assert!((0.001..0.007).contains(&horn), "horn: {horn}");
+    let trombone = ratio(2.0, 50, 0.3, 5.0, 2.0);
+    assert!((0.6..1.2).contains(&trombone), "trombone: {trombone}");
+    let tuba = ratio(3.0, 36, 1.0, 1.0, 6.0);
+    assert!((0.04..0.1).contains(&tuba), "tuba: {tuba}");
+}
+
+#[test]
 fn the_brass_instruments_sound_unlike_one_another_on_the_same_note() {
     // On the one note they share, the horn's hand and wide bell leave it the darkest and the
     // trumpet's small bright bell the brightest.
@@ -3007,6 +3306,29 @@ fn woodwind(model: Model, instrument: f32) -> Rig {
 }
 
 #[test]
+fn flute_and_piccolo_have_distinct_registers() {
+    let partial = |instrument, pitch, velocity, number: f64| {
+        let mut player = woodwind(Model::TinWhistle, instrument);
+        let audio = player.render(38_400, &[on(pitch, velocity)]);
+        let body = &audio[14_400..];
+        let f = hz(pitch);
+        goertzel(body, 48_000.0, number * f) / goertzel(body, 48_000.0, f)
+    };
+    // The low flute octave blooms with pressure, while a softly played
+    // high flute loses its third partial. The piccolo has a weaker octave.
+    let soft = partial(1.0, 65, 0.3, 2.0);
+    let loud = partial(1.0, 65, 1.0, 2.0);
+    assert!(loud > 0.5 && loud > 2.0 * soft, "{soft} to {loud}");
+    let high = partial(1.0, 86, 0.3, 3.0);
+    assert!(high < 0.06, "{high}");
+    let piccolo = partial(2.0, 91, 0.65, 2.0);
+    assert!(
+        piccolo < 0.06 && piccolo < 0.6 * partial(1.0, 91, 0.65, 2.0),
+        "{piccolo}"
+    );
+}
+
+#[test]
 fn every_flute_and_double_reed_speaks_in_tune_across_its_range_at_every_dynamic() {
     for (model, instrument, low, high) in WOODWINDS {
         for pitch in (low..=high).step_by(4) {
@@ -3026,6 +3348,29 @@ fn every_flute_and_double_reed_speaks_in_tune_across_its_range_at_every_dynamic(
             }
         }
     }
+}
+
+#[test]
+fn reed_radiation_preserves_each_instruments_characteristic_partials() {
+    let relative = |instrument, pitch, harmonic: f64| {
+        let mut player = woodwind(Model::Clarinet, instrument);
+        let audio = player.render(40_800, &[on(pitch, 0.65)]);
+        let body = &audio[14_400..38_400];
+        let f = hz(pitch);
+        let cents = peak_cents(body, 48_000.0, f, -100..=100);
+        let tuned = f * (cents / 1200.0).exp2();
+        goertzel(body, 48_000.0, tuned * harmonic) / goertzel(body, 48_000.0, tuned)
+    };
+    // A weak octave in the chalumeau register, then the principal
+    // formants of the oboe, cor anglais and bassoon respectively.
+    let octave = relative(0.0, 60, 2.0);
+    assert!(octave < 0.05, "clarinet: {octave}");
+    let oboe = relative(1.0, 69, 3.0);
+    assert!(oboe > 1.5, "oboe: {oboe}");
+    let cor = relative(2.0, 59, 4.0);
+    assert!(cor > 0.7, "cor anglais: {cor}");
+    let bassoon = relative(3.0, 53, 3.0);
+    assert!(bassoon > 2.0, "bassoon: {bassoon}");
 }
 
 #[test]
@@ -3091,6 +3436,21 @@ fn a_harp_and_a_timpano_ring_on_after_the_key_is_let_go() {
 }
 
 #[test]
+fn the_bass_timpano_keeps_its_note_and_a_soft_stroke_favours_it() {
+    let ratio = |velocity, start, end| {
+        let mut drum = rig(Model::Timpani, 48_000.0);
+        let audio = drum.render(120_000, &[on(41, velocity)]);
+        let partial = |multiple| windowed(&audio[start..end], 48_000.0, hz(41) * multiple);
+        partial(1.0) / partial(1.5)
+    };
+    let late = ratio(0.85, 72_000, 120_000);
+    assert!(late > 1.0, "late note/fifth {late}");
+    let soft = ratio(0.4, 7200, 24000);
+    let loud = ratio(0.85, 7200, 24000);
+    assert!(soft > loud * 2.0, "soft {soft}, loud {loud}");
+}
+
+#[test]
 fn a_timpanos_fifth_rings_on_after_its_note() {
     let mut drum = rig(Model::Timpani, 48_000.0);
     let audio = drum.render(144_000, &[on(50, 0.8)]);
@@ -3126,6 +3486,28 @@ fn a_timpanos_modes_ring_in_two_orientations_and_beat() {
     let spread =
         (steps.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / steps.len() as f64).sqrt();
     assert!(spread > 0.3, "steps of {steps:?}");
+}
+
+#[test]
+fn a_timpani_roll_keeps_the_mallet_sound_between_strokes() {
+    let mut drum = rig(Model::Timpani, 48_000.0);
+    drum.set_param("technique", 1.0);
+    let audio = drum.render(96_000, &[on(45, 0.7)]);
+    // A second difference rejects the pitched body. Measure the fluctuation of
+    // the remaining contact sound over five-millisecond windows.
+    let high: Vec<_> = audio[24_000..]
+        .windows(3)
+        .map(|x| x[0] - 2.0 * x[1] + x[2])
+        .collect();
+    let mut levels: Vec<_> = high
+        .as_chunks::<240>()
+        .0
+        .iter()
+        .map(|chunk| level_db(chunk))
+        .collect();
+    levels.sort_by(f64::total_cmp);
+    let span = levels[levels.len() * 9 / 10] - levels[levels.len() / 10];
+    assert!((2.0..14.0).contains(&span), "contact range {span} dB");
 }
 
 #[test]
@@ -3174,7 +3556,25 @@ fn a_bow_is_turned_round_at_its_end_and_the_turn_is_not_a_rest() {
         violin.set_param("instrument", 1.0);
         violin.set_param("bow_changes", changes);
         let audio = violin.render(48_000 * 12, &[on(69, 1.0)]);
-        dips(&audio[24_000..], 1.5)
+        // A turn dips for a few hundredths of a second under the level around it, read two
+        // hundred times a second; a bow wandering along the string moves that level itself,
+        // over seconds.
+        let levels: Vec<f64> = audio[24_000..].chunks(240).map(level_db).collect();
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        for (at, level) in levels.iter().enumerate() {
+            let around =
+                median(levels[at.saturating_sub(100)..(at + 100).min(levels.len())].to_vec());
+            if *level < around - 1.5 {
+                match found.last_mut() {
+                    Some((_, end)) if at - *end <= 20 => *end = at + 1,
+                    _ => found.push((at, at + 1)),
+                }
+            }
+        }
+        found
+            .into_iter()
+            .map(|(start, end)| ((start + end) as f64 / 400.0, (end - start) as f64 / 200.0))
+            .collect::<Vec<_>>()
     };
     assert_eq!(turns(0.0), [], "an endless bow has nothing to turn");
     let turned = turns(1.0);
@@ -3567,7 +3967,7 @@ fn a_low_bowed_string_comes_right_soon_after_its_attack_and_after_each_turn_of_t
 #[test]
 fn a_soft_note_let_go_at_once_is_a_dead_note() {
     // The chk of a muted strum: played softly and let go within the Mute Length, the fretting
-    // finger relaxes onto the string and stops it within a couple of hundredths of a second.
+    // finger arrests most of the motion and leaves a short, damped ring.
     // Anything harder, longer, or with the control at zero is let go as any note is. The
     // bass's finger takes a little longer, and a slapped dead note is stopped as a plucked one.
     for (model, key, technique) in [
@@ -3590,11 +3990,15 @@ fn a_soft_note_let_go_at_once_is_a_dead_note() {
                 - level_db(&audio[release - 2_400..release])
         };
         let dead = play(0.2, 2_400, 0.3);
-        assert!(
-            fall(&dead, 2_400) < -60.0,
-            "{model:?}: a dead note fell {} dB",
-            fall(&dead, 2_400)
-        );
+        // IDMT dead notes retain measurable energy 100-140 ms after onset.
+        let tail = level_db(&dead[4_800..6_720]) - level_db(&dead[..1_440]);
+        let range = if model == Model::Bass {
+            -36.0..-15.0
+        } else {
+            -48.0..-22.0
+        };
+        assert!(range.contains(&tail), "{model:?}: dead note tail {tail} dB");
+        assert!(level_db(&dead[16_800..]) < level_db(&dead[..1_440]) - 48.0);
         // Nothing is decided before the key comes up: until then it is a soft note.
         assert_eq!(dead[..2_400], play(0.2, 2_400, 0.0)[..2_400]);
         for (velocity, release, mute_velocity) in
@@ -3684,13 +4088,13 @@ fn a_plain_or_open_string_or_a_dead_note_makes_no_squeak() {
                 "{model:?} {key}"
             );
         }
-        let mut guitar = rig(model, 48_000.0);
-        guitar.instrument.set_param_by_key("finger_noise", 1.0);
-        let dead = guitar.render(24_000, &[on(dead_key, 0.2), off(2_400, dead_key)]);
-        assert!(
-            level_db(&dead[4_800..]) < -100.0,
-            "{model:?}: the dead note squeaked"
-        );
+        // Subtract the string's own muted ring when checking for a squeak.
+        let dead = |noise| {
+            let mut guitar = rig(model, 48_000.0);
+            guitar.instrument.set_param_by_key("finger_noise", noise);
+            guitar.render(24_000, &[on(dead_key, 0.2), off(2_400, dead_key)])
+        };
+        assert!(dead(1.0) == dead(0.0), "{model:?}: the dead note squeaked");
     }
 }
 
@@ -3703,8 +4107,9 @@ fn finger_noise_is_how_often_the_hand_squeaks() {
     let mut squeaks = 0;
     for _ in 0..60 {
         let events = [on(43, 0.7), off(4_800, 43)];
-        let with = guitar.render(9_600, &events);
-        let without = quiet.render(9_600, &events);
+        // Leave the full 200 ms after release so a squeak is counted only once.
+        let with = guitar.render(14_400, &events);
+        let without = quiet.render(14_400, &events);
         if with.iter().zip(&without).any(|(a, b)| a != b) {
             squeaks += 1;
         }
@@ -4437,4 +4842,160 @@ fn a_grands_bass_and_treble_keep_their_steinway_balance() {
         thump_db > -18.0,
         "C7 fortissimo 80 Hz case thump relative to 200 Hz knock: {thump_db:.1} dB"
     );
+}
+
+#[test]
+fn a_grands_upper_partials_ring_open_without_muffling() {
+    use crate::test_support::band_amplitude;
+    let mut piano = whole(Model::Piano);
+
+    // E4 fortissimo: upper partials around 5.5 kHz should sustain naturally over 0.1–0.7 s
+    // rather than collapsing within the attack from excessive high-frequency damping.
+    let e4 = piano.render(48_000, &[on(64, 0.95)]);
+    let early = band_amplitude(&e4[2_400..7_200], 48_000.0, 5_500.0);
+    let late = band_amplitude(&e4[28_800..38_400], 48_000.0, 5_500.0);
+    let drop_db = 20.0 * (early / late.max(1.0e-12)).log10();
+    assert!(
+        drop_db < 24.0,
+        "E4 fortissimo 5.5 kHz drop over 0.1–0.7 s was too steep: {drop_db:.1} dB"
+    );
+
+    // C2 mezzo-forte: wound-string upper harmonics across 1.5–3.5 kHz remain clearly audible
+    // against the 65 Hz fundamental instead of being buried under excessive sub-125 Hz bloom.
+    piano.instrument.reset();
+    let c2 = piano.render(24_000, &[on(36, 0.65)]);
+    let low = band_amplitude(&c2[2_400..19_200], 48_000.0, 65.4);
+    let upper = [1_500.0, 2_000.0, 2_500.0, 3_000.0, 3_500.0]
+        .into_iter()
+        .map(|hz| band_amplitude(&c2[2_400..19_200], 48_000.0, hz).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let balance_db = 20.0 * (upper / low.max(1.0e-12)).log10();
+    assert!(
+        balance_db > -20.0,
+        "C2 mezzo-forte 1.5–3.5 kHz harmonics relative to 65 Hz fundamental: {balance_db:.1} dB"
+    );
+
+    // C4 fortissimo: middle-register plain steel strings retain longitudinal phantom partials
+    // slightly flat of the upper transverse partials (e.g. f5 + f6 near 2905 Hz beside H11).
+    piano.instrument.reset();
+    let c4 = piano.render(24_000, &[on(60, 0.95)]);
+    let c4_fund = band_amplitude(&c4[3_840..19_200], 48_000.0, 261.63);
+    let phantom = band_amplitude(&c4[3_840..19_200], 48_000.0, 2_905.0);
+    let phantom_db = 20.0 * (phantom / c4_fund.max(1.0e-12)).log10();
+    assert!(
+        phantom_db > -55.0,
+        "C4 fortissimo phantom partial near 2.9 kHz relative to fundamental: {phantom_db:.1} dB"
+    );
+
+    // C4 mezzo-forte: keybed/action knock below the 262 Hz fundamental stays audibly present
+    // at moderate touches rather than vanishing below the strings.
+    piano.instrument.reset();
+    let c4_mf = piano.render(14_400, &[on(60, 0.65)]);
+    let body_rms = f64::from(rms(&c4_mf[2_400..12_000])).max(1.0e-12);
+    let sub_knock = [80.0, 110.0, 145.0, 180.0]
+        .into_iter()
+        .map(|hz| band_amplitude(&c4_mf[..2_400], 48_000.0, hz).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let knock_db = 20.0 * (sub_knock / body_rms).max(1.0e-12).log10();
+    assert!(
+        knock_db > -44.0,
+        "C4 mezzo-forte sub-fundamental key knock relative to body RMS: {knock_db:.1} dB"
+    );
+
+    // C6 fortissimo: hammer-wire metallic attack transient (duplex/plate edge + longitudinal ring)
+    // supplies clear non-harmonic energy between the 1047 Hz transverse partials in the first 50 ms.
+    piano.instrument.reset();
+    let c6_ff = piano.render(14_400, &[on(84, 0.95)]);
+    let c6_body = f64::from(rms(&c6_ff[2_400..12_000])).max(1.0e-12);
+    let metallic = [1_600.0, 2_650.0, 3_750.0, 4_850.0]
+        .into_iter()
+        .map(|hz| band_amplitude(&c6_ff[..2_400], 48_000.0, hz).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    let metallic_db = 20.0 * (metallic / c6_body).max(1.0e-12).log10();
+    assert!(
+        metallic_db > -34.0,
+        "C6 fortissimo 0–50 ms metallic attack energy relative to body RMS: {metallic_db:.1} dB"
+    );
+}
+
+#[test]
+fn a_grands_keybed_pulse_crosses_tick_boundaries_without_a_click() {
+    // Regression guard: a keybed impact pulse begins at 2.5 ms and crosses the 32-sample tick
+    // boundary (sample 128 at 44.1/48 kHz, 256 at 96 kHz). Truncating the pulse mid-flight for
+    // `Bloom` / `SOUNDBOARD_KNOCK` created a sharp single-sample click at 4.6–4.9 ms (especially
+    // audible at 44.1 kHz, where sample 128 fell right on the pulse peak).
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+        let mut piano = Rig::new(Box::new(Physical::new(Model::Piano)), rate, 256, 2);
+        let frames = (rate * 0.25) as usize;
+        let atk_end = (rate * 0.015) as usize;
+        for (pitch, velocity, max_d2_db) in [(60, 0.35, -18.0), (60, 0.65, -16.0), (84, 0.65, -8.0)]
+        {
+            piano.instrument.reset();
+            let audio = piano.render(frames, &[on(pitch, velocity)]);
+            let level = f64::from(rms(&audio)).max(1.0e-12);
+            let max_d2 = audio[..atk_end]
+                .windows(3)
+                .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs()))
+                .fold(0.0_f64, f64::max);
+            let d2_db = 20.0 * (max_d2 / level).max(1.0e-12).log10();
+            assert!(
+                d2_db < max_d2_db,
+                "rate {rate} pitch {pitch} vel {velocity} had a sharp attack click: \
+                 max second-difference {d2_db:.1} dB rel RMS (limit {max_d2_db:.1} dB)"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_grands_live_polyphonic_playing_stays_smooth_and_allocation_free() {
+    let rate = 44_100.0;
+    let mut piano = Rig::new(Box::new(Physical::new(Model::Piano)), rate, 256, 2);
+    // Live-style arpeggio with sustain pedal down, repeated notes, and a pedal release.
+    let mut events = vec![controller(0, 64, 1.0)];
+    let pitches = [
+        48, 55, 60, 64, 67, 72, 76, 79, 60, 60, 64, 67, 71, 74, 79, 84, 53, 60, 65, 69,
+    ];
+    for (i, &pitch) in pitches.iter().enumerate() {
+        let start = (i as u32) * 3_200;
+        events.push(NoteEvent::note_on(start, pitch, 0.55 + 0.015 * (i as f32)));
+        events.push(off(start + 2_400, pitch));
+    }
+    events.push(controller(68_000, 64, 0.0));
+    let audio = piano.render(88_200, &events);
+    assert!(audio.iter().all(|s| s.is_finite()));
+    let level = f64::from(rms(&audio)).max(1.0e-12);
+    let max_d2 = audio
+        .windows(3)
+        .map(|w| f64::from((w[2] - 2.0 * w[1] + w[0]).abs()))
+        .fold(0.0_f64, f64::max);
+    let d2_db = 20.0 * (max_d2 / level).max(1.0e-12).log10();
+    assert!(
+        d2_db < -6.0,
+        "live polyphonic piano pass produced a sharp click: max d2 {d2_db:.1} dB rel RMS"
+    );
+
+    // Direct `process` call with chords + sustain pedal must not allocate on the audio thread.
+    let mut direct = Physical::new(Model::Piano);
+    direct.prepare(&PrepareContext::new(rate, 256, 2));
+    let mut out = AudioBuffer::stereo(256, rate);
+    let ctx = ProcessContext::realtime(rate, 256, 0, 120.0, true);
+    let chord = [
+        controller(0, 64, 1.0),
+        on(48, 0.7),
+        on(60, 0.7),
+        on(64, 0.7),
+        on(67, 0.7),
+        on(72, 0.7),
+    ];
+    let allocs = count_allocations(|| {
+        direct.process(&chord, &mut out, &ctx);
+        for _ in 0..8 {
+            direct.process(&[], &mut out, &ctx);
+        }
+    });
+    assert_eq!(allocs, 0, "live polyphonic piano process allocated");
 }

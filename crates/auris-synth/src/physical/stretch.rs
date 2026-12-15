@@ -32,6 +32,8 @@ pub(crate) const PARTIALS: usize = 64;
 pub(crate) struct Stretch {
     /// Longitudinal modes in use; none for a note that has no longitudinal ring to speak of.
     modes: usize,
+    /// Whether the longitudinal modes are still loud enough to advance.
+    active: bool,
     /// Transverse partials taken into the products.
     partials: usize,
     /// Strings of the note, which lie side by side in the phasor pool.
@@ -42,6 +44,8 @@ pub(crate) struct Stretch {
     state: [[f32; 2]; MODES],
     /// What one unit of each resonator's motion pulls on the bridge.
     pull: [f32; MODES],
+    /// Largest `|pull|` across the active modes, for conservative auto-sleep checks.
+    max_pull: f32,
     /// Each partial's slope: its displacement times its order, taken afresh every sample.
     slope: [f32; PARTIALS + 1],
 }
@@ -50,11 +54,13 @@ impl Default for Stretch {
     fn default() -> Self {
         Self {
             modes: 0,
+            active: false,
             partials: 0,
             strings: 1,
             feedback: [[0.0; 2]; MODES],
             state: [[0.0; 2]; MODES],
             pull: [0.0; MODES],
+            max_pull: 0.0,
             slope: [0.0; PARTIALS + 1],
         }
     }
@@ -77,6 +83,8 @@ impl Stretch {
         self.partials = partials.min(PARTIALS);
         self.strings = strings.max(1);
         self.modes = 0;
+        self.active = false;
+        self.max_pull = 0.0;
         let positive = |value: f32| value.is_finite() && value > 0.0;
         if !positive(gain) || !positive(first) || self.partials < 2 {
             return;
@@ -94,9 +102,12 @@ impl Stretch {
             let radius = (-PI * hz / (mode_q * rate)).exp();
             self.feedback[mode] = [2.0 * radius * theta.cos(), radius * radius];
             let sign = if mode % 2 == 0 { -1.0 } else { 1.0 };
-            self.pull[mode] = sign * gain / number * theta * theta;
+            let pull = sign * gain / number * theta * theta;
+            self.pull[mode] = pull;
+            self.max_pull = self.max_pull.max(pull.abs() * mode_q);
             self.modes = mode + 1;
         }
+        self.active = self.modes > 0;
     }
 
     /// Stops the motion.
@@ -104,24 +115,77 @@ impl Stretch {
         self.state = [[0.0; 2]; MODES];
     }
 
-    /// Whether the note has longitudinal modes at all.
+    /// Whether the note has active longitudinal modes worth stepping.
     pub(crate) fn is_active(&self) -> bool {
-        self.modes > 0
+        self.active
+    }
+
+    /// Puts the longitudinal resonators to sleep once both the phase-invariant upper bound on
+    /// quadratic transverse drive (`~ (partials * moving)^2 * max_pull`) and the resonator
+    /// states have fallen far below `floor`.
+    pub(crate) fn settle(&mut self, voice_moving: f32, floor: f32) {
+        if !self.active {
+            return;
+        }
+        let max_slope = self.partials as f32 * voice_moving;
+        let drive_bound = max_slope * max_slope * self.max_pull;
+        if drive_bound >= floor {
+            return;
+        }
+        let state_peak = self
+            .state
+            .iter()
+            .zip(self.pull.iter())
+            .take(self.modes)
+            .map(|([a, b], &pull)| a.abs().max(b.abs()) * pull.abs())
+            .fold(0.0_f32, f32::max);
+        if state_peak < floor {
+            self.reset();
+            self.active = false;
+        }
     }
 
     /// One sample: takes the transverse displacements from `im`, the displacement halves of
     /// the note's phasors, and returns what the longitudinal modes pull on the bridge.
     #[inline]
     pub(crate) fn step(&mut self, im: &[[f32; LANES]]) -> f32 {
+        let flat = im.as_flattened();
         let strings = self.strings;
-        let partials = self.partials;
-        for (order, slope) in self.slope.iter_mut().enumerate().take(partials + 1).skip(1) {
-            let mut moved = 0.0;
-            for string in 0..strings {
-                let at = (order - 1) * strings + string;
-                moved += im.get(at / LANES).map_or(0.0, |lanes| lanes[at % LANES]);
+        let partials = self.partials.min(flat.len() / strings);
+        if partials < 2 {
+            return 0.0;
+        }
+        let slopes = &mut self.slope[1..=partials];
+        match strings {
+            1 => {
+                for (index, (slope, &sample)) in slopes.iter_mut().zip(flat).enumerate() {
+                    *slope = sample * (index + 1) as f32;
+                }
             }
-            *slope = moved * order as f32;
+            2 => {
+                for (index, (slope, &[a, b])) in
+                    slopes.iter_mut().zip(flat.as_chunks::<2>().0).enumerate()
+                {
+                    *slope = (a + b) * (index + 1) as f32;
+                }
+            }
+            3 => {
+                for (index, (slope, &[a, b, c])) in
+                    slopes.iter_mut().zip(flat.as_chunks::<3>().0).enumerate()
+                {
+                    *slope = (a + b + c) * (index + 1) as f32;
+                }
+            }
+            _ => {
+                for (index, (slope, group)) in slopes
+                    .iter_mut()
+                    .zip(flat.chunks_exact(strings))
+                    .enumerate()
+                {
+                    let moved: f32 = group.iter().sum();
+                    *slope = moved * (index + 1) as f32;
+                }
+            }
         }
         let mut pulled = 0.0;
         for mode in 0..self.modes {
@@ -129,8 +193,10 @@ impl Stretch {
             // Orders that differ by the mode's number, and orders that add to it.
             let mut force = 0.0;
             let reach = partials.saturating_sub(number);
-            for (low, high) in self.slope[1..=reach].iter().zip(&self.slope[1 + number..]) {
-                force += low * high;
+            let low = &self.slope[1..=reach];
+            let high = &self.slope[1 + number..1 + number + reach];
+            for (&a, &b) in low.iter().zip(high) {
+                force += a * b;
             }
             for order in 1..number {
                 force -= 0.5 * self.slope[order] * self.slope[number - order];
@@ -224,6 +290,20 @@ mod tests {
         assert!(
             ratio < 0.45,
             "second longitudinal mode too strong: first {first_peak}, second {second_peak}, ratio {ratio}"
+        );
+    }
+
+    #[test]
+    fn settles_to_sleep_once_transverse_drive_and_resonators_die_away() {
+        let mut stretch = Stretch::default();
+        stretch.set(4_100.0, 22.0, 1.0, 16, 3, 48_000.0);
+        assert!(stretch.is_active());
+        stretch.settle(0.1, 1.0e-6);
+        assert!(stretch.is_active(), "must stay active while voice is loud");
+        stretch.settle(0.0, 1.0e-6);
+        assert!(
+            !stretch.is_active(),
+            "should sleep once drive and state are both below floor"
         );
     }
 }

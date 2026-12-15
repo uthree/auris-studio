@@ -438,6 +438,7 @@ pub use worker::{
 };
 mod backends;
 mod chatgpt;
+mod compact_reply;
 mod compaction;
 mod host;
 mod live_mcp;
@@ -463,6 +464,7 @@ fn edit_reply(response: serde_json::Value) -> Result<String, ToolFailed> {
 use toolbox::internet_search::Args as InternetSearchArgs;
 
 mod duckduckgo;
+mod web_page;
 
 const INTERNET_SEARCH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -499,7 +501,7 @@ async fn search_internet(args: &InternetSearchArgs) -> Result<String, String> {
     let key = std::env::var("BRAVE_SEARCH_API_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty());
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .timeout(INTERNET_SEARCH_PATIENCE)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("auris-agent/", env!("CARGO_PKG_VERSION")))
@@ -587,7 +589,13 @@ fn strip_markup(text: &str) -> String {
 /// File-free editing and reference tools for the rig agent.
 /// `hearing` offers `listen`, and only with a bridge: the desktop is what renders the audition
 /// and the bridge is what carries its audio into the next request.
-fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: bool) -> Agent {
+fn armed(
+    builder: AgentBuilder,
+    bridge: Option<Bridge>,
+    prompt: &str,
+    hearing: bool,
+    compact_reads: bool,
+) -> Agent {
     let mut builder = builder.preamble(prompt).dynamic_tools(Vec::new());
     let withheld = bridge
         .as_ref()
@@ -612,6 +620,24 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
             ),
+            "audio_assets" => Some(
+                "Inspect, collect, convert or clean project audio assets. Fetch tool_help for each audio_assets operation's arguments.",
+            ),
+            "checkpoints" => Some(
+                "Save, list, restore, audition or remove named song checkpoints. Fetch tool_help for each checkpoints operation's arguments.",
+            ),
+            "source_material" => Some(
+                "List supplied sources, pin the current score before a trial, restore named clips from an earlier version, outline an input project, place its bars or measure how two stretches fit (medley, mashup). Fetch tool_help for each source_material operation's arguments.",
+            ),
+            "edit_comments" => Some(
+                "Pin, retype, move or remove comments on tracks, clips or mixer nodes. Fetch tool_help for each edit_comments operation's arguments.",
+            ),
+            "history" => Some(
+                "Read, undo, redo or switch session history branches. Fetch tool_help for each history operation's arguments.",
+            ),
+            "execution_trace" => Some(
+                "Start, read or stop bounded execution trace collection. Fetch tool_help for each execution_trace operation's arguments.",
+            ),
             toolbox::script_tools::NAME => Some(toolbox::script_tools::DESCRIPTION),
             _ => None,
         };
@@ -630,6 +656,12 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
             });
             definition.description = description.into();
         }
+        let selectable = compact_reads && compact_reply::supports(&definition.name);
+        if selectable {
+            definition.parameters["properties"]["full_response"] = serde_json::json!({
+                "type":"boolean", "description":"Return original detail instead of compact inspection."
+            });
+        }
         let tool_name = definition.name.clone();
         let bridge = bridge.clone();
         let name =
@@ -639,6 +671,12 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
             definition.description,
             definition.parameters,
             move |mut args| {
+                let full = selectable
+                    && args
+                        .as_object_mut()
+                        .and_then(|fields| fields.remove("full_response"))
+                        .is_some_and(|value| value == true);
+                let compact = selectable && !full && compact_reply::is_read(&tool_name, &args);
                 let origin = args
                     .as_object_mut()
                     .and_then(|args| args.remove("__auris_call_origin"))
@@ -704,7 +742,9 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
                         if let Some(call_id) = &call_id {
                             bridge.stash_result_media(call_id, "images", vec![image]);
                         }
-                        return Ok(ToolOutput::text(text));
+                        return Ok(ToolOutput::text(compact_reply::present(
+                            &name, text, compact,
+                        )));
                     }
                     if name == "modulation_spectrum" && reply["ok"] == true {
                         let report =
@@ -719,7 +759,7 @@ fn armed(builder: AgentBuilder, bridge: Option<Bridge>, prompt: &str, hearing: b
                         return Ok(ToolOutput::text(text));
                     }
                     edit_reply(reply)
-                        .map(ToolOutput::text)
+                        .map(|text| ToolOutput::text(compact_reply::present(&name, text, compact)))
                         .map_err(|e| ToolExecutionError::other(e.0))
                 })
             },
@@ -744,7 +784,13 @@ fn build_for_worker(
     hearing: bool,
 ) -> Result<Agent, String> {
     build_with(options, |builder| {
-        armed(builder, bridge, &options.system_prompt, hearing)
+        armed(
+            builder,
+            bridge,
+            &options.system_prompt,
+            hearing,
+            options.provider == Provider::Ollama,
+        )
     })
 }
 
@@ -813,8 +859,8 @@ fn build_with(
     }
 }
 
-fn relay_client() -> Result<rig::http_client::ReqwestClient, String> {
-    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+fn http_client_builder() -> reqwest::ClientBuilder {
+    let client = reqwest::Client::builder();
     #[cfg(target_os = "android")]
     let client = client.tls_certs_only(
         webpki_root_certs::TLS_SERVER_ROOT_CERTS
@@ -822,6 +868,11 @@ fn relay_client() -> Result<rig::http_client::ReqwestClient, String> {
             .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
     );
     client
+}
+
+fn relay_client() -> Result<rig::http_client::ReqwestClient, String> {
+    http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map(Into::into)
         .map_err(|error| error.to_string())
@@ -2916,6 +2967,24 @@ mod tests {
             }
             let operation_names = match expected.name.as_str() {
                 "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
+                "audio_assets" => Some(
+                    &[
+                        "search_online",
+                        "inspect_page",
+                        "preview_url",
+                        "search",
+                        "inspect",
+                        "import_url",
+                        "process",
+                    ][..],
+                ),
+                "checkpoints" => Some(&["list", "create", "restore", "compare"][..]),
+                "source_material" => {
+                    Some(&["list", "pin", "restore", "outline", "place", "fit"][..])
+                }
+                "edit_comments" => Some(&["add", "edit", "remove"][..]),
+                "history" => Some(&["read", "undo", "redo", "branch"][..]),
+                "execution_trace" => Some(&["start", "read", "stop"][..]),
                 toolbox::script_tools::NAME => Some(&["list", "inspect", "register", "run"][..]),
                 _ => None,
             };

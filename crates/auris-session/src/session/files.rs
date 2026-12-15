@@ -843,6 +843,7 @@ impl Session {
             );
         }
         self.history.clear();
+        self.pinned_score = None;
         self.path = None;
         self.dirty = false;
         // History is cleared, so nothing can bring the old document's audio back; keeping the
@@ -911,6 +912,7 @@ impl Session {
             return None;
         }
         self.history.clear();
+        self.pinned_score = None;
         self.sound_scope = crate::transient_id::transient_id("session");
         self.path = None;
         self.clear_sources();
@@ -1130,6 +1132,7 @@ impl Session {
         let path = &document_path(path);
         let project = load_project(path)?;
         self.history.clear();
+        self.pinned_score = None;
         self.clear_sources();
         self.path = Some(path.to_path_buf());
         self.dirty = false;
@@ -1196,6 +1199,7 @@ impl Session {
             return None;
         }
         self.history.clear();
+        self.pinned_score = None;
         self.clear_sources();
         self.path = Some(result.path);
         self.dirty = false;
@@ -1979,7 +1983,7 @@ impl Session {
     /// The samples are cached by path in `font_cache`, so the second call — after a
     /// **File → New**, which empties the id-keyed bank — costs a map lookup rather than two
     /// hundred megabytes of file.
-    fn adopt_font(&mut self, path: &Path) -> Option<SoundFontId> {
+    pub(super) fn adopt_font(&mut self, path: &Path) -> Option<SoundFontId> {
         let font = self.library_font_data(path)?;
         Some(self.adopt_loaded_library_font(path, font))
     }

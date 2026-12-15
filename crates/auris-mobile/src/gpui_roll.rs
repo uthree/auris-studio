@@ -143,8 +143,6 @@ mod routing;
 #[cfg(target_os = "android")]
 #[path = "gpui_signal_flow.rs"]
 mod signal_flow;
-#[path = "gpui_volume_curve.rs"]
-mod volume_curve;
 use controls::Panel;
 
 #[path = "gpui_arrangement.rs"]
@@ -210,8 +208,6 @@ mod drum_pad_ui;
 mod layer;
 #[cfg(target_os = "android")]
 pub(crate) use layer::shape_summary;
-#[path = "../../auris-gpui/src/ui/contour_graph.rs"]
-mod contour_graph;
 #[path = "../../auris-gpui/src/ui/export_report.rs"]
 mod export_report;
 #[path = "../../auris-gpui/src/ui/layer_shape_ui.rs"]
@@ -438,7 +434,6 @@ pub(super) struct PianoRoll {
     layer_drag: Option<layer::LayerDrag>,
     #[cfg(target_os = "android")]
     slider_axis: Option<controls::SliderAxis>,
-    contour_edit: Option<volume_curve::Edit>,
     performance_added: Vec<(auris_session::prelude::ClipId, technique_choices::Technique)>,
     performance_preview: Option<performance::Preview>,
     parameter_preview: Option<(ParamTarget, f32)>,
@@ -645,7 +640,6 @@ impl PianoRoll {
             layer_drag: None,
             #[cfg(target_os = "android")]
             slider_axis: None,
-            contour_edit: None,
             performance_added: Vec::new(),
             performance_preview: None,
             parameter_preview: None,

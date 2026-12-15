@@ -405,7 +405,7 @@ mod tests {
                     .add_note(clip, Note::new(60, Ticks::ZERO, Ticks(480)))
                     .unwrap();
                 this.session
-                    .set_clip_transforms(clip, vec![NoteTransform::Transpose { semitones: 12 }])
+                    .set_clip_transforms(clip, vec![NoteTransform::Gate { amount: 0.5 }])
                     .unwrap();
                 this.add_layer_on(source);
                 let layer = this.selected_track.unwrap();
@@ -413,8 +413,8 @@ mod tests {
                     .set_layer_shape(
                         layer,
                         LayerShape {
-                            lowest: 72,
-                            highest: 84,
+                            lowest: 60,
+                            highest: 72,
                             ..LayerShape::default()
                         },
                     )
@@ -436,15 +436,19 @@ mod tests {
                     .unwrap();
                 assert_eq!(clips.len(), 1);
                 assert_eq!(clips[0].notes.len(), 1);
-                assert_eq!(clips[0].notes[0].pitch, 72);
+                assert_eq!(clips[0].notes[0].pitch, 60);
+                assert_eq!(clips[0].notes[0].length, Ticks(240));
                 assert!(clips[0].transforms.is_empty());
-                assert_eq!(this.session.midi_clip(clip).unwrap().notes[0].pitch, 60);
+                assert_eq!(
+                    this.session.midi_clip(clip).unwrap().notes[0].length,
+                    Ticks(480)
+                );
             });
             crate::harness::click("editing-undo", cx);
             paint(&app, cx);
             app.read_with(cx, |this, _| {
                 assert_eq!(this.session.layer_source(layer), Some(source));
-                assert_eq!(this.session.layer_shape(layer).unwrap().lowest, 72);
+                assert_eq!(this.session.layer_shape(layer).unwrap().lowest, 60);
                 assert!(
                     this.project()
                         .track(layer)

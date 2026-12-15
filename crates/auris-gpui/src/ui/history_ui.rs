@@ -184,6 +184,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::AddBusTrack => Key::EditAddBusTrack,
         Edit::DeleteTrack => Key::EditDeleteTrack,
         Edit::DuplicateTrack => Key::EditDuplicateTrack,
+        Edit::PlaceExcerpt => Key::EditPlaceExcerpt,
         Edit::AddLayerTrack => Key::EditAddLayerTrack,
         Edit::SetLayerShape => Key::EditSetLayerShape,
         Edit::DetachLayer => Key::EditDetachLayer,

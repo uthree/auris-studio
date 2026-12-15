@@ -420,3 +420,79 @@ fn written_lines_become_one_annotation_line_each_and_undo_with_the_words() {
             .all(|n| n.lyric.is_empty())
     );
 }
+
+#[test]
+fn voice_search_ranks_measured_speakers_by_target_and_resemblance_without_editing() {
+    let config = voice_fixture_dir();
+    crate::testkit::set_thread_directories(Some(crate::testkit::UserDirectories {
+        config: config.path().to_path_buf(),
+        recovery: config.path().join("recovery"),
+    }));
+    let folder = voice_fixture_dir();
+    let path = voice(folder.path(), "https://example.invalid");
+    let mut s = session();
+    let before = s.project().clone();
+    let entry = |speaker: &str, index: u32, features: Vec<f64>, tract_scale: f64| {
+        crate::voice_timbres::VoiceTimbreEntry {
+            voice: path.clone(),
+            voice_name: "Test singer".into(),
+            speaker: speaker.into(),
+            speaker_index: index,
+            file_stamp: crate::voice_timbres::file_stamp(&path),
+            identity: String::new(),
+            algorithm: crate::voice_timbres::ALGORITHM,
+            descriptors: crate::voice_timbres::StoredDescriptors {
+                features,
+                tilt_db: -9.0,
+                aperiodicity: 0.05,
+                tract_scale,
+            },
+        }
+    };
+    s.keep_voice_timbres(vec![
+        entry("First", 0, vec![0.0, 0.0], 1.1),
+        entry("Second", 1, vec![4.0, 1.0], 0.66),
+    ])
+    .unwrap();
+    let settings = crate::Settings {
+        voice_paths: vec![folder.path().to_path_buf()],
+        ..Default::default()
+    };
+    let mut search = |command: serde_json::Value| -> serde_json::Value {
+        let job = s
+            .begin_agent_vocal(serde_json::from_value(command).unwrap(), settings.clone())
+            .unwrap();
+        let VocalStep::Done(text) = s
+            .continue_agent_vocal(job.run(&AtomicBool::new(false)).unwrap())
+            .unwrap()
+        else {
+            panic!("a search answers in one step");
+        };
+        serde_json::from_str(&text).unwrap()
+    };
+    let deep = search(serde_json::json!({"action":"search_voices","targets":{"depth":1.0}}));
+    assert_eq!(deep["sung_now"], 0, "a measured voice is read, not sung");
+    assert_eq!(deep["voices"][0]["speaker"], "Second");
+    assert!(deep["voices"][0]["axes"]["depth"].as_f64().unwrap() > 0.8);
+    assert_eq!(
+        deep["voices"][0]["range"],
+        "not measured; measure_voice_range"
+    );
+    let like = search(serde_json::json!({"action":"search_voices",
+        "like":{"voice":path,"speaker":"First"}}));
+    assert_eq!(like["voices"].as_array().unwrap().len(), 1);
+    assert_eq!(like["voices"][0]["speaker"], "Second");
+    let named = search(serde_json::json!({"action":"search_voices","name":"first"}));
+    assert_eq!(named["matching"], 1);
+    assert!(
+        s.begin_agent_vocal(
+            serde_json::from_value(serde_json::json!({"action":"search_voices",
+                "melody":{"low":70,"high":60}}))
+            .unwrap(),
+            settings.clone()
+        )
+        .is_err()
+    );
+    assert_eq!(s.project(), &before);
+    crate::testkit::set_thread_directories(None);
+}

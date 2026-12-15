@@ -1,0 +1,187 @@
+﻿<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>グランドピアノの聴き比べ</title>
+<style>
+:root{color-scheme:light dark;--line:var(--border, #8886);--tint:var(--secondary,#8881);--tone:light-dark(#12695c,#71d9c6)}
+body{margin:0 auto;max-width:680px;font:15px/1.6 var(--font-sans,system-ui)}
+main{padding:16px;border:1px solid var(--line);border-radius:var(--radius,16px)}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{font-size:13px;font-weight:650;letter-spacing:.07em}
+#steps{display:flex;gap:5px;margin:10px 0 16px}
+i{border-radius:2px;flex:1;height:4px;background:var(--line)}
+i.on{background:var(--tone)}
+button,textarea{font:inherit;color:inherit;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;background:transparent;padding:10px;min-width:0}
+button{cursor:pointer;flex:1;font-weight:600}
+button:hover{background:var(--tint)}
+button[aria-pressed=true]{border-color:var(--tone);color:var(--tone);background:color-mix(in srgb,var(--tone) 10%,transparent)}
+button:disabled{opacity:.42;cursor:default}
+#next{background:var(--tone);color:light-dark(white,#092a25);border:none}
+.player{padding:14px;background:var(--tint);border-radius:12px}
+.play{font-size:21px;padding:12px}
+input{accent-color:var(--tone)}
+#seek{width:100%;margin:16px 0 4px}
+#time{font-variant-numeric:tabular-nums}
+p{margin:12px 0 8px}
+small,label,#time{font-size:13px}
+textarea{width:100%;margin:12px 0 6px;resize:vertical}
+#note{min-height:1.6em;margin:6px 0;display:block}
+#results{white-space:pre-line;line-height:1.8}
+@media(max-width:440px){main{padding:10px}.row{gap:5px}button{padding:9px 5px}body{font-size:14px}}
+</style>
+<main>
+<header><span>グランドピアノの聴き比べ</span><span id="counter"></span></header>
+<div id="steps"></div>
+<section id="test">
+<div class="player">
+<div class="row">
+<button class="play" id="a">▶ A</button><button class="play" id="b">▶ B</button>
+</div>
+<input id="seek" type="range" min="0" max="7" step="0.01" value="0" aria-label="再生位置">
+<div class="row"><span id="time">0.0 / 7.0 秒</span><button id="pause">一時停止</button><button id="restart">最初から</button><label><input id="loop" type="checkbox" checked>反復</label></div>
+</div>
+<small id="note" role="status"></small>
+<p>どちらが生のグランドピアノに近く聴こえますか？</p>
+<div class="row" id="choices"><button>A</button><button>B</button><button>差なし</button><button>判断保留</button></div>
+<textarea id="memo" rows="2" placeholder="気づいたことや秒数（任意）" aria-label="試聴メモ"></textarea>
+<div class="row"><button id="back">前の組</button><button id="next" disabled>次の組へ</button></div>
+</section>
+<section id="done" hidden><div id="results"></div>
+<div class="row"><button id="save">結果を保存</button><button id="again">再試聴</button></div></section>
+</main>
+<script>
+"use strict";
+const clips=/*AUDIO*/[];
+const $=id=>document.getElementById(id);
+const buttons=Array.from($("choices").children);
+const pick=n=>Math.floor(Math.random()*n);
+function shuffle(items){
+ for(let i=items.length-1;i>0;i--){const j=pick(i+1);[items[i],items[j]]=[items[j],items[i]]}
+ return items;
+}
+function schedule(){
+ const sides=shuffle([0,0,1,1]);
+ const list=shuffle(sides.map((a,i)=>[i,a,1-a]));
+ const [i,a,b]=list[0],same=pick(2);
+ list.splice(1+pick(4),0,[4,same,same]);
+ list.push([i,b,a]);
+ return list;
+}
+let rounds,answers,index,ctx,tracks=[],offset=0,started=0,side=0,loading=false;
+const duration=7;
+function position(){
+ if(!tracks.length)return offset;
+ const elapsed=Math.max(0,ctx.currentTime-started);
+ return $("loop").checked?elapsed%duration:Math.min(duration,elapsed);
+}
+function stop(){
+ offset=position();
+ for(const [s,g] of tracks){s.stop();s.disconnect();g.disconnect()}
+ tracks=[];
+ $("pause").textContent="再開";
+}
+const buffers=new Map();
+async function decode(k){
+ if(!buffers.has(k)){
+  const bytes=Uint8Array.from(atob(clips[rounds[index][0]][k]),c=>c.charCodeAt(0));
+  buffers.set(k,await ctx.decodeAudioData(bytes.buffer));
+ }
+ return buffers.get(k);
+}
+function update(){
+ const r=answers[index];
+ for(const [j,b] of buttons.entries()){
+  b.disabled=!r.heard.every(Boolean);
+  b.setAttribute("aria-pressed",j===r.vote);
+ }
+ $("next").disabled=loading||r.vote===null;
+ $("back").disabled=loading||index===0;
+ $("next").textContent=index===5?"結果を開く":"次の組へ";
+ $("pause").disabled=!ctx||loading;
+ $("seek").disabled=$("restart").disabled=$("loop").disabled=loading;
+ $("note").textContent=loading?"音声を準備中…":"A・Bで同じ位置から切り替え。両方を聴くと回答できます。";
+}
+async function play(which){
+ if(loading)return;
+ loading=true;update();
+ try{
+  ctx??=new AudioContext();
+  await ctx.resume();
+  side=which;
+  if(!tracks.length){
+   const pair=[await decode(rounds[index][1]),await decode(rounds[index][2])];
+   if(offset>=duration)offset=0;
+   const at=ctx.currentTime+.015;
+   started=at-offset;
+   tracks=pair.map((buffer,i)=>{
+    const s=ctx.createBufferSource(),g=ctx.createGain();
+    s.buffer=buffer;s.loop=$("loop").checked;g.gain.value=Number(i===side);
+    s.connect(g).connect(ctx.destination);s.start(at,offset);
+    return [s,g];
+   });
+  }else{
+   for(const [j,[,g]] of tracks.entries())g.gain.setTargetAtTime(Number(j===side),ctx.currentTime,.004);
+  }
+  answers[index].heard[side]=true;
+  $("pause").textContent="一時停止";
+ }catch(err){
+  loading=false;update();$("note").textContent="再生できません。ブラウザーで開いてください。 "+err.message;return;
+ }
+ loading=false;update();
+}
+function seek(t){
+ if(loading)return;
+ const active=tracks.length;stop();offset=t;
+ if(active)play(side);
+}
+function show(i){
+ stop();offset=0;side=0;index=i;buffers.clear();
+ $("counter").textContent=(index+1)+" / 6";
+ $("steps").innerHTML=rounds.map((_,j)=>j<=i?'<i class="on"></i>':'<i></i>').join("");
+ $("memo").value=answers[i].memo;update();
+}
+function reset(){
+ rounds=schedule();
+ answers=rounds.map(()=>({vote:null,memo:"",heard:[false,false]}));
+ $("done").hidden=true;$("test").hidden=false;show(0);
+}
+function reveal(){
+ stop();$("test").hidden=true;$("done").hidden=false;$("counter").textContent="結果";
+ const titles=["弱い分散和音","高音の旋律","ペダルの深さ","弱音のレガート","同一音源"];
+ const labels=["改修前","改修後","差なし","判断保留"];
+ const votes=answers.map(({vote},j)=>vote<2?rounds[j][vote+1]:vote);
+ const control=rounds.findIndex(r=>r[0]===4);
+ const primary=votes.slice(0,5).filter((_,j)=>j!==control);
+ const totals=labels.map((l,i)=>l+" "+primary.filter(v=>v===i).length).join("　");
+ const detail=rounds.map(([k,a,b],j)=>{
+  const {vote,memo}=answers[j];
+  return (j+1)+"　"+titles[k]+"　A＝"+labels[a]+" / B＝"+labels[b]+"　回答 "+buttons[vote].textContent+(memo?"\n　"+memo:"");
+ });
+ $("results").textContent="4組の選択（確認用の2組を除く）\n"+totals+"\n\n同じ音の組　"+buttons[answers[control].vote].textContent+"\n順を逆にした再試聴　"+labels[votes[0]]+" → "+labels[votes[5]]+"\n\n"+detail.join("\n")+"\n\n";
+}
+$("a").onclick=()=>play(0);$("b").onclick=()=>play(1);
+$("seek").oninput=e=>seek(+e.target.value);
+$("restart").onclick=()=>{if(tracks.length)seek(0);else{offset=0;play(side)}};
+$("pause").onclick=()=>tracks.length?stop():play(side);
+$("loop").onchange=()=>{if(tracks.length)seek(Math.max(0,ctx.currentTime-started)%duration)};
+$("memo").oninput=e=>answers[index].memo=e.target.value;
+buttons.forEach((b,i)=>b.onclick=()=>{answers[index].vote=i;update()});
+$("back").onclick=()=>show(index-1);
+$("next").onclick=()=>index===5?reveal():show(index+1);
+$("again").onclick=reset;
+$("save").onclick=()=>{
+ const link=document.createElement("a");
+ link.href=URL.createObjectURL(new Blob(["\uFEFF"+$("results").textContent],{type:"text/plain;charset=utf-8"}));
+ link.download="piano-test.txt";link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+};
+function frame(){
+ const t=Math.max(0,position());
+ if(t>=duration&&tracks.length)stop();
+ $("seek").value=t;$("time").textContent=t.toFixed(1)+" / 7.0 秒";
+ ["a","b"].forEach((id,i)=>$(id).setAttribute("aria-pressed",!!tracks.length&&side===i));
+ requestAnimationFrame(frame);
+}
+reset();frame();
+</script>
+</html>

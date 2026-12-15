@@ -161,6 +161,10 @@ impl AurisApp {
     /// Load inline references once, off the UI thread, without opening a preview pane.
     pub(crate) fn load_inline_attachments(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         for path in paths {
+            // A song attached to the workshop is not a reference to preview: it has no inline form.
+            if auris_agent::workshop::is_project_file(&path) {
+                continue;
+            }
             if self
                 .inline_attachments
                 .iter()

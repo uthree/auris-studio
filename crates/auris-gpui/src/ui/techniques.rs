@@ -15,7 +15,7 @@ use gpui::{AnyElement, Pixels, Point, prelude::*};
 
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::performance::{PerformDial, dial_fraction, offers_dial};
+use crate::ui::performance::{PerformDial, dial_fraction};
 use crate::ui::widgets::{ButtonStyle, button};
 
 pub use super::technique_choices::{Technique, techniques_shown, techniques_to_add};
@@ -56,9 +56,6 @@ impl AurisApp {
         let mut rows = Vec::new();
         for technique in techniques_shown(family, stack, &added) {
             match technique {
-                Technique::Sustain => {
-                    rows.push(self.performance_slider(clip, PerformDial::Sustain, stack, cx))
-                }
                 Technique::Pedal => {
                     rows.push(self.performance_slider(clip, PerformDial::Pedal, stack, cx))
                 }
@@ -68,16 +65,8 @@ impl AurisApp {
                 Technique::Voicing => {
                     rows.push(self.performance_slider(clip, PerformDial::Voicing, stack, cx))
                 }
-                Technique::Slide => {
-                    rows.push(self.performance_slider(clip, PerformDial::Slide, stack, cx))
-                }
-                Technique::Mute => {
-                    rows.push(self.performance_slider(clip, PerformDial::Mute, stack, cx))
-                }
                 Technique::Ghost => {
-                    if offers_dial(family, stack, PerformDial::Brush) {
-                        rows.push(self.performance_slider(clip, PerformDial::Brush, stack, cx));
-                    }
+                    rows.push(self.performance_slider(clip, PerformDial::GhostLevel, stack, cx));
                     rows.extend(self.ghost_detail_rows(clip, stack, cx));
                 }
                 Technique::Strum => {
@@ -145,11 +134,8 @@ mod tests {
         let to_add = techniques_to_add(PresetFamily::Keys, empty, &[]);
         assert!(to_add.contains(&Technique::Pedal));
         assert!(to_add.contains(&Technique::Strum));
-        // A keyboard is not offered a damped string or a slide; its melodic expression is only
-        // the octave doubling, so that is offered.
-        assert!(!to_add.contains(&Technique::Mute));
-        assert!(!to_add.contains(&Technique::Slide));
-        assert!(to_add.contains(&Technique::Pitch));
+        // A keyboard is not offered pitch bends.
+        assert!(!to_add.contains(&Technique::Pitch));
 
         let pedalled = [NoteTransform::Pedal { amount: 0.5 }];
         assert_eq!(
@@ -163,17 +149,22 @@ mod tests {
     fn an_added_technique_stays_drawn_at_zero_and_one_in_use_shows_on_any_instrument() {
         let empty: &[NoteTransform] = &[];
         assert_eq!(
-            techniques_shown(PresetFamily::Guitar, empty, &[Technique::Mute]),
-            vec![Technique::Mute]
+            techniques_shown(PresetFamily::Guitar, empty, &[Technique::Pitch]),
+            vec![Technique::Pitch]
         );
         // Added from the menu on another clip, or before the instrument changed: not offered,
         // so not drawn.
-        assert!(techniques_shown(PresetFamily::Keys, empty, &[Technique::Mute]).is_empty());
+        assert!(techniques_shown(PresetFamily::Keys, empty, &[Technique::Pitch]).is_empty());
         // A stage a preset or an agent left behind is drawn, so it can be turned off.
-        let muted = [NoteTransform::Mute { amount: 0.4 }];
+        let pitched = [NoteTransform::Pitch {
+            settings: PitchPerformance {
+                vibrato: 0.3,
+                ..Default::default()
+            },
+        }];
         assert_eq!(
-            techniques_shown(PresetFamily::Keys, &muted, &[]),
-            vec![Technique::Mute]
+            techniques_shown(PresetFamily::Keys, &pitched, &[]),
+            vec![Technique::Pitch]
         );
     }
 

@@ -231,7 +231,7 @@ impl AurisApp {
                                 == Some(auris_agent::AttachmentKind::Midi)
                             {
                                 this.edit_midi_attachment(path.clone(), cx);
-                            } else if !reattach {
+                            } else if !reattach && !auris_agent::workshop::is_project_file(&path) {
                                 this.open_agent_attachment(path.clone(), cx);
                             }
                             cx.notify();

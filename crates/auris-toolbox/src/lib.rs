@@ -56,6 +56,7 @@ mod project_files;
 mod recognition;
 mod reports;
 mod saved_listening;
+pub mod web_page;
 pub use reports::read_report;
 pub mod plugin_paths;
 mod sound_search;
@@ -67,7 +68,7 @@ pub use catalog::{ToolDefinition, argument_error_hint, parameter_schema, tool_ca
 pub use drums::analyze_drum_kit;
 pub use editing::{analyze_music, inspect_composition};
 pub use project_files::create_project;
-pub use recognition::analyze_chords;
+pub use recognition::{analyze_chords, transcribe_audio};
 pub use track_editing::convert_track_to_audio;
 
 /// Shared composition guidance for writing foreground phrases through any agent transport.
@@ -107,6 +108,7 @@ argument error. Correct the named field before retrying; never invent tools, IDs
 Shared session commands use the same arguments in every backend, with project added for saved execution.
 Changed saved commands keep one version; live commands use one Undo and remain unsaved.
 
+When offered, read_web_page reads a search_internet result; check the page before relying on a snippet.
 For online SFX, use search_internet when offered, then audio_assets inspect_page for static audio links
 and credit claims. Use preview_url to measure a direct audio file before import, and pass its sha256
 as expected_sha256 with the confirmed source_page, attribution and license. audio_assets also finds
@@ -119,6 +121,7 @@ sound_design analyze and compare_to, then import_audio or load_sample only the s
 Search script_tools before writing a reusable script. Inspect the shared version before running it in the current project.
 For sample edits, request sound_design analyze with profile {} for short-time RMS, quiet regions and band energy over time. Use inspect_join for a cut or loop seam to measure each channel's sample step and find a nearby cut with a smaller step. Use the source_frame and clip_seconds coordinates to align edits.
 import_audio copies local files; edit_clip handles placement/gain/fades. Use mixer_graph for track EQ.
+For audio transcription, import the audio onto a guide track, run transcribe_audio (profile 'polyphonic' for chords/piano/mixes via bundled Basic Pitch ONNX, 'instrument' for monophonic melodies, or 'voice' for singing) and analyze_chords (works on both audio and note tracks), then refine against the guide using listen overlay when audio listening is available.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
 give render, export_midi, export_timeline, verify_render, load_sample, import_audio and import_midi a relative path such as renders/mix.wav
@@ -167,7 +170,8 @@ set_sidechain replaces or clears a sidechain. Add/remove/move/enable inserts and
 through this tool. All routing must remain a DAG. Parallel effects use bus branches.
 Use automation for parameter curves. Static settings may be overridden by existing automation.
 
-Choose a singer voice with list_voices/set_singer_voice and inspect_singer; write_lyrics then sing creates
+Choose a singer voice with list_voices/set_singer_voice and inspect_singer, by measured range where the
+voices have one (measure_voice_range); write_lyrics then sing creates
 a real take. Confirm take_state current before completion. A guide voice or stale take is unfinished.
 Every song with words must carry the song-wide lyrics annotation (video captions and lyric sheets read it,
 never the clips): write_lyrics writes it for the lines it sets; after editing sung notes or
@@ -188,12 +192,11 @@ Treat FAIL as unfinished. Use read_report to page an immutable large report inst
 Search documentation for application questions. Preserve unrelated score data and report incomplete work honestly.";
 
 /// Shared live/saved guidance for choosing and verifying non-destructive articulations.
-pub const PERFORMANCE_INSTRUCTIONS: &str = "\nFor playing-feel edits, inspect_performance first, set only the requested controls, then independently inspect_performance again.
-For a part's starting feel, performance_presets lists presets by instrument family; apply the one matching the part's instrument and genre, then tune with set_performance. Listing with a clip adds suggested_preset for its instrument and notes. Typed notes play exactly on the grid until a stage moves them. Save a preset only when the user asks to keep a feel.
-Choose settings.slide for a brief discrete intermediate MIDI note between pitches; it is not continuous pitch bend. It needs an unambiguous single-note line, at least two semitones of movement, no overlap and no gap longer than one quarter note.
-Choose settings.pitch.glide_ms for a smooth continuous pitch connection. It follows the final performed notes: isolated notes must last at least 80 ms, the gap must be at most 60 ms and the interval at most 24 semitones. Gate, timing and overlaps can prevent a connection. Repeated pitches need no pitch movement. Do not enable both gestures unless the requested articulation calls for both.
+pub const PERFORMANCE_INSTRUCTIONS: &str = "\nFor a part's starting feel, apply a matching preset across tracks in ONE set_performance batch (edits: [{track, preset, settings?}, ...]) using the supplied performance_presets names, then tune individual clips without rewriting notes. Typed notes play exactly on the grid until a stage moves them.
+For targeted playing-feel edits on an existing stack, inspect_performance first, set only the requested controls, then independently inspect_performance again.
+Choose settings.pitch.glide_ms for a smooth continuous pitch connection. It follows the final performed notes: isolated notes must last at least 80 ms, the gap must be at most 60 ms and the interval at most 24 semitones. Gate, timing and overlaps can prevent a connection. Repeated pitches need no pitch movement.
 For guitar strokes, settings.strum spreads simultaneous pitches; it cannot turn a single-note arpeggio into chord strokes while preserving the score.
-Verify note_effects for strokes and inserted slide notes, and pitch_effects for generated controller changes and the separate glide contribution. Read completeness, effectiveness and warnings, not just stored values. An incomplete measurement is unknown, not success or proof of no effect. Authored bends or another active gesture do not establish that glide contributed.
+Verify note_effects for strokes and pitch_effects for generated controller changes and the separate glide contribution. Read completeness, effectiveness and warnings, not just stored values. An incomplete measurement is unknown, not success or proof of no effect. Authored bends or another active gesture do not establish that glide contributed.
 If a gesture has no effect, explain the reported conditions; do not silently rewrite notes, fill rests or change the instrument to force it. Preserve unrelated performance settings, notes, curves and recipes.
 Compare the same short rendered range before and after when verifying audible response. Use local inspect_audio and performance diagnostics for this mechanical check. Read measured gap durations rather than guessing from beat labels. Controller changes do not establish that a hosted patch responds, and changed audio does not prove musical improvement. Never claim to have listened from measurements alone.\n";
 
@@ -785,7 +788,8 @@ pub mod accompany {
         /// The parts to write: lead, chords, pad, arp, bass, drums, kick, snare or hat.
         /// Bass, chords and drums when left out.
         pub parts: Option<Vec<String>>,
-        /// The first part's seed; the rest count up from it. 0 when left out.
+        /// The first part's seed; the rest count up from it. Drawn at random when left out,
+        /// and reported.
         pub seed: Option<u64>,
     }
 
@@ -809,8 +813,9 @@ pub mod accompany {
         };
         let mut session = opened(&args.project)?;
         let id = ClipId(args.clip);
+        let seed = args.seed.unwrap_or_else(|| session.fresh_seed());
         let report = session
-            .accompany(id, &parts, args.seed.unwrap_or(0))
+            .accompany(id, &parts, seed)
             .map_err(|error| error.to_string())?;
         save_from_tool(&mut session)?;
 
@@ -826,13 +831,14 @@ pub mod accompany {
             .collect();
         let mut text = format!(
             "Read the melody in {} — {} bars — and wrote {} chords under it. Key: {}. \
-             Band: {} ({} notes between them). Saved.",
+             Band: {} ({} notes between them), seed {} counting up part by part. Saved.",
             args.clip,
             report.bars,
             report.chords,
             report.key.to_text(),
             band.join(", "),
             report.notes,
+            seed,
         );
         if report.substituted {
             text.push_str(

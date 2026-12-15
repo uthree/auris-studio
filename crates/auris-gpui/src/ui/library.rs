@@ -518,6 +518,18 @@ impl AurisApp {
                             this.open_timbre_map(cx);
                             cx.notify();
                         }),
+                    ))
+                    .child(crate::ui::widgets::button(
+                        "open-voice-map",
+                        self.t(Key::VoiceMap),
+                        crate::ui::widgets::ButtonStyle::Normal,
+                        false,
+                        theme.accent,
+                        &theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_voice_map(cx);
+                            cx.notify();
+                        }),
                     )),
             )
             .child(self.library_search_field(cx))

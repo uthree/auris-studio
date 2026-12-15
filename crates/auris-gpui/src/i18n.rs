@@ -366,6 +366,10 @@ mod tests {
                 auris_session::performance_presets::KeepRefusal::Exists,
             ),
             SessionError::UnknownComment(4),
+            SessionError::TooManyRangeSpeakers {
+                limit: 64,
+                offered: 90,
+            },
             SessionError::UnknownMixerNode("effect:9".into()),
             SessionError::EmptyComment,
             SessionError::UnknownGlissando(3),

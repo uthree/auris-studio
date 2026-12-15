@@ -7,7 +7,7 @@ use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, prelude::*};
 
-pub(crate) use super::performance_dials::{PitchDial, pitch_settings, with_pitch_settings};
+pub(crate) use super::performance_dials::PitchDial;
 impl AurisApp {
     pub(crate) fn pitch_detail_rows(
         &self,
@@ -29,7 +29,7 @@ impl AurisApp {
         let offered = |dial: PitchDial| {
             crate::ui::performance::offers_dial(family, stack, PerformDial::Pitch(dial))
         };
-        if !offered(PitchDial::Scoop) && !offered(PitchDial::OctaveAbove) {
+        if !offered(PitchDial::Scoop) {
             return Vec::new();
         }
         let mut rows = vec![
@@ -53,9 +53,6 @@ impl AurisApp {
                     continue;
                 }
                 rows.push(self.performance_slider(clip, PerformDial::Pitch(dial), stack, cx));
-                if dial == PitchDial::VolumeSwell {
-                    rows.extend(self.volume_contour_rows(clip, stack, cx));
-                }
             }
         }
         rows
@@ -69,7 +66,7 @@ mod tests {
     use gpui::{TestAppContext, point, px, size};
 
     #[gpui::test]
-    fn controller_and_octave_dials_edit_performance_and_undo_without_changing_source(
+    fn brightness_dial_edits_performance_and_undoes_without_changing_source(
         cx: &mut TestAppContext,
     ) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
@@ -84,43 +81,27 @@ mod tests {
         resize(&app, cx, size(px(1920.0), px(3000.0)));
         click("score-performed", cx);
         click("perform-pitch-details", cx);
-        for (dial, selector) in [
-            (PitchDial::Modulation, "perform-dial-28"),
-            (PitchDial::VolumeSwell, "perform-dial-29"),
-            (PitchDial::OctaveAbove, "perform-dial-30"),
-            (PitchDial::OctaveBelow, "perform-dial-31"),
-        ] {
-            paint(&app, cx);
-            let at = cx.debug_bounds(selector).unwrap().center();
-            let end = point(at.x + px(60.0), at.y);
-            press(cx, at);
-            drag_to(cx, end);
-            release(cx, end);
-            paint(&app, cx);
-            app.read_with(cx, |this, _| {
-                let source = this.session.midi_clip(clip).unwrap();
-                assert!(dial.fraction(&source.transforms) > 0.0);
-                assert!(source.controllers.is_empty());
-                assert_eq!(source.notes.len(), 1);
-                if matches!(dial, PitchDial::OctaveAbove | PitchDial::OctaveBelow) {
-                    assert_eq!(this.score_preview_notes().unwrap().len(), 2);
-                } else {
-                    let which = if dial == PitchDial::Modulation {
-                        ClipCurve::MODULATION
-                    } else {
-                        ClipCurve::Controller(7)
-                    };
-                    assert!(source.has_generated_curve(which));
-                }
-            });
-            app.update(cx, |this, _| this.undo());
-            app.read_with(cx, |this, _| {
-                assert_eq!(
-                    dial.fraction(this.session.clip_transforms(clip).unwrap()),
-                    0.0
-                )
-            });
-        }
+        paint(&app, cx);
+        let at = cx.debug_bounds("perform-dial-28").unwrap().center();
+        let end = point(at.x + px(60.0), at.y);
+        press(cx, at);
+        drag_to(cx, end);
+        release(cx, end);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let source = this.session.midi_clip(clip).unwrap();
+            assert!(PitchDial::Brightness.fraction(&source.transforms) > 0.0);
+            assert!(source.controllers.is_empty());
+            assert_eq!(source.notes.len(), 1);
+            assert!(source.has_generated_curve(ClipCurve::BRIGHTNESS));
+        });
+        app.update(cx, |this, _| this.undo());
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                PitchDial::Brightness.fraction(this.session.clip_transforms(clip).unwrap()),
+                0.0
+            )
+        });
     }
 
     #[gpui::test]

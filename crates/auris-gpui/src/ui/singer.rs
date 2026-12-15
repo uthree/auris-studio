@@ -223,6 +223,7 @@ impl AurisApp {
             );
         }
         menu.separator()
+            .item(self.t(Key::CmdFindVoices), MenuCommand::FindVoices(track))
             .item(
                 self.t(Key::CmdChooseVoice),
                 MenuCommand::ChooseSingerVoice(track),

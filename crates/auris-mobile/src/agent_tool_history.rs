@@ -30,11 +30,17 @@ pub(crate) fn trace(session: &auris_session::Session, event: &Value) {
 #[derive(Default)]
 pub(crate) struct ToolHistory {
     calls: HashMap<String, (String, String)>,
+    completed: usize,
     permission: Option<String>,
     local: HashMap<String, bool>,
 }
 
 impl ToolHistory {
+    /// Number of worker results for the current turn, including edits shown in a local card.
+    pub(crate) fn completed(&self) -> usize {
+        self.completed
+    }
+
     /// An edit card already represents this outcome. If the worker later fails
     /// while processing a successful edit, that second failure must stay visible.
     pub(crate) fn recorded_edit(&mut self, ok: bool) {
@@ -64,6 +70,7 @@ impl ToolHistory {
                     });
             }
             "result" => {
+                self.completed += 1;
                 let id = call_id(event, name);
                 if self.permission.as_ref() == Some(&id) {
                     self.permission = None;
@@ -176,6 +183,7 @@ mod tests {
             let result = history.observe(&json!({"event":"result","tool":"read_notes","call_id":id,"ok":false,"text":"bad clip\nreason"}));
             if id == "edit" {
                 assert!(result.is_none());
+                assert_eq!(history.completed(), 2);
                 continue;
             }
             let Some(ConversationContent::Tool {

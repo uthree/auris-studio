@@ -177,6 +177,11 @@ mod tests {
             if id.contains("bell") {
                 assert!(e.decaying, "a struck bell does not sustain: {e:?}");
             }
+            if id == "auris.physical.bell" {
+                for (pitch, note) in &envelope.by_pitch {
+                    assert!(note.decaying, "bell at MIDI {pitch}: {note:?}");
+                }
+            }
         }
     }
 }

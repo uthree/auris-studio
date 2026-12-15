@@ -13,7 +13,7 @@ use auris_session::prelude::*;
 
 use gpui::{Pixels, Point};
 
-use crate::{app::AurisApp, ui::part_recipe::next_seed};
+use crate::app::AurisApp;
 
 use super::{ContextMenu, MenuCommand};
 
@@ -378,11 +378,6 @@ impl AurisApp {
         }
     }
 
-    /// A seed nobody has used yet, for the next clip that needs one.
-    pub(super) fn next_seed(&self) -> u64 {
-        next_seed(self.project())
-    }
-
     /// Says what was written, in the words the preset picker used.
     pub(super) fn report_clip(&mut self, preset: ClipPreset, clip: ClipId) {
         let notes = self
@@ -586,39 +581,6 @@ mod tests {
                 MenuCommand::FreezeClip(clip),
             ]
         );
-    }
-
-    #[test]
-    fn a_new_clip_takes_a_seed_no_other_clip_is_using() {
-        let mut project = Project::new("Song", 48_000.0);
-        assert_eq!(
-            next_seed(&project),
-            1,
-            "the first clip has to start somewhere"
-        );
-
-        let track = project.add_instrument_track("Keys", "auris.synth.chiptune");
-        let clip = project
-            .add_midi_clip(track, "One", Ticks::ZERO, Ticks(3840))
-            .unwrap();
-        if let Some(midi) = project.midi_clip_mut(clip) {
-            midi.recipe = Some(ClipRecipe::new(ClipPreset::Lead, 41));
-        }
-        assert_eq!(next_seed(&project), 42);
-
-        // A clip somebody played holds no seed and must not be counted as holding zero.
-        let played = project
-            .add_midi_clip(track, "Two", Ticks(3840), Ticks(3840))
-            .unwrap();
-        assert!(project.midi_clip(played).unwrap().1.recipe.is_none());
-        assert_eq!(next_seed(&project), 42);
-
-        // A generated clip dragged onto a singer track keeps its recipe, and its seed stays
-        // in the survey: counted only on instrument tracks, seed 41 would be handed out again
-        // and the "new" phrase would be the moved one, note for note.
-        let singer = project.add_singer_track("Voice", "auris.synth.vocal");
-        assert!(project.move_clip_to_track(clip, singer));
-        assert_eq!(next_seed(&project), 42, "the moved seed still counts");
     }
 
     #[gpui::test]

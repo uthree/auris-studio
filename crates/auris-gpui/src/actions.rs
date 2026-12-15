@@ -105,6 +105,8 @@ actions!(
         AddSingerTrack,
         /// Choose the voice model a singer track is sung by.
         ChooseSingerVoice,
+        /// Open Find Voices: every installed voice placed by how it sounds.
+        FindVoices,
         NextSingerSpeaker,
         /// Render the selected singer track through its voice model.
         Sing,
@@ -560,6 +562,7 @@ bindable! {
         // No keystrokes: choosing a voice happens once per track, and a render that takes tens
         // of seconds is a command to reach for on purpose, the way balancing is.
         "track.choose_voice",   GroupTrack,     CmdChooseVoice,        ""            => ChooseSingerVoice;
+        "track.find_voices",    GroupTrack,     CmdFindVoices,         ""            => FindVoices;
         "track.next_speaker",   GroupTrack,     CmdNextSpeaker,        ""            => NextSingerSpeaker;
         "track.sing",           GroupTrack,     CmdSing,               ""            => Sing;
         "track.add_audio",      GroupTrack,     CmdAddAudioTrack,      "secondary-shift-t" => AddAudioTrack;

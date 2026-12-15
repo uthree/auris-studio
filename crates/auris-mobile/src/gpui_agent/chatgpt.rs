@@ -10,14 +10,25 @@ impl AgentPanel {
     }
 
     pub(super) fn read_chat_session(&mut self, action: &str) {
-        self.chat_session =
-            Some(
-                Connection::chatgpt(action).unwrap_or_else(|message| ChatSession {
-                    status: "error".into(),
-                    message,
-                    ..Default::default()
-                }),
-            );
+        let next = Connection::chatgpt(action).unwrap_or_else(|message| ChatSession {
+            status: "error".into(),
+            message,
+            ..Default::default()
+        });
+        // Only fixed, locally generated state labels belong in the issue log.
+        if self
+            .chat_session
+            .as_ref()
+            .is_none_or(|old| old.status != next.status || old.message != next.message)
+        {
+            match next.status.as_str() {
+                "busy" if !next.message.is_empty() => log::info!("ChatGPT: {}", next.message),
+                "error" => log::warn!("ChatGPT: {}", next.message),
+                "ready" => log::info!("ChatGPT: ready"),
+                _ => {}
+            }
+        }
+        self.chat_session = Some(next);
     }
 }
 
@@ -64,10 +75,17 @@ impl PianoRoll {
             .child(div().text_sm().child(Key::ChatGptUsage.get(lang)))
             .child(session.message.clone());
         if session.status == "busy" {
-            return panel.child(Key::ChatGptWaiting.get(lang)).child(
-                button("chatgpt-cancel", Key::Cancel.get(lang))
-                    .on_click(cx.listener(|view, _, _, cx| view.chat_action("cancel", cx))),
-            );
+            return panel
+                .children(
+                    session
+                        .message
+                        .is_empty()
+                        .then(|| Key::ChatGptWaiting.get(lang)),
+                )
+                .child(
+                    button("chatgpt-cancel", Key::Cancel.get(lang))
+                        .on_click(cx.listener(|view, _, _, cx| view.chat_action("cancel", cx))),
+                );
         }
         if session.status == "ready" {
             panel = panel.child(

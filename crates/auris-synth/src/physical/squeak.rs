@@ -18,10 +18,10 @@
 use std::f32::consts::TAU;
 
 /// Most harmonics of the knocking that are summed; those past the band edge are left out.
-const HARMONICS: usize = 6;
+const HARMONICS: usize = 3;
 
 /// How much of the squeak is friction hiss rather than the ridges' tone.
-const HISS: f32 = 0.35;
+const HISS: f32 = 0.70;
 
 /// How far the hand's speed wanders while it slides, as a gain on noise smoothed over a few
 /// milliseconds: a couple of percent, for a fingertip does not glide at an even rate.
@@ -33,14 +33,48 @@ const WOBBLE: f32 = 1.2;
 struct Grain {
     phase: f32,
     noise: u32,
-    hiss: f32,
+    low: f32,
+    high: f32,
+    low_step: f32,
+    high_step: f32,
+    skin: [f32; 2],
+    skin_step: f32,
+    roughness: f32,
+    scrape_gain: f32,
+    drift_step: f32,
+    pressure: f32,
+    target: f32,
     wander: f32,
 }
 
 impl Grain {
-    fn seeded(seed: u32) -> Self {
+    fn seeded(seed: u32, rate: f32, winding: f32) -> Self {
+        let roughness = ((winding - 0.0004) / 0.00015).clamp(0.0, 1.0);
+        // Match the differentiated low-pass at the centre of the measured
+        // scratch band. White noise power per Hz also falls as rate rises.
+        let response = |hz: f32| {
+            let step = 1.0 - (-TAU * 6200.0 / hz).exp();
+            let delta = 2.0 * (0.5 * TAU * 4500.0 / hz).sin();
+            step * delta / (step * step + (1.0 - step) * delta * delta).sqrt()
+        };
+        let scrape_gain = if roughness > 0.0 {
+            let hz = rate.clamp(12_000.0, 192_000.0);
+            0.76 * (hz / 24_000.0).sqrt() * response(24_000.0) / response(hz)
+        } else {
+            0.0
+        };
         Self {
             noise: seed | 1,
+            low_step: 1.0 - (-TAU * 800.0 / rate).exp(),
+            high_step: 1.0 - (-TAU * 6200.0 / rate).exp(),
+            skin_step: 1.0 - (-TAU * 2400.0 / rate).exp(),
+            // Coarse roundwounds produce a broadband scrape alongside
+            // the vibration transmitted through the soft finger pad.
+            roughness,
+            scrape_gain,
+            drift_step: 1.0 - (-96.0 / rate).exp(),
+            pressure: 1.0,
+            target: 1.0,
             ..Self::default()
         }
     }
@@ -51,21 +85,42 @@ impl Grain {
         self.noise ^= self.noise >> 17;
         self.noise ^= self.noise << 5;
         let white = self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
-        self.wander += 0.002 * (white - self.wander);
+        self.wander += self.drift_step * (white - self.wander);
         let cycles = cycles * (1.0 + WOBBLE * self.wander);
-        self.phase = (self.phase + cycles.max(0.0)).fract();
+        // Each winding catches and releases the skin with a different force.
+        self.phase += cycles.max(0.0);
+        if self.phase >= 1.0 {
+            self.phase = self.phase.fract();
+            self.target = 1.0 + 0.55 * white;
+        }
+        self.pressure += self.low_step * (self.target - self.pressure);
         let mut tone = 0.0;
         for harmonic in 1..=HARMONICS {
             let order = harmonic as f32;
             if cycles * order >= 0.45 {
                 break;
             }
-            tone += (TAU * order * self.phase).sin() / order;
+            // Softer upper-harmonic roll-off keeps the ridge contact sounding like skin on
+            // wire rather than a sawtooth chirp.
+            let fade = ((0.45 - cycles * order) / 0.06).min(1.0);
+            tone += fade * (TAU * order * self.phase).sin() / (order * order);
         }
-        // The rubbing itself: white noise with its low end taken off.
-        let hiss = white - self.hiss;
-        self.hiss = white;
-        gain * (tone + HISS * hiss)
+        // Skin and wire transmit a band of friction noise, with less energy
+        // above the contact resonance. Keep the band fixed in Hz.
+        self.low += self.low_step * (white - self.low);
+        let scrape = self.high_step * (white - self.high);
+        self.high += scrape;
+        let hiss = self.high - self.low;
+        // The soft pad spreads each impact in time, smoothing both the
+        // ridge pulse and the pressure fluctuations before the pickup.
+        let mut force = self.pressure * (tone + HISS * 1.5 * hiss);
+        for stage in &mut self.skin {
+            *stage += self.skin_step * (force - *stage);
+            force = *stage;
+        }
+        // The change in the band-limited noise emphasises the scratch
+        // above the ridge tone without bypassing the pickup response.
+        gain * (force + self.roughness * (self.scrape_gain * scrape - 0.62 * force))
     }
 }
 
@@ -114,7 +169,7 @@ impl Squeak {
             step: 1.0 / (seconds * rate).max(1.0),
             peak: speed / winding / rate,
             level,
-            grain: Grain::seeded(seed),
+            grain: Grain::seeded(seed, rate, winding),
             pan,
         };
     }
@@ -186,7 +241,7 @@ impl Drag {
         if !self.is_sounding() {
             *self = Self {
                 cycles: speed / winding / rate,
-                grain: Grain::seeded(seed),
+                grain: Grain::seeded(seed, rate, winding),
                 ..Self::default()
             };
         }
@@ -220,6 +275,35 @@ impl Drag {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bass_scrape_keeps_its_upper_band_across_sample_rates() {
+        let power = |rate: u32| {
+            let mut grain = super::Grain::seeded(42, rate as f32, 0.00055);
+            // Stop the ridge oscillator to measure friction alone.
+            let audio: Vec<_> = (0..rate / 4).map(|_| grain.next(0.0, 1.0)).collect();
+            (0..100)
+                .map(|i| goertzel(&audio, f64::from(rate), 3500.0 + 28.0 * i as f64).powi(2))
+                .sum::<f64>()
+        };
+        let reference = power(24_000);
+        for rate in [48_000, 96_000] {
+            let change = 10.0 * (power(rate) / reference).log10();
+            assert!(change.abs() < 3.0, "{rate} Hz: {change} dB");
+        }
+    }
+
+    #[test]
+    fn winding_pressure_changes_at_crossings_and_is_repeatable() {
+        let mut grain = super::Grain::seeded(42, 48_000.0, WINDING);
+        let mut repeat = grain;
+        for _ in 0..7 {
+            assert_eq!(grain.next(1.0 / 7.5, 1.0), repeat.next(1.0 / 7.5, 1.0));
+            assert_eq!(grain.pressure, 1.0);
+        }
+        assert_eq!(grain.next(1.0 / 7.5, 1.0), repeat.next(1.0 / 7.5, 1.0));
+        assert!((grain.pressure - 1.0).abs() > 0.001);
+    }
+
     use super::*;
     use crate::test_support::goertzel;
 

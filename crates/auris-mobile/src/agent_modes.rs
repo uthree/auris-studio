@@ -45,6 +45,7 @@ pub(crate) fn reference(name: &str) -> bool {
 
 pub(crate) const TOOLS: &[&str] = &[
     auris_toolbox::internet_search::NAME,
+    auris_toolbox::web_page::NAME,
     "inspect_project",
     "production_record",
     "execution_trace",
@@ -89,13 +90,14 @@ pub(crate) const TOOLS: &[&str] = &[
     "set_instrument_params",
     "inspect_performance",
     "set_performance",
-    "performance_presets",
     "set_loop",
     "mixer_graph",
     "normalize_mix",
     "automation",
     "inspect_singer",
     "list_voices",
+    "measure_voice_range",
+    "search_voices",
     "set_singer_voice",
     "sing",
     "analyze_lyrics",
@@ -185,6 +187,23 @@ pub(crate) fn search_permission(args: &serde_json::Value) -> Option<(Operation, 
     Some((Operation::parse(NAME, args).ok()?, query.to_owned()))
 }
 
+/// The agent prechecks public destinations before asking. Show the same normalized
+/// target without a fragment, which is never part of the HTTP request.
+pub(crate) fn page_permission(args: &serde_json::Value) -> Option<(Operation, String)> {
+    use auris_toolbox::web_page::{Args, NAME};
+    let request: Args = serde_json::from_value(args.clone()).ok()?;
+    let mut url = url::Url::parse(request.url.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    Some((Operation::parse(NAME, args).ok()?, url.into()))
+}
+
 pub(crate) fn trace_start(operation: &Operation) -> bool {
     operation.name == "edit_project.execution_trace" && operation.confirm
 }
@@ -192,11 +211,13 @@ pub(crate) fn trace_start(operation: &Operation) -> bool {
 /// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
 /// Denials, including read-only restrictions, always take precedence.
 pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
-    // Existing broad device grants predate external search. Only a search-specific
-    // grant can opt out of inspecting the outgoing query.
+    // Search queries and page visits are separate disclosures. A broad device
+    // grant cannot opt out of inspecting either destination.
     if trace_start(operation)
-        || (operation.name == auris_toolbox::internet_search::NAME
-            && !policy.allow.contains(&operation.name))
+        || (matches!(
+            operation.name.as_str(),
+            auris_toolbox::internet_search::NAME | auris_toolbox::web_page::NAME
+        ) && !policy.allow.contains(&operation.name))
     {
         return match policy.decide(operation) {
             denied @ Decision::Deny(_) => denied,
@@ -230,7 +251,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "For existing recordings read inspect_instrument.sample_map before edit_sample_map. Use zero-based zone IDs, normalized velocities and MIDI keys. Re-read after removal because indices change. Use load_sample for workspace recordings. For other recordings ask the user to add them in Sound. ",
         "Use plugin_state only for complete CLAP instrument patches. Read first, preserve the format and pass the returned revision on write. Use set_instrument_params for individual controls. ",
         "Read inspect_instrument before set_instrument_params, use exact keys and native ranges, then read back. ",
-        "Use performance_presets list with clip for suggestions and apply to copy stages. Only save, replace or delete shared presets when asked. ",
+        "Use set_performance with preset and optional settings, batching up to 64 targets with edits for a single Undo. ",
         "For non-destructive playing changes inspect_performance before and after set_performance. ",
         "Use set_loop for playback loops in whole bars. ",
         "Find available operations with discover_tools and capabilities. Check tool_help before unfamiliar edits. Use search_documentation for Auris workflows. ",
@@ -545,6 +566,34 @@ mod tests {
     }
 
     #[test]
+    fn a_search_grant_does_not_grant_page_access() {
+        let (page, shown) =
+            page_permission(&json!({"url":"https://EXAMPLE.org/score?v=2#part","start":50}))
+                .unwrap();
+        assert_eq!(shown, "https://example.org/score?v=2");
+        assert!(!grants_edit(&page));
+        assert!(available(&page.name, false, false));
+        assert!(visible_rule(&page.name));
+        for invalid in [
+            json!({"url":"file:///a"}),
+            json!({"url":"https://me@example.org/"}),
+            json!({"url":"https://example.org/","body":"hidden"}),
+        ] {
+            assert!(page_permission(&invalid).is_none());
+        }
+        let mut policy = Policy {
+            mode: Mode::Bypass,
+            ..Default::default()
+        };
+        policy.allow.extend(["*".into(), "search_internet".into()]);
+        assert_eq!(decision(&policy, &page, true), Decision::Ask);
+        policy.allow.push(page.name.clone());
+        assert_eq!(decision(&policy, &page, true), Decision::Allow);
+        policy.deny.push(page.name.clone());
+        assert!(matches!(decision(&policy, &page, true), Decision::Deny(_)));
+    }
+
+    #[test]
     fn external_query_needs_its_own_grant_and_never_authorizes_edits() {
         let (op, text) = search_permission(&json!({"query":"  音楽 theory  "})).unwrap();
         assert_eq!(text, "音楽 theory");
@@ -592,6 +641,11 @@ mod tests {
             description: auris_toolbox::internet_search::DESCRIPTION.into(),
             parameters: auris_toolbox::parameter_schema::<auris_toolbox::internet_search::Args>(),
         });
+        catalog.push(live_agent::Definition {
+            name: auris_toolbox::web_page::NAME.into(),
+            description: auris_toolbox::web_page::DESCRIPTION.into(),
+            parameters: auris_toolbox::parameter_schema::<auris_toolbox::web_page::Args>(),
+        });
         catalog.retain(|tool| available(&tool.name, false, false));
         let call =
             |name: &str, args| runtime::call_live_reference_in(name, args, &catalog).unwrap();
@@ -614,6 +668,7 @@ mod tests {
         let view: serde_json::Value = serde_json::from_str(&result).unwrap();
         let names = view["tools"].as_array().unwrap();
         assert!(names.contains(&json!("search_internet")));
+        assert!(names.contains(&json!("read_web_page")));
         for name in ["listen", "lyric_accent", "script_tools"] {
             assert!(!names.contains(&json!(name)));
             assert!(call("tool_help", json!({"name":name})).is_err());

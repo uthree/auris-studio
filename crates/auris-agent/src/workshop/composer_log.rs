@@ -1,7 +1,7 @@
 //! A composer's tool calls, written beside its candidate so a run can be read afterwards.
 //!
-//! The conversation keeps only per-tool counts; this is the account of what was actually asked
-//! and answered. `composer-log.jsonl` in the candidate's folder holds one JSON object per line:
+//! The conversation keeps aggregate counts and timing; this file records individual calls
+//! and answers. `composer-log.jsonl` in the candidate's folder holds one JSON object per line:
 //! the assignment, each call with its arguments, each result with its text, refused permissions,
 //! the model's prose between calls, the tokens each turn cost (input with its cached part,
 //! output and, where the backend says, reasoning) and how the attempt ended. Long values are cut and the file
@@ -113,11 +113,11 @@ impl Log {
                     self.write(json!({"kind":"result","id":id,"tool":event["tool"],"ok":event["ok"],"text":cut(event["text"].as_str().unwrap_or_default())}));
                 }
             }
-            "usage" => {
+            kind @ ("usage" | "context_sample" | "context_compaction") => {
                 let mut entry = event.clone();
                 if let Some(entry) = entry.as_object_mut() {
                     entry.remove("event");
-                    entry.insert("kind".into(), json!("usage"));
+                    entry.insert("kind".into(), json!(kind));
                 }
                 self.write(entry);
             }
@@ -148,6 +148,12 @@ impl Log {
     pub(super) fn note(&mut self, kind: &str, value: Value) {
         self.flush_prose();
         self.write(json!({"kind":kind,"value":value}));
+    }
+
+    /// A new request can reuse the preceding request's call IDs.
+    pub(super) fn begin_request(&mut self) {
+        self.calls.clear();
+        self.results.clear();
     }
 
     fn flush_prose(&mut self) {
@@ -249,6 +255,20 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert_eq!(&*results["production_record"], "missing entry");
         assert_eq!(&*results["sing"], format!("{}…", "音".repeat(1024)));
+    }
+
+    #[test]
+    fn context_samples_and_compactions_stay_separate_from_billed_usage() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut log = Log::open(folder.path());
+        log.observe(&json!({"event":"context_compaction","backend":"claude","pre_tokens":72000,"trigger":"auto"}));
+        log.observe(&json!({"event":"context_sample","backend":"claude","input_tokens":25000}));
+        drop(log);
+        let rows = lines(folder.path());
+        assert_eq!(rows[0]["kind"], "context_compaction");
+        assert_eq!(rows[0]["pre_tokens"], 72000);
+        assert_eq!(rows[1]["kind"], "context_sample");
+        assert_eq!(rows[1]["input_tokens"], 25000);
     }
 
     #[test]

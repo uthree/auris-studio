@@ -3677,6 +3677,7 @@ impl AurisApp {
         let mut settings = self.settings.export;
         settings.normalize_for_project_rate(self.project().sample_rate);
         let intro_loop = auris_session::intro_loop_possible(self.project()).then_some(false);
+        self.export_scroll = gpui::ScrollHandle::new();
         self.export_dialog = Some(ExportDialog {
             target,
             settings,

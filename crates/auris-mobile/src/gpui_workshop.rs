@@ -14,7 +14,7 @@ use super::{
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
 use crate::gpui_agent::attachment_preview::audio_slider;
 use crate::gpui_roll::ui_language;
-use auris_agent::workshop::{Command, Snapshot, Workshop};
+use auris_agent::workshop::{Command, CompositionProgress, Snapshot, Workshop};
 use auris_i18n::Key;
 use auris_session::workshop::Document;
 use std::{
@@ -52,6 +52,42 @@ fn t(key: Key) -> &'static str {
     key.get(ui_language())
 }
 
+/// Only host stage names and counts belong in the system notification.
+fn generation_status(progress: &CompositionProgress) -> String {
+    let lang = ui_language();
+    let mut status = Vec::new();
+    match progress.planning {
+        0 => {}
+        1 => status.push(Key::WorkshopPlanning.get(lang).into()),
+        n => status.push(
+            Key::MobileWorkshopActiveDirectors
+                .get(lang)
+                .replace("{count}", &n.to_string()),
+        ),
+    }
+    let candidates = progress.stages.values().sum::<usize>();
+    if candidates > 1 {
+        status.push(
+            Key::MobileWorkshopActiveCandidates
+                .get(lang)
+                .replace("{count}", &candidates.to_string()),
+        );
+    }
+    for (stage, count) in &progress.stages {
+        let label = super::workshop_ui::stage_key(stage).get(lang);
+        status.push(if *count > 1 && progress.stages.len() > 1 {
+            format!("{count}× {label}")
+        } else {
+            label.into()
+        });
+    }
+    if status.is_empty() {
+        t(Key::MobileWorkshopGeneration).into()
+    } else {
+        status.join(" · ")
+    }
+}
+
 /// Keep the displayed score and waveform paired with the exact buffer being prepared or played.
 #[derive(Clone)]
 struct Audition {
@@ -80,6 +116,7 @@ impl Audition {
 #[derive(Default)]
 pub(super) struct State {
     generation: crate::gpui_android::Generation<true>,
+    generation_failures: u64,
     pub(super) open: bool,
     references: References,
     queues: std::collections::BTreeMap<String, queue::Queue>,
@@ -171,6 +208,17 @@ impl State {
             })
             .err();
     }
+    fn send_generation(&mut self, result: Result<Command, String>) -> bool {
+        self.send(result);
+        if self.error.is_some() {
+            self.generation.failed(1);
+            return false;
+        }
+        self.generation
+            .update(Some(t(Key::MobileWorkshopGeneration).into()));
+        true
+    }
+
     fn pending(&self) -> bool {
         self.composer.is_some()
             || self.updating_preferences
@@ -254,6 +302,13 @@ impl PianoRoll {
                                     // Draft updates and progress ticks must not move the transcript.
                                     state.scroll.scroll_to_bottom();
                                 }
+                                let failures = snapshot.composition.failures;
+                                if failures > state.generation_failures {
+                                    state
+                                        .generation
+                                        .failed(failures - state.generation_failures);
+                                }
+                                state.generation_failures = failures;
                                 state.snapshot = Some(snapshot);
                                 state.sync_idle_audition();
                                 if state.open {
@@ -276,7 +331,9 @@ impl PianoRoll {
                             if let (Some(snapshot), Some(worker)) = (&state.snapshot, &state.worker)
                             {
                                 if !snapshot.working.is_empty() {
-                                    state.generation.update(Some(Key::MobileWorkshopGeneration));
+                                    state
+                                        .generation
+                                        .update(Some(generation_status(&snapshot.composition)));
                                 } else if snapshot.handled >= worker.sent() {
                                     state.generation.update(None);
                                 }
@@ -638,12 +695,10 @@ impl PianoRoll {
             );
             return;
         }
-        self.workshop
-            .send(self.agent.workshop_route(request.command));
-        if self.workshop.error.is_none() {
-            self.workshop
-                .generation
-                .update(Some(Key::MobileWorkshopGeneration));
+        if self
+            .workshop
+            .send_generation(self.agent.workshop_route(request.command))
+        {
             self.workshop
                 .history
                 .dispatched(request.thread, request.target)
@@ -1578,12 +1633,17 @@ impl PianoRoll {
                             candidate,
                             px(5.),
                             tool_counts(template, &total),
-                            |name, usage| {
-                                div().flex().flex_col().child(name.to_owned()).child(
-                                    div()
-                                        .text_color(rgb(0xb7c7dd))
-                                        .child(tool_counts(template, usage)),
-                                )
+                            |name, usage, elapsed| {
+                                let time = super::workshop_ui::timing_duration(elapsed);
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(format!("{name} / {time}"))
+                                    .child(
+                                        div()
+                                            .text_color(rgb(0xb7c7dd))
+                                            .child(tool_counts(template, usage)),
+                                    )
                             },
                         )
                         .text_sm()

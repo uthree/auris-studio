@@ -302,7 +302,7 @@ mod tests {
                         },
                     }],
                 },
-                NoteTransform::Transpose { semitones: 12 },
+                NoteTransform::Gate { amount: 0.5 },
             ],
             PerformanceContext {
                 bpm: 120.0,
@@ -313,9 +313,10 @@ mod tests {
             },
         );
         assert!(slots[0].is_none() && slots[1].is_none());
-        assert_eq!(slots[2].as_ref().unwrap().pitch, 76);
+        assert_eq!(slots[2].as_ref().unwrap().pitch, 64);
         assert_eq!(slots[3].as_ref().unwrap().velocity, 0.0);
-        assert_eq!(slots[4].as_ref().unwrap().pitch, 48);
+        assert_eq!(slots[4].as_ref().unwrap().pitch, 36);
+        assert!(slots[2].as_ref().unwrap().length < Ticks(240));
     }
     /// The onsets of each chord in `output`, relative to its first string, chord by chord.
     fn shapes(output: &[Note], strings: usize) -> Vec<Vec<i64>> {

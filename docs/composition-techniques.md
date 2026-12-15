@@ -88,9 +88,19 @@ rhythm from them before choosing pitches:
 Japanese spends a note on every mora, so it needs more notes than English for the same words
 (金田一 1967 gives this as one reason it sits awkwardly in Western song forms). So
 write fewer words per line rather than packing every subdivision, and let a held arrival
-carry the important word. Since the rhythm cannot be heard while writing, read it:
+carry the important word. Check the rhythm on the page first.
 `lyric_rhythm` draws every sung line on its beat grid, one token per slot, and reports moras per
 second, held endings and the short notes that may lose their vowel in synthesis.
+
+With a Japanese dictionary, check the report's notes for a particle twice as long as
+its neighbors, a leap onto a final particle or a long run without a breath. A spoken
+phrase boundary is only a candidate for a rest. Try shortening the particle and
+moving the spare time to the end of the clause before changing pitches.
+
+When audio input is available, sing and listen to the pickup and hook with the
+chosen voice. Compare the words you hear to the lyric. If a correction hurts the
+hook, recover the preferred version and refresh the vocal take. Without audio
+input, verify the sung coverage and the alignment of notes and syllables.
 
 ### Cadence plan
 
@@ -198,6 +208,11 @@ Open with the chorus hook played by an instrument, or with its first two bars, s
 is already familiar when it arrives. Copy the chorus melody clip to the intro with
 `edit_clip`, move it to an instrument track, and thin it to the hook's first phrase.
 
+For a fast full song budget the opening in seconds. At 178 BPM in 4/4, twelve bars
+take about sixteen seconds. Let the second phrase answer the teaser or introduce
+the rhythm section. Save the full vocal payoff for the chorus. In the outro,
+change the answer and leave time for the last chord to decay.
+
 ### Drop chorus (落ちサビ)
 
 Before the last chorus, sing one chorus with almost nothing under it: the voice with a held
@@ -216,8 +231,11 @@ the voice past it is worse than none. A short pivot (the new key's V in the bar 
 
 ### Singable range
 
-Keep the melody inside the voice's useful range, which for most synthesised voices is about an
-octave and a half. Place the verse in the lower part and the chorus in the upper part rather
+Keep the melody inside the voice's comfortable range. `list_voices` and `inspect_singer` show it
+once `measure_voice_range` has measured the voice: *usable* is where the notes come out at the
+written pitch at all, *comfortable* where they also stay clean. A note outside usable is not
+sung as written, whatever the lint says about the rest; choose another voice or move the key.
+For an unmeasured voice, assume about an octave and a half. Place the verse in the lower part and the chorus in the upper part rather
 than spreading every section over all of it; that is what leaves the chorus room to lift.
 Large leaps, rapid syllables and long high notes each need a release after them, and a gate
 that stops at the grid line is not an ending: leave room for the breath, the decay and the
@@ -287,8 +305,8 @@ time to hear what each adds.
 
 Keep chord voicings out of the octave the melody is singing in, or thin them while the voice
 is there: below it for warmth, above it for air. Piano and guitar voicings written by
-`accompaniment` or `generate_phrase` can be moved with `edit_notes` or `set_performance`
-(`octave_above`, `octave_below`). Try a thinner voicing, shorter notes, another octave or a gap
+`accompaniment` or `generate_phrase` can be moved with `edit_notes` or doubled on a layer track.
+Try a thinner voicing, shorter notes, another octave or a gap
 before reaching for EQ, and keep low chord stacks out of the bass's octave.
 
 ### Bass and inner voices
@@ -312,7 +330,9 @@ a deliberate rub or distortion that serves the style stays.
 
 Mark the end of a section with a one-beat or one-bar drum fill and land the next section's
 first beat with a crash. Not every transition: the strongest ones (into a chorus, out of the
-drop chorus) earn them.
+drop chorus) earn them. Try pulling the band back for one beat before a sung pickup.
+Time a slide or a noise swell to end before the first consonant. Keep the next chorus
+recognizable while changing the drum subdivision or the backing response.
 
 ### Drum groove by section
 
@@ -359,18 +379,18 @@ a pattern rewritten from scratch each time loses its identity.
 
 ### Performance controls
 
-`set_performance` changes how notes are played without rewriting them: `octave_above` to
-double a chorus line, ghost notes and `humanize` on hats, `strum` on guitar chords, `swell`
-for phrase dynamics, `gate` for detached playing. Swing is the song's feel, not seasoning: a
+`set_performance` changes how notes are played without rewriting them: ghost notes and
+`expression` on hats, `strum` on guitar chords, `swell` and `contour` for phrase dynamics,
+`pedal` on keys, `gate` for detached playing. Swing is the song's feel, not seasoning: a
 straight song stays at 50, and a swung song swings every part, vocal included, at the same
 amount.
 
-Typed notes play exactly on the grid until a performance stage moves them. List
-`performance_presets` with the clip, start from its `suggested_preset` or a preset that suits
-the genre better, read `inspect_performance`, then tune with `set_performance` and read back
-what took effect. Leave a part machine-tight only where the style wants it (chiptune, a drum
-machine). An instrument's controls are its own: do not assume a tutorial's CC1, CC11 or
-keyswitch maps onto an Auris parameter of a similar name.
+Typed notes play exactly on the grid until a performance stage moves them. Apply a starting
+preset across tracks in one `set_performance` batch (`edits: [{track, preset, settings?}, ...]`),
+read `inspect_performance` when fine-tuning an existing stack, then tune with `set_performance`
+and read back what took effect. Leave a part machine-tight only where the style wants it
+(chiptune, a drum machine). An instrument's controls are its own: do not assume a tutorial's CC1,
+CC11 or keyswitch maps onto an Auris parameter of a similar name.
 
 ### Sounds for the part's job
 
@@ -406,14 +426,21 @@ Compare with the insert bypassed at a matched level (`enable_effect`) before kee
 ### Strummed chords
 
 A hand sweeping a pick across strings never strikes them at once. Apply a guitar performance
-preset (`rock_rhythm_guitar`, `acoustic_strum`, `funk_cutting_guitar`) from
-`performance_presets`, then tune its `strum`. Keep `spread_ms`, the time from the first string
-to the last, at the preset's value or wider: listeners need about 15 to 20 ms to tell which of
-two sounds came first, so a chord spread over 7 ms is heard as one hit. `string_ms` sets the
+preset (`rock_rhythm_guitar`, `acoustic_strum`, `funk_cutting_guitar`) via
+`set_performance`, then tune its `strum`. Start with simultaneous notes (generation
+`settings.strum=0`). A written roll can leave no chord for the performance to alternate.
+Check `written_strum_max_ms` and preserve intentional rolls. Fit `spread_ms` between strokes,
+allowing time for the last string to sound even at the fastest subdivision. `string_ms` sets the
 time per string instead, so a six-string chord takes longer than a three-string power chord.
 `variation` changes each stroke's speed and string spacing a little; at zero every chord is
 struck identically. Alternate the direction on the strumming clock, with lighter upstrokes on
 fewer strings (`up_notes`, `up_velocity`).
+
+For doubled rhythm guitars, make a second performance with its own seed and
+pick accents. Pan the takes apart. Check amp and cabinet tone in the band, then
+match the pair's combined level to the single guitar before judging width. Fold
+to mono to check the riff and lead. If other parts vary between renders, print
+a shared backing once and audition the guitar takes over it.
 
 ### Generated takes are drafts
 
@@ -506,6 +533,30 @@ drop chorus's reverb longer, the last chorus wider. A mix that is the same every
 arrangement do all the work. To make a section recede without an obvious drop in level,
 automate a low-pass or a send instead of the fader, taking care not to remove the melody's
 upper partials or the voice's consonants.
+
+### A word disappears in the band
+
+Compare the same pickup and first word with the lead alone and in the full band.
+If the solo is already unclear, check the sung take and syllable timing. If the
+band hides a clear consonant, isolate the competing attack. Check the time just
+before the written note too. A cymbal, a guitar chord and a doubled voice can
+start together without all three needing to move.
+
+For a short dip, read the competing track's `track_gain` automation. Use
+`gain_ride` with the returned revision. The four absolute ticks mark the
+start of the ramp, arrival at the offset, start of the release and return to
+the original level. For example, at 160 BPM and 960 ticks per quarter, a
+trial around tick 76800 could use:
+
+```json
+{"kind":"gain_ride","start_tick":76440,"full_tick":76640,"release_tick":76944,"end_tick":77280,"offset_db":-3}
+```
+
+The offset follows the existing linear slope. A hold curve or a point strictly
+inside that span prevents the edit. Keep the baseline lane for comparison.
+Listen for the word and the impact of the downbeat together. A dip that
+just softens the drums misses the point. Try spacing the competing attack
+in arrangement if the level change fails. Only keep an audible improvement.
 
 ### normalize_mix last
 

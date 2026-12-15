@@ -121,7 +121,7 @@ final class ChatGptAuth {
             worker.execute(() -> execute(activity, "logout", null));
         }
         if (busy) {
-            return new View("busy", "", view.account, view.models, view.labels, view.accounts, null).json(false);
+            return new View("busy", attempt == null ? "" : message(attempt.stage, isJapanese(activity)), view.account, view.models, view.labels, view.accounts, null).json(false);
         }
         boolean lookup = "status".equals(action) || "token".equals(action);
         boolean login = "login".equals(action) || "login_new".equals(action) || action.startsWith("login:");
@@ -130,11 +130,22 @@ final class ChatGptAuth {
         if ((!loaded && lookup) || (lookup && renewalDue) || login
                 || "refresh".equals(action) || "logout".equals(action)) {
             final String task = lookup ? "restore" : action;
-            final ChatGptOAuth.Attempt auth = login ? new ChatGptOAuth.Attempt() : null;
+            final ChatGptOAuth.Attempt auth = login ? new ChatGptOAuth.Attempt(stage -> {
+                // Never log the redirect, browser request, OAuth parameters or account.
+                android.util.Log.i("Auris", "ChatGPT sign-in: " + stage);
+                ((SketchActivity) activity).signInStatus(message(stage, isJapanese(activity)));
+            }) : null;
             attempt = auth;
             busy = true;
             logoutQueued = "logout".equals(task);
-            worker.execute(() -> execute(activity, task, auth));
+            if (auth != null) auth.report("preparing");
+            worker.execute(() -> {
+                try {
+                    execute(activity, task, auth);
+                } finally {
+                    if (auth != null) ((SketchActivity) activity).signInStatus(null);
+                }
+            });
             return new View("busy", "", view.account, view.models, view.labels, view.accounts, null).json(false);
         }
         if ("ready".equals(view.status) && !fresh(view.tokens, 0)) {
@@ -256,6 +267,7 @@ final class ChatGptAuth {
         clearModels();
         save(context);
         if (permitsUsage(account.tokens)) {
+            auth.report("catalog");
             showWelcome(activity);
             readModels(context, account);
         }
@@ -437,6 +449,16 @@ final class ChatGptAuth {
 
     private static String message(String failure, boolean ja) {
         switch (failure) {
+            case "preparing":
+                return ja ? "ChatGPT ログインを準備中" : "Preparing ChatGPT sign-in";
+            case "waiting":
+                return ja ? "ブラウザーからの認証応答を待っています。" : "Waiting for the browser callback.";
+            case "received":
+                return ja ? "認証応答を受信しました。トークンを取得中です。" : "Callback received. Exchanging the authorization code.";
+            case "verifying":
+                return ja ? "ChatGPT のアカウントを確認中です。" : "Verifying the ChatGPT account.";
+            case "catalog":
+                return ja ? "利用可能なモデルを取得中です。" : "Loading available models.";
             case "browser":
                 return ja ? "ブラウザーを開けませんでした。" : "Could not open your browser.";
             case "timeout":

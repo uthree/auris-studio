@@ -77,7 +77,6 @@ mod drum_samples;
 mod files;
 mod generated;
 mod glissando;
-mod groove;
 mod harmony;
 mod hosted;
 mod layers;
@@ -140,6 +139,7 @@ mod typing;
 mod typing_calibration;
 mod visualizer;
 mod voice_input;
+mod voice_map;
 mod vst3;
 pub use visualizer::{VisualizerFrame, VisualizerLoudness, VisualizerSpectrum, VisualizerTap};
 
@@ -189,7 +189,8 @@ pub use plugin_relink::{
 };
 pub use readiness::{PlaybackReadiness, PlaybackState, SilenceCause, SilentTrack};
 pub use recognition::{
-    AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription,
+    AudioAnalysisJob, AudioChordSummary, AudioTranscriptionReport, ChordAnalysisJob,
+    ChordAnalysisReport, ClipHumTranscription, PitchRegisterSummary, TranscribedNoteView,
 };
 pub use rhythm::{RhythmGrid, RhythmRow};
 pub use singer::{
@@ -316,6 +317,18 @@ pub struct SessionOptions {
     /// Defaults to `performance-presets.json` in the application configuration directory.
     /// Headless tests opt out so they neither read nor change the user's presets.
     pub performance_presets: Option<PathBuf>,
+    /// The measured singing ranges this installation keeps. `None` keeps measurements in memory
+    /// for the session's lifetime only.
+    ///
+    /// Defaults to `voice_ranges.json` in the application configuration directory. Headless
+    /// tests opt out so they neither read nor change the user's measurements.
+    pub voice_ranges: Option<PathBuf>,
+    /// The measured voice timbres this installation keeps, which the voice map reads. `None`
+    /// keeps measurements in memory for the session's lifetime only.
+    ///
+    /// Defaults to `voice_timbres.json` in the application configuration directory. Headless
+    /// tests opt out for the ranges' reason.
+    pub voice_timbres: Option<PathBuf>,
 }
 
 impl Default for SessionOptions {
@@ -337,6 +350,8 @@ impl Default for SessionOptions {
             bundled_clap_files: Vec::new(),
             bundled_vst3_files: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
+            voice_ranges: Some(crate::voice_ranges::VoiceRangeBook::path()),
+            voice_timbres: Some(crate::voice_timbres::VoiceTimbreBook::path()),
         }
     }
 }
@@ -353,6 +368,8 @@ impl SessionOptions {
             shipped_fonts: false,
             soundfont_library: None,
             performance_presets: None,
+            voice_ranges: None,
+            voice_timbres: None,
             autosave: false,
             shipped_dictionary: false,
             master_limiter: false,
@@ -376,6 +393,20 @@ impl SessionOptions {
     /// door, including in a headless frontend.
     pub fn with_performance_presets(mut self, path: impl Into<PathBuf>) -> Self {
         self.performance_presets = Some(path.into());
+        self
+    }
+
+    /// Keeps measured singing ranges in the file at `path`, shared with the window and every
+    /// other door, including in a headless frontend.
+    pub fn with_voice_ranges(mut self, path: impl Into<PathBuf>) -> Self {
+        self.voice_ranges = Some(path.into());
+        self
+    }
+
+    /// Keeps measured voice timbres in the file at `path`, shared with the window and every
+    /// other door, including in a headless frontend.
+    pub fn with_voice_timbres(mut self, path: impl Into<PathBuf>) -> Self {
+        self.voice_timbres = Some(path.into());
         self
     }
 
@@ -487,6 +518,9 @@ pub struct Session {
     soundfont_library: Option<PathBuf>,
     /// Performance presets kept by this installation.
     performance_presets: crate::performance_presets::PresetLibrary,
+    /// Measured singing ranges kept by this installation.
+    voice_ranges: crate::voice_ranges::VoiceRangeLibrary,
+    voice_timbres: crate::voice_timbres::VoiceTimbreLibrary,
     /// Whether a new document starts with a master limiter — see [`SessionOptions::master_limiter`].
     master_limiter: bool,
     registry: Arc<PluginRegistry>,
@@ -532,9 +566,14 @@ pub struct Session {
     /// an expensive question thirty times a second would otherwise have no cheap way to know the
     /// old answer still stands. Monotonic within a session, meaningless across two.
     revision: u64,
+    pub(crate) settled_mix: Option<crate::live_agent::SettledMix>,
     /// The last audio lint an agent asked for, kept so its fixes can be applied by id while
     /// the revision it measured is still the document's.
     pub(crate) lint_audio: Option<crate::lint::AudioLintResult>,
+    /// Tracks currently marked as disposable Score-phase guides, whose accompaniment-style lint
+    /// warnings (`harsh_interval`, `crowded_onset`, `avoid_note`, `muddy_low_interval`,
+    /// `dense_notes`) are downgraded to `Info` until Arrangement replaces them.
+    pub(crate) guide_tracks: std::collections::BTreeSet<TrackId>,
     pub(crate) execution_trace: std::cell::RefCell<crate::execution_trace::Recorder>,
     /// What each recently issued agent revision held, so an edit made on an older revision can
     /// still go through when the clips it touches have not changed since.
@@ -695,6 +734,7 @@ pub struct Session {
     /// Earlier saved versions of this song the agent may restore clips from; see
     /// [`source_material`].
     sources: Vec<source_material::SourceProject>,
+    pinned_score: Option<source_material::SourceProject>,
     /// Files an agent's render wrote in this session that are not the whole mix: stems, a range
     /// of bars, an analysis signal. A style's loudness is the level of the finished song, so
     /// `verify_render` does not hold one of these to it.
@@ -894,6 +934,8 @@ impl Session {
             performance_presets: crate::performance_presets::PresetLibrary::new(
                 options.performance_presets,
             ),
+            voice_ranges: crate::voice_ranges::VoiceRangeLibrary::new(options.voice_ranges),
+            voice_timbres: crate::voice_timbres::VoiceTimbreLibrary::new(options.voice_timbres),
             master_limiter: options.master_limiter,
             registry,
             device: Some(device),
@@ -916,7 +958,9 @@ impl Session {
             audition: None,
             transaction: None,
             revision: 0,
+            settled_mix: None,
             lint_audio: None,
+            guide_tracks: Default::default(),
             execution_trace: Default::default(),
             issued_revisions: Default::default(),
             listening: Default::default(),
@@ -981,6 +1025,7 @@ impl Session {
             japanese: None,
             shipped_dictionary: options.shipped_dictionary,
             sources: Vec::new(),
+            pinned_score: None,
             partial_renders: std::collections::HashSet::new(),
             voices: HashMap::new(),
             voice_load_generations: HashMap::new(),

@@ -57,8 +57,8 @@ Some of what these do is worth knowing before you hear it.
   plate, a violin's body — and the notes those favour are plucked or bowed a little more
   gently, as a player learns to.
 - **A blow knocks the case.** Under every piano note is a third of a second of pitchless knock
-  from the keybed and the case, the same whichever key it is: nothing beside a bass note, and
-  a good part of what is heard of the top octave.
+  from the keybed and the case, louder under the top two octaves as it is on the recorded
+  grand: nothing beside a bass note, and a good part of what is heard of the top octave.
 - **A guitar's open strings answer.** Play A3 and let it go: the open fifth string, whose
   second harmonic it is, goes on ringing about thirty-five decibels down. B♭3, which falls
   between every open string's partials, leaves nothing. A string being fretted is the note's
@@ -121,6 +121,21 @@ Some of what these do is worth knowing before you hear it.
 - **A section is several players**, each a string of their own, a few cents and a few
   milliseconds from the next and a seat apart. With **Instrument** on Section, a low note is
   played on a cello or a bass and sounds through that body.
+- **The bow does not stay where it is put.** Where the hair meets the string decides which
+  partials it drives: a string bowed at an eleventh of its length from the bridge is barely
+  driven at its eleventh and twenty-second partials, so a bow held still carves the same notches
+  into every period. No arm holds it still. Each player's bow is drawn a degree or two off
+  square, so its contact walks along the string as the hair goes by, the other way once the bow
+  is turned, and the player steers it back over about half a second; the arm trembles it by a
+  few per cent about that, and the hand's weight on the stick wavers with it by about a tenth.
+  Each desk of a section draws up to an eighth nearer the bridge or further from it than the
+  first. The wandering sets in over the note's first half second, and a bow asked nearer
+  the bridge than the string holds stays pressed to that edge and wanders the less for it. Nor is
+  the bow drawn at one speed: each player's speeds up and slows by about eight per cent over
+  half a second or so, and the hand's weight goes with it, so that the level moves and the tone
+  stays. Measured
+  over the sustain of a solo violin, each partial's level moves by four fifths of what the
+  recorded violin's does, where a bow held still moved it by half (see below).
 - **A bow is only so long.** With **Bow Changes** on, as it starts, each player's hair is drawn
   past the string as fast as the bow moves, and where it ends the bow is turned round: a dip of
   about six decibels, a twenty-fifth of a second on a violin and a tenth or more on the low strings,
@@ -257,10 +272,9 @@ upper partials first, so at the bottom a note is its pick's click and a short, d
 reaches notes already sounding, and the open strings too. Above the middle it does nothing.
 Letting a key go is the fretting hand easing off: the note stops within **Release**. On the
 guitars and the bass a note played softer than **Mute Velocity** and let go within **Mute Length** is a
-dead note instead: the finger relaxes onto the string without leaving it, and every partial is
-gone within a couple of hundredths of a second — the chk of a muted strum. A bass's finger
-takes a little longer, a cycle and a half of its low E, so its dead note keeps a thump of
-pitch; a slapped one is stopped the same way. Nothing about such a
+dead note instead. The fretting finger stops most of the motion in a few milliseconds.
+A faint ring follows, with the high partials fading first. On bass the ring is stronger
+and lasts longer, including on slapped notes. Nothing about such a
 note is decided before its key comes up, since an instrument cannot know how long a note will
 be, so until then it is a soft pluck; write the chk short. **Mute Velocity** at zero turns this
 off. A finger that leaves a fretted note on a wound string (the lowest three of a guitar's, every
@@ -269,8 +283,9 @@ crosses the ridges of its winding as it goes: a squeak that rises with the hand'
 couple of kilohertz at the top, and stops short where the finger comes down. **Finger Noise**
 is how many of those notes squeak; the plain strings, open strings, harmonics and dead notes
 never do. A held note slid along a wound string drags the same finger over the same ridges for
-as long as it moves: a pitch bend that keeps going one way for more than a semitone and a half
-is that slide, and the squeak follows the hand, higher the faster it goes and lower up the neck,
+as long as it moves. The heavier bass windings add a broadband scratch to the winding tone.
+A pitch bend that keeps going one way for at least two and a half semitones triggers
+the slide, and the squeak follows the hand, higher the faster it goes and lower up the neck,
 where a semitone is a shorter move. A vibrato, which turns round inside that, and a bend sent
 all at once are not slides. Slides squeak whenever **Finger Noise** is above zero.
 **Fret Buzz** lowers the action, three quarters of the way at its top: a hard pluck then digs
@@ -448,6 +463,20 @@ and 9.6 dB over.
 Key to key, a piano's notes are within 0.8 dB rms of the keys around them, and a guitar's and
 the strings' within 1.5 dB.
 
+The piano's registers were levelled again on 2026-12-12, against all eighty-three notes of
+the same Steinway at *mezzo forte* and *fortissimo* and read against the notes from C3 to B4
+rather than against C4 alone, which is one of the dullest keys of its octave. The fifth
+octave had stood six to nine decibels under the recording and the fourth three over, so
+that a melody an octave above middle C came out five decibels quieter than the same melody
+at middle C. The knock under the top two octaves, which stood ten decibels under the
+recording's, was raised with them. The register level reads 2.0 dB again (it had drifted to
+3.8 dB) and the knock 3.4 dB; nothing else moved.
+
+The piano and the brass are levelled with the other instruments at *mezzo forte* (velocity
+0.65) rather than at 0.8, because their touch is the recorded instruments': a step from one
+to the other raises them five decibels where it raises the rest two. Played *mezzo forte*
+they are as loud as anything else; played harder they rise past it.
+
 The piano's bass was voiced again on 2026-11-24, against the same Steinway's G1, C2 and G2 as
 well as its Cs. The blow of a low note had 6 to 20 dB less than the recording's between one
 and eight kilohertz, and has within 11 dB of it now: the two lowest octaves' hammers are
@@ -619,6 +648,40 @@ on through a turn, reversing it at a constant acceleration, or starting it at on
 
 One thing was found and left: the lowest notes of a bowed bass, E1 and F1, are rougher than a
 recorded one's a third above them.
+
+On 2026-12-12 the bow was set moving along the string, read with `tools/eval/bow_profile.py`
+over the sustains of the Iowa violin's 23 notes (G, D and E strings, three dynamics) and the
+same notes from a solo violin. Once a note's own level is taken out, a recorded partial's level
+moves from one ninety-millisecond frame to the next by 2.65 dB, the median over partials 2 to
+20; a bow held at one place moved them by 1.32 dB, and one that wanders, trembles and is
+steered back moves them by 2.14. The spectral centroid moves by 5.6 per cent where it moved by
+5.0, against the recording's 6.7, and the partials' mean levels are 7.9 dB from the recording's
+where they were 8.4. The notches a still bow carves are shallower for it: the envelope departs
+from its own running median by 2.2 dB rms where it did by 2.9, and the recording's by 4.8, whose
+unevenness is mostly its body rather than its bow. The mel distance of the table is unchanged
+within a per cent: 0.1116 to 0.1125 on the fitted notes and 0.1140 to 0.1144 on the held-out
+ones. Two things were tried and dropped. A bow bearing six per cent harder at the frog than at
+the tip made the fitted notes' mel distance five per cent worse, and at twelve left the lowest
+key 5 dB under its neighbours. A tremble of eight per cent rather than four filled the notches
+to 1.6 dB for nothing the other measures showed.
+
+The same day the bow's speed was let sway within a stroke, by eight per cent over about half a
+second, with the hand's weight in proportion. A recorded sustain's level wanders by 1.4 dB from
+frame to frame; a bow at one speed moved the model's by 0.39 dB and the swaying one by 0.54.
+Without vibrato the model's level moves about its own trend by 0.67 dB where it moved by 0.55,
+against the recording's 1.7. The partials wander by 2.24 dB where they did by 2.14, the mel
+distance is unchanged at 0.1124 on the fitted notes and 0.1150 on the held-out ones, and the
+envelope is 8.1 dB from the recording's where it was 7.9. Half as much sway again reached only
+0.75 dB, and larger sways, with a weight that did not follow the speed all the way, blurred the
+pressure and place contrasts the tests listen for; what moves a recorded violin's level the
+rest of the way is not found yet. Three other things were tried and dropped. A finger wavering
+the pitch by a cent or two, as a recording's does about its trend, darkened the spectral
+centroid by a fifth to a third at every bow place, by a mechanism not found, and lost what
+CC74 and the bow pressure are heard to do. A body tilted down above a kilohertz, and less of the
+bow's roughness, hardly moved the bands where the model is louder than the recording, 500 Hz
+to 1.5 kHz by about 5 dB and 6 to 10 kHz by about 7; the tilt moved the mel distance both ways
+and the smoother bow made it worse, 0.1190 on the fitted notes. How quickly a note's level
+rises was found to vary from note to note about as much as the recording's, and left.
 
 A recorded classical guitar's first string was found then to have about 17 dB less between two
 and four kilohertz than at its fundamental in a note's first half second, where these had

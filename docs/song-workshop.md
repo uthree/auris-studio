@@ -47,6 +47,32 @@ and that candidate's direction, without requiring **Continue with this** first. 
 editor's model continues against the current document. Candidate documents and
 auditions remain available in the workshop history.
 
+## Medleys and mashups
+
+Attach other Auris projects (their `.auris` files) to a message to build a medley or a
+mashup from them. The workshop keeps its own copy of each one under `workshop/inputs/`
+as it was when the message was sent, so later edits to the original do not change what
+the composers draw from. Each attached song appears under the message as **Song to draw
+from**, with its title. A conversation holds up to twelve, and one candidate can draw on
+up to six of them.
+
+The director reads an outline of each song (sections and their bars, tempo, key, chords
+and tracks) and plans which sections go where and how each join is made. The composer
+reads each source with `source_material outline`, and copies bars of it into the score
+with `source_material place`. The copied bars bring their tracks, sounds, effects,
+routing, automation, tempo, meter, key, chords, section labels and lyric lines. Every
+copied part gets new IDs, and the whole copy is one Undo step. For a mashup,
+`source_material fit` first measures which transposition makes one song's written chords
+agree best with the other's, and the tempo change between them. The composer then lays
+the voice over the bed with `keep`, so the bed's timing and harmony stay as they are.
+The composer writes the transitions between excerpts as new notes. Sung parts that were
+copied or transposed are sung again.
+
+Some parts are not copied, and the composer's report names them: parts played by a
+hosted CLAP or VST3 plugin, and recorded audio that would have to be transposed. A song
+with missing assets can still be attached; the tracks that played them arrive silent,
+as they would when opening the project.
+
 ## Preference evidence
 
 **Use my preferences** controls recording and retrieval of cross-project choices.

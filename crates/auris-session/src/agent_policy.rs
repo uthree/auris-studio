@@ -225,6 +225,8 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.arrangement_shape",
     "edit_project.edit_harmony",
     "edit_project.list_voices",
+    "edit_project.measure_voice_range",
+    "edit_project.search_voices",
     "edit_project.inspect_singer",
     "edit_project.set_singer_voice",
     "edit_project.write_lyrics",
@@ -247,9 +249,12 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.mixer_graph.set_output",
     "edit_project.mixer_graph.parameters",
     "edit_project.mixer_graph.set_parameter",
+    "edit_project.mixer_graph.set_parameters",
     "edit_project.mixer_graph.set_strip",
+    "edit_project.mixer_graph.batch",
     "edit_project.inspect",
     "edit_project.inspect_audio",
+    "edit_project.mix_balance",
     "edit_project.modulation_spectrum",
     "edit_project.lint_project",
     "edit_project.apply_lint_fixes",
@@ -293,11 +298,16 @@ pub const OPERATIONS: &[&str] = &[
     "edit_project.compose_cue",
     "edit_project.add_clip",
     "edit_project.generate_phrase",
+    "edit_project.setup_tracks",
+    "edit_project.set_harmony",
+    "edit_project.generate_phrases",
+    "edit_project.edit_clips",
+    "edit_project.write_lyrics_batch",
+    "edit_project.search_instruments_batch",
     "edit_project.inspect_performance",
     "edit_project.suggest_issue_report",
     "edit_project.offer_choices",
     "edit_project.set_performance",
-    "edit_project.performance_presets",
     "edit_project.set_loop",
     "search_instruments",
     "instrument_diagnostics",
@@ -307,6 +317,7 @@ pub const OPERATIONS: &[&str] = &[
     "discover_tools",
     "capabilities",
     "search_internet",
+    "read_web_page",
     "cli_command",
     "script_tools",
     "cli_file_change",
@@ -342,8 +353,8 @@ impl Operation {
                 || matches!(&parsed, crate::live_agent::Command::Checkpoints { operation, .. } if operation.is_mutating())
                 || matches!(&parsed, crate::live_agent::Command::History { .. } if mutating)
                 || matches!(&parsed, crate::live_agent::Command::EditClip { operation, .. } if operation.requires_confirmation())
+                || matches!(&parsed, crate::live_agent::Command::EditClips { operations } if operations.iter().any(|item| item.operation.requires_confirmation()))
                 || matches!(&parsed, crate::live_agent::Command::EditComments { operation } if operation.requires_confirmation())
-                || matches!(&parsed, crate::live_agent::Command::PerformancePresets { operation } if operation.requires_confirmation())
                 || matches!(&parsed, crate::live_agent::Command::EditNotes { edits, .. } if edits.iter().any(crate::live_agent::note_editing::NoteEdit::requires_confirmation))
                 // A local file is asked about because it could be anything on the machine; a
                 // project-workspace path cannot, so reading and writing there is free.
@@ -382,8 +393,10 @@ impl Operation {
                 // A native read is free only inside the folder the CLI works in. The worker
                 // decides that from the path the CLI asked for, and says so here; anything
                 // else — another project, a home directory's keys — asks like a network call.
-                confirm: matches!(tool, "search_internet" | "cli_command" | "cli_file_change")
-                    || (tool == "cli_file_read" && args["within_project"] != true),
+                confirm: matches!(
+                    tool,
+                    "search_internet" | "read_web_page" | "cli_command" | "cli_file_change"
+                ) || (tool == "cli_file_read" && args["within_project"] != true),
             })
         } else {
             Err(format!("Tool '{tool}' is not available to the live agent"))
@@ -628,10 +641,13 @@ mod tests {
         "edit_project.load_sample",
         "edit_project.lyric_accent",
         "edit_project.lyric_rhythm",
+        "edit_project.measure_voice_range",
         "edit_project.melody_shape",
+        "edit_project.mix_balance",
         "edit_project.mixer_graph.add_effect",
         "edit_project.mixer_graph.add_output",
         "edit_project.mixer_graph.add_send",
+        "edit_project.mixer_graph.batch",
         "edit_project.mixer_graph.connect",
         "edit_project.mixer_graph.disconnect",
         "edit_project.mixer_graph.enable_effect",
@@ -642,13 +658,13 @@ mod tests {
         "edit_project.mixer_graph.set_output",
         "edit_project.mixer_graph.set_outputs",
         "edit_project.mixer_graph.set_parameter",
+        "edit_project.mixer_graph.set_parameters",
         "edit_project.mixer_graph.set_send",
         "edit_project.mixer_graph.set_sidechain",
         "edit_project.mixer_graph.set_strip",
         "edit_project.modulation_spectrum",
         "edit_project.normalize_mix",
         "edit_project.offer_choices",
-        "edit_project.performance_presets",
         "edit_project.phrase_variation",
         "edit_project.plugin_state",
         "edit_project.preview",
@@ -678,6 +694,13 @@ mod tests {
         "edit_project.verify_render",
         "edit_project.workspace",
         "edit_project.write_lyrics",
+        "edit_project.write_lyrics_batch",
+        "edit_project.setup_tracks",
+        "edit_project.set_harmony",
+        "edit_project.generate_phrases",
+        "edit_project.edit_clips",
+        "edit_project.search_voices",
+        "edit_project.search_instruments_batch",
         "export_audio_attachment",
         "instrument_diagnostics",
         "list_instruments",
@@ -685,6 +708,7 @@ mod tests {
         "list_progressions",
         "production_record",
         "read_report",
+        "read_web_page",
         "search_documentation",
         "search_instruments",
         "search_internet",
@@ -906,6 +930,8 @@ mod tests {
         }
         for command in [
             serde_json::json!({"action":"list_voices"}),
+            serde_json::json!({"action":"measure_voice_range","voice":"/v/a.voicevox.json"}),
+            serde_json::json!({"action":"search_voices","targets":{"depth":1.0}}),
             serde_json::json!({"action":"inspect_performance","clip":1}),
             serde_json::json!({"action":"inspect_singer","track":1}),
         ] {
@@ -1066,6 +1092,10 @@ mod tests {
                 serde_json::json!({"command":{"action":"remove_track","track":1}}),
             ),
             ("search_internet", serde_json::json!({"query":"music"})),
+            (
+                "read_web_page",
+                serde_json::json!({"url":"https://example.com/"}),
+            ),
         ] {
             assert_eq!(
                 Policy::default().decide(&Operation::parse(tool, &args).unwrap()),

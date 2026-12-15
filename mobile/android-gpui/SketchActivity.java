@@ -55,6 +55,7 @@ public final class SketchActivity extends NativeActivity {
     private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
     private static final int MICROPHONE_PERMISSION = 44;
+    private static final int GENERATION_PERMISSION = 6174;
     private boolean requestingMicrophone;
     private boolean microphoneGrantedOnFocus;
     private AlertDialog textDialog;
@@ -70,11 +71,24 @@ public final class SketchActivity extends NativeActivity {
     private boolean outputFocusClosed;
     private boolean transportRunning;
     private boolean resumed;
+    private String signInStatus;
     private String agentGeneration;
+
+    // Keep the local callback server runnable while a browser covers the activity.
+    void signInStatus(String status) {
+        runOnUiThread(() -> {
+            if (generationClosed || isDestroyed() || isFinishing()) return;
+            signInStatus = status;
+            if (generationChannel == null) generationChannel = "Auris Studio";
+            refreshGeneration();
+        });
+    }
     private String workshopGeneration;
     private String generationChannel;
     private boolean generationStarted;
     private boolean generationClosed;
+    private boolean requestingGenerationNotifications;
+    private final Runnable[] pendingGenerationFailures = new Runnable[2];
 
     public void setGeneration(boolean workshop, String status, String channel) {
         runOnUiThread(() -> {
@@ -86,32 +100,50 @@ public final class SketchActivity extends NativeActivity {
         });
     }
 
+    public void notifyGenerationFailure(boolean workshop, String title, String details, String channel) {
+        runOnUiThread(() -> {
+            if (generationClosed || isFinishing() || isDestroyed()) return;
+            Runnable post = () -> GenerationService.notifyFailure(this, workshop, title, details, channel);
+            requestGenerationNotifications();
+            if (requestingGenerationNotifications) {
+                pendingGenerationFailures[workshop ? 1 : 0] = post;
+            } else {
+                post.run();
+            }
+        });
+    }
+
+    private void requestGenerationNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && resumed && !requestingMicrophone
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedGenerationNotifications", false)) {
+            requestingGenerationNotifications = true;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedGenerationNotifications", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, GENERATION_PERMISSION);
+        }
+    }
+
     private void refreshGeneration() {
-        String message = agentGeneration != null ? agentGeneration : workshopGeneration;
+        String composition = agentGeneration == null ? workshopGeneration
+            : workshopGeneration == null ? agentGeneration : agentGeneration + "\n" + workshopGeneration;
+        String message = signInStatus != null ? signInStatus : composition;
+        GenerationService.update(message);
         Intent service = new Intent(this, GenerationService.class);
         if (message == null) {
             if (generationStarted) stopService(service);
             generationStarted = false;
             return;
         }
-        if (generationStarted) {
-            GenerationService.update(message);
-            return;
+        if (!generationStarted) {
+            // A queued turn may begin while hidden. Retry on resume if Android disallows a start.
+            try {
+                startForegroundService(service.putExtra("status", message).putExtra("channel", generationChannel));
+                generationStarted = true;
+            } catch (IllegalStateException | SecurityException denied) {
+                Log.w("Auris", "Background generation unavailable", denied);
+            }
         }
-        // A queued turn may begin while hidden. Retry on resume if Android disallows a start.
-        try {
-            startForegroundService(service.putExtra("status", message).putExtra("channel", generationChannel));
-            generationStarted = true;
-        } catch (IllegalStateException | SecurityException denied) {
-            Log.w("Auris", "Background generation unavailable", denied);
-            return;
-        }
-        if (android.os.Build.VERSION.SDK_INT >= 33 && resumed && !requestingMicrophone
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                && !getPreferences(MODE_PRIVATE).getBoolean("askedGenerationNotifications", false)) {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("askedGenerationNotifications", true).apply();
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 6174);
-        }
+        if (composition != null) requestGenerationNotifications();
     }
 
     // The window belongs to this activity. Ignore callbacks from previous focus requests.
@@ -334,7 +366,15 @@ public final class SketchActivity extends NativeActivity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(request, permissions, results);
-        if (request == MICROPHONE_PERMISSION) {
+        if (request == GENERATION_PERMISSION) {
+            requestingGenerationNotifications = false;
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            for (int i = 0; i < pendingGenerationFailures.length; i++) {
+                Runnable pending = pendingGenerationFailures[i];
+                pendingGenerationFailures[i] = null;
+                if (granted && pending != null && !generationClosed) pending.run();
+            }
+        } else if (request == MICROPHONE_PERMISSION) {
             requestingMicrophone = false;
             boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
             if (granted && !hasWindowFocus()) {
@@ -1063,7 +1103,7 @@ public final class SketchActivity extends NativeActivity {
     @Override
     protected void onDestroy() {
         generationClosed = true;
-        agentGeneration = workshopGeneration = null;
+        signInStatus = agentGeneration = workshopGeneration = null;
         refreshGeneration();
         if (composer != null) composer.dismiss();
         updateBackTarget(0);

@@ -1,0 +1,24 @@
+{
+  "messages": [
+    {
+      "user": true,
+      "text": "Compose an original instrumental chamber folk waltz, \"After the Ballroom Closes\". A caretaker in an empty hall remembers a crowded dance, then the lights go out. Exactly 96 bars of 3/4 at 96 quarter notes per minute (180 s), G major with a shadow of E minor. Set the meter at the very beginning, before placing anything (2880 ticks/bar at 960 PPQ). Form: Intro 1-8, Theme 9-24, Trio 25-40, Return 41-56, Interlude 57-64, Last Dance 65-80, Coda 81-96. Write a lyrical monophonic flute melody with a distinctive two-bar waltz motif. Match its first four pitches and relative onsets at bars 9, 41 and 65, then vary the answer. Leave breathing room. Use a solo violin to answer the flute and let the violin carry the memory alone over light accompaniment in bars 57-64 (flute rests for those eight bars). Let the flute return clearly over the full ensemble at 65, build to one expressive crest in bars 73-80. Echo a fragment softly in the Coda and end on G, leaving at least a full beat for decay. Use only four or five built-in acoustic instruments: flute, violin, acoustic guitar, cello and optional harp. Keep a lilting bass on beat one and lighter answering chords, vary texture and dynamics across returns. No drums, piano, vocals, imported audio, SoundFonts or external plugins. Natural chamber space. Keep the flute in front when it has the tune, with a clearly audible violin handoff and a distinct, hushed ending."
+    }
+  ],
+  "rounds": [
+    {
+      "after_message": 1,
+      "candidates": [
+        {
+          "id": 1,
+          "ready": false,
+          "direction": {
+            "title": "After the Ballroom Closes",
+            "description": "Compose an original instrumental chamber folk waltz, \"After the Ballroom Closes\". A caretaker in an empty hall remembers a crowded dance, then the lights go out. Exactly 96 bars of 3/4 at 96 quarter notes per minute (180 s), G major with a shadow of E minor. Set the meter at the very beginning, before placing anything (2880 ticks/bar at 960 PPQ). Form: Intro 1-8, Theme 9-24, Trio 25-40, Return 41-56, Interlude 57-64, Last Dance 65-80, Coda 81-96. Write a lyrical monophonic flute melody with a distinctive two-bar waltz motif. Match its first four pitches and relative onsets at bars 9, 41 and 65, then vary the answer. Leave breathing room. Use a solo violin to answer the flute and let the violin carry the memory alone over light accompaniment in bars 57-64 (flute rests for those eight bars). Let the flute return clearly over the full ensemble at 65, build to one expressive crest in bars 73-80. Echo a fragment softly in the Coda and end on G, leaving at least a full beat for decay. Use only four or five built-in acoustic instruments: flute, violin, acoustic guitar, cello and optional harp. Keep a lilting bass on beat one and lighter answering chords, vary texture and dynamics across returns. No drums, piano, vocals, imported audio, SoundFonts or external plugins. Natural chamber space. Keep the flute in front when it has the tune, with a clearly audible violin handoff and a distinct, hushed ending.",
+            "instructions": "Compose an original instrumental chamber folk waltz, \"After the Ballroom Closes\". A caretaker in an empty hall remembers a crowded dance, then the lights go out. Exactly 96 bars of 3/4 at 96 quarter notes per minute (180 s), G major with a shadow of E minor. Set the meter at the very beginning, before placing anything (2880 ticks/bar at 960 PPQ). Form: Intro 1-8, Theme 9-24, Trio 25-40, Return 41-56, Interlude 57-64, Last Dance 65-80, Coda 81-96. Write a lyrical monophonic flute melody with a distinctive two-bar waltz motif. Match its first four pitches and relative onsets at bars 9, 41 and 65, then vary the answer. Leave breathing room. Use a solo violin to answer the flute and let the violin carry the memory alone over light accompaniment in bars 57-64 (flute rests for those eight bars). Let the flute return clearly over the full ensemble at 65, build to one expressive crest in bars 73-80. Echo a fragment softly in the Coda and end on G, leaving at least a full beat for decay. Use only four or five built-in acoustic instruments: flute, violin, acoustic guitar, cello and optional harp. Keep a lilting bass on beat one and lighter answering chords, vary texture and dynamics across returns. No drums, piano, vocals, imported audio, SoundFonts or external plugins. Natural chamber space. Keep the flute in front when it has the tune, with a clearly audible violin handoff and a distinct, hushed ending."
+          }
+        }
+      ]
+    }
+  ]
+}

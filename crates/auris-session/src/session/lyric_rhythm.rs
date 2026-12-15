@@ -84,6 +84,10 @@ pub enum RhythmIssue {
     ShortMora,
     /// Silence of at least [`WORD_REST`] between two moras of one word (マフ・ラー).
     RestInWord,
+    /// A standalone voiceless sokuon (`っ`) placed on its own note instead of a rest.
+    SokuonNote,
+    /// A note ending in `っ` (`いっ`, `ずっ`) with less than a 32nd rest before the next note.
+    MissingSokuonRest,
 }
 
 /// One place to look at, located for edit_notes.
@@ -153,14 +157,21 @@ pub struct SectionRhythm {
     pub short_moras: usize,
     /// Rests of at least [`WORD_REST`] inside one word.
     pub rests_in_words: usize,
+    /// Sokuon (`っ`) placed on standalone notes or missing the rest after a `〜っ` note.
+    pub sokuon_issues: usize,
     /// Where they are.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub spots: Vec<RhythmSpot>,
 }
 
-/// The whole report.
+/// The whole report. `warnings` comes first so urgent synthesis or word-break issues stay on
+/// the first page even when a long song's per-line beat grids are paged.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LyricRhythmReport {
+    /// Habits to act on, or to keep with a reason.
+    pub warnings: Vec<String>,
+    /// Observations that need no action.
+    pub notes: Vec<String>,
     /// How to read each line's grid.
     pub legend: &'static str,
     /// What to read after acting on this report.
@@ -169,10 +180,6 @@ pub struct LyricRhythmReport {
     pub sections: Vec<SectionRhythm>,
     /// Line by line.
     pub lines: Vec<LineRhythm>,
-    /// Habits to act on, or to keep with a reason.
-    pub warnings: Vec<String>,
-    /// Observations that need no action.
-    pub notes: Vec<String>,
 }
 
 const LEGEND: &str = "Each line is drawn bar by bar from the bar it starts in: ‖ divides bars, | divides beats, and each token is one grid slot (grid_unit). A kana token is a note starting there with the moras it sings, - the note still sounding, _ silence, ~ a melisma carrying the vowel on, っ a closure. Two moras a beat in eighths is the usual pop pace: each two-mora foot (analyze_lyrics feet) then fills one beat.";
@@ -181,7 +188,7 @@ const LEGEND: &str = "Each line is drawn bar by bar from the bar it starts in: �
 /// to another note is sung at that note's pitch. In the 2026-11-12 trial batch, a composer that
 /// had both tools read only this one, or read the accent once and never after its edits, and
 /// both songs ended further from their words' accent than the songs composed without it.
-const THEN: &str = "This report measures timing only. After editing the lead's notes for it, read lyric_accent again before sing: a mora moved to another note is sung at that note's pitch, so a rhythm fix can set a word against its spoken accent.";
+const THEN: &str = "Phrase and particle notes are suggestions, not spoken-accent checks. After editing the lead's notes for it, read lyric_accent again before sing: a mora moved to another note is sung at that note's pitch, so a rhythm fix can set a word against its spoken accent.";
 
 /// Second halves of a heavy syllable that can take a note of their own.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -341,6 +348,14 @@ fn measure_line(project: &Project, notes: &[SungNote]) -> LineRhythm {
             moras,
             ms: (duration * 1000.0).round() as u32,
         };
+        if closure {
+            spots.push(spot(RhythmIssue::SokuonNote, "っ".into()));
+        } else if (note.lyric.ends_with('っ') || note.lyric.ends_with('ッ'))
+            && let Some(next) = notes.get(index + 1)
+            && next.at < note.at + note.length + super::singer::SOKUON_REST
+        {
+            spots.push(spot(RhythmIssue::MissingSokuonRest, note.lyric.clone()));
+        }
         if count > 0 && !closure {
             lengths.push(note.length.raw());
             let per_mora = duration / count as f64;
@@ -425,24 +440,130 @@ impl Session {
             })
             .collect();
         // Word boundaries come from the dictionary; without one, say the check did not run.
+        let mut phrasing = exposed_endings(&self.project, &lines);
         let unchecked = match self.japanese.as_ref() {
             Some(dictionary) => {
-                let (spots, unread) = rests_in_words(dictionary, &self.project, &lines);
+                let (spots, unread) = word_timing(dictionary, &self.project, &lines, &mut phrasing);
                 for (line, spot) in spots {
                     measured[line].spots.push(spot);
                 }
                 (unread > 0).then(|| format!(
-                    "Rests inside words were not checked in {unread} clip(s) whose written words do not read to the moras their notes sing"
+                    "Word rests and phrasing were not checked in {unread} clip(s) whose written words do not read to the moras their notes sing"
                 ))
             }
             None => Some(
-                "Rests inside words were not checked: word boundaries come from the Japanese dictionary, and none is loaded".into(),
+                "Word rests and phrasing were not checked: word boundaries come from the Japanese dictionary, and none is loaded".into(),
             ),
         };
         let mut report = report(measured);
+        report.notes.extend(phrasing);
         report.notes.extend(unchecked);
         Ok(report)
     }
+}
+
+// A short release before silence is especially exposed. Measure actual
+// time across tempo changes, including the boundary between two clips.
+fn exposed_endings(project: &Project, lines: &[Vec<SungNote>]) -> Vec<String> {
+    let seconds = |tick| project.tempo_map.ticks_to_seconds(tick).0;
+    let mut notes = lines.iter().flatten().peekable();
+    let mut hints = Vec::new();
+    while let Some(note) = notes.next() {
+        let end = note.at + note.length;
+        let duration = seconds(end) - seconds(note.at);
+        if let Some(next) = notes.peek()
+            && next.clip != note.clip
+            && next.at >= end
+            && seconds(next.at) - seconds(end) < 0.060
+            && vowel(&note.phonemes).is_some()
+            && next.phonemes.len() == 1
+            && vowel(&next.phonemes).is_some()
+        {
+            let (bar, beat, _) = project.signatures.bar_beat_at(next.at);
+            hints.push(format!(
+                "Bar {bar} beat {beat}, clip {} into {} ({} → {}): only {:.0} ms between vowels across clips. If they run together, try starting the preceding phrase earlier in free space without shortening it. Compare both sung attacks.",
+                note.clip, next.clip, note.lyric, next.lyric, (seconds(next.at)-seconds(end))*1000.0
+            ));
+        } else if duration < 0.120
+            && mora_count(note) == 1
+            && note.phonemes != ["ʔ"]
+            && notes
+                .peek()
+                .is_none_or(|next| seconds(next.at) - seconds(end) >= 0.100)
+        {
+            let (bar, beat, _) = project.signatures.bar_beat_at(note.at);
+            hints.push(format!("Bar {bar} beat {beat}, clip {} note {} ({}): {:.0} ms before a rest. Check the release and next attack in the sung take. Move the phrase earlier if needed, rather than clipping its last vowel.", note.clip, note.index, note.lyric, duration*1000.0));
+        }
+        if hints.len() == 4 {
+            break;
+        }
+    }
+    hints
+}
+
+fn possible_closure(notes: &[(usize, &SungNote)], i: usize) -> bool {
+    let note = notes[i].1;
+    notes.get(i + 1).is_some_and(|(_, next)| {
+        let gap = next.at - (note.at + note.length);
+        (super::singer::SOKUON_REST..=Ticks(Ticks::QUARTER.raw() / 2)).contains(&gap)
+            && matches!(
+                next.phonemes.first().map(String::as_str),
+                Some("t" | "k" | "p" | "s" | "ɕ" | "ts" | "tɕ")
+            )
+    })
+}
+
+// Give diction advice only for one-to-one mora alignments. These are
+// listening prompts, never blockers: sung phrasing can differ from speech.
+fn phrasing_hint(
+    notes: &[(usize, &SungNote)],
+    i: usize,
+    particle: bool,
+    end: bool,
+) -> Option<String> {
+    let (line, note) = notes[i];
+    let &(before, prev) = notes.get(i.checked_sub(1)?)?;
+    if before != line || mora_count(prev) != 1 || mora_count(note) != 1 {
+        return None;
+    }
+    let rise = note.pitch - prev.pitch;
+    if particle && end && rise >= 7 {
+        return Some(format!(
+            "Phrase-final particle rises {rise} semitones. Check whether it steals the peak from the next word."
+        ));
+    }
+    let &(after, next) = notes.get(i + 1)?;
+    if after != line || mora_count(next) != 1 {
+        return None;
+    }
+    if particle
+        && !end
+        && note.length >= Ticks::QUARTER
+        && note.length >= prev.length.max(next.length) * 2
+    {
+        return Some(
+            "Held particle. Try shortening it and giving the saved time to the word or a breath."
+                .into(),
+        );
+    }
+    // Skip short runs and boundaries with an existing breath nearby.
+    if end
+        && next.at == note.at + note.length
+        && i >= 3
+        && let Some(run) = notes.get(i - 3..=i + 4)
+        && run
+            .iter()
+            .all(|(_, n)| mora_count(n) == 1 && n.phonemes != ["ʔ"])
+        && run.windows(2).all(|pair| {
+            let gap = pair[1].1.at - (pair[0].1.at + pair[0].1.length);
+            gap >= Ticks::ZERO && gap < WORD_REST
+        })
+    {
+        return Some(
+            "No gap at a spoken phrase boundary. Try a breath if the words run together.".into(),
+        );
+    }
+    None
 }
 
 /// Rests of at least [`WORD_REST`] between two moras of one dictionary word, each paired with
@@ -450,10 +571,11 @@ impl Session {
 ///
 /// Words are read a clip at a time, not a line at a time, because a line ends at a rest of a
 /// beat: a word split by one (か・える) spans two lines, and each line read alone would hide it.
-fn rests_in_words(
+fn word_timing(
     dictionary: &auris_vocal::JapaneseDictionary,
     project: &Project,
     lines: &[Vec<SungNote>],
+    phrasing: &mut Vec<String>,
 ) -> (Vec<(usize, RhythmSpot)>, usize) {
     let mut clips: Vec<(u64, Vec<(usize, &SungNote)>)> = Vec::new();
     for (line, notes) in lines.iter().enumerate() {
@@ -481,11 +603,19 @@ fn rests_in_words(
             owner.extend(std::iter::repeat_n(index, mora_count(note)));
         }
         // The written words where they read to the sung moras, else the kana the notes sing.
+        let caption = super::lyric_accent::matching_lyrics(
+            project,
+            dictionary,
+            notes.iter().map(|(_, note)| *note),
+        );
+        let verified = caption.is_some();
+        let text = caption.unwrap_or(text);
         let words = [text.as_str(), kana.as_str()]
             .into_iter()
             .filter(|text| !text.is_empty())
             .find_map(|text| {
-                let phrases = dictionary.accent_phrases(text).ok()?;
+                let (phrases, particles) = dictionary.phrases_with_particles(text).ok()?;
+                let mut ends = Vec::new();
                 let mut word = Vec::new();
                 let mut texts = Vec::new();
                 let mut count = 0;
@@ -497,13 +627,36 @@ fn rests_in_words(
                         word.push(count);
                         texts.push(mora.text.clone());
                     }
+                    ends.push(word.len());
                 }
-                (word.len() == owner.len()).then_some((word, texts))
+                (word.len() == owner.len()).then_some((word, texts, particles, ends))
             });
-        let Some((word, texts)) = words else {
+        let Some((word, texts, particles, ends)) = words else {
             unread += 1;
             continue;
         };
+        for (m, &i) in owner.iter().enumerate() {
+            if phrasing.len() >= SPOTS_PER_SECTION {
+                break;
+            }
+            // With kana alone a rest may represent a missing geminate
+            // closure (e.g. 持ってけ sung as も / てけ). Do not infer a
+            // phrase-final particle from that ambiguous boundary.
+            let particle =
+                particles.binary_search(&m).is_ok() && (verified || !possible_closure(&notes, i));
+            let end = ends.binary_search(&(m + 1)).is_ok();
+            let note = notes[i].1;
+            if (particle || end)
+                && texts[m] == token(note)
+                && let Some(hint) = phrasing_hint(&notes, i, particle, end)
+            {
+                let (bar, beat, _) = project.signatures.bar_beat_at(note.at);
+                phrasing.push(format!(
+                    "Bar {bar} beat {beat}, clip {} note {} ({}): {hint}",
+                    note.clip, note.index, texts[m]
+                ));
+            }
+        }
         for mora in 1..owner.len() {
             let (before, after) = (owner[mora - 1], owner[mora]);
             if before == after || word[mora] != word[mora - 1] || texts[mora - 1] == "っ" {
@@ -573,6 +726,7 @@ fn report(lines: Vec<LineRhythm>) -> LyricRhythmReport {
                         outlasting_syllables: 0,
                         short_moras: 0,
                         rests_in_words: 0,
+                        sokuon_issues: 0,
                         spots: Vec::new(),
                     },
                     0.0,
@@ -595,6 +749,9 @@ fn report(lines: Vec<LineRhythm>) -> LyricRhythmReport {
                 RhythmIssue::OutlastingSyllable => section.outlasting_syllables += 1,
                 RhythmIssue::ShortMora => section.short_moras += 1,
                 RhythmIssue::RestInWord => section.rests_in_words += 1,
+                RhythmIssue::SokuonNote | RhythmIssue::MissingSokuonRest => {
+                    section.sokuon_issues += 1
+                }
             }
             section.spots.push(spot.clone());
         }
@@ -636,6 +793,12 @@ fn report(lines: Vec<LineRhythm>) -> LyricRhythmReport {
                     section.short_moras,
                     (SHORT_MORA_SECONDS * 1000.0) as u32,
                     section.shortest_mora_ms
+                ));
+            }
+            if section.sokuon_issues > 0 {
+                warnings.push(format!(
+                    "{name}: {} sokuon (っ) issue(s) — っ must be a rest after the preceding note (32nd to eighth rest), not a standalone note and not run directly into the next note. Remove standalone っ notes or shorten the preceding note to open a crisp rest",
+                    section.sokuon_issues
                 ));
             }
             if section.lines >= 3 && section.held_endings == 0 {
@@ -706,6 +869,104 @@ mod tests {
             .write_lyrics_with_reading(clip, &indices, text, reading)
             .unwrap();
         (session, track)
+    }
+
+    #[test]
+    fn adjacent_vowels_only_prompt_a_check_at_a_close_clip_boundary() {
+        let (session, track) = singing("あい", None, &[(0, 1), (1, 1)]);
+        let mut lines = sung_lines(session.project(), track).unwrap();
+        assert!(exposed_endings(session.project(), &lines).is_empty());
+        lines[0][1].clip += 1;
+        assert_eq!(exposed_endings(session.project(), &lines).len(), 1);
+        lines[0][1].at += Ticks(240);
+        assert!(exposed_endings(session.project(), &lines).is_empty());
+    }
+
+    #[test]
+    fn a_short_release_is_exposed_only_before_a_gap() {
+        let (session, track) = singing("もてけ", None, &[(0, 1), (2, 1), (3, 1)]);
+        let mut lines = sung_lines(session.project(), track).unwrap();
+        let notes: Vec<_> = lines[0].iter().map(|n| (0, n)).collect();
+        assert!(possible_closure(&notes, 0));
+        assert!(!possible_closure(&notes, 1));
+        assert!(exposed_endings(session.project(), &lines).is_empty());
+        lines[0][0].length = Ticks(180);
+        assert_eq!(exposed_endings(session.project(), &lines).len(), 1);
+        lines[0][1].at = lines[0][0].at + Ticks(180);
+        assert!(exposed_endings(session.project(), &lines).is_empty());
+    }
+
+    #[test]
+    fn particle_and_breath_hints_are_contextual() {
+        let (session, track) = singing(
+            "きみとならはしれるよ",
+            None,
+            &[
+                (0, 1),
+                (1, 1),
+                (2, 2),
+                (4, 1),
+                (5, 1),
+                (6, 1),
+                (7, 1),
+                (8, 1),
+                (9, 1),
+                (10, 1),
+            ],
+        );
+        let mut lines = sung_lines(session.project(), track).unwrap();
+        fn notes(line: &[SungNote]) -> Vec<(usize, &SungNote)> {
+            line.iter().map(|n| (0, n)).collect()
+        }
+        let run = notes(&lines[0]);
+        assert!(
+            phrasing_hint(&run, 2, true, false)
+                .unwrap()
+                .contains("Held particle")
+        );
+        assert!(phrasing_hint(&run, 2, false, false).is_none());
+        assert!(
+            phrasing_hint(&run, 4, false, true)
+                .unwrap()
+                .contains("No gap")
+        );
+        lines[0][4].length = Ticks(240);
+        lines[0][9].pitch += 7;
+        let run = notes(&lines[0]);
+        assert!(phrasing_hint(&run, 4, false, true).is_none());
+        assert!(
+            phrasing_hint(&run, 9, true, true)
+                .unwrap()
+                .contains("7 semitones")
+        );
+        assert!(phrasing_hint(&run, 9, false, true).is_none());
+    }
+
+    #[test]
+    fn a_dictionary_particle_is_an_advisory() {
+        let Some((session, track)) = singing_with_words(
+            "君となら走れるよ",
+            &[
+                (0, 1),
+                (1, 1),
+                (2, 2),
+                (4, 1),
+                (5, 1),
+                (6, 1),
+                (7, 1),
+                (8, 1),
+                (9, 1),
+                (10, 1),
+            ],
+        ) else {
+            return;
+        };
+        let report = session.lyric_rhythm(track).unwrap();
+        assert!(
+            report.notes.iter().any(|s| s.contains("Held particle")),
+            "{:?}",
+            report.notes
+        );
     }
 
     #[test]
@@ -875,5 +1136,65 @@ mod tests {
             let report = session.lyric_rhythm(track).unwrap();
             assert!(report.notes.iter().any(|n| n.contains("were not checked")));
         }
+    }
+
+    #[test]
+    fn warnings_serialize_before_sections_and_lines() {
+        let (mut session, track) = singing(
+            "たたたたたたたた",
+            None,
+            &[
+                (0, 1),
+                (1, 1),
+                (2, 1),
+                (3, 1),
+                (4, 1),
+                (5, 1),
+                (6, 1),
+                (7, 1),
+            ],
+        );
+        session.set_bpm(360.0);
+        let report = session.lyric_rhythm(track).unwrap();
+        let json = serde_json::to_string(&report).unwrap();
+        let w = json.find("\"warnings\"").unwrap();
+        let s = json.find("\"sections\"").unwrap();
+        let l = json.find("\"lines\"").unwrap();
+        assert!(w < s && s < l, "warnings must appear before grids: {json}");
+    }
+
+    #[test]
+    fn standalone_sokuon_note_and_missing_sokuon_rest_are_warned() {
+        // Standalone っ note (from raw write_lyrics_with_reading without '|') triggers a warning.
+        let (session, track) = singing("ずっと", None, &[(0, 1), (1, 1), (2, 2)]);
+        let report = session.lyric_rhythm(track).unwrap();
+        assert_eq!(report.sections[0].sokuon_issues, 1);
+        assert!(
+            report.sections[0]
+                .spots
+                .iter()
+                .any(|s| s.issue == RhythmIssue::SokuonNote)
+        );
+        assert!(report.warnings.iter().any(|w| w.contains("sokuon")));
+
+        // Once っ is represented as a rest (via write_lyrics_with_sokuon_rests), no sokuon warning.
+        let mut s = crate::session::fixtures::session();
+        let track = s.add_singer_track("Lead");
+        let clip = s
+            .add_midi_clip(track, "Verse", Ticks::ZERO, Ticks(4 * 480))
+            .unwrap();
+        for (at, len) in [(0, 1), (1, 1), (2, 2)] {
+            s.add_note(clip, Note::new(64, Ticks(at * 480), Ticks(len * 480)))
+                .unwrap();
+        }
+        s.write_lyrics_with_sokuon_rests(clip, &[0, 1, 2], "ずっと", None)
+            .unwrap();
+        let report = s.lyric_rhythm(track).unwrap();
+        assert_eq!(report.sections[0].sokuon_issues, 0);
+        assert!(
+            !report.warnings.iter().any(|w| w.contains("sokuon")),
+            "{:?}",
+            report.warnings
+        );
     }
 }

@@ -1145,7 +1145,7 @@ impl Editor {
                 .get(crate::gpui_roll::ui_language())
                 .into());
         }
-        let seed = crate::gpui_roll::part_recipe::next_seed(self.project());
+        let seed = self.session.fresh_seed();
         Ok(crate::gpui_roll::part_recipe::accompany(
             &mut self.session,
             clip,
@@ -3447,18 +3447,6 @@ impl Editor {
         self.session.end_transaction();
         result?;
         Ok(())
-    }
-
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn capture_groove(&mut self, target: ClipId, source: ClipId) -> Result<()> {
-        match self.session.capture_clip_groove(target, source) {
-            Err(auris_session::SessionError::EmptyGroove) => {
-                Err(auris_i18n::Key::PerformGrooveEmpty
-                    .get(crate::gpui_roll::ui_language())
-                    .into())
-            }
-            other => Ok(other?),
-        }
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -7230,52 +7218,35 @@ mod tests {
     }
 
     #[test]
-    fn agent_performance_presets_preserve_notes_undo_and_use_the_private_library() {
+    fn agent_performance_batch_preserves_notes_and_undoes_together() {
         let temp = tempfile::tempdir().unwrap();
-        let file = temp.path().join("performance-presets.json");
-        let options = || SessionOptions::headless().with_performance_presets(&file);
-        let mut editor = Editor::open(temp.path(), options()).unwrap();
-        editor.add_track(false).unwrap();
-        editor.toggle(0, 60).unwrap();
-        let clip = editor.clip().unwrap().id;
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let mut clips = Vec::new();
+        for pitch in [60, 67] {
+            editor.add_track(false).unwrap();
+            editor.toggle(0, pitch).unwrap();
+            clips.push(editor.clip().unwrap().id);
+        }
         let before = editor.session.project().clone();
-        let run = |editor: &mut Editor, operation: serde_json::Value| {
-            let command = serde_json::from_value(
-                serde_json::json!({"action":"performance_presets","operation":operation}),
-            )
-            .unwrap();
-            editor.agent_command(command, None).unwrap()
-        };
-        editor.begin_agent_request("Apply and keep the piano preset");
-        let list = run(
-            &mut editor,
-            serde_json::json!({"kind":"list","clip":clip.0}),
-        );
-        assert!(list.contains("piano_ballad"));
-        run(
-            &mut editor,
-            serde_json::json!({"kind":"apply","clip":clip.0,"preset":"piano_ballad"}),
-        );
-        assert!(!editor.session.clip_transforms(clip).unwrap().is_empty());
-        assert_eq!(
-            editor.clip().unwrap().notes,
-            before.midi_clip(clip).unwrap().1.notes
-        );
-        run(
-            &mut editor,
-            serde_json::json!({"kind":"save","clip":clip.0,"family":"keys","name":"Soft keys"}),
-        );
+        editor.begin_agent_request("Shape both clips");
+        let command = serde_json::from_value(serde_json::json!({
+            "action":"set_performance","edits":[
+                {"clip":clips[0].0,"preset":"piano_ballad"},
+                {"clip":clips[1].0,"settings":{"swing_percent":60}}
+            ]
+        }))
+        .unwrap();
+        editor.agent_command(command, None).unwrap();
         editor.end_agent_request();
+        for clip in clips {
+            assert!(!editor.session.clip_transforms(clip).unwrap().is_empty());
+            assert_eq!(
+                editor.session.midi_clip(clip).unwrap().notes,
+                before.midi_clip(clip).unwrap().1.notes
+            );
+        }
         editor.undo();
         assert_eq!(editor.session.project(), &before);
-        drop(editor);
-        let mut reopened = Editor::open(temp.path(), options()).unwrap();
-        assert!(reopened.session.performance_preset("Soft keys").is_some());
-        run(
-            &mut reopened,
-            serde_json::json!({"kind":"delete","name":"Soft keys"}),
-        );
-        assert!(reopened.session.performance_preset("Soft keys").is_none());
     }
 
     #[test]
@@ -7335,12 +7306,16 @@ mod tests {
         editor
             .agent_command(
                 Command::SetPerformance {
-                    clip,
+                    clip: Some(clip),
+                    track: None,
+                    clips: vec![],
                     drum_voice: None,
-                    settings: Box::new(PerformancePatch {
+                    preset: None,
+                    edits: vec![],
+                    settings: Some(Box::new(PerformancePatch {
                         swing_percent: Some(60),
                         ..Default::default()
-                    }),
+                    })),
                 },
                 None,
             )

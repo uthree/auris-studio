@@ -91,6 +91,21 @@ pub enum Operation {
         /// Optional interpolation; omitted preserves the existing/default shape.
         curve: Option<Interpolation>,
     },
+    /// Apply a local relative dB change to track_gain with linear ramps.
+    /// Reads the underlying level at all four positions. Existing points
+    /// inside the span and hold curves are protected.
+    GainRide {
+        /// First unmodified tick of the attack ramp.
+        start_tick: i64,
+        /// First tick at the full offset.
+        full_tick: i64,
+        /// Last tick at the full offset.
+        release_tick: i64,
+        /// Return to the underlying gain at this tick.
+        end_tick: i64,
+        /// Signed gain offset in decibels. Negative values lower the track.
+        offset_db: f32,
+    },
     /// Clear this one lane, preserving the static value.
     Clear,
 }
@@ -215,13 +230,54 @@ impl Session {
                 serde_json::json!((choice_next < descriptor.choices.len()).then_some(choice_next));
             return Ok(report.to_string());
         }
-        if descriptor.read_only && matches!(operation, Operation::Set { .. }) {
+        if descriptor.read_only && !matches!(operation, Operation::Clear) {
             return Err("parameter is read-only".into());
         }
         if expected_revision.as_deref() != Some(self.agent_document_revision()?.as_str()) {
             return Err("Read automation first and supply its current revision".into());
         }
         match operation {
+            Operation::GainRide {
+                start_tick,
+                full_tick,
+                release_tick,
+                end_tick,
+                offset_db,
+            } => {
+                if !matches!(target, ParamTarget::TrackGain(_)) {
+                    return Err("gain_ride requires track_gain".into());
+                }
+                let ticks = [start_tick, full_tick, release_tick, end_tick].map(Ticks);
+                if start_tick < 0
+                    || !ticks.windows(2).all(|pair| pair[0] < pair[1])
+                    || !offset_db.is_finite()
+                    || offset_db == 0.0
+                {
+                    return Err("Supply four strictly increasing nonnegative ticks and a finite nonzero offset_db".into());
+                }
+                let lane = self.automation().lane(target);
+                if lane.is_some_and(|lane| {
+                    lane.curve == AutomationCurve::Hold
+                        || lane
+                            .points()
+                            .iter()
+                            .any(|p| ticks[0] < p.tick && p.tick < ticks[3])
+                }) {
+                    return Err("Existing hold curve or interior points. Read the lane and choose a free span".into());
+                }
+                let base = self.param_value(target, &descriptor);
+                let points = ticks.map(|tick| {
+                    let level = lane.map_or(base, |lane| lane.value_at(tick));
+                    let offset = if tick == ticks[1] || tick == ticks[2] {
+                        offset_db
+                    } else {
+                        0.0
+                    };
+                    AutomationPoint::new(tick, level + offset)
+                });
+                self.write_automation_points(target, &points, false, Some(AutomationCurve::Linear))
+                    .map_err(|e| e.to_string())?;
+            }
             Operation::Clear => {
                 self.clear_automation(target);
             }
@@ -265,6 +321,96 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_gain_ride_follows_the_existing_slope_and_undoes_in_one_step() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = s.add_default_instrument_track("Guitar").unwrap();
+        let target = ParamTarget::TrackGain(track);
+        let addr = || ControlTarget::TrackGain { track: track.0 };
+        let ride = || Operation::GainRide {
+            start_tick: 200,
+            full_tick: 300,
+            release_tick: 400,
+            end_tick: 500,
+            offset_db: -3.0,
+        };
+        s.write_automation_points(
+            target,
+            &[
+                AutomationPoint::new(Ticks(0), -10.0),
+                AutomationPoint::new(Ticks(1000), 0.0),
+            ],
+            false,
+            Some(AutomationCurve::Linear),
+        )
+        .unwrap();
+        let before = s.project().clone();
+        let revision = s.agent_document_revision().unwrap();
+        s.agent_automation(addr(), ride(), Some(revision.clone()))
+            .unwrap();
+        let lane = s.automation().lane(target).unwrap();
+        for (tick, db) in [
+            (100, -9.0),
+            (200, -8.0),
+            (300, -10.0),
+            (400, -9.0),
+            (500, -5.0),
+            (800, -2.0),
+        ] {
+            assert!((lane.value_at(Ticks(tick)) - db).abs() < 0.001);
+        }
+        assert!(s.agent_automation(addr(), ride(), Some(revision)).is_err());
+        let current = s.agent_document_revision().unwrap();
+        assert!(
+            s.agent_automation(addr(), ride(), Some(current.clone()))
+                .is_err()
+        );
+        assert_eq!(current, s.agent_document_revision().unwrap());
+        s.undo();
+        assert_eq!(s.project(), &before);
+    }
+
+    #[test]
+    fn a_gain_ride_preserves_static_gain_and_rejects_invalid_writes() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = s.add_default_instrument_track("Lead").unwrap();
+        let target = ParamTarget::TrackGain(track);
+        let addr = || ControlTarget::TrackGain { track: track.0 };
+        let ride = |full_tick, offset_db| Operation::GainRide {
+            start_tick: 100,
+            full_tick,
+            release_tick: 300,
+            end_tick: 400,
+            offset_db,
+        };
+        let revision = Some(s.agent_document_revision().unwrap());
+        assert!(
+            s.agent_automation(addr(), ride(100, -2.0), revision.clone())
+                .is_err()
+        );
+        assert!(
+            s.agent_automation(addr(), ride(200, 999.0), revision.clone())
+                .is_err()
+        );
+        assert!(
+            s.agent_automation(
+                ControlTarget::TrackPan { track: track.0 },
+                ride(200, -2.0),
+                revision.clone()
+            )
+            .is_err()
+        );
+        assert!(!s.is_automated(target));
+        let base = s.project().track(track).unwrap().mixer.gain_db;
+        s.agent_automation(addr(), ride(200, -2.0), revision)
+            .unwrap();
+        let lane = s.automation().lane(target).unwrap();
+        assert_eq!(lane.value_at(Ticks(0)), base);
+        assert_eq!(lane.value_at(Ticks(250)), base - 2.0);
+        assert_eq!(lane.value_at(Ticks(500)), base);
+        assert_eq!(s.project().track(track).unwrap().mixer.gain_db, base);
+    }
 
     #[test]
     fn native_gain_points_round_trip_atomically_and_preserve_static_values() {

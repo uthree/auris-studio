@@ -42,9 +42,6 @@ pub enum SessionError {
     /// A composed part explicitly selected an unavailable or incompatible instrument source.
     #[error("song instrument: {0}")]
     SongSource(String),
-    /// A groove reference has no playable MIDI notes.
-    #[error("the groove reference has no playable notes")]
-    EmptyGroove,
     /// A track cannot be converted, or its document changed while rendering.
     #[error("track conversion: {0}")]
     TrackConversion(String),
@@ -203,6 +200,15 @@ pub enum SessionError {
     /// A performance preset could not be kept or deleted, and why.
     #[error("performance preset: {0}")]
     PerformancePreset(crate::performance_presets::KeepRefusal),
+
+    /// A range probe was asked for more speakers than one request sings, or for none.
+    #[error("measure 1 to {limit} speakers at a time; this voice has {offered}")]
+    TooManyRangeSpeakers {
+        /// The most one request measures.
+        limit: usize,
+        /// How many speakers the voice has.
+        offered: usize,
+    },
 
     /// The requested clip does not exist.
     #[error("no clip with id {0}")]

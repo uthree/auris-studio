@@ -17,7 +17,8 @@ built-in and saved sounds first, then SoundFont presets, then plugin presets. Wh
 larger, the status bar says some plugin sounds were left out.
 
 The agent's `search_instruments` reads the same catalog and the same measurements, so a scan in
-either place makes the other one fast.
+either place makes the other one fast. Singing voices have a map of their own:
+[Find Voices](voice-map.md).
 
 The window has three columns with one job each, stacked in the same order in a narrow window:
 

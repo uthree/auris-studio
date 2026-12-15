@@ -1,0 +1,99 @@
+{
+  "source": "https://magenta.tensorflow.org/datasets/maestro",
+  "version": "3.0.0",
+  "captures": [
+    {
+      "split": "train",
+      "canonical_title": "Lyric Piece in E Minor, “Waltz,” Op. 38 No. 7",
+      "midi_filename": "2014/MIDI-UNPROCESSED_21-22_R1_2014_MID--AUDIO_21_R1_2014_wav--2.midi",
+      "audio_filename": "2014/MIDI-UNPROCESSED_21-22_R1_2014_MID--AUDIO_21_R1_2014_wav--2.wav",
+      "audio_sha256": "70705fce5c8e87ea42c873e58e0f4ba1fb65df7bcf17638f40d1f9d27a476c2a",
+      "midi_sha256": "8e470e2a9f00c279e40c24525ffc8c389c5228d2fa220bc2ab2c1b7394e8e336"
+    },
+    {
+      "split": "train",
+      "canonical_title": "Prelude Op. 23, No. 2",
+      "midi_filename": "2004/MIDI-Unprocessed_XP_08_R1_2004_04-06_ORIG_MID--AUDIO_08_R1_2004_04_Track04_wav.midi",
+      "audio_filename": "2004/MIDI-Unprocessed_XP_08_R1_2004_04-06_ORIG_MID--AUDIO_08_R1_2004_04_Track04_wav.wav",
+      "audio_sha256": "bbcf86b47674f4e66773e535236a3bbab3fa59fdbd3d52bb0c355ae099af74a3",
+      "midi_sha256": "dbb39f263b2b6290e9f5f1ad64c5fd62a0e253677a3bdf77983c80c60c66fac4"
+    },
+    {
+      "split": "validation",
+      "canonical_title": "Mazurka in F Minor, Op. 7, No. 3",
+      "midi_filename": "2014/MIDI-UNPROCESSED_04-05_R1_2014_MID--AUDIO_05_R1_2014_wav--5.midi",
+      "audio_filename": "2014/MIDI-UNPROCESSED_04-05_R1_2014_MID--AUDIO_05_R1_2014_wav--5.wav",
+      "audio_sha256": "b7a22678b4affc2e827bf13c4beaca9b908c61061fc1680f1b39da557fbd97f4",
+      "midi_sha256": "04b6d3f414f94b648e166439084203d84e4e91c10b7b8ab21fb4ac6ebcd5ddcf"
+    },
+    {
+      "split": "test",
+      "canonical_title": "Prelude Op. 23 No. 6 in E-flat Major",
+      "midi_filename": "2008/MIDI-Unprocessed_12_R3_2008_01-04_ORIG_MID--AUDIO_12_R3_2008_wav--3.midi",
+      "audio_filename": "2008/MIDI-Unprocessed_12_R3_2008_01-04_ORIG_MID--AUDIO_12_R3_2008_wav--3.wav",
+      "audio_sha256": "a24c9c736ec5b1a43e9176e99fc94b777959282dcbbc431298ea9e45a709e7e6",
+      "midi_sha256": "6a989d306a3670cd0ba141bf3df3904b14d1fcb5244810af17934589bf280ec1"
+    },
+    {
+      "split": "test",
+      "canonical_title": "Jardins sous la pluie from Estampes",
+      "midi_filename": "2011/MIDI-Unprocessed_04_R3_2011_MID--AUDIO_R3-D2_05_Track05_wav.midi",
+      "audio_filename": "2011/MIDI-Unprocessed_04_R3_2011_MID--AUDIO_R3-D2_05_Track05_wav.wav",
+      "audio_sha256": "f5629882e64d0ad18cf1050765cc79e4247a8f04e355f957b374131f38e565a9",
+      "midi_sha256": "80e33375ab779d592deefd994fd0a27be2f331ebab3dc7f61cd303518df26592"
+    },
+    {
+      "split": "test",
+      "canonical_title": "Gretchen am Spinnrade",
+      "midi_filename": "2018/MIDI-Unprocessed_Recital9-11_MID--AUDIO_09_R1_2018_wav--2.midi",
+      "audio_filename": "2018/MIDI-Unprocessed_Recital9-11_MID--AUDIO_09_R1_2018_wav--2.wav",
+      "audio_sha256": "69b6203015061a7675ed8560a9a1972e70dd005b4fad565a4b6b77b518766675",
+      "midi_sha256": "7fc25589a645a41e30796b5332218dc5dcfe974ac358e1aaf11de6e30a4142f7"
+    },
+    {
+      "split": "test",
+      "canonical_title": "Etude \"Pour les accords\"",
+      "midi_filename": "2009/MIDI-Unprocessed_11_R1_2009_01-05_ORIG_MID--AUDIO_11_R1_2009_11_R1_2009_04_WAV.midi",
+      "audio_filename": "2009/MIDI-Unprocessed_11_R1_2009_01-05_ORIG_MID--AUDIO_11_R1_2009_11_R1_2009_04_WAV.wav",
+      "audio_sha256": "521412a3d0865ce6588fd75e097483f69e4900e7c9223af2e8cfc117c5492fc1",
+      "midi_sha256": "2a07352f4f35ae22a52d000b4fc15fd42c17adc6e7178004bb1a070294752e8f",
+      "cohort": "damper_check"
+    },
+    {
+      "split": "test",
+      "canonical_title": "Nocturne in C-sharp Minor, Op. 27 No. 1",
+      "midi_filename": "2017/MIDI-Unprocessed_057_PIANO057_MID--AUDIO-split_07-07-17_Piano-e_1-07_wav--3.midi",
+      "audio_filename": "2017/MIDI-Unprocessed_057_PIANO057_MID--AUDIO-split_07-07-17_Piano-e_1-07_wav--3.wav",
+      "audio_sha256": "8ca56094a6f9e7d4504069ede3b2e9e5b6544957a91663b7d4e79ae960be3cea",
+      "midi_sha256": "89d2ab1aa9f423e0bd59811ac979ca7e6be4d2f9a417f77df38e77fb4c065ac0",
+      "cohort": "damper_check"
+    },
+    {
+      "split": "test",
+      "canonical_title": "Nocturne Op. 27 No. 1 in C-sharp Minor",
+      "midi_filename": "2011/MIDI-Unprocessed_22_R2_2011_MID--AUDIO_R2-D5_10_Track10_wav.midi",
+      "audio_filename": "2011/MIDI-Unprocessed_22_R2_2011_MID--AUDIO_R2-D5_10_Track10_wav.wav",
+      "audio_sha256": "bf685ec6bbb2281455a305c88adb1a08329fab79c61ba3fe423b9e1879c9fb66",
+      "midi_sha256": "c1a5cf329d17e2cbd6cc4144e2c4af7df73e7faf240a007e82fc9e4af2498302",
+      "cohort": "nocturnes"
+    },
+    {
+      "split": "validation",
+      "canonical_title": "Nocturne Op. 27 No. 2 in D-flat Major",
+      "midi_filename": "2015/MIDI-Unprocessed_R1_D2-21-22_mid--AUDIO-from_mp3_22_R1_2015_wav--4.midi",
+      "audio_filename": "2015/MIDI-Unprocessed_R1_D2-21-22_mid--AUDIO-from_mp3_22_R1_2015_wav--4.wav",
+      "audio_sha256": "339563e47923311c6d47f4d131a769337d587090f31798eadbd062ecbeff48ee",
+      "midi_sha256": "a2f9d49b2be90c3602b15eaf22bf485fb23c71cfd087ca8dc6ec3a08f5a54fb6",
+      "cohort": "nocturnes"
+    },
+    {
+      "split": "validation",
+      "canonical_title": "Nocturne Op. 9 No. 2 in E-flat Major",
+      "midi_filename": "2011/MIDI-Unprocessed_06_R3_2011_MID--AUDIO_R3-D3_05_Track05_wav.midi",
+      "audio_filename": "2011/MIDI-Unprocessed_06_R3_2011_MID--AUDIO_R3-D3_05_Track05_wav.wav",
+      "audio_sha256": "b3454ca16c52993d58fb847367c42983e5e3b3a82bc083460166711260af66f6",
+      "midi_sha256": "83ea472e303c1cbbd35c9a06cafb368a09be2fc5c4c793231b32816d0a91aa77",
+      "cohort": "nocturnes"
+    }
+  ]
+}

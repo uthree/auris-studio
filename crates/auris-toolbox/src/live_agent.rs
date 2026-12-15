@@ -628,9 +628,11 @@ mod tests {
         assert_eq!(settings["gate"]["minimum"], 0.05);
         assert_eq!(settings["swing_percent"]["minimum"], 50);
         assert_eq!(settings["swing_percent"]["maximum"], 75);
-        assert_eq!(settings["reset"]["maxItems"], 17);
+        assert_eq!(settings["reset"]["maxItems"], 8);
         assert_eq!(settings["voicing"]["maximum"], 1);
-        assert_eq!(settings["sustain_ticks"]["maximum"], 3840);
+        assert_eq!(settings["pedal"]["maximum"], 1);
+        assert_eq!(schema["properties"]["edits"]["maxItems"], 64);
+        assert!(schema["properties"].get("preset").is_some());
         let parsed = command(
             "set_performance",
             &serde_json::json!({"clip":2,"settings":{"gate":0.5,"expression":{"delay_ms":-12}}}),
@@ -638,6 +640,13 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(matches!(parsed, Command::SetPerformance { .. }));
+        let batch = command(
+            "set_performance",
+            &serde_json::json!({"edits":[{"track":1,"preset":"piano_pop_comp","settings":{"pedal":0.4}}]}),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(matches!(batch, Command::SetPerformance { .. }));
         assert!(
             command(
                 "set_performance",

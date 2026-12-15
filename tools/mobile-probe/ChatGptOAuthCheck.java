@@ -45,7 +45,9 @@ public final class ChatGptOAuthCheck {
                 "/auth/callback?state=fresh-state&code=fixture%2Bcode&client_id=oaiapp_fixture");
             check(response.startsWith("HTTP/1.1 200"), "matched callback");
             check(response.contains("Cache-Control: no-store"), "browser cache policy");
-            check(!response.contains("fixture"), "no authorization values echoed");
+            check(!response.contains("fixture") && !response.contains("fresh-state"), "no authorization values echoed");
+            check(response.contains("intent://chatgpt/return#Intent;scheme=auris-studio;package=org.auris.studio.gpui;end"),
+                "package-specific return link");
             Map<String, String> callback = result.get(3, TimeUnit.SECONDS);
             check("fixture+code".equals(callback.get("code")), "encoded code");
             check("oaiapp_fixture".equals(callback.get("client_id")), "issued client ID");
@@ -68,7 +70,8 @@ public final class ChatGptOAuthCheck {
     }
 
     private static void reject(int port, String host, String path, String reason) throws Exception {
-        check(exchange(port, host, path).startsWith("HTTP/1.1 400"), reason);
+        String response = exchange(port, host, path);
+        check(response.startsWith("HTTP/1.1 400") && !response.contains("intent://"), reason);
     }
 
     private static String exchange(int port, String host, String path) throws Exception {

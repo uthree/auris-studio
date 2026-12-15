@@ -393,7 +393,7 @@ mod tests {
             .midi_clip_mut(clip)
             .unwrap()
             .transforms
-            .push(NoteTransform::Transpose { semitones: 12 });
+            .push(NoteTransform::Gate { amount: 0.5 });
         let layer = project.add_layer_track(source, "Octave", "test").unwrap();
         let shape = &mut project
             .track_mut(layer)
@@ -402,7 +402,7 @@ mod tests {
             .layer_mut()
             .unwrap()
             .shape;
-        shape.lowest = 72;
+        shape.lowest = 60;
         shape.transpose = 12;
         shape.offset = Ticks::QUARTER;
         shape.length = 0.5;
@@ -415,14 +415,17 @@ mod tests {
         assert_eq!(score.tracks[0].name, "Octave");
         assert_eq!(score.notes.len(), 1);
         assert_eq!(
-            score.notes[0].pitch, 84,
+            score.notes[0].pitch, 72,
             "source performance precedes layer shape"
         );
         assert_eq!(score.notes[0].track, 0);
         assert!((score.notes[0].velocity - 0.4).abs() < 1e-6);
         let beat = 60.0 / project.tempo_map.bpm_at(Ticks::ZERO);
         assert!((score.notes[0].start - beat).abs() < 1e-9);
-        assert!((score.notes[0].end - beat * 1.5).abs() < 1e-9);
+        assert!(
+            (score.notes[0].end - beat * 1.25).abs() < 1e-9,
+            "source gate precedes layer length"
+        );
 
         project.track_mut(layer).unwrap().mixer.mute = true;
         assert!(NoteScore::from_project(&project).notes.is_empty());

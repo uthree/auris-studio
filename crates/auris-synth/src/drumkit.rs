@@ -12,7 +12,7 @@ use auris_dsp::adsr::SILENCE_LEVEL;
 use auris_dsp::{Adsr, Biquad, BiquadCoefficients};
 
 use crate::params::{ParamBank, finite_or};
-use crate::render::{SegmentRenderer, render_segments, spread_to_all_channels};
+use crate::render::{SegmentRenderer, render_segments};
 use crate::voice::VoiceAllocator;
 
 mod acoustics;
@@ -33,9 +33,6 @@ const VELOCITY_HARDNESS: f32 = 0.5;
 const LINE_JITTER_DB: f32 = 1.5;
 /// How much faster than velocity a membrane's diffuse field grows, per octave above 250 Hz.
 const FIELD_VELOCITY_TILT: f32 = 0.3;
-const TOM_KEYS: [u8; 6] = [41, 43, 45, 47, 48, 50];
-const PAD_KEYS: [u8; PAD_COUNT] = [36, 38, 42, 46, 49, 51, 47];
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pad {
     Kick,
@@ -98,7 +95,7 @@ impl Pad {
                 glide: 0.30,
             },
             Self::Snare => Profile {
-                tone: 185.0,
+                tone: 190.0,
                 body: 0.9,
                 glide: 0.04,
             },
@@ -256,6 +253,8 @@ struct Hit {
     tail: f32,
     tail_loss: f32,
     noise_state: u32,
+    clap_time: f32,
+    clap_step: f32,
     /// The stick: a windowed noise burst some milliseconds after the strike, apart from the
     /// plate. Samples since the strike, where the window starts, how long it is, its filter.
     stick_clock: u32,
@@ -265,6 +264,8 @@ struct Hit {
     stick: [Biquad; 2],
     velocity: f32,
     contact: f32,
+    /// Stereo placement from drummer/overhead perspective (-1 left .. +1 right).
+    pan: f32,
 }
 
 impl Hit {
@@ -275,7 +276,114 @@ impl Hit {
             // Looser, lower heads bend further when struck.
             profile.glide *= (0.5 - tom_register(pitch)).exp2();
         }
-        let bands = pad.acoustics(pitch);
+        let mut bands = pad.acoustics(pitch);
+        Self::voice_alternate(pitch, &mut profile, &mut bands);
+        Self::from_profile(pad, pitch, sample_rate, projection, profile, bands)
+    }
+
+    // Calibrated against Salamander, VCSL claps and Fischer 808 hits. See drum_variants.py.
+    fn voice_alternate(pitch: u8, profile: &mut Profile, bands: &mut Acoustics) {
+        // Tune the resonant body separately from the diffuse wash. Scale the field
+        // before splitting its power between noise and beating pairs.
+        let (tone, body, wash, length) = match pitch {
+            35 => (49.0, 0.90, 0.65, 1.30),
+            37 => (296.0, 0.34, 1.30, 0.39),
+            39 => (1012.0, 0.018, 3.4, 0.86),
+            40 => (172.0, 0.50, 2.0, 1.0),
+            44 => (3100.0, 0.055, 0.86, 0.91),
+            52 => (1800.0, 0.14, 1.10, 0.24),
+            53 => (1687.0, 0.25, 0.90, 0.27),
+            55 => (1063.0, 0.48, 0.70, 0.245),
+            57 => (765.0, 0.19, 1.0, 0.70),
+            59 => (310.0, 0.26, 1.0, 1.0),
+            _ => (profile.tone, profile.body, 1.0_f32, 1.0),
+        };
+        profile.tone = tone;
+        profile.body = body;
+        if matches!(pitch, 37 | 39 | 40) {
+            profile.glide = 0.0;
+        }
+        for band in 0..BANDS {
+            bands.field_db[band] += 20.0 * wash.log10();
+            bands.t30[band] *= length;
+            bands.second_t30[band] *= length;
+        }
+        // Octave balance of the overhead captures, relative to the parent pad.
+        match pitch {
+            37 => {
+                bands.field_db[6] += 4.0;
+            }
+
+            39 => {
+                bands.field_db[3] += 6.0;
+                bands.field_db[4] += 17.0;
+                for t in &mut bands.second_t30 {
+                    *t *= 0.68;
+                }
+                bands.field_db[6] -= 2.0;
+                bands.field_db[7] += 3.0;
+            }
+            40 => {
+                // Gated noise has no acoustic room return.
+                bands.second_db = [-120.0; BANDS];
+                bands.t30 = [0.121; BANDS];
+                bands.field_db[3] -= 12.0;
+                bands.field_db[5] -= 6.0;
+                bands.field_db[6] += 3.0;
+                bands.field_db[7] += 10.0;
+            }
+            44 => {
+                bands.field_db[2] += 4.0;
+                bands.second_db = [-34.0; BANDS];
+                bands.second_t30 = [0.58; BANDS];
+                bands.bloom[6..].fill(0.005);
+            }
+            52 | 55 => {
+                bands.field_db[3] -= 18.0;
+                bands.field_db[4] = if pitch == 55 { 8.0 } else { -2.0 };
+                bands.stick_db -= 14.0;
+                if pitch == 52 {
+                    // The bright wash dies quickly but the room still rings at two seconds.
+                    bands.second_db = [-24.0; BANDS];
+                    bands.second_t30 = [1.75; BANDS];
+                } else {
+                    bands.stick_delay *= 0.5;
+                    bands.stick_db -= 12.0;
+                }
+            }
+            53 | 59 => {
+                bands.field_db[5] = 0.0;
+                bands.field_db[6] += 4.0;
+                bands.field_db[7] -= 5.0;
+                bands.field_db[8] -= 5.0;
+                if pitch == 59 {
+                    bands.field_db[2] += 9.0;
+                    bands.field_db[4] += 3.0;
+                }
+                if pitch == 53 {
+                    bands.t30[3] *= 2.25;
+                    bands.t30[4] *= 1.7;
+                    bands.field_db[3] -= 5.0;
+                    bands.field_db[4] -= 6.0;
+                    bands.field_db[6] += 2.0;
+                    bands.second_t30 = [0.055; BANDS];
+                    bands.second_db[6] += 6.0;
+                    bands.second_db[7] += 5.0;
+                }
+            }
+
+            _ => {}
+        }
+    }
+
+    fn from_profile(
+        pad: Pad,
+        pitch: u8,
+        sample_rate: f32,
+        projection: &Projection,
+        profile: Profile,
+        bands: Acoustics,
+    ) -> Self {
         let mut amplitude = Adsr::new();
         amplitude.set_sample_rate(sample_rate);
         amplitude.set_adsr(0.001, 0.0, 1.0, 0.002);
@@ -317,24 +425,28 @@ impl Hit {
             pitch,
             profile,
             amplitude,
-            resonators: Resonators::prepared(
-                projection,
-                sample_rate,
-                profile.tone,
-                |hz| t30_at(&bands.t30, hz),
-                |hz| {
-                    let (below, _) = band_position(hz);
-                    // Between a band with a second decay and one without, the one that has it.
-                    let db = if bands.second_db[below] <= NO_SECOND_DB {
-                        bands.second_db[below + 1]
-                    } else if bands.second_db[below + 1] <= NO_SECOND_DB {
-                        bands.second_db[below]
-                    } else {
-                        db_at(&bands.second_db, hz)
-                    };
-                    (t30_at(&bands.second_t30, hz), second_gain(db))
-                },
-            ),
+            resonators: if pitch == 40 {
+                Resonators::electronic_snare(sample_rate, profile.tone)
+            } else {
+                Resonators::prepared(
+                    projection,
+                    sample_rate,
+                    profile.tone,
+                    |hz| t30_at(&bands.t30, hz),
+                    |hz| {
+                        let (below, _) = band_position(hz);
+                        // Between a band with a second decay and one without, the one that has it.
+                        let db = if bands.second_db[below] <= NO_SECOND_DB {
+                            bands.second_db[below + 1]
+                        } else if bands.second_db[below + 1] <= NO_SECOND_DB {
+                            bands.second_db[below]
+                        } else {
+                            db_at(&bands.second_db, hz)
+                        };
+                        (t30_at(&bands.second_t30, hz), second_gain(db))
+                    },
+                )
+            },
             shell: Biquad::new(BiquadCoefficients::bandpass(
                 sample_rate as f64,
                 (profile.tone * 0.8).min(sample_rate * 0.4),
@@ -378,8 +490,11 @@ impl Hit {
             tail: 1.0,
             tail_loss: t30_loss(longest, sample_rate),
             noise_state: 1,
+            clap_time: 0.0,
+            clap_step: 1000.0 / sample_rate,
             velocity: 0.0,
             contact: 0.6,
+            pan: 0.0,
             stick_clock: 0,
             stick_delay: (bands.stick_delay * sample_rate) as u32,
             stick_width: (bands.stick_width * sample_rate).max(1.0) as u32,
@@ -409,9 +524,9 @@ impl Hit {
             / BANDS as f32
     }
 
-    fn next(&mut self) -> f32 {
+    fn next_stereo(&mut self) -> (f32, f32) {
         if !self.amplitude.is_active() {
-            return 0.0;
+            return (0.0, 0.0);
         }
         let body = self.resonators.next();
         let body = if self.pad.is_metal() {
@@ -424,7 +539,27 @@ impl Hit {
         self.noise_state ^= self.noise_state >> 17;
         self.noise_state ^= self.noise_state << 5;
         let noise = (self.noise_state >> 8) as f32 / 8_388_608.0 - 1.0;
+        // Head motion drives intermittent wire contact. Keep a diffuse floor
+        // so the wires ring freely once the head has settled.
+        let noise = match self.pitch {
+            38 => noise * (0.78 + 0.68 * (body.abs() * self.velocity * 2.5).min(1.0)),
+            39 => {
+                // Staggered palm contacts followed by a diffuse room tail.
+                let ms = self.clap_time;
+                self.clap_time += self.clap_step;
+                let pulse = |at: f32| (1.0 - (ms - at).abs() / 6.0).max(0.0);
+                noise
+                    * (0.48
+                        + 0.12 * pulse(4.0)
+                        + 0.92 * pulse(19.0)
+                        + 0.82 * pulse(27.0)
+                        + 3.1 * pulse(52.0))
+            }
+            _ => noise,
+        };
         let mut field = 0.0;
+        let mut width_field = 0.0;
+        let metal = self.pad.is_metal();
         for band in 0..BANDS {
             let gain = self.field_gain[band];
             let second = self.second_gain[band];
@@ -437,7 +572,14 @@ impl Hit {
             let drive = noise
                 * (gain * self.field_level[band] * (1.0 - self.bloom[band])
                     + second * self.second_level[band]);
-            field += self.field[band].process_sample(drive);
+            let band_out = self.field[band].process_sample(drive);
+            field += band_out;
+            if metal {
+                // Alternating bands lean gently left/right so cymbals have natural stereo shimmer
+                // while summing cleanly back to mono.
+                let lean = if band.is_multiple_of(2) { -0.22 } else { 0.22 };
+                width_field += band_out * lean;
+            }
         }
         if self.stick_gain > 0.0 {
             let since = self.stick_clock.wrapping_sub(self.stick_delay);
@@ -462,7 +604,14 @@ impl Hit {
         if self.tail < SILENCE_LEVEL && !self.amplitude.is_releasing() {
             self.amplitude.kill();
         }
-        (body * self.profile.body + field) * self.amplitude.process() * self.velocity
+        let env = self.amplitude.process() * self.velocity;
+        let mono = (body * self.profile.body + field) * env;
+        let side = width_field * env;
+        let norm = 1.0 / (1.0 + self.pan * self.pan).sqrt();
+        (
+            mono * (1.0 - self.pan) * norm - side,
+            mono * (1.0 + self.pan) * norm + side,
+        )
     }
 }
 
@@ -495,8 +644,8 @@ pub struct DrumKit {
     motion_frames: usize,
     /// Where on the head a frontend touched, from the centre out, waiting for its strike.
     touch: Option<f32>,
-    pad_audio: [Vec<f32>; PAD_COUNT],
-    radiation: [[Biquad; 12]; PAD_COUNT],
+    pad_audio: [[Vec<f32>; PAD_COUNT]; 2],
+    radiation: [[[Biquad; 12]; PAD_COUNT]; 2],
     radiation_kill: [usize; PAD_COUNT],
 }
 
@@ -533,9 +682,29 @@ impl DrumKit {
             motion: MotionCapture::default(),
             motion_frames: 0,
             touch: None,
-            pad_audio: std::array::from_fn(|_| Vec::new()),
-            radiation: std::array::from_fn(|_| std::array::from_fn(|_| Biquad::default())),
+            pad_audio: std::array::from_fn(|_| std::array::from_fn(|_| Vec::new())),
+            radiation: std::array::from_fn(|_| {
+                std::array::from_fn(|_| std::array::from_fn(|_| Biquad::default()))
+            }),
             radiation_kill: [0; PAD_COUNT],
+        }
+    }
+
+    /// Overhead stereo placement (-1 left .. +1 right) for a pad and MIDI key.
+    fn pad_pan(pad: Pad, pitch: u8) -> f32 {
+        match pad {
+            Pad::Kick => 0.0,
+            Pad::Snare => -0.10,
+            Pad::ClosedHat | Pad::OpenHat => -0.38,
+            Pad::Tom => 0.38 - 0.68 * tom_register(pitch).clamp(0.0, 1.0),
+            Pad::Crash => {
+                if matches!(pitch, 52 | 57) {
+                    0.45
+                } else {
+                    -0.45
+                }
+            }
+            Pad::Ride => 0.40,
         }
     }
 
@@ -548,14 +717,10 @@ impl DrumKit {
             return;
         }
         self.radiation_kill[pad as usize] = 0;
-        let template_index = if pad == Pad::Tom {
-            PAD_COUNT + TOM_KEYS.iter().position(|key| *key == pitch).unwrap_or(3)
-        } else {
-            pad as usize
-        };
-        let Some(template) = self.templates.get(template_index) else {
+        let Ok(index) = self.templates.binary_search_by_key(&pitch, |hit| hit.pitch) else {
             return;
         };
+        let template = &self.templates[index];
         if pad.is_hat() {
             for voice in &mut self.voices {
                 for hit in [&mut voice.current, &mut voice.retiring] {
@@ -578,20 +743,48 @@ impl DrumKit {
         voice.current.noise_state = self.strike.wrapping_mul(0x9e37_79b9) | 1;
         voice.current.velocity = velocity;
         voice.current.pitch = pitch;
+        voice.current.pan = Self::pad_pan(pad, pitch);
         let calibrated = calibration::profile(pad);
         let membrane = !pad.is_metal();
-        // A harder blow flattens the felt or the stick tip for less time: the head is struck
-        // by a harder hammer, and its upper modes and beater noise grow faster than its thump.
+        let mut rng = Rng(voice.current.noise_state ^ 0x5bd1_e995);
+        if pitch == 39 {
+            voice.current.clap_step *= 0.94 + 0.12 * rng.uniform();
+        }
+        // Alternating-hand micro-variation breaks machine-gun uniformity on rolls while staying
+        // completely deterministic across resets and block sizes.
+        let hand = if self.strike.is_multiple_of(2) {
+            1.0
+        } else {
+            -1.0
+        };
+        let (pos_jitter, hard_jitter) = match pad {
+            Pad::Snare | Pad::Tom | Pad::ClosedHat | Pad::OpenHat => (
+                0.025 * hand + 0.015 * (2.0 * rng.uniform() - 1.0),
+                0.03 * hand + 0.015 * (2.0 * rng.uniform() - 1.0),
+            ),
+            _ => (0.0, 0.0),
+        };
+        // A harder blow flattens the felt or the stick tip for less time: the head or plate is
+        // struck by a harder beater, and its upper modes and high-frequency wash grow faster.
         let blow = if membrane {
             VELOCITY_HARDNESS * (velocity - 0.75)
         } else {
-            0.0
+            0.35 * (velocity - 0.75)
         };
-        let hardness = (self.params.at(1) - 0.65 + calibrated.hardness + blow).clamp(0.0, 1.0);
+        let (tip, radius) = match pitch {
+            37 => (0.42, 0.39),
+            44 => (-0.38, 0.0),
+            53 => (0.25, -0.36),
+
+            _ => (0.0, 0.0),
+        };
+        let hardness = (tip + self.params.at(1) - 0.65 + calibrated.hardness + blow + hard_jitter)
+            .clamp(0.0, 1.0);
         let position = match self.touch.take() {
             // A touch says where the stick landed; the calibration only says where it usually does.
             Some(at) => finite_or(at, 0.5).clamp(0.0, 0.95),
-            None => (self.params.at(2) - 0.6 + calibrated.position).clamp(0.0, 1.0),
+            None => (radius + self.params.at(2) - 0.6 + calibrated.position + pos_jitter)
+                .clamp(0.0, 1.0),
         };
         let damping = (self.params.at(3) - 0.35 + calibrated.damping).clamp(0.0, 1.0);
         voice.current.contact = position;
@@ -605,15 +798,19 @@ impl DrumKit {
             if membrane {
                 let octaves = (BAND_HZ[band] / 250.0).log2().clamp(0.0, 5.0);
                 hit.field_gain[band] *= velocity.powf(FIELD_VELOCITY_TILT * octaves);
+            } else {
+                // Soft cymbal hits stay dark and tip-focused; loud strikes open the upper wash,
+                // anchored around velocity 0.8 so reference tuning and role spectra hold steady.
+                let octaves = (BAND_HZ[band] / 1_000.0).log2().clamp(0.0, 4.0);
+                hit.field_gain[band] *= (velocity / 0.8).max(0.1).powf(0.28 * octaves);
             }
         }
         hit.tail_loss = hit.tail_loss.powf(exponent);
-        let mut rng = Rng(hit.noise_state ^ 0x5bd1_e995);
         hit.lines.strike(exponent, LINE_JITTER_DB, &mut rng);
         let glide = hit.profile.glide * velocity * velocity;
         hit.resonators
             .strike(hardness, position, damping_scale(damping), decay, glide);
-        if pad == Pad::Ride {
+        if pad == Pad::Ride && pitch != 53 {
             voice.current.resonators.soften_ride_strike();
         }
         voice.current.amplitude.trigger();
@@ -710,26 +907,41 @@ impl SegmentRenderer for DrumKit {
     }
 
     fn render_segment(&mut self, out: &mut AudioBuffer, start: usize, end: usize) {
-        let Some(mono) = out.channels_mut().first_mut() else {
-            return;
-        };
-        let Some(dst) = mono.get_mut(start..end) else {
-            return;
-        };
-        dst.fill(0.0);
-        if self.pad_audio.iter().any(|audio| audio.len() < end) {
+        let channels = out.channel_count();
+        if channels == 0 || end > out.frame_count() {
             return;
         }
-        for audio in &mut self.pad_audio {
-            audio[start..end].fill(0.0);
+        for channel in out.channels_mut() {
+            if let Some(dst) = channel.get_mut(start..end) {
+                dst.fill(0.0);
+            }
+        }
+        if self
+            .pad_audio
+            .iter()
+            .flatten()
+            .any(|audio| audio.len() < end)
+        {
+            return;
+        }
+        for channel_audio in &mut self.pad_audio {
+            for audio in channel_audio {
+                audio[start..end].fill(0.0);
+            }
         }
         for (index, voice) in self.voices.iter_mut().enumerate() {
             if !voice.current.amplitude.is_active() && !voice.retiring.amplitude.is_active() {
                 continue;
             }
             for frame in start..end {
-                self.pad_audio[voice.current.pad as usize][frame] += voice.current.next();
-                self.pad_audio[voice.retiring.pad as usize][frame] += voice.retiring.next();
+                let (cl, cr) = voice.current.next_stereo();
+                let current_pad = voice.current.pad as usize;
+                self.pad_audio[0][current_pad][frame] += cl;
+                self.pad_audio[1][current_pad][frame] += cr;
+                let (rl, rr) = voice.retiring.next_stereo();
+                let retiring_pad = voice.retiring.pad as usize;
+                self.pad_audio[0][retiring_pad][frame] += rl;
+                self.pad_audio[1][retiring_pad][frame] += rr;
             }
             self.allocator.set_level(
                 index,
@@ -741,28 +953,51 @@ impl SegmentRenderer for DrumKit {
         }
         // Sum each family before its linear radiation bank, including stolen/choked
         // hits. Storage and coefficients are prepared; these loops never allocate.
+        let kill_frames = (self.rate * 0.002).ceil();
+        let out_channels = out.channels_mut();
         for pad in Pad::ALL {
-            let sections = &mut self.radiation[pad as usize];
-            let remaining = &mut self.radiation_kill[pad as usize];
+            let pad_index = pad as usize;
+            let [rad_l, rad_r] = &mut self.radiation;
+            let sections_l = &mut rad_l[pad_index];
+            let sections_r = &mut rad_r[pad_index];
+            let remaining = &mut self.radiation_kill[pad_index];
             let gain = self.gain * calibration::profile(pad).normalization;
-            for (sample, input) in dst
-                .iter_mut()
-                .zip(&self.pad_audio[pad as usize][start..end])
-            {
+            for frame in start..end {
                 let fade = if *remaining == 0 {
                     1.0
                 } else {
-                    *remaining as f32 / (self.rate * 0.002).ceil()
+                    *remaining as f32 / kill_frames
                 };
-                *sample += gain
+                let left = gain
                     * fade
-                    * sections
+                    * sections_l
                         .iter_mut()
-                        .fold(*input, |value, section| section.process_sample(value));
+                        .fold(self.pad_audio[0][pad_index][frame], |value, section| {
+                            section.process_sample(value)
+                        });
+                let right = gain
+                    * fade
+                    * sections_r
+                        .iter_mut()
+                        .fold(self.pad_audio[1][pad_index][frame], |value, section| {
+                            section.process_sample(value)
+                        });
+                if channels == 1 {
+                    out_channels[0][frame] += 0.5 * (left + right);
+                } else {
+                    out_channels[0][frame] += left;
+                    out_channels[1][frame] += right;
+                    if channels > 2 {
+                        let mono = 0.5 * (left + right);
+                        for extra in &mut out_channels[2..] {
+                            extra[frame] += mono;
+                        }
+                    }
+                }
                 if *remaining > 0 {
                     *remaining -= 1;
                     if *remaining == 0 {
-                        for section in sections.iter_mut() {
+                        for section in sections_l.iter_mut().chain(sections_r.iter_mut()) {
                             section.reset();
                         }
                     }
@@ -786,10 +1021,9 @@ impl Instrument for DrumKit {
         let sample_rate = crate::sample_rate_f32(ctx.sample_rate).clamp(8_000.0, 192_000.0);
         self.rate = sample_rate;
         self.projections = vec![Projection::new(false), Projection::new(true)];
-        let templates: Vec<_> = Pad::ALL
-            .into_iter()
-            .zip(PAD_KEYS)
-            .chain(TOM_KEYS.into_iter().map(|key| (Pad::Tom, key)))
+        // Keep templates sorted by MIDI key for allocation-free lookup on the audio thread.
+        let templates: Vec<_> = (0..=127)
+            .filter_map(|key| Pad::at_key(key).map(|pad| (pad, key)))
             .map(|(pad, key)| {
                 Hit::prepared(
                     pad,
@@ -806,20 +1040,23 @@ impl Instrument for DrumKit {
             })
             .collect();
         self.templates = templates;
-        self.pad_audio = std::array::from_fn(|_| vec![0.0; ctx.max_block_frames]);
-        for pad in Pad::ALL {
-            for (index, (section, gain)) in self.radiation[pad as usize]
-                .iter_mut()
-                .zip(calibration::profile(pad).gains)
-                .enumerate()
-            {
-                let hz = 90.0_f32 * (10_000.0_f32 / 90.0).powf(index as f32 / 11.0);
-                section.set_coefficients(if hz < sample_rate * 0.45 {
-                    BiquadCoefficients::peaking(f64::from(sample_rate), hz, 0.9, gain)
-                } else {
-                    BiquadCoefficients::identity()
-                });
-                section.reset();
+        self.pad_audio =
+            std::array::from_fn(|_| std::array::from_fn(|_| vec![0.0; ctx.max_block_frames]));
+        for side in &mut self.radiation {
+            for pad in Pad::ALL {
+                for (index, (section, gain)) in side[pad as usize]
+                    .iter_mut()
+                    .zip(calibration::profile(pad).gains)
+                    .enumerate()
+                {
+                    let hz = 90.0_f32 * (10_000.0_f32 / 90.0).powf(index as f32 / 11.0);
+                    section.set_coefficients(if hz < sample_rate * 0.45 {
+                        BiquadCoefficients::peaking(f64::from(sample_rate), hz, 0.9, gain)
+                    } else {
+                        BiquadCoefficients::identity()
+                    });
+                    section.reset();
+                }
             }
         }
         self.allocator.prepare(VOICE_COUNT);
@@ -836,7 +1073,7 @@ impl Instrument for DrumKit {
         }
         self.allocator.clear();
         self.radiation_kill.fill(0);
-        for section in self.radiation.iter_mut().flatten() {
+        for section in self.radiation.iter_mut().flatten().flatten() {
             section.reset();
         }
         self.touch = None;
@@ -848,7 +1085,6 @@ impl Instrument for DrumKit {
     fn process(&mut self, events: &[NoteEvent], out: &mut AudioBuffer, ctx: &ProcessContext) {
         let frames = ctx.block_frames.min(out.frame_count());
         render_segments(self, events, out, frames);
-        spread_to_all_channels(out, frames);
         if self.motion.is_watched() {
             self.motion_frames = self.motion_frames.saturating_add(frames);
             if self.motion_frames >= (self.rate / 30.0) as usize {
@@ -879,6 +1115,9 @@ mod tests {
     /// The level the absolute amplitudes below were measured at, before the kit's default was
     /// trimmed to the other instruments' loudness.
     const MEASURED_LEVEL: f32 = -6.0;
+    const VARIANTS: [u8; 10] = [35, 37, 39, 40, 44, 52, 53, 55, 57, 59];
+    const TOM_KEYS: [u8; 6] = [41, 43, 45, 47, 48, 50];
+    const PAD_KEYS: [u8; PAD_COUNT] = [36, 38, 42, 46, 49, 51, 47];
 
     fn rig(block: usize) -> Rig {
         let mut rig = Rig::new(Box::new(DrumKit::new()), 48_000.0, block, 2);
@@ -888,6 +1127,33 @@ mod tests {
 
     fn sound(pitch: u8) -> Vec<f32> {
         rig(512).render(48_000, &[hit(0, pitch)])
+    }
+
+    #[test]
+    fn alternate_hits_change_the_attack_and_ring() {
+        for key in VARIANTS {
+            let base = PAD_KEYS[Pad::at_key(key).unwrap() as usize];
+            let original = sound(base);
+            let variant = sound(key);
+            let tail = |audio: &[f32]| rms(&audio[4800..]) / rms(&audio[..4800]);
+            let ratio = tail(&variant) / tail(&original);
+            assert!((ratio - 1.0).abs() > 0.05, "key {key}: tail ratio {ratio}");
+        }
+        let clap = sound(39);
+        let window = |ms: usize| rms(&clap[ms * 48..(ms + 10) * 48]);
+        assert!(window(17) > window(36) * 1.5);
+        assert!(window(47) > window(36) * 1.5);
+        assert!(window(47) > window(75) * 2.0);
+        assert!(rms(&sound(55)[24000..]) < rms(&sound(49)[24000..]) * 0.5);
+    }
+
+    #[test]
+    fn electronic_snare_has_two_resonances_and_a_short_tail() {
+        let snare = sound(40);
+        let band = |hz| band_amplitude(&snare[..4800], 48000.0, hz);
+        assert!(band(172.0) > band(250.0) * 3.0);
+        assert!(band(339.0) > band(500.0) * 2.0);
+        assert!(rms(&snare[9600..14400]) < rms(&snare[..4800]) * 0.005);
     }
 
     #[test]
@@ -1015,7 +1281,7 @@ mod tests {
         // A ride's bell rings longest: its 500 Hz octave takes over five seconds to fall 30 dB
         // in the captures. The hit ends when its slowest band is 80 dB down.
         let seconds = 30 * 48_000;
-        for key in [36, 38, 42, 46, 49, 51, 47] {
+        for key in PAD_KEYS.into_iter().chain(VARIANTS) {
             let mut rig = rig(512);
             let audio = rig.render(seconds, &[hit(0, key)]);
             assert!(peak(&audio[..4_800]) > 0.05, "key {key} is too quiet");
@@ -1096,26 +1362,23 @@ mod tests {
     }
 
     #[test]
-    fn velocity_brightens_a_drum_head_but_only_scales_a_cymbal() {
+    fn velocity_brightens_both_drum_heads_and_cymbals() {
         let at = |key, velocity| rig(512).render(48_000, &[NoteEvent::note_on(0, key, velocity)]);
-        let loud = at(49, 1.0);
-        let quiet = at(49, 0.5);
-        assert!(
-            loud.iter()
-                .zip(&quiet)
-                .all(|(a, b)| (*a * 0.5 - *b).abs() < 1e-7)
-        );
-        // The captured kicks' and snares' centroids rise by half between soft and hard hits.
         use auris_dsp::drum_analysis::analyze_drum_audio;
         let centroid = |audio: Vec<f32>| {
             let audio = AudioBuffer::from_planar(vec![audio[..9_600].to_vec()], 48_000.0).unwrap();
             analyze_drum_audio(&audio).unwrap().spectrum.centroid_hz
         };
-        // The captured toms' centroids move with pitch more than with velocity; they are left out.
-        for key in [36, 38] {
+        // Harder strikes brighten drum heads and open the high-frequency wash on cymbals.
+        for (key, factor) in [(36, 1.1), (38, 1.1), (49, 1.05)] {
             let (hard, soft) = (centroid(at(key, 1.0)), centroid(at(key, 0.35)));
-            assert!(hard > soft * 1.1, "key {key}: hard {hard}, soft {soft}");
+            assert!(hard > soft * factor, "key {key}: hard {hard}, soft {soft}");
         }
+        // Overhead stereo placement puts hi-hats left of centre and ride cymbals right.
+        let (hat_l, hat_r) = rig(512).render_stereo(12_000, &[hit(0, 42)]);
+        assert!(rms(&hat_l) > rms(&hat_r) * 1.4, "hat should pan left");
+        let (ride_l, ride_r) = rig(512).render_stereo(12_000, &[hit(0, 51)]);
+        assert!(rms(&ride_r) > rms(&ride_l) * 1.4, "ride should pan right");
     }
 
     #[test]

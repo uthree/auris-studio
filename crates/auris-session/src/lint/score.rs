@@ -114,6 +114,16 @@ pub(super) struct Event {
 /// one of them would be measuring the wrong thing. The rules about time, level and the sung line's
 /// shape still run.
 pub fn lint_score(project: &Project) -> Vec<Diagnostic> {
+    lint_score_with_ranges(project, &BTreeMap::new())
+}
+
+/// [`lint_score`], holding each singer track in `ranges` to its voice's measured usable range
+/// instead of [`VOICE_RANGE`]. The range is a fact about the installed voice, not the document,
+/// so the caller supplies it: see [`crate::voice_ranges`].
+pub fn lint_score_with_ranges(
+    project: &Project,
+    ranges: &BTreeMap<TrackId, (u8, u8)>,
+) -> Vec<Diagnostic> {
     let events = events(project);
     let semitones = project.tuning.is_twelve_tone();
     let mut diagnostics = Vec::new();
@@ -124,7 +134,7 @@ pub fn lint_score(project: &Project) -> Vec<Diagnostic> {
         diagnostics.extend(harmony(project, &events));
         diagnostics.extend(limit(missing_chords(project, &events)));
     }
-    diagnostics.extend(clip_rules(project));
+    diagnostics.extend(clip_rules(project, ranges));
     diagnostics.extend(limit(overlapping_clips(project)));
     diagnostics.extend(limit(tight_strums(project)));
     if semitones {
@@ -583,7 +593,7 @@ fn harmony(project: &Project, events: &[Event]) -> Vec<Diagnostic> {
 }
 
 /// The rules about single clips' stored notes, reported once however often a loop repeats them.
-fn clip_rules(project: &Project) -> Vec<Diagnostic> {
+fn clip_rules(project: &Project, ranges: &BTreeMap<TrackId, (u8, u8)>) -> Vec<Diagnostic> {
     let mut duplicates = Vec::new();
     let mut quiet = Vec::new();
     let mut extreme = Vec::new();
@@ -631,10 +641,11 @@ fn clip_rules(project: &Project) -> Vec<Diagnostic> {
             if drum || !project.tuning.is_twelve_tone() {
                 continue;
             }
-            let (low, high) = if singer {
-                VOICE_RANGE
-            } else {
-                INSTRUMENT_RANGE
+            let measured = singer.then(|| ranges.get(&track.id).copied()).flatten();
+            let (low, high) = match (singer, measured) {
+                (true, Some(range)) => range,
+                (true, None) => VOICE_RANGE,
+                (false, _) => INSTRUMENT_RANGE,
             };
             for (index, note) in &notes {
                 if (low..=high).contains(&note.pitch) {
@@ -660,6 +671,11 @@ fn clip_rules(project: &Project) -> Vec<Diagnostic> {
                     index: *index,
                 }];
                 diagnostic.pitches = vec![note.pitch];
+                if measured.is_some() {
+                    // The voice's own edges, which the message names.
+                    diagnostic.value = Some(f32::from(low));
+                    diagnostic.limit = Some(f32::from(high));
+                }
                 if (low as i32..=high as i32).contains(&target) {
                     diagnostic.fix = Some(Fix::SetPitches {
                         clip: clip.id,
@@ -812,7 +828,6 @@ fn tight_strums(project: &Project) -> Vec<Diagnostic> {
                                 * (strings - 1) as f32,
                         ),
                         NoteTransform::Strum { settings } => Some(settings.spread_ms),
-                        NoteTransform::Stroke { spread_ms, .. } => Some(*spread_ms),
                         _ => None,
                     })
                     .unwrap_or(0.0)
@@ -1989,7 +2004,7 @@ mod tests {
         held.notes = vec![Note::new(60, Ticks(0), Ticks(960))];
         assert!(overlaps(&project)[0].fix.is_some());
         project.midi_clip_mut(first).unwrap().transforms =
-            vec![auris_core::project::NoteTransform::Sustain { ticks: 960 }];
+            vec![auris_core::project::NoteTransform::Pedal { amount: 1.0 }];
         assert!(overlaps(&project)[0].fix.is_none());
         project.midi_clip_mut(first).unwrap().transforms.clear();
 

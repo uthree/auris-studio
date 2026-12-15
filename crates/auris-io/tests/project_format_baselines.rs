@@ -76,11 +76,12 @@ fn authored_notes_clip_timing_and_post_note_sustain_survive_loading() {
             (Ticks(960), Ticks(3840), Ticks(7680))
         );
         assert!(clip.length_is_explicit);
-        let mut second = Note::new(67, Ticks(1920), Ticks(960));
+        // Legacy Transpose(+12) on the fixture clip is baked into stored note pitches on load.
+        let mut second = Note::new(79, Ticks(1920), Ticks(960));
         second.velocity = 0.5;
         assert_eq!(
             clip.notes,
-            vec![Note::new(60, Ticks::ZERO, Ticks(1440)), second],
+            vec![Note::new(72, Ticks::ZERO, Ticks(1440)), second],
             "format {version}"
         );
         assert_eq!(
@@ -119,23 +120,22 @@ fn recipe_and_ordered_seeded_performance_are_preserved_without_regeneration() {
         let clip = project.midi_clip(ClipId(2)).unwrap().1;
         let recipe = clip.recipe.as_ref().unwrap();
         assert_eq!((recipe.preset, recipe.seed), (ClipPreset::Lead, 1234));
-        assert_eq!(clip.transforms.len(), 3);
+        assert_eq!(clip.transforms.len(), 2);
         assert_eq!(
             clip.transforms[0],
-            NoteTransform::Humanize {
-                amount: 0.25,
-                seed: 42
+            NoteTransform::Expression {
+                settings: auris_core::Expression {
+                    timing: 0.25,
+                    velocity: 0.25,
+                    seed: 42,
+                    ..auris_core::Expression::default()
+                },
             }
         );
-        assert_eq!(
-            clip.transforms[1],
-            NoteTransform::Transpose { semitones: 12 }
+        assert!(
+            matches!(&clip.transforms[1], NoteTransform::Pitch { .. }),
+            "format {version} lost the pitch stage"
         );
-        let NoteTransform::Pitch { settings } = &clip.transforms[2] else {
-            panic!("format {version} lost the pitch stage");
-        };
-        assert_eq!(settings.volume_swell, 0.7);
-        assert_eq!(settings.volume_contour, Default::default());
         let kit = project
             .track(TrackId(3))
             .unwrap()

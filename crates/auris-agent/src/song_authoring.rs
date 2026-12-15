@@ -104,6 +104,7 @@ pub fn generate(
                                         | "cli_file_change"
                                         | "cli_command"
                                         | "search_internet"
+                                        | "read_web_page"
                                         | "export_audio_attachment"
                                 )
                         });
@@ -413,7 +414,7 @@ mod tests {
                 part: "lead".into(),
                 start_bar: 1,
                 bars: 2,
-                seed: 0,
+                seed: Some(0),
             },
             &settings,
             &cancel,

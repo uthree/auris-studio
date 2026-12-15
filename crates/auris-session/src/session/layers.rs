@@ -296,17 +296,14 @@ mod tests {
                 .unwrap()[0]
                 .id;
             session
-                .set_clip_transforms(
-                    clip,
-                    vec![auris_core::NoteTransform::Transpose { semitones: 12 }],
-                )
+                .set_clip_transforms(clip, vec![auris_core::NoteTransform::Gate { amount: 0.5 }])
                 .unwrap();
             session
                 .set_layer_shape(
                     layer,
                     LayerShape {
-                        lowest: 72,
-                        highest: 84,
+                        lowest: 60,
+                        highest: 72,
                         ..LayerShape::default()
                     },
                 )
@@ -341,7 +338,7 @@ mod tests {
                     .iter()
                     .map(|note| note.pitch)
                     .collect::<Vec<_>>(),
-                vec![72, 76, 79]
+                vec![60, 64, 67]
             );
             let detached = session
                 .render_job()

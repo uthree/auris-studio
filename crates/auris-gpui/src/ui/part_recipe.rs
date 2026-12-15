@@ -314,25 +314,6 @@ pub fn voice_choices() -> impl Iterator<Item = u8> {
     std::iter::once(0).chain(CHORD_VOICES)
 }
 
-/// A seed no clip in the project is using, for the next one that needs one.
-///
-/// Counted up from the highest in use rather than drawn at random, so a session writes the same
-/// run of clips twice and a phrase somebody wants back can be reached again.
-pub(crate) fn next_seed(project: &Project) -> u64 {
-    project
-        .tracks
-        .iter()
-        // Every note clip, not only the instrument tracks': a generated clip dragged onto a
-        // singer track keeps its recipe — clips move freely between the two kinds — and a seed
-        // that walked out of the survey came back as somebody else's "new" phrase.
-        .filter_map(|track| track.kind.note_clips())
-        .flatten()
-        .filter_map(|clip| clip.recipe.as_ref())
-        .map(|recipe| recipe.seed)
-        .max()
-        .map_or(1, |highest| highest.wrapping_add(1))
-}
-
 /// Beat numbers are only printed above the first subdivision of each beat.
 pub(crate) fn rhythm_heading(step: usize, steps_per_beat: usize) -> String {
     if step.is_multiple_of(steps_per_beat) {

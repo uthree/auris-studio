@@ -174,7 +174,7 @@ pub fn arrangement_shape(project: &Project) -> Value {
             };
             if last_bar == before_bar {
                 warnings.push(format!(
-                    "{name} plays the same bar into {} as the bar before it; mark the way into the chorus with a fill",
+                    "{name} plays the same bar into {} as the bar before it; consider a break, pickup or fill if the backing needs contrast",
                     span.label
                 ));
             }
@@ -187,6 +187,7 @@ pub fn arrangement_shape(project: &Project) -> Value {
         warnings.extend(borrowed_progressions(project, &spans));
     }
     warnings.extend(flat_drums(project, &spans));
+    warnings.extend(robotic_backing(project));
     let fills = phrase_fills(project, &spans, &parts);
     if let Some(warning) = fills.1 {
         warnings.push(warning);
@@ -219,13 +220,124 @@ pub fn arrangement_shape(project: &Project) -> Value {
         "intro_bars": frame.map(|f| (f.0 * 10.0).round() / 10.0),
         "outro_bars": frame.map(|f| (f.1 * 10.0).round() / 10.0),
         "fills": fills.0,
+        "guitar_doubles": guitar_doubles(project),
         "warnings": warnings,
         "note": "Measured on written notes. distinct_bars counts different one-bar patterns; a groove may repeat, but a part that never changes does not follow the song.",
     })
 }
 
+// Compare the written takes, not rendered audio: different effects, automation
+// or sample choices can still make these parts sound different.
+fn guitar_doubles(project: &Project) -> Vec<Value> {
+    let mut seen = BTreeMap::<_, Vec<(_, f32, &auris_core::MidiClip)>>::new();
+    let mut reported = BTreeSet::new();
+    let mut pairs = Vec::new();
+    for track in &project.tracks {
+        let Some(part) = track.kind.as_instrument() else {
+            continue;
+        };
+        if track.mixer.mute
+            || track.mixer.pan == 0.0
+            || !matches!(
+                part.instrument_id.as_str(),
+                "auris.physical.electric_guitar" | "auris.physical.guitar"
+            )
+        {
+            continue;
+        }
+        for clip in part
+            .clips
+            .iter()
+            .filter(|c| !c.muted && c.playable_notes().nth(1).is_some())
+        {
+            let group = seen
+                .entry((part.instrument_id.as_str(), clip.start, clip.length))
+                .or_default();
+            for &(id, pan, other) in group.iter() {
+                if pan * track.mixer.pan < 0.0
+                    && !reported.contains(&(id, track.id.0))
+                    && other.loop_end == clip.loop_end
+                    && other.bend == clip.bend
+                    && other.controllers == clip.controllers
+                    && other.glissandi == clip.glissandi
+                    && other.transforms == clip.transforms
+                    && other.notes == clip.notes
+                {
+                    reported.insert((id, track.id.0));
+                    pairs.push(json!({
+                        "tracks":[id,track.id.0], "clips":[other.id.0,clip.id.0],
+                        "bar":project.signatures.bar_beat_at(clip.start).0,
+                        "check":"Opposite pans, matching notes and performance settings. For a wider double, change the second take's expression seed or pick accents and check the vocal in mono."
+                    }));
+                    if pairs.len() == 6 {
+                        return pairs;
+                    }
+                }
+            }
+            group.push((track.id.0, track.mixer.pan, clip));
+        }
+    }
+    pairs
+}
+
 /// Sections at or above which one shared main drum bar is reported.
 pub const SHARED_GROOVE_SECTIONS: usize = 3;
+
+/// Melodic/harmonic backing tracks that have neither a performance stage nor any velocity
+/// shading, in genres that are not deliberately machine-tight (chiptune/electronic/dance).
+///
+/// Skipping performance stages entirely leaves piano, guitar and string tracks sounding
+/// mechanically quantized; applying a preset per track via `set_performance` fixes it in one
+/// call.
+fn robotic_backing(project: &Project) -> Vec<String> {
+    if matches!(
+        project.style.genre,
+        Some(auris_core::style::Genre::Chiptune | auris_core::style::Genre::DanceElectronic)
+    ) {
+        return Vec::new();
+    }
+    let mut flat_tracks = Vec::new();
+    for track in &project.tracks {
+        if track.mixer.mute || track.kind.as_singer().is_some() || track.kind.is_drum() {
+            continue;
+        }
+        let Some(clips) = track.kind.note_clips() else {
+            continue;
+        };
+        let active: Vec<_> = clips
+            .iter()
+            .filter(|c| !c.muted && !c.notes.is_empty())
+            .collect();
+        if active.is_empty() {
+            continue;
+        }
+        let has_performance = active.iter().any(|c| !c.transforms.is_empty());
+        if has_performance {
+            continue;
+        }
+        let mut count = 0usize;
+        let mut min_vel = f32::INFINITY;
+        let mut max_vel = f32::NEG_INFINITY;
+        for clip in &active {
+            for note in clip.playable_notes() {
+                count += 1;
+                min_vel = min_vel.min(note.velocity);
+                max_vel = max_vel.max(note.velocity);
+            }
+        }
+        if count >= 16 && (max_vel - min_vel) < 0.03 {
+            flat_tracks.push(format!("{} (track {})", track.name, track.id.0));
+        }
+    }
+    if flat_tracks.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "Unperformed flat-velocity backing: {} have no performance stages and uniform velocity; apply presets in one batch with set_performance (edits) or shade note velocities",
+            flat_tracks.join(", ")
+        )]
+    }
+}
 
 /// Groups of three or more sections whose most-played drum bar is the same bar.
 ///
@@ -986,6 +1098,77 @@ mod tests {
         assert_eq!(
             at(&twice, 2),
             Some(("Chorus".into(), LAST_CHORUS_INTENSITY))
+        );
+    }
+
+    #[test]
+    fn guitar_doubles_require_opposite_pans_and_matching_takes() {
+        let mut project = Project::default();
+        let left = project.add_instrument_track("Rhythm", "auris.physical.electric_guitar");
+        let clip = project
+            .add_midi_clip(left, "Riff", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        project.midi_clip_mut(clip).unwrap().notes = vec![
+            Note::new(52, Ticks::ZERO, Ticks::QUARTER),
+            Note::new(59, Ticks::ZERO, Ticks::QUARTER),
+        ];
+        let performance = |seed| auris_core::NoteTransform::Expression {
+            settings: auris_core::Expression {
+                seed,
+                timing: 0.25,
+                ..Default::default()
+            },
+        };
+        project.midi_clip_mut(clip).unwrap().transforms = vec![performance(5)];
+        let right = project.duplicate_track(left).unwrap();
+        assert!(guitar_doubles(&project).is_empty());
+        project.track_mut(left).unwrap().mixer.pan = -0.55;
+        project.track_mut(right).unwrap().mixer.pan = 0.55;
+        let pairs = guitar_doubles(&project);
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0]["tracks"], json!([left.0, right.0]));
+        project.track_mut(right).unwrap().mixer.mute = true;
+        assert!(guitar_doubles(&project).is_empty());
+        project.track_mut(right).unwrap().mixer.mute = false;
+        project.midi_clip_mut(clip).unwrap().transforms = vec![performance(6)];
+        assert!(guitar_doubles(&project).is_empty());
+        project.midi_clip_mut(clip).unwrap().transforms = vec![performance(5)];
+        project.midi_clip_mut(clip).unwrap().notes[0].velocity = 0.23;
+        assert!(guitar_doubles(&project).is_empty());
+    }
+
+    #[test]
+    fn robotic_backing_is_warned_on_rock_and_skipped_on_chiptune() {
+        let mut project = Project::default();
+        project.style.genre = Some(auris_core::style::Genre::Rock);
+        let guitar = project.add_instrument_track("Guitar", "auris.synth.fm2");
+        let clip = project
+            .add_midi_clip(guitar, "Riff", Ticks::ZERO, Ticks::QUARTER * 16)
+            .unwrap();
+        for i in 0..24_i64 {
+            let mut note = Note::new(60 + (i % 4) as u8, Ticks(i * 480), Ticks(400));
+            note.velocity = 0.8;
+            project.midi_clip_mut(clip).unwrap().notes.push(note);
+        }
+        let rock = arrangement_shape(&project);
+        let rock_warnings = rock["warnings"].as_array().unwrap();
+        assert!(
+            rock_warnings.iter().any(|w| {
+                let s = w.as_str().unwrap_or_default();
+                s.contains("Guitar") && s.contains("set_performance")
+            }),
+            "{rock_warnings:?}"
+        );
+
+        // Chiptune is exempt from the robotic backing warning.
+        project.style.genre = Some(auris_core::style::Genre::Chiptune);
+        let chip = arrangement_shape(&project);
+        let chip_warnings = chip["warnings"].as_array().unwrap();
+        assert!(
+            !chip_warnings
+                .iter()
+                .any(|w| w.as_str().unwrap_or_default().contains("set_performance")),
+            "{chip_warnings:?}"
         );
     }
 }

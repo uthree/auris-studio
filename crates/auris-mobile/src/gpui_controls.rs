@@ -46,12 +46,10 @@ pub(super) enum Panel {
     SoundFonts,
     Parameters,
     Performance,
-    VolumeContour,
     AddTechnique,
     StrumClock,
     UpstrokeCount,
     EnsembleGroup,
-    GrooveSource,
     GhostTarget,
     GhostPattern,
     PerformancePresets,
@@ -91,8 +89,6 @@ impl Panel {
                 | Self::EnsembleGroup
                 | Self::GhostPattern
                 | Self::GhostTarget
-                | Self::GrooveSource
-                | Self::VolumeContour
         )
     }
 
@@ -127,12 +123,10 @@ impl Panel {
             Self::SavePerformance => auris_i18n::Key::PerformPresetSave.get(ui_language()),
             #[cfg(target_os = "android")]
             Self::DeletePerformance => auris_i18n::Key::PerformPresetDelete.get(ui_language()),
-            Self::VolumeContour => auris_i18n::Key::VolumeContourPreset.get(ui_language()),
             Self::AddTechnique => auris_i18n::Key::PerformAddTechniqueMenu.get(ui_language()),
             Self::StrumClock => auris_i18n::Key::PerformStrumClock.get(ui_language()),
             Self::UpstrokeCount => auris_i18n::Key::PerformStrumUpNotes.get(ui_language()),
             Self::EnsembleGroup => auris_i18n::Key::PerformEnsembleGroup.get(ui_language()),
-            Self::GrooveSource => auris_i18n::Key::PerformGrooveReference.get(ui_language()),
             Self::GhostTarget => auris_i18n::Key::PerformGhostTarget.get(ui_language()),
             Self::GhostPattern => auris_i18n::Key::PerformGhostPattern.get(ui_language()),
             Self::Performance => auris_i18n::Key::PerformHeading.get(ui_language()),
@@ -368,7 +362,6 @@ impl PianoRoll {
             self.layer_drag = None;
             self.parameter_preview = None;
             self.performance_preview = None;
-            self.contour_edit = None;
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
@@ -645,16 +638,10 @@ impl PianoRoll {
             Panel::SavePerformance | Panel::DeletePerformance => {
                 content.child(manage_performance(editor, self.panel, cx))
             }
-            Panel::VolumeContour => content.child(super::volume_curve::panel(
-                editor,
-                self.contour_edit.as_ref(),
-                cx,
-            )),
             Panel::AddTechnique
             | Panel::StrumClock
             | Panel::UpstrokeCount
             | Panel::EnsembleGroup
-            | Panel::GrooveSource
             | Panel::GhostTarget
             | Panel::GhostPattern => content.child(super::performance::choices(
                 editor,
@@ -2180,8 +2167,6 @@ fn performance_pickers_keep_the_parent_offset_only_within_the_inspector() {
         Panel::StrumClock,
         Panel::UpstrokeCount,
         Panel::EnsembleGroup,
-        Panel::VolumeContour,
-        Panel::GrooveSource,
         Panel::GhostTarget,
         Panel::GhostPattern,
     ] {

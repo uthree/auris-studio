@@ -93,7 +93,21 @@ impl PerformancePresetBook {
         let Ok(text) = read_config_text(path) else {
             return Self::default();
         };
-        match serde_json::from_str(&text) {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            log::warn!("ignoring malformed {}", path.display());
+            return Self::default();
+        };
+        if let Some(entries) = value.as_array_mut() {
+            for entry in entries {
+                if let Some(transforms) = entry
+                    .get_mut("transforms")
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    let _ = auris_core::migrate_transforms_json(transforms);
+                }
+            }
+        }
+        match serde_json::from_value(value) {
             Ok(book) => book,
             Err(error) => {
                 log::warn!("ignoring malformed {}: {error}", path.display());
@@ -297,7 +311,6 @@ pub(crate) fn kept_stack(stack: &[NoteTransform]) -> Vec<NoteTransform> {
         .map(|stage| {
             let mut stage = stage.clone();
             match &mut stage {
-                NoteTransform::Humanize { seed, .. } => *seed = 0,
                 NoteTransform::Expression { settings } => settings.seed = 0,
                 NoteTransform::Ghost { settings } => settings.seed = 0,
                 NoteTransform::ForDrumVoice { transforms, .. } => {
@@ -311,13 +324,6 @@ pub(crate) fn kept_stack(stack: &[NoteTransform]) -> Vec<NoteTransform> {
 }
 
 /// Whether a kind of performance stage is worth offering on an instrument of `family`.
-///
-/// The window draws a control only where this says yes, and an agent's `inspect_performance`
-/// lists the same answer, so both doors offer one instrument the same playing techniques. It is
-/// an offer, not a lock: a stage already on a clip is still shown and still edited wherever it
-/// came from, and `set_performance` applies an unsuited stage with a warning rather than refusing
-/// it. [`PresetFamily::Synth`] and [`PresetFamily::Other`] say nothing about how the instrument is
-/// played, so they are offered everything.
 pub fn stage_suits(family: PresetFamily, stage: ResetStage) -> bool {
     use PresetFamily as F;
     use ResetStage as S;
@@ -325,22 +331,17 @@ pub fn stage_suits(family: PresetFamily, stage: ResetStage) -> bool {
         return true;
     }
     match stage {
-        S::Swing | S::Expression | S::Groove | S::Transpose | S::Lean => true,
-        // A one-shot drum ignores its note-off, and a kit has no line to shape.
-        S::Gate | S::Contour | S::Articulation | S::Octaves => family != F::Drums,
+        S::Swing | S::Expression => true,
+        // A one-shot drum ignores its note-off and has no melodic line to interpret.
+        S::Gate | S::Interpretation => family != F::Drums,
         // Held releases are a damper pedal's.
-        S::Sustain | S::Pedal => family == F::Keys,
-        // A top voice to bring out needs chords.
-        S::Voicing => matches!(family, F::Keys | F::Guitar | F::Strings | F::Brass),
+        S::Pedal => family == F::Keys,
         // A spread chord: a strummed guitar, a rolled piano chord, a harp-like string chord.
         S::Strum => matches!(family, F::Keys | F::Guitar | F::Strings),
-        // Ghost notes, and the brush's quiet chords: the funk hand on guitar, bass and keys, and
-        // the snare's ghost strokes.
+        // Ghost notes and brushes: keys, guitar, bass, and snare ghosts on drums.
         S::Ghost => matches!(family, F::Keys | F::Guitar | F::Bass | F::Drums),
-        // A damped retrigger is a plucked string's.
-        S::Mute => matches!(family, F::Guitar | F::Bass),
-        // Pitch that moves between or within notes: anything but a fixed-pitch keyboard or a kit.
-        S::Slide | S::Pitch => !matches!(family, F::Keys | F::Drums),
+        // Pitch gestures: anything but a fixed-pitch keyboard or a kit.
+        S::Pitch => !matches!(family, F::Keys | F::Drums),
     }
 }
 
@@ -423,8 +424,6 @@ fn gm_family(program: u8) -> Option<PresetFamily> {
 
 /// A half note: chords held this long on average are pads and ballads rather than comping.
 const HALF_NOTE: i64 = TICKS_PER_QUARTER * 2;
-/// Under a dotted sixteenth on average, a line is a sequence or a pluck rather than a phrase.
-const SHORT_NOTE: i64 = TICKS_PER_QUARTER * 3 / 8;
 
 /// The built-in preset a clip with no performance of its own would start from.
 ///
@@ -450,9 +449,10 @@ pub fn suggested_preset(track: &auris_core::Track, clip: &MidiClip) -> Option<&'
     Some(match family {
         PresetFamily::Drums => "pop_drums",
         PresetFamily::Keys => {
-            if any(&["organ"]) || gm(16..=23) {
-                "organ_sustain"
-            } else if any(&["rhodes", "epiano", "electric piano", "wurli"]) || gm(4..=5) {
+            if any(&["rhodes", "epiano", "electric piano", "wurli", "organ"])
+                || gm(4..=5)
+                || gm(16..=23)
+            {
                 "electric_piano_soul"
             } else if chordal && mean_length >= HALF_NOTE {
                 "piano_ballad"
@@ -475,13 +475,7 @@ pub fn suggested_preset(track: &auris_core::Track, clip: &MidiClip) -> Option<&'
                 "finger_bass"
             }
         }
-        PresetFamily::Strings => {
-            if any(&["pizz"]) || gm(45..=45) || mean_length < SHORT_NOTE {
-                "string_pizzicato"
-            } else {
-                "string_legato"
-            }
-        }
+        PresetFamily::Strings => "string_legato",
         PresetFamily::Brass => "brass_section",
         PresetFamily::Woodwinds => "woodwind_solo",
         PresetFamily::Synth => {
@@ -489,8 +483,6 @@ pub fn suggested_preset(track: &auris_core::Track, clip: &MidiClip) -> Option<&'
                 "chiptune"
             } else if any(&["pad"]) || gm(88..=95) || (chordal && mean_length >= HALF_NOTE) {
                 "synth_pad"
-            } else if !chordal && mean_length < SHORT_NOTE {
-                "synth_arp_tight"
             } else {
                 "synth_lead"
             }
@@ -522,7 +514,6 @@ mod tests {
     #[test]
     fn a_keyboard_is_not_offered_bends_and_a_guitar_is_not_offered_a_damper() {
         assert!(!stage_suits(PresetFamily::Keys, ResetStage::Pitch));
-        assert!(!stage_suits(PresetFamily::Keys, ResetStage::Mute));
         assert!(stage_suits(PresetFamily::Keys, ResetStage::Pedal));
         assert!(!stage_suits(PresetFamily::Guitar, ResetStage::Pedal));
         assert!(stage_suits(PresetFamily::Guitar, ResetStage::Strum));
@@ -595,7 +586,7 @@ mod tests {
         );
         assert_eq!(
             suggested("Organ", piano, chords(3840)),
-            Some("organ_sustain")
+            Some("electric_piano_soul")
         );
         let guitar = "auris.physical.guitar";
         assert_eq!(
@@ -617,10 +608,6 @@ mod tests {
             suggested("Violin", violin, line(960)),
             Some("string_legato")
         );
-        assert_eq!(
-            suggested("Violin", violin, line(240)),
-            Some("string_pizzicato")
-        );
         let clarinet = "auris.physical.clarinet";
         assert_eq!(
             suggested("Clarinet", clarinet, line(960)),
@@ -635,10 +622,6 @@ mod tests {
         assert_eq!(
             suggested("Synth Pad", "x.synth", chords(3840)),
             Some("synth_pad")
-        );
-        assert_eq!(
-            suggested("Synth", "x.synth", line(120)),
-            Some("synth_arp_tight")
         );
         assert_eq!(suggested("Synth", "x.synth", line(960)), Some("synth_lead"));
         assert_eq!(suggested("Bells", "auris.physical.bell", line(960)), None);

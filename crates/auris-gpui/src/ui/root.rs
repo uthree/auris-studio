@@ -429,7 +429,7 @@ impl AurisApp {
             window.focus(&trigger);
         }
         let export_overlay = self.render_export_overlay(true, cx);
-        let export_dialog = self.render_export_dialog(cx);
+        let export_dialog = self.render_export_dialog(window, cx);
         let inline = self.inline_prompt_open(window);
         let prompt = self.render_prompt(window, cx);
         let palette = self.render_palette(cx);
@@ -588,6 +588,13 @@ impl AurisApp {
                     .on_action(Self::window_listener(cx, Self::on_export_singer_frames))
                     .on_action(Self::window_listener(cx, Self::on_export_video))
                     .on_action(Self::window_listener(cx, Self::on_choose_singer_voice))
+                    .on_action(Self::window_listener(
+                        cx,
+                        |this, _: &actions::FindVoices, _, cx| {
+                            this.open_voice_map(cx);
+                            cx.notify();
+                        },
+                    ))
                     .on_action(Self::window_listener(cx, Self::on_next_singer_speaker))
                     .on_action(Self::window_listener(cx, Self::on_sing))
                     .on_action(Self::window_listener(cx, Self::on_collect_assets))
@@ -1028,7 +1035,7 @@ impl AurisApp {
     }
 
     /// The short form shown before the native destination picker.
-    fn render_export_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_export_dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = *self.export_dialog.as_ref()?;
         let theme = self.theme.clone();
         let title = match dialog.target {
@@ -1322,6 +1329,69 @@ impl AurisApp {
             Vec::new()
         };
 
+        let section = |label| {
+            div().flex().flex_col().flex_shrink_0().gap_2().child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(self.t(label)),
+            )
+        };
+        let choices = |buttons: Vec<AnyElement>| div().flex().flex_wrap().gap_2().children(buttons);
+        let note = |key| {
+            div()
+                .text_xs()
+                .text_color(theme.text_faint)
+                .child(self.t(key))
+        };
+        let lossless = !dialog.settings.format.is_lossy();
+        let settings = div()
+            .id("export-settings")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.export_scroll)
+            .child(section(Key::ExportFormat).child(choices(formats)))
+            .when(lossless, |body| {
+                body.child(section(Key::ExportBitDepth).child(choices(depths)))
+            })
+            .child(section(Key::ExportRate).child(choices(rate_buttons)))
+            .when(dialog.settings.format == AudioExportFormat::Mp3, |body| {
+                body.child(section(Key::ExportBitrate).child(choices(bitrates)))
+            })
+            .children(quality.map(|quality| quality.flex_shrink_0()))
+            .when(lossless, |body| {
+                body.child(
+                    section(Key::ExportDither)
+                        .child(dither)
+                        .child(note(Key::ExportDitherNote)),
+                )
+            })
+            .when(export_dialog_shapes(dialog.target), |body| {
+                body.child(
+                    section(Key::ExportShaping)
+                        .child(choices(shaping_toggles))
+                        .children(intro_loop_note),
+                )
+                .child(
+                    section(Key::ExportNormalize)
+                        .child(choices(normalize_choices))
+                        .child(
+                            note(Key::ExportShapingNote)
+                                .debug_selector(|| "export-shaping-note".into()),
+                        ),
+                )
+            })
+            .children(
+                self.export_voice_credits(dialog.target)
+                    .map(|credits| credits.flex_shrink_0()),
+            );
+
+        // Resolve the width before measuring wrapped notes. A flex item with a percentage
+        // width and a separate cap can retain the height measured at a narrower width.
+        let width = (window.viewport_size().width * 0.88).min(px(520.0));
         Some(
             div()
                 .id("export-dialog-overlay")
@@ -1340,136 +1410,26 @@ impl AurisApp {
                         .flex()
                         .flex_col()
                         .gap_3()
-                        .w(relative(0.88))
-                        .max_w(px(520.0))
+                        .w(width)
+                        .flex_shrink_0()
+                        .max_h(relative(0.9))
                         .p_4()
                         .rounded(crate::theme::Metrics::RADIUS_LG)
                         .bg(theme.surface_raised)
                         .border_1()
                         .border_color(theme.border)
-                        .child(div().text_sm().text_color(theme.text).child(title))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_sm()
+                                .text_color(theme.text)
+                                .child(title),
+                        )
+                        .child(settings)
                         .child(
                             div()
                                 .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.text_muted)
-                                        .child(self.t(Key::ExportFormat)),
-                                )
-                                .child(div().flex().flex_wrap().gap_2().children(formats)),
-                        )
-                        .when(dialog.settings.format.has_bit_depth(), |dialog_view| {
-                            dialog_view.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_muted)
-                                            .child(self.t(Key::ExportBitDepth)),
-                                    )
-                                    .child(div().flex().flex_wrap().gap_2().children(depths)),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.text_muted)
-                                        .child(self.t(Key::ExportRate)),
-                                )
-                                .child(div().flex().flex_wrap().gap_2().children(rate_buttons)),
-                        )
-                        .when(
-                            matches!(dialog.settings.format, AudioExportFormat::Mp3),
-                            |dialog_view| {
-                                dialog_view.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.text_muted)
-                                                .child(self.t(Key::ExportBitrate)),
-                                        )
-                                        .child(div().flex().flex_wrap().gap_2().children(bitrates)),
-                                )
-                            },
-                        )
-                        .children(quality)
-                        .when(dialog.settings.format.has_bit_depth(), |dialog_view| {
-                            dialog_view.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_muted)
-                                            .child(self.t(Key::ExportDither)),
-                                    )
-                                    .child(dither)
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_faint)
-                                            .child(self.t(Key::ExportDitherNote)),
-                                    ),
-                            )
-                        })
-                        .when(export_dialog_shapes(dialog.target), |dialog_view| {
-                            dialog_view.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_muted)
-                                            .child(self.t(Key::ExportShaping)),
-                                    )
-                                    .child(
-                                        div().flex().flex_wrap().gap_2().children(shaping_toggles),
-                                    )
-                                    .children(intro_loop_note)
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_muted)
-                                            .child(self.t(Key::ExportNormalize)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .gap_2()
-                                            .children(normalize_choices),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.text_faint)
-                                            .child(self.t(Key::ExportShapingNote)),
-                                    ),
-                            )
-                        })
-                        .children(self.export_voice_credits(dialog.target))
-                        .child(
-                            div()
-                                .flex()
+                                .flex_shrink_0()
                                 .items_center()
                                 .justify_end()
                                 .gap_2()
@@ -2297,13 +2257,6 @@ impl AurisApp {
                 let delta = f32::from(event.position.x - start_x);
                 self.drag_layer_dial(track, dial, start_fraction, delta);
             }
-            Drag::VolumeContourPoint {
-                clip,
-                index,
-                bounds,
-            } => {
-                self.drag_volume_contour_point(clip, index, bounds, event.position);
-            }
             Drag::TimeZoom {
                 surface,
                 start_fraction,
@@ -2488,6 +2441,26 @@ impl AurisApp {
                     (current + 1) % handles.len()
                 };
                 window.focus(handles[next]);
+                if let Some(control) = controls.get(next) {
+                    // Each scroll child is a labelled group, including the disabled dither
+                    // group for floating-point WAV. Lossy formats omit depth and dither.
+                    let format = dialog.settings.format;
+                    let rate = 1 + usize::from(!format.is_lossy());
+                    let shaping = rate + 2;
+                    let group = match control {
+                        ExportDialogControl::Format(_) => 0,
+                        ExportDialogControl::Depth(_) => 1,
+                        ExportDialogControl::Rate(_) => rate,
+                        ExportDialogControl::Bitrate(_)
+                        | ExportDialogControl::VorbisQuality(_)
+                        | ExportDialogControl::Dither => rate + 1,
+                        ExportDialogControl::IntroLoop
+                        | ExportDialogControl::TrimSilence
+                        | ExportDialogControl::Mono => shaping,
+                        ExportDialogControl::Normalize(_) => shaping + 1,
+                    };
+                    self.export_scroll.scroll_to_item(group);
+                }
             }
             "enter" | "space" | " " => self.activate_focused_export_dialog_control(window, cx),
             _ => {}
@@ -4284,6 +4257,61 @@ mod window_tests {
         });
         paint(&app, cx);
         assert!(!app.read_with(cx, |this, _| this.project().loop_enabled));
+    }
+
+    #[gpui::test]
+    fn export_dialog_fits_its_choices_and_keeps_the_actions_in_view(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        app.update(cx, |this, _| this.language = auris_i18n::Language::Japanese);
+        cx.dispatch_action(actions::ExportAudio);
+        paint(&app, cx);
+        click("export-format-wav", cx);
+        // At this width the Japanese notes used to leave nearly half the dialog empty.
+        for viewport in [size(px(1538.), px(1028.)), WINDOW] {
+            resize(&app, cx, viewport);
+            let dialog = cx.debug_bounds("export-dialog").unwrap();
+            let confirm = cx.debug_bounds("export-dialog-confirm").unwrap();
+            let note = cx.debug_bounds("export-shaping-note").unwrap();
+            assert!(
+                dialog.top() > px(0.) && dialog.bottom() < viewport.height,
+                "{dialog:?}"
+            );
+            assert!(confirm.bottom() < dialog.bottom());
+            assert!(dialog.bottom() - confirm.bottom() < confirm.size.height);
+            assert!(note.bottom() <= confirm.top());
+            assert!(confirm.top() - note.bottom() < confirm.size.height);
+        }
+        let wav = cx.debug_bounds("export-dialog").unwrap();
+        click("export-format-ogg", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("export-dialog").unwrap().size.height < wav.size.height);
+    }
+
+    #[gpui::test]
+    fn export_dialog_scrolls_to_the_focused_choices_in_a_short_window(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        let viewport = size(px(640.), px(480.));
+        resize(&app, cx, viewport);
+        cx.dispatch_action(actions::ExportAudio);
+        paint(&app, cx);
+        let dialog = cx.debug_bounds("export-dialog").unwrap();
+        assert!(dialog.top() > px(0.) && dialog.bottom() < viewport.height);
+        let confirm = cx.debug_bounds("export-dialog-confirm").unwrap();
+        assert!(confirm.bottom() < dialog.bottom());
+
+        // From the default action, move back past Cancel and then wrap to the first format.
+        cx.simulate_keystrokes("shift-tab shift-tab");
+        paint(&app, cx);
+        let last = cx.debug_bounds("export-normalize-4").unwrap();
+        let body = app.read_with(cx, |this, _| this.export_scroll.bounds());
+        assert!(last.bottom() <= body.bottom());
+        assert_eq!(cx.debug_bounds("export-dialog-confirm").unwrap(), confirm);
+        cx.simulate_keystrokes("tab tab tab");
+        paint(&app, cx);
+        let first = cx.debug_bounds("export-format-wav").unwrap();
+        assert!(first.top() >= body.top());
+        click("export-dialog-cancel", cx);
+        app.read_with(cx, |this, _| assert!(this.export_dialog.is_none()));
     }
 
     #[gpui::test]

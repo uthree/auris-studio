@@ -19,7 +19,7 @@ use super::{
     controls::history_controls,
     param_widget::{SliderFill, SliderLook, slider_face},
     part_recipe::{
-        Dial, dial_text, dials_for, drum_control_applies, next_seed, octave_choices, octave_text,
+        Dial, dial_text, dials_for, drum_control_applies, octave_choices, octave_text,
         strum_choices, strum_text, takes_a_chord_hand, takes_a_groove, takes_a_subdivision,
         takes_an_octave, voice_choices, with_preset,
     },
@@ -99,7 +99,7 @@ pub(super) fn part_controls(editor: &Editor, state: &PartState, cx: &Context<Pia
                 move |view, preset, cx| {
                     view.apply_part_edit(
                         |editor| {
-                            let seed = next_seed(editor.project());
+                            let seed = editor.session().fresh_seed();
                             editor.write_part(track, at, preset, seed)
                         },
                         cx,

@@ -12,7 +12,6 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
     match error {
         SessionError::SoundNameUnavailable => Key::SoundNameUnavailable.get(language).to_string(),
         SessionError::SoundLibraryChanged => Key::SoundLibraryChanged.get(language).to_string(),
-        SessionError::EmptyGroove => Key::PerformGrooveEmpty.get(language).to_string(),
         SessionError::InvalidRhythm => Key::ErrorRhythm.get(language).to_string(),
         SessionError::SongLyrics(detail) => with(Key::SongLyricsMatch, detail.clone()),
         SessionError::SongSource(detail) => with(Key::SongSourceUnavailable, detail.clone()),
@@ -171,6 +170,9 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         SessionError::NothingToStem => Key::ErrorNothingToStem.get(language).to_string(),
         SessionError::NotOverlapping => Key::ErrorNotOverlapping.get(language).to_string(),
         SessionError::TooManyMonitors { limit } => messages::too_many_monitors(language, *limit),
+        SessionError::TooManyRangeSpeakers { limit, offered } => {
+            messages::too_many_range_speakers(language, *limit, *offered)
+        }
         SessionError::RecordingInProgress => {
             Key::ErrorRecordingInProgress.get(language).to_string()
         }
@@ -274,6 +276,11 @@ fn core_error_text(error: &CoreError, language: Language) -> String {
                 "the project's sample rate {rate} Hz is outside the supported {min}–{max} Hz range"
             ),
             format!("プロジェクトのサンプルレート{rate} Hzは、対応範囲（{min}〜{max} Hz）の外です"),
+        ),
+        // The detail names tracks and bars in the agent's own words; only agents place excerpts.
+        CoreError::InvalidExcerpt(detail) => (
+            detail.clone(),
+            format!("別の曲の小節を配置できません: {detail}"),
         ),
     };
     translated(language, english, japanese)

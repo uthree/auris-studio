@@ -81,6 +81,70 @@ validation note nearest MIDI 60/55/67 is chosen ahead of scoring; no best-perfor
 selected. Plots use the same color scale for each instrument's three panels.
 Audition cuts have 5 ms boundary fades to prevent clicks; scoring uses the untouched PCM.
 
+## Piano performances and pedal changes
+
+For a blind comparison, keep copies of the two `piano_performance` workers and run
+`uv run tools/eval/piano_blind.py path/to/before path/to/after listen.html`.
+Open the standalone page locally. It embeds stereo WAVs of original seven-second
+phrases. Each excerpt has a constant gain targeting −21 LUFS, with shared peak
+headroom per pair. Both sources run on the same audio clock. Switching crossfades
+at the current position. The page saves nothing until the listener exports results.
+
+The four scored pairs cover soft arpeggios, upper-register melody, pedalled chords
+and legato. Each version appears first twice. A duplicate with reversed order and
+an identical pair check consistency without contributing extra votes. Keep the
+mapping and other listeners' responses hidden until voting is complete. This is
+a preference test, not a statistical test of audibility. A model without audio
+input cannot serve as a listener.
+
+Use the paired audio and MIDI in [MAESTRO v3](https://magenta.tensorflow.org/datasets/maestro)
+for playing and release behaviour. Keep the Iowa notes for isolated attacks and decay.
+The recordings and MIDI are CC BY-NC-SA 4.0. Keep them local. The manifest pins eleven pairs
+by SHA-256. Use an unpacked MAESTRO root containing the year directories or fetch only those
+pairs with HTTP range requests.
+
+```sh
+cargo build --release -p auris-synth --example piano_performance
+uv run tools/eval/piano_performance.py target/maestro-v3.0.0 prepare
+uv run tools/eval/piano_performance.py target/maestro-v3.0.0 score target/release/examples/piano_performance target/performance.json
+```
+
+On Windows append `.exe` to the worker path. Save a copy of the worker before editing the
+piano and score both builds. The first six performances were used for development. The
+two in `damper_check` were added after choosing the damper settings. The 2017 Chopin
+Op. 27 No. 1 in that pair was then used to diagnose excessive bass sustain. The
+`nocturnes` group checks that change on another performance of the same piece and
+on Op. 27 No. 2 and Op. 9 No. 2. These groups are independent of the dataset's
+own train, validation and test split.
+
+Op. 27 No. 2 was subsequently used to investigate the middle register and treble.
+Treat the nocturnes as regression cases for these changes.
+
+The worker plays the first 45 seconds from time zero, including tempo changes, releases
+and the original values of CC64, CC66 and CC67. The meter adds stereo powers in 50 ms
+Hann windows every 25 ms. It removes one gain offset per take, the median difference
+in the first 75 ms after attacks. The report gives mean absolute level error in dB
+over 60 Hz to 12 kHz and the mean of four band errors split at 260 Hz, 1 and 4 kHz.
+Signed bias lists the overall difference (model minus recording) followed by the four
+bands. Each performance with qualifying windows has equal weight.
+
+`treble_mae` measures the 4–12 kHz band with that same broadband gain offset.
+`treble_attack` and `treble_decay` split the performance windows at 75 ms since the
+last strike. Both require recorded treble power more than 10 dB above its fifth
+percentile in the excerpt. This reduces the influence of background noise without
+letting the synthesiser choose the windows. The percentile is a proxy for quiet
+passages, not a measurement of the room in isolation.
+
+- `performance` covers windows centred within 1.5 seconds of a strike.
+- `pedal_chord` starts 75 ms after the latest strike and requires three distinct damped
+  keys struck in the last two seconds and released under CC64 of at least 64. Lifting
+  below 64 clears this set. This threshold only selects windows for analysis.
+- `block_chord` requires three of these attacks within 80 ms. `pedal_only` requires
+  no keys still held. `partial` and `full` divide pedal chords at CC64 value 96.
+
+The piano, hall and microphone placement differ across recordings. Treat these errors
+as evidence about the sound of a passage, not a measurement of damper travel.
+
 ## A Steinway from C1 to C8
 
 The University of Iowa's [Steinway model B recordings](https://theremin.music.uiowa.edu/MISpiano.html),
@@ -786,6 +850,7 @@ uv run tools/eval/wind_profile.py fetch target/wind-reference
 uv run tools/eval/wind_profile.py measure target/wind-reference <after-worker>
 uv run tools/eval/timpani_profile.py fetch target/timpani-reference
 uv run tools/eval/timpani_profile.py measure target/timpani-reference <after-worker>
+uv run tools/eval/bow_profile.py measure target/physical-reference \n  <before-worker> <after-worker> --json target/bow-profile.json
 # Fitting needs a worker built with --features physical-calibration.
 uv run tools/eval/wind_profile.py fit target/wind-reference <calibration-worker> Oboe
 ```

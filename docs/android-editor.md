@@ -270,6 +270,20 @@ For Ollama, enter a server URL reachable from the device. The OpenAI-compatible
 relay has a separate endpoint and credential. The current permission policy
 applies to project inspection, note reads and edits across providers.
 
+### Generation notifications
+
+Allow notifications in Android to follow a composition while another app is
+open. Agent progress shows its current phase and number of completed tool
+calls. Workshop progress uses the same stage labels as the candidate cards
+and includes active candidates in other conversations. Counts describe live
+work and can fall as candidates finish.
+
+A failed generation posts a separate notification that opens Auris. Return
+to the relevant conversation for the error and any retry options. A stopped
+turn, recovered history or a tool error that the model can recover from does
+not generate this alert. The notification contains no prompt or raw provider
+error. Android can still end the process under memory pressure.
+
 ### ChatGPT plan usage (preview)
 
 In **Agent**, choose **Provider** > **ChatGPT** > **Continue with ChatGPT**.
@@ -277,7 +291,13 @@ Complete consent in the system browser on the same device, return to Auris,
 then choose a model from the account's catalog. Open **ChatGPT account** to
 refresh the catalog, choose a saved registration, add another account or sign
 out. The browser returns to a temporary loopback listener on this device.
-Keep Auris running during sign-in. If Android ends the process, start again.
+Keep Auris running during sign-in. The notification keeps track of the
+browser callback, token exchange, account verification and model lookup.
+Use the return link on the callback page or reopen Auris manually. The link
+only brings the activity forward. OAuth data stays on the loopback channel.
+If the browser is still on the provider page and Auris is waiting for a
+callback, authorization has not reached the app. Cancel before trying again.
+If Android ends the process, start again. Never share the callback URL.
 
 Eligible requests use the selected account's [ChatGPT plan allowance](https://chatgpt.com/settings/usage).
 They send conversation context and authorized tool results directly to

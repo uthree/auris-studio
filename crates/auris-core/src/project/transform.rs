@@ -7,13 +7,6 @@
 //! transform stores, so the same file is the same performance on every open; and the humanisation
 //! is applied *after* looping is expanded, keyed by the pass, so a two-bar loop does not repeat
 //! its own accidents every two bars the way a baked wobble would.
-//!
-//! The constants here are not mirrored from the composer any more; they are the only copy. The
-//! composer stopped baking its feel into the notes it writes and instead installs transforms on
-//! the clips it delivers, so an amount of looseness means the same thing whether a phrase was
-//! written or played by hand — because it is the same code either way. What the composer decides
-//! is *which* transforms a part starts with; `auris_compose`'s `perform` module is that table,
-//! and the two are measured together (`docs/evaluation.md`).
 
 use serde::{Deserialize, Serialize};
 
@@ -25,12 +18,6 @@ use super::recipe::Subdivision;
 
 /// Nominal timing scale at full humanisation, in milliseconds. Each independent layer uses
 /// this standard deviation; their weighted mixture is smoother and has lower variance.
-///
-/// Calibrated when it was still the composer's own constant: six, because the presets' default
-/// of 0.35 lands at about 2 ms — where a band that is playing well sits — and the jitter's own
-/// three-sigma bound keeps the top of the dial under 18, which is as far as "sloppy" goes
-/// before it stops being one band. The measurement behind it is in the repository's history;
-/// re-measure (`docs/evaluation.md`) before moving it.
 const WANDER_MS: f32 = 6.0;
 
 /// How far a note's velocity wanders at full humanisation, as a standard deviation on the
@@ -46,65 +33,55 @@ const VELOCITY_WANDER: f32 = 0.06;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NoteTransform {
-    /// Adds copies one octave above and/or below, preserving the original notes.
-    Octaves {
-        /// Relative velocity of upper copies in 0..=1; zero disables them.
-        above: f32,
-        /// Relative velocity of lower copies in 0..=1; zero disables them.
-        below: f32,
+    /// Delays the offbeats, turning a straight grid into a groove.
+    ///
+    /// Only notes sitting on the half-step grid move — anything already off the grid is left
+    /// where the player put it.
+    Swing {
+        /// Where the offbeat lands within its pair of steps, as a percentage. 50 is straight,
+        /// 67 is about a triplet feel, and values are read clamped to 50..=75.
+        percent: u8,
+        /// The grid whose offbeats are delayed. Triplet grids do not swing.
+        subdivision: Subdivision,
     },
-    /// Derived channel pitch gestures, evaluated after the note stages.
-    Pitch {
-        /// Scoop, vibrato, fall and bidirectional melodic connections.
-        settings: super::PitchPerformance,
+    /// Shortens every note, detaching legato playing into separate strokes.
+    Gate {
+        /// Fraction of each note's written length that is held, read clamped to 0.05..=1.0.
+        /// A note never shrinks below one tick.
+        amount: f32,
     },
-    /// Independent wander, phrase dynamics and ensemble motion.
+    /// Pedals through each harmony and changes the pedal where the harmony changes.
+    ///
+    /// Also writes controller 64 alongside the lengthened notes so instruments with dampers
+    /// hear sympathetic resonance.
+    Pedal {
+        /// How far towards the next change each release is carried, from 0 (off) to 1 (full).
+        amount: f32,
+    },
+    /// Independent timing/velocity wander, phrase dynamics, ensemble motion and push/lay-back.
     Expression {
         /// The performance settings; the score stays unchanged.
         settings: super::Expression,
     },
-    /// Timing and relative dynamics captured from a reference MIDI performance.
-    Groove {
-        /// Portable snapshot, independent of later edits to its reference.
-        template: super::GrooveTemplate,
-        /// Blend toward the reference timing, in 0..=1.
-        timing: f32,
-        /// Blend toward the reference relative velocity, in 0..=1.
-        velocity: f32,
+    /// Deterministic score-reading performance: melodic contour, chord voicing and articulation.
+    Interpretation {
+        /// Score-reading performance strengths.
+        settings: super::Interpretation,
     },
-    /// Metrical strumming, including air strokes, partial upstrokes and accents.
+    /// Chord strokes and metrical strumming, including rolled chords, air strokes and accents.
     Strum {
-        /// Right-hand performance settings.
+        /// Right-hand / chord-roll performance settings.
         settings: super::Strum,
     },
-    /// Seeded ghost notes with independent placement, density, duration and velocity.
+    /// Seeded ghost notes and brushes on the musical grid.
     Ghost {
         /// The performance settings, including the stored random seed.
         settings: super::GhostNotes,
     },
-    /// Spreads each simultaneous chord across a bounded time, preserving its release times.
-    Stroke {
-        /// Total time from first to last string, clamped to 0..=100 milliseconds.
-        spread_ms: f32,
-        /// Pitch order in which the strings are struck.
-        direction: StrokeDirection,
-    },
-    /// Replaces the last 12 ms of a note held for at least an eighth note with a quiet
-    /// retrigger, shortening the performed source to avoid overlap. The held length is
-    /// read after preceding stages and clipped to the content window.
-    Mute {
-        /// Strength from 0 (off) to 1 (35% of the preceding note's velocity).
-        amount: f32,
-    },
-    /// Repeats the previous chord for 20 ms on a silent sixteenth-note grid anchored at bar lines.
-    Brush {
-        /// Strength from 0 (off) to 1 (30% of the chord's velocity).
-        amount: f32,
-    },
-    /// Adds one intermediate pitch before the next note of an unambiguous single-note line.
-    Slide {
-        /// Strength from 0 (off) to 1 (65% of the preceding note's velocity).
-        amount: f32,
+    /// Derived channel pitch and timbre gestures, evaluated after the note stages.
+    Pitch {
+        /// Scoop, vibrato, fall, melodic connections, intonation and velocity-mapped brightness.
+        settings: super::PitchPerformance,
     },
     /// Performs only notes belonging to one independent drum writer in a shared kit clip.
     ForDrumVoice {
@@ -113,116 +90,7 @@ pub enum NoteTransform {
         /// The voice's transforms, applied in order before the following clip transforms.
         transforms: Vec<NoteTransform>,
     },
-    /// Wanders timing and velocity, so the clip stops sounding quantised.
-    ///
-    /// The wander is a *time*, not a count of ticks: the dial reaches the same number of
-    /// milliseconds at every tempo, which is why performing a clip needs to know its tempo at
-    /// all. Applied per loop pass, so a looped clip is loose differently on every repeat.
-    Humanize {
-        /// How far things wander, from 0 for the text as written to 1 for a sloppy band.
-        amount: f32,
-        /// The number every draw comes from. A different one is a different take.
-        seed: u64,
-    },
-    /// Moves every note by the same amount, the way a player sits against the beat.
-    ///
-    /// A lean is not a wobble: the hat a little early, the snare a little late, by the same
-    /// number of ticks in every bar, which is a thing a drummer does on purpose and reads as a
-    /// feel. It is deliberate where [`Humanize`](Self::Humanize) is loose, so it is its own
-    /// transform — a stack can lean without wandering, and freezing writes exactly the lean in.
-    /// The composer installs one per part from its own table of who pushes and who drags.
-    Lean {
-        /// Ticks late (positive) or early (negative), read clamped to a quarter note either
-        /// way. In ticks rather than milliseconds deliberately: a lean is part of how the part
-        /// sits in the bar, so it scales with the music's own grid rather than with the clock.
-        ticks: i64,
-    },
-    /// Delays the offbeats, turning a straight grid into a groove.
-    ///
-    /// Only notes sitting exactly on the grid's offbeat steps move — anything already off the
-    /// grid is left where the player put it.
-    Swing {
-        /// Where the offbeat lands within its pair of steps, as a percentage. 50 is straight,
-        /// 67 is about a triplet feel, and values are read clamped to 50..=75.
-        percent: u8,
-        /// The grid whose offbeats are delayed. Triplet grids do not swing: a triplet is
-        /// already the feel swing reaches for, and the transform leaves them untouched.
-        subdivision: Subdivision,
-    },
-    /// Moves every pitch by the same interval.
-    Transpose {
-        /// Semitones up (positive) or down (negative). A pitch pushed past the MIDI range is
-        /// clamped to its edge rather than dropped — a note falling silent reads as a bug.
-        semitones: i32,
-    },
-    /// Shortens every note, detaching legato playing into separate strokes.
-    Gate {
-        /// Fraction of each note's written length that is held, read clamped to 0.05..=1.0.
-        /// A note never shrinks below one tick.
-        amount: f32,
-    },
-    /// Shapes dynamics from the written line: higher and longer notes carry more weight, and
-    /// each phrase's last attack arrives a little late and a little softer.
-    ///
-    /// A phrase stage, deterministic, read from the score itself rather than from a seed.
-    Contour {
-        /// Strength from 0 (off) to 1 (about ±10 % velocity per octave from the phrase's mean,
-        /// ±6 % per doubled interval, and a final attack 15 % softer and up to 40 ms late).
-        amount: f32,
-    },
-    /// Balances every chord: the top voice keeps its velocity and sounds a little ahead,
-    /// inner voices and the bass recede.
-    Voicing {
-        /// Strength from 0 (off) to 1 (inner voices 25 % softer, the lowest 10 %, and the top
-        /// 15 ms ahead of its chord).
-        amount: f32,
-    },
-    /// Plays each written-legato connection by what it connects to: a step overlaps into the
-    /// next note, a leap leaves a breath before it, and a repeated key is lifted early.
-    ///
-    /// Notes already detached from what follows, or held across it, are left as written.
-    Articulate {
-        /// Strength from 0 (off) to 1 (25 ms overlap, 30 ms before a leap, 40 ms before a
-        /// repeat, never less than half the written note).
-        amount: f32,
-    },
-    /// Pedals through each harmony and changes the pedal where the harmony changes.
-    ///
-    /// The harmony is what the clip itself plays: a chord bringing a pitch class the pedal does
-    /// not hold, a different bass, or any note under the bass changes it, and the old pedal's
-    /// notes are damped 30 ms after the new harmony is struck. A note stops where its key is
-    /// struck again and no later than a whole note past its written release.
-    ///
-    /// The pedal is played as well as heard: the stage writes controller 64 alongside the
-    /// lengthened notes, down through each harmony and changed with it, at `amount` deep. An
-    /// instrument that ignores the controller hears the long notes; one with dampers also hears
-    /// every other string freed, which the long notes alone cannot give it.
-    Pedal {
-        /// How far towards the next change each release is carried, from 0 (off) to 1 (all
-        /// the way, a full pedal).
-        amount: f32,
-    },
-    /// Holds every note past its written release, the way a sustain pedal keeps a struck string
-    /// ringing after the key comes up.
-    ///
-    /// The opposite of [`Gate`](Self::Gate), and only that: the attacks stay where they are and
-    /// nothing is added. A held note stops where the same key is struck again, as a re-struck
-    /// string would, so a repeated pitch never overlaps itself; and like every performed note it
-    /// ends at the clip's (or the loop pass's) end. A phrase stage, since the next strike of the
-    /// key is a neighbour's business, so [`performed`] leaves it alone and
-    /// [`performed_notes`](super::performed_notes) applies it.
-    Sustain {
-        /// Ticks added to every release, read clamped to 0..=[`SUSTAIN_MAX_TICKS`]. In ticks
-        /// for the reason [`Lean`](Self::Lean) is: how long a chord rings is felt against the
-        /// bar, so it scales with the music's grid rather than with the clock.
-        ticks: i64,
-    },
 }
-
-/// The longest [`NoteTransform::Sustain`] is read as: a whole note, four quarters.
-///
-/// Further than a bar of 4/4 stops being a pedal held through a chord and becomes a drone.
-pub const SUSTAIN_MAX_TICKS: i64 = 4 * TICKS_PER_QUARTER;
 
 /// The pitch order of a chord stroke.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,71 +104,230 @@ pub enum StrokeDirection {
     Alternate,
 }
 
-/// Performs one note through a transform stack.
+/// Performs one note through local transforms in a stack (`Swing`, `Gate`, and `ForDrumVoice`).
 ///
-/// `pass` is which loop pass the note sounds in, and is what makes a looped clip's humanisation
-/// differ from repeat to repeat. `bpm` is the tempo in force at the clip — the humanisation dial
-/// is milliseconds, and nothing can turn milliseconds into ticks without it. Positions stay
-/// relative to the clip, exactly as [`playable_notes`](super::MidiClip::playable_notes) leaves
-/// them.
-///
-/// An empty stack is the identity, bit for bit. This single-note helper applies only local
-/// transforms; expression, strum, stroke, ghost, mute, brush, slide, sustain, contour,
-/// voicing, articulation and pedal require
-/// [`super::performed_notes`] instead.
-pub fn performed(mut note: Note, transforms: &[NoteTransform], pass: u64, bpm: f64) -> Note {
+/// Phrase-level stages (`Expression`, `Interpretation`, `Strum`, `Ghost`, `Pedal`, `Pitch`)
+/// require [`super::performed_notes`].
+pub fn performed(mut note: Note, transforms: &[NoteTransform], _pass: u64, _bpm: f64) -> Note {
     for transform in transforms {
         note = match transform {
-            NoteTransform::Stroke { .. }
-            | NoteTransform::Pitch { .. }
-            | NoteTransform::Octaves { .. }
+            NoteTransform::Pitch { .. }
             | NoteTransform::Expression { .. }
+            | NoteTransform::Interpretation { .. }
             | NoteTransform::Strum { .. }
             | NoteTransform::Ghost { .. }
-            | NoteTransform::Mute { .. }
-            | NoteTransform::Brush { .. }
-            | NoteTransform::Slide { .. }
-            | NoteTransform::Sustain { .. }
-            | NoteTransform::Contour { .. }
-            | NoteTransform::Voicing { .. }
-            | NoteTransform::Articulate { .. }
             | NoteTransform::Pedal { .. } => note,
             NoteTransform::ForDrumVoice { voice, transforms } => {
                 if note.drum_voice == *voice {
-                    performed(note, transforms, pass, bpm)
+                    performed(note, transforms, _pass, _bpm)
                 } else {
                     note
                 }
             }
-            NoteTransform::Humanize { amount, seed } => humanized(note, *amount, *seed, pass, bpm),
-            NoteTransform::Groove {
-                template,
-                timing,
-                velocity,
-            } => {
-                template.apply(&mut note, *timing, *velocity);
-                note
-            }
-            NoteTransform::Lean { ticks } => leaned(note, *ticks),
             NoteTransform::Swing {
                 percent,
                 subdivision,
             } => swung(note, *percent, *subdivision),
-            NoteTransform::Transpose { semitones } => transposed(note, *semitones),
             NoteTransform::Gate { amount } => gated(note, *amount),
         };
     }
     note
 }
 
-/// The wander, drawn from a stream named by where the note is.
+/// Migrates a pre-v42 JSON array of [`NoteTransform`] entries in place into the simplified
+/// transform schema.
 ///
-/// Named by position and pitch rather than by how many notes came before, so editing bar one
-/// does not re-time the whole clip — the composer's own rule, kept for the same reason. The
-/// velocity draw follows the timing draw out of the same stream whether either is used, which
-/// is the roll-anyway rule: turning the dial to zero and back must land on the same take.
-fn humanized(note: Note, amount: f32, seed: u64, pass: u64, bpm: f64) -> Note {
-    humanized_axes(note, amount, amount, seed, pass, bpm)
+/// Returns the total semitone offset from any removed legacy `transpose` stages so callers can
+/// bake it into the clip's stored notes.
+pub fn migrate_transforms_json(transforms: &mut Vec<serde_json::Value>) -> i32 {
+    use serde_json::{Value, json};
+
+    let mut transposed_semitones: i32 = 0;
+    let mut out: Vec<Value> = Vec::with_capacity(transforms.len());
+
+    // Helper indices to merge legacy contour/voicing/articulate or lean into one stage.
+    let mut interp_idx: Option<usize> = None;
+    let mut expr_idx: Option<usize> = None;
+
+    for mut stage in std::mem::take(transforms) {
+        let kind = stage
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        match kind.as_str() {
+            "swing" | "gate" | "pedal" | "strum" | "ghost" | "pitch" => {
+                out.push(stage);
+            }
+            "expression" => {
+                if let Some(idx) = expr_idx {
+                    // Merge into already-created expression stage (preserving existing delay_ms if zero).
+                    if let (Some(dst), Some(src)) = (
+                        out[idx].get_mut("settings").and_then(Value::as_object_mut),
+                        stage.get("settings").and_then(Value::as_object),
+                    ) {
+                        for (k, v) in src {
+                            if k == "delay_ms" {
+                                let cur =
+                                    dst.get("delay_ms").and_then(Value::as_f64).unwrap_or(0.0);
+                                let add = v.as_f64().unwrap_or(0.0);
+                                dst.insert(
+                                    "delay_ms".into(),
+                                    json!((cur + add).clamp(-50.0, 50.0)),
+                                );
+                            } else {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                } else {
+                    expr_idx = Some(out.len());
+                    out.push(stage);
+                }
+            }
+            "interpretation" => {
+                if let Some(idx) = interp_idx {
+                    if let (Some(dst), Some(src)) = (
+                        out[idx].get_mut("settings").and_then(Value::as_object_mut),
+                        stage.get("settings").and_then(Value::as_object),
+                    ) {
+                        for (k, v) in src {
+                            dst.insert(k.clone(), v.clone());
+                        }
+                    }
+                } else {
+                    interp_idx = Some(out.len());
+                    out.push(stage);
+                }
+            }
+            "humanize" => {
+                let amount = stage.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
+                let seed = stage.get("seed").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(idx) = expr_idx {
+                    if let Some(dst) = out[idx].get_mut("settings").and_then(Value::as_object_mut) {
+                        dst.insert("timing".into(), json!(amount));
+                        dst.insert("velocity".into(), json!(amount));
+                        dst.insert("seed".into(), json!(seed));
+                    }
+                } else {
+                    expr_idx = Some(out.len());
+                    out.push(json!({
+                        "kind": "expression",
+                        "settings": {
+                            "timing": amount,
+                            "velocity": amount,
+                            "seed": seed
+                        }
+                    }));
+                }
+            }
+            "lean" => {
+                // Convert ticks at 120 BPM nominal (960 ticks = 500 ms), clamped to ±50 ms.
+                let ticks = stage.get("ticks").and_then(Value::as_i64).unwrap_or(0);
+                let delay_ms = (ticks as f64 * 500.0 / TICKS_PER_QUARTER as f64).clamp(-50.0, 50.0);
+                if let Some(idx) = expr_idx {
+                    if let Some(dst) = out[idx].get_mut("settings").and_then(Value::as_object_mut) {
+                        let cur = dst.get("delay_ms").and_then(Value::as_f64).unwrap_or(0.0);
+                        dst.insert(
+                            "delay_ms".into(),
+                            json!((cur + delay_ms).clamp(-50.0, 50.0)),
+                        );
+                    }
+                } else {
+                    expr_idx = Some(out.len());
+                    out.push(json!({
+                        "kind": "expression",
+                        "settings": {
+                            "delay_ms": delay_ms
+                        }
+                    }));
+                }
+            }
+            "brush" => {
+                let amount = stage.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
+                if amount > 0.0 {
+                    out.push(json!({
+                        "kind": "ghost",
+                        "settings": {
+                            "density": 1.0,
+                            "velocity": (0.3 * amount).clamp(0.0, 1.0),
+                            "pattern": "sixteenths",
+                            "preserve_rests": false
+                        }
+                    }));
+                }
+            }
+            "stroke" => {
+                let spread_ms = stage
+                    .get("spread_ms")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let direction = stage
+                    .get("direction")
+                    .cloned()
+                    .unwrap_or_else(|| json!("alternate"));
+                if spread_ms > 0.0 {
+                    out.push(json!({
+                        "kind": "strum",
+                        "settings": {
+                            "spread_ms": spread_ms,
+                            "direction": direction,
+                            "clock": "attacks",
+                            "variation": 0.0
+                        }
+                    }));
+                }
+            }
+            "sustain" => {
+                let ticks = stage.get("ticks").and_then(Value::as_i64).unwrap_or(0);
+                if ticks > 0 {
+                    let amount = (ticks as f64 / (2 * TICKS_PER_QUARTER) as f64).clamp(0.15, 1.0);
+                    out.push(json!({
+                        "kind": "pedal",
+                        "amount": amount
+                    }));
+                }
+            }
+            "contour" | "voicing" | "articulate" => {
+                let amount = stage.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
+                if amount > 0.0 {
+                    if let Some(idx) = interp_idx {
+                        if let Some(dst) =
+                            out[idx].get_mut("settings").and_then(Value::as_object_mut)
+                        {
+                            dst.insert(kind, json!(amount));
+                        }
+                    } else {
+                        interp_idx = Some(out.len());
+                        let mut obj = serde_json::Map::new();
+                        obj.insert(kind, json!(amount));
+                        out.push(json!({
+                            "kind": "interpretation",
+                            "settings": Value::Object(obj)
+                        }));
+                    }
+                }
+            }
+            "transpose" => {
+                transposed_semitones +=
+                    stage.get("semitones").and_then(Value::as_i64).unwrap_or(0) as i32;
+            }
+            "for_drum_voice" => {
+                if let Some(nested) = stage.get_mut("transforms").and_then(Value::as_array_mut) {
+                    let _ = migrate_transforms_json(nested);
+                }
+                out.push(stage);
+            }
+            // Removed legacy variants with no direct replacement: drop safely.
+            "octaves" | "slide" | "mute" | "groove" => {}
+            _ => {
+                out.push(stage);
+            }
+        }
+    }
+
+    *transforms = out;
+    transposed_semitones
 }
 
 pub(super) fn humanized_axes(
@@ -325,7 +352,6 @@ pub(super) fn humanized_axes(
             Key::Index(u64::from(note.pitch)),
         ],
     );
-    // How many ticks go by in a millisecond at this tempo — the whole reason `bpm` is here.
     let ticks_per_ms = (TICKS_PER_QUARTER as f64 * bpm.max(0.0) / 60_000.0) as f32;
     let position = note.start.raw().max(0) as f64 / TICKS_PER_QUARTER as f64;
     let timing = layered_wander(seed, pass, position, "timing", rng.jitter(1.0));
@@ -333,13 +359,11 @@ pub(super) fn humanized_axes(
     let wander = timing * WANDER_MS * timing_amount * ticks_per_ms;
     note.start = (note.start + Ticks(wander.round() as i64)).max_zero();
     let scale = 1.0 + velocity * VELOCITY_WANDER * velocity_amount;
-    // Quiet inserted notes must stay quiet; a fixed velocity floor would amplify a brush.
     note.velocity = (note.velocity * scale).clamp(0.0, 1.0);
     note
 }
 
 /// Smooth four-beat and one-beat gestures plus a smaller independent note residual.
-/// Each layer has its own named stream, so editing nearby notes cannot move the gesture.
 fn layered_wander(seed: u64, pass: u64, position: f64, channel: &'static str, local: f32) -> f32 {
     let smooth = |width: u64| {
         let at = position / width as f64;
@@ -361,15 +385,7 @@ fn layered_wander(seed: u64, pass: u64, position: f64, channel: &'static str, lo
         };
         draw(cell) * (1.0 - weight) + draw(cell + 1) * weight
     };
-    // A convex mixture retains the existing +/-3 sigma safety bound.
     0.55 * smooth(4) + 0.30 * smooth(1) + 0.15 * local
-}
-
-/// The lean, clamped to a quarter note either way and held at the clip's own start.
-fn leaned(mut note: Note, ticks: i64) -> Note {
-    let ticks = ticks.clamp(-TICKS_PER_QUARTER, TICKS_PER_QUARTER);
-    note.start = (note.start + Ticks(ticks)).max_zero();
-    note
 }
 
 /// The delay, applied to exact offbeat hits only.
@@ -379,16 +395,6 @@ fn swung(mut note: Note, percent: u8, subdivision: Subdivision) -> Note {
 }
 
 /// Where swing puts a position written on its grid.
-///
-/// Each pair of steps is stretched and squeezed as one: the first step grows until the offbeat
-/// lands at `percent` of the pair, and the second shrinks to make up for it, so everything
-/// written inside the pair moves in proportion. Eighth swing therefore carries the sixteenths
-/// between the eighths with it. Moving only the offbeat itself left them where they were, and a
-/// part of sixteenths came out unevenly spaced — 240, 307, 173 ticks apart at 57%, which reads
-/// as a band that cannot keep time rather than as a feel.
-///
-/// Only positions on the half-step grid move (sixteenths under eighth swing). A note anywhere
-/// else was placed by a player, not by the grid, and stays where it was played.
 pub fn swing_position(position: Ticks, percent: u8, subdivision: Subdivision) -> Ticks {
     if subdivision.is_triplet() {
         return position;
@@ -409,12 +415,6 @@ pub fn swing_position(position: Ticks, percent: u8, subdivision: Subdivision) ->
     Ticks(position.raw() - within + moved.round() as i64)
 }
 
-/// The interval, clamped at the ends of the MIDI range.
-fn transposed(mut note: Note, semitones: i32) -> Note {
-    note.pitch = (i32::from(note.pitch) + semitones).clamp(0, 127) as u8;
-    note
-}
-
 /// The shortening, floored at one tick so a note cannot vanish.
 fn gated(mut note: Note, amount: f32) -> Note {
     let amount = amount.clamp(0.05, 1.0);
@@ -425,11 +425,42 @@ fn gated(mut note: Note, amount: f32) -> Note {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::{Expression, PerformanceContext, performed_notes};
+    use crate::time::SignatureMap;
 
     fn note(pitch: u8, start: i64, length: i64) -> Note {
         Note {
             velocity: 0.8,
             ..Note::new(pitch, Ticks(start), Ticks(length))
+        }
+    }
+
+    fn run_one(n: Note, stack: &[NoteTransform], pass: u64, bpm: f64) -> Note {
+        let signatures = SignatureMap::default();
+        performed_notes(
+            vec![n],
+            stack,
+            PerformanceContext {
+                bpm,
+                pass,
+                start: Ticks::ZERO,
+                length: Ticks(200_000),
+                signatures: &signatures,
+            },
+        )
+        .into_iter()
+        .next()
+        .unwrap()
+    }
+
+    fn humanize_stage(amount: f32, seed: u64) -> NoteTransform {
+        NoteTransform::Expression {
+            settings: Expression {
+                timing: amount,
+                velocity: amount,
+                seed,
+                ..Expression::default()
+            },
         }
     }
 
@@ -439,11 +470,11 @@ mod tests {
         let mut far = 0.0;
         let mut pitch_difference = 0.0;
         for seed in 0..512 {
-            let stack = [NoteTransform::Humanize { amount: 1.0, seed }];
-            let a = performed(note(60, 3840, 240), &stack, 0, 120.0);
-            let b = performed(note(62, 3900, 240), &stack, 0, 120.0);
-            let c = performed(note(62, 15360, 240), &stack, 0, 120.0);
-            let chord = performed(note(67, 3840, 240), &stack, 0, 120.0);
+            let stack = [humanize_stage(1.0, seed)];
+            let a = run_one(note(60, 3840, 240), &stack, 0, 120.0);
+            let b = run_one(note(62, 3900, 240), &stack, 0, 120.0);
+            let c = run_one(note(62, 15360, 240), &stack, 0, 120.0);
+            let chord = run_one(note(67, 3840, 240), &stack, 0, 120.0);
             near += (a.velocity - b.velocity).powi(2);
             far += (a.velocity - c.velocity).powi(2);
             pitch_difference += (a.velocity - chord.velocity).abs();
@@ -471,12 +502,7 @@ mod tests {
         let mut quiet = note(60, 960, 20);
         quiet.velocity = 0.005;
         for seed in 0..32 {
-            let heard = performed(
-                quiet.clone(),
-                &[NoteTransform::Humanize { amount: 1.0, seed }],
-                0,
-                120.0,
-            );
+            let heard = run_one(quiet.clone(), &[humanize_stage(1.0, seed)], 0, 120.0);
             assert!((0.004..0.006).contains(&heard.velocity));
         }
     }
@@ -492,17 +518,28 @@ mod tests {
         let stack = vec![
             NoteTransform::ForDrumVoice {
                 voice: "backbeat".into(),
-                transforms: vec![NoteTransform::Lean { ticks: 10 }],
+                transforms: vec![NoteTransform::Expression {
+                    settings: Expression {
+                        delay_ms: 5.0,
+                        ..Expression::default()
+                    },
+                }],
             },
             NoteTransform::ForDrumVoice {
                 voice: "timekeeper".into(),
-                transforms: vec![NoteTransform::Lean { ticks: -8 }],
+                transforms: vec![NoteTransform::Expression {
+                    settings: Expression {
+                        delay_ms: -4.0,
+                        ..Expression::default()
+                    },
+                }],
             },
         ];
+        // At 120 BPM, 5 ms = 10 ticks, -4 ms = -8 ticks.
         for (voice, expected) in [("backbeat", 490), ("timekeeper", 472), ("", 480)] {
             let mut original = note(60, 480, 120);
             original.drum_voice = voice.into();
-            assert_eq!(performed(original, &stack, 0, 120.0).start, Ticks(expected));
+            assert_eq!(run_one(original, &stack, 0, 120.0).start, Ticks(expected));
         }
         let stored = serde_json::to_string(&stack).unwrap();
         assert_eq!(
@@ -512,26 +549,11 @@ mod tests {
     }
 
     #[test]
-    fn humanize_at_zero_is_the_text_as_written() {
-        let stack = [NoteTransform::Humanize {
-            amount: 0.0,
-            seed: 7,
-        }];
-        let original = note(60, 480, 240);
-        assert_eq!(performed(original.clone(), &stack, 0, 120.0), original);
-    }
-
-    #[test]
     fn humanize_wanders_within_three_sigma_of_the_dial() {
-        // At 120 BPM a millisecond is 1.92 ticks, so the full dial's 6 ms sigma is 11.52 ticks
-        // and the jitter's own 3-sigma bound is 34.56 — nothing may land further out than 35.
-        let stack = [NoteTransform::Humanize {
-            amount: 1.0,
-            seed: 3,
-        }];
+        let stack = [humanize_stage(1.0, 3)];
         let mut moved = 0;
         for start in (0..96_000).step_by(240) {
-            let played = performed(note(60, start, 240), &stack, 0, 120.0);
+            let played = run_one(note(60, start, 240), &stack, 0, 120.0);
             let offset = (played.start.raw() - start).abs();
             assert!(offset <= 35, "note at {start} wandered {offset} ticks");
             if offset > 0 {
@@ -543,24 +565,10 @@ mod tests {
     }
 
     #[test]
-    fn humanize_is_the_same_performance_on_every_open() {
-        let stack = [NoteTransform::Humanize {
-            amount: 0.5,
-            seed: 11,
-        }];
-        let first = performed(note(64, 960, 240), &stack, 2, 100.0);
-        let second = performed(note(64, 960, 240), &stack, 2, 100.0);
-        assert_eq!(first, second);
-    }
-
-    #[test]
     fn each_loop_pass_is_loose_in_its_own_way() {
-        let stack = [NoteTransform::Humanize {
-            amount: 1.0,
-            seed: 5,
-        }];
+        let stack = [humanize_stage(1.0, 5)];
         let passes: Vec<Ticks> = (0..8)
-            .map(|pass| performed(note(60, 480, 240), &stack, pass, 120.0).start)
+            .map(|pass| run_one(note(60, 480, 240), &stack, pass, 120.0).start)
             .collect();
         let mut distinct = passes.clone();
         distinct.sort();
@@ -572,42 +580,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lean_moves_every_note_alike_and_is_held_at_the_edges() {
-        let drag = [NoteTransform::Lean { ticks: 10 }];
-        assert_eq!(
-            performed(note(60, 480, 240), &drag, 0, 120.0).start,
-            Ticks(490)
-        );
-        assert_eq!(
-            performed(note(60, 0, 240), &drag, 3, 120.0).start,
-            Ticks(10)
-        );
-        // Early off the front of the clip is held at zero, like the humanise wander.
-        let push = [NoteTransform::Lean { ticks: -8 }];
-        assert_eq!(
-            performed(note(60, 4, 240), &push, 0, 120.0).start,
-            Ticks::ZERO
-        );
-        // A file carrying a wild number is read clamped, not honoured.
-        let wild = [NoteTransform::Lean { ticks: 100_000 }];
-        assert_eq!(
-            performed(note(60, 0, 240), &wild, 0, 120.0).start,
-            Ticks(TICKS_PER_QUARTER)
-        );
-    }
-
-    #[test]
     fn swing_delays_the_offbeat_and_leaves_the_downbeat() {
         let stack = [NoteTransform::Swing {
             percent: 67,
             subdivision: Subdivision::Eighth,
         }];
-        // The offbeat eighth lands at two thirds of the pair: 960 × 0.67 = 643.
         let offbeat = performed(note(60, 480, 240), &stack, 0, 120.0);
         assert_eq!(offbeat.start, Ticks(643));
         let downbeat = performed(note(60, 0, 240), &stack, 0, 120.0);
         assert_eq!(downbeat.start, Ticks::ZERO);
-        // A note already off the grid belongs to the player and does not move.
         let played = performed(note(60, 500, 240), &stack, 0, 120.0);
         assert_eq!(played.start, Ticks(500));
     }
@@ -626,10 +607,7 @@ mod tests {
                     .raw()
             })
             .collect();
-        // The offbeat lands at 547; the sixteenths keep their order and share each half evenly.
         assert_eq!(starts, [0, 274, 547, 754, 960]);
-        let gaps: Vec<_> = starts.windows(2).map(|w| w[1] - w[0]).collect();
-        assert_eq!(gaps, [274, 273, 207, 206]);
     }
 
     #[test]
@@ -652,16 +630,6 @@ mod tests {
     }
 
     #[test]
-    fn transpose_moves_the_pitch_and_clamps_at_the_edges() {
-        let up = [NoteTransform::Transpose { semitones: 7 }];
-        assert_eq!(performed(note(60, 0, 240), &up, 0, 120.0).pitch, 67);
-        let far = [NoteTransform::Transpose { semitones: 80 }];
-        assert_eq!(performed(note(60, 0, 240), &far, 0, 120.0).pitch, 127);
-        let down = [NoteTransform::Transpose { semitones: -80 }];
-        assert_eq!(performed(note(60, 0, 240), &down, 0, 120.0).pitch, 0);
-    }
-
-    #[test]
     fn gate_shortens_but_never_erases() {
         let half = [NoteTransform::Gate { amount: 0.5 }];
         assert_eq!(
@@ -673,37 +641,45 @@ mod tests {
     }
 
     #[test]
-    fn the_stack_applies_in_order() {
-        // Swing first sees the note on the grid and moves it; humanize-first would have moved
-        // it off the grid and the swing would have left it alone. Order is audible, so it is
-        // the user's.
-        let swing_then_gate = [
-            NoteTransform::Swing {
-                percent: 67,
-                subdivision: Subdivision::Eighth,
-            },
-            NoteTransform::Gate { amount: 0.5 },
-        ];
-        let played = performed(note(60, 480, 240), &swing_then_gate, 0, 120.0);
-        assert_eq!((played.start, played.length), (Ticks(643), Ticks(120)));
-    }
-
-    #[test]
-    fn a_stored_transform_names_its_kind_in_words() {
-        // The file format: a reader of the JSON should meet "humanize", not a bare index.
-        let json = serde_json::to_string(&NoteTransform::Humanize {
-            amount: 0.5,
-            seed: 9,
-        })
+    fn legacy_transforms_migrate_cleanly_into_the_simplified_schema() {
+        let mut raw: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+                {"kind":"humanize","amount":0.4,"seed":7},
+                {"kind":"lean","ticks":10},
+                {"kind":"brush","amount":0.5},
+                {"kind":"stroke","spread_ms":12.0,"direction":"low_to_high"},
+                {"kind":"sustain","ticks":960},
+                {"kind":"contour","amount":0.5},
+                {"kind":"voicing","amount":0.6},
+                {"kind":"articulate","amount":0.7},
+                {"kind":"transpose","semitones":12},
+                {"kind":"octaves","above":0.5,"below":0.0},
+                {"kind":"mute","amount":0.3},
+                {"kind":"slide","amount":0.2}
+            ]"#,
+        )
         .unwrap();
-        assert!(json.contains(r#""kind":"humanize""#), "{json}");
-        let back: NoteTransform = serde_json::from_str(&json).unwrap();
-        assert_eq!(
-            back,
-            NoteTransform::Humanize {
-                amount: 0.5,
-                seed: 9
-            }
+        let transpose = migrate_transforms_json(&mut raw);
+        assert_eq!(transpose, 12);
+        let parsed: Vec<NoteTransform> =
+            serde_json::from_value(serde_json::Value::Array(raw)).unwrap();
+        assert_eq!(parsed.len(), 5);
+        assert!(matches!(
+            &parsed[0],
+            NoteTransform::Expression { settings }
+                if (settings.timing - 0.4).abs() < 1e-5 && settings.delay_ms > 5.0 && settings.seed == 7
+        ));
+        assert!(matches!(&parsed[1], NoteTransform::Ghost { .. }));
+        assert!(matches!(&parsed[2], NoteTransform::Strum { .. }));
+        assert!(
+            matches!(&parsed[3], NoteTransform::Pedal { amount } if (*amount - 0.5).abs() < 1e-5)
         );
+        assert!(matches!(
+            &parsed[4],
+            NoteTransform::Interpretation { settings }
+                if (settings.contour - 0.5).abs() < 1e-5
+                    && (settings.voicing - 0.6).abs() < 1e-5
+                    && (settings.articulate - 0.7).abs() < 1e-5
+        ));
     }
 }

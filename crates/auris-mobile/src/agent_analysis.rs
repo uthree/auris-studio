@@ -93,15 +93,11 @@ impl Job {
         shelf: Option<&std::path::Path>,
     ) -> Result<Self, String> {
         match &command {
-            Command::ListVoices {
-                offset,
-                speaker_offset,
-            } => {
-                let job = auris_session::live_agent::VocalJob::from_catalog(
-                    editor.available_voices(shelf),
-                    *offset,
-                    *speaker_offset,
-                );
+            Command::ListVoices { .. }
+            | Command::SearchVoices { .. }
+            | Command::MeasureVoiceRange { .. } => {
+                let voices = editor.available_voices(shelf);
+                let job = editor.session.begin_catalog_query(command, voices)?;
                 return Ok(Self::Edit(AgentJob::Vocal(Box::new(job))));
             }
             Command::SetSingerVoice { voice, .. } => {
@@ -135,15 +131,8 @@ impl Job {
                 command,
             ))));
         }
-        if let Command::Listen {
-            start_bar,
-            bars,
-            compare_to,
-        } = &command
-        {
-            let job = editor
-                .session
-                .begin_listening(*start_bar, *bars, compare_to.as_deref())?;
+        if let Some(request) = command.listening_request() {
+            let job = editor.session.begin_listening_request(&request)?;
             Ok(Self::Listen(Box::new(job)))
         } else if let Some(request) = command.inspection_request() {
             let job = editor.session.audio_inspection_job(&request)?;
@@ -680,6 +669,20 @@ mod tests {
         let outside = folder.join("outside.voicevox.json");
         std::fs::copy(&path, &outside).unwrap();
         assert!(begin(&mut editor, choose(&outside)).is_err());
+        assert!(
+            begin(
+                &mut editor,
+                Command::MeasureVoiceRange {
+                    voice: outside.display().to_string(),
+                    speakers: None,
+                }
+            )
+            .is_err()
+        );
+        let query =
+            serde_json::from_value(json!({"action":"search_voices", "name":"Singer"})).unwrap();
+        let job = begin(&mut editor, query).unwrap();
+        assert!(job.run(&AtomicBool::new(true)).is_err());
         let original = editor.session.project().clone();
         let load = begin(&mut editor, choose(&path))
             .unwrap()
@@ -835,8 +838,12 @@ mod tests {
         editor.toggle(0, 60).unwrap();
         let original = editor.session.project().clone();
         let command = |compare_to| Command::Listen {
-            start_bar: 1,
-            bars: 1,
+            section: None,
+            instance: None,
+            tracks: vec![],
+            include_tail: false,
+            start_bar: Some(1),
+            bars: Some(1),
             compare_to,
         };
         let flag = AtomicBool::new(false);

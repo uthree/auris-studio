@@ -25,6 +25,12 @@ Use [shared script tools](agent-script-tools.md) to reuse Python and Node.js wor
 
 Live backends offer `search_internet` with DuckDuckGo's non-JavaScript HTML results by default.
 Set `BRAVE_SEARCH_API_KEY` to use Brave Search instead.
+`read_web_page` reads one result as text: the title, the body as light Markdown with
+numbered links, in windows of up to 20,000 characters that `start` continues. It reads
+static HTML and plain text only (no JavaScript, sign-in or PDF), refuses this machine and
+private-network addresses on every redirect, and asks for approval for each page.
+Automatic composition (workshop candidates) offers neither tool, since nobody is there to
+approve the request.
 Search uses the common host, runtime discovery/help and network permission gate in
 Claude, Codex and rig. Transmitted schemas and default `tool_help` responses omit
 explanatory field prose while retaining every validation constraint. Request
@@ -197,11 +203,17 @@ accepts gain/pan. `set_outputs` replaces destinations atomically; `connect` adds
 unity post-fader output. `add_output` adds one with an initial level and pre/post-fader tap in
 one edit; `set_output` changes one named by source, target and `pre_fader`. There are no sends:
 a send is another output. `set_sidechain` keys an effect from another track, or clears it.
-Insert actions add/remove/move/enable effects and read/set native parameters.
+Insert actions add/remove/move/enable effects and read/set native parameters; `add_effect` accepts
+optional initial `params` and returns the effect's compact parameter summary, `set_parameters`
+updates 1..32 parameters on one effect atomically, and `batch` bundles 1..16 non-nested write
+operations into one call and one Undo step.
 All connections must form a DAG. See [Mixer signal flow](mixer-graph.md).
 
-Use numeric audio inspection for measurements, then finish every song with
-normalize_mix. It defaults to -14 LUFS under a -1 dBTP ceiling, preserves relative
+Use `inspect_audio` (levels, crest factor, stereo correlation/width/pan and 6-band spectral
+balance) and `mix_balance` (per-track stem balance against the foreground: 1–4 kHz masking,
+buried/detached foreground, nearly inaudible backing parts, 150–400 Hz low-mid buildup/masking,
+2–5 kHz harshness, stereo crowding/width and automatic Chorus-vs-Verse dynamic contrast) for
+objective mix diagnostics, then finish every song with `normalize_mix`. It defaults to -14 LUFS under a -1 dBTP ceiling, preserves relative
 balance and can stop short at fader or peak limits. New projects end their master in
 `auris.fx.limiter`; while it stays last in the chain, normalize_mix sets its ceiling to
 the requested one and lets the loudest moment go up to 6 dB into it. Without it the
@@ -263,7 +275,8 @@ Use `generate_phrase` to add a generated MIDI clip to an existing instrument or 
 or a lead to a singer track.
 For example, `{"track":1,"part":"lead","start_bar":5,"bars":4,"seed":42}` writes four bars
 starting at bar 5. Parts are `lead`, `chords`, `pad`, `arp`, `bass`, `drums`, `kick`, `snare`
-and `hat`. `start_bar` is 1-based; `bars` is 1..1024; `seed` defaults to zero.
+and `hat`. `start_bar` is 1-based; `bars` is 1..1024; an omitted `seed` is drawn at random
+and returned, so the take can be asked for again.
 The optional `settings` object starts the take from `density` (0..1), a pitch `range`
 (`{"low":48,"high":64}`, MIDI notes at least an octave apart) and a grid `rhythm`
 (`x..x..x.`). A drum or bass part takes the `rhythm` as its basic figure and varies it the way
@@ -344,11 +357,6 @@ to inspect a named writer's stages; whole-clip measurement stops before nested s
 Time-grid generators on clips longer than 64 quarter notes also stop measurement,
 so sparse long clips cannot make an inspection scan the entire song grid.
 
-Choose `settings.slide` for a brief discrete intermediate note. It connects an unambiguous
-single-note line with at least two semitones of movement, no overlapping notes and no gap
-longer than a quarter-note beat. `note_effects` reports inserted notes and transition
-conditions; a stored strength with zero inserted notes is not an effective slide.
-
 Choose `settings.pitch.glide_ms` for a continuous pitch connection. It follows the final
 performed notes, after gate and timing edits. Notes must be isolated, at least 80 ms long,
 at most 60 ms apart and within two octaves. Repeated pitches need no pitch movement.
@@ -359,8 +367,7 @@ not success or evidence of no effect. Diagnostics describe the first loop pass o
 
 Each `pitch_effects[].report` labels its top-level `effective` as the contribution of
 `control: "glide_ms"`. `generated_curves.bend` measures that same isolated contribution;
-`all_bend_gestures` measures all bend gestures in that stage. `modulation` and `volume_swell`
-measure the corresponding controller separately. Each comparison disables only that
+`all_bend_gestures` measures all bend gestures in that stage. Each comparison disables only that
 control, preserving other stages and authored curves. `measured: false` and
 `effective: null` mean unknown. Curve work is bounded to 2,048 source/performed notes,
 32 stages, 64 quarter-note beats, 30 seconds and 2,048 comparison timestamps.
@@ -376,21 +383,20 @@ signal is not a musical quality judgment.
 Local `inspect_audio` and performance diagnostics cover this mechanical verification;
 no separate evaluation model is needed.
 
-The controls include humanize, swing/grid, gate, mute, brush, slide, transpose, lean,
-octave copies, expression, strum, ghost notes, automatic pitch and reference groove.
-Ratios use 0..1; swing uses 50..75 percent. Time controls use milliseconds except
-`lean_ticks` (960 ticks per quarter note); pitch depths and transpose use semitones.
-The tool schema supplies each field's range and enum values. Pitch and octave gestures
-require a melodic instrument clip. To remove stages explicitly, pass a `reset` array,
-for example `{"clip":2,"settings":{"reset":["swing","expression"]}}`.
+The controls cover eight stage families: swing/grid, gate, interpretation (contour, voicing,
+articulation), ghost notes, strum, expression (timing, velocity, swell, accent, delay_ms,
+ensemble sharing), harmonic pedal and automatic pitch (bend and brightness).
+Ratios use 0..1; swing uses 50..75 percent; time controls use milliseconds; pitch depths use
+semitones. `set_performance` accepts a single target (`clip`, `track`, or `clips`) with optional
+`preset` and/or `settings`, or a batch `edits` array of up to 64 targets applied in one Undo step.
+The tool schema supplies each field's range and enum values. Pitch gestures require a melodic
+instrument clip. To remove stages explicitly, pass a `reset` array, for example
+`{"clip":2,"settings":{"reset":["swing","expression"]}}`.
 
 Pass an exact `drum_voice` name from the inspector to edit one writer in a drum kit,
 for example `{"clip":3,"drum_voice":"Hat","settings":{"expression":{"velocity":0.2}}}`.
 Global performance and other drum writers are preserved. Omitting `drum_voice` edits
-the clip's global stack. For a reference groove, first set
-`{"groove":{"reference_clip":4,"timing":0.8,"velocity":0.3}}` inside `settings`.
-Capture uses the reference clip's performed first pass on a sixteenth-note grid.
-Later strength edits preserve that snapshot; changing the source does not recapture it.
+the clip's global stack.
 
 These tools share the canonical catalog across saved MCP and live native model APIs,
 Codex and Claude Code. Read-only and Plan modes permit inspection and refuse edits.

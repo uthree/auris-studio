@@ -666,7 +666,13 @@ pub mod architecture {
     //! Agent chord arrays give one explicit bar per entry, with whitespace inside an entry
     //! dividing that bar. String charts use explicit `|` bar groups or a catalogue name;
     //! unbarred multi-chord lists are refused before editing rather than guessed into one bar.
-    //! `list_voices`, `inspect_singer`, `set_singer_voice` and `sing` complete the vocal workflow.
+    //! `list_voices`, `measure_voice_range`, `search_voices`, `inspect_singer`,
+    //! `set_singer_voice` and `sing` complete the vocal workflow. A voice's range is measured
+    //! rather than declared — see [`crate::voice_ranges`] — and the measurement is the
+    //! installation's, not the document's: the linter holds a measured singer to it and a sung
+    //! phrase is written inside it. What a voice sounds like is measured the same way, once, by
+    //! [`crate::voice_timbres`]: the window's voice map and `search_voices` read one book, so a
+    //! scan in either makes the other fast.
     //! Voice discovery, local-access model loading, synthesis and WAV staging run on cancellable
     //! workers through `live_agent::VocalJob`. Only the UI continues a job against the original
     //! document revision, applies a validated voice/speaker or publishes its staged take, and
@@ -3013,8 +3019,8 @@ pub mod harmony {
     //! # Performed, not rewritten
     //!
     //! The contract's performer has a note-domain half. A clip — played or written, recipe or
-    //! none — may carry [`NoteTransform`](auris_core::NoteTransform)s: humanise, lean, swing,
-    //! transpose, gate, applied in order as
+    //! none — may carry [`NoteTransform`](auris_core::NoteTransform)s: swing, gate, interpretation,
+    //! strum, ghost, expression, pedal and pitch performance, applied in order as
     //! [`sounding_notes`](auris_core::MidiClip::sounding_notes) answers. The renderer and the
     //! MIDI writer both ask that one question, so what exports is what plays. The MIDI editors'
     //! Source tab edits the stored text by itself. The Overlay tab edits the same stored notes with
@@ -3022,41 +3028,40 @@ pub mod harmony {
     //! shows that result by itself, including each loop pass. Both performed views refresh during
     //! parameter gestures. A document revision invalidates the preview cache, including on undo and
     //! redo.
-    //! The live agent reads this layer with `inspect_performance` and applies typed, partial
-    //! `set_performance` edits to its first matching stages. Unspecified controls, stage order,
-    //! seeds, stored notes, recipes and authored curves are retained. Explicit stage-family resets
-    //! remain non-destructive. An optional named drum writer scopes changes inside its
-    //! `ForDrumVoice` stage; other writers and global stages are preserved. Validation precedes
-    //! a separate Undo transaction per call, and identical retries record no step. Reference
-    //! grooves share the UI's snapshot capture path. Native model APIs, Codex and Claude Code
+    //! The live agent reads this layer with `inspect_performance` and applies presets or typed,
+    //! partial `set_performance` edits across one clip, a track, a list of clips, or a batch of
+    //! targets in one Undo transaction. Unspecified controls, stage order, seeds, stored notes,
+    //! recipes and authored curves are retained. Explicit stage-family resets remain
+    //! non-destructive. An optional named drum writer scopes changes inside its `ForDrumVoice`
+    //! stage; other writers and global stages are preserved. Validation precedes the Undo
+    //! transaction, and identical retries record no step. Native model APIs, Codex and Claude Code
     //! expose the same typed commands and permissions.
     //! Inspection also measures the first performed pass. Note-event diagnostics explain
-    //! whether strum offsets attacks and whether slide inserts intermediate notes. Continuous
-    //! pitch connections use `pitch.glide_ms`, not the discrete `slide` articulation. Bounded
-    //! pitch diagnostics compare rendered control curves with only that gesture disabled,
-    //! retaining authored curves and other gestures. An incomplete measurement remains unknown;
-    //! a changed curve is not proof that an external instrument responds. Agents independently
-    //! read back the measured effect and compare the same audio range before claiming an
-    //! audible change. These diagnostics never bake performance into the score.
+    //! whether strum offsets attacks, and bounded pitch diagnostics compare rendered control
+    //! curves with only that gesture disabled while retaining authored curves and other gestures.
+    //! An incomplete measurement remains unknown; a changed curve is not proof that an external
+    //! instrument responds. Agents independently read back the measured effect and compare the
+    //! same audio range before claiming an audible change. These diagnostics never bake
+    //! performance into the score.
     //!
-    //! A stack has a dozen controls, and most are answered the same way for every part of one
+    //! A stack has eight stage families, and most are answered the same way for every part of one
     //! kind, so there are **presets**: a named stack filed under an instrument family
     //! ([`PerformancePreset`](auris_core::PerformancePreset)). The built-ins are a catalogue in
-    //! `auris-core`; the ones a person saves from the panel, or an agent saves with
-    //! `performance_presets`, are one file in the configuration directory
-    //! ([`PerformancePresetBook`](crate::performance_presets::PerformancePresetBook)) shared by
-    //! every project and every door. Applying one
-    //! ([`apply_performance_preset`](crate::Session::apply_performance_preset)) *copies* its
-    //! stages into the clip, reseeded as that clip's own take, in one undo step; the clip keeps no
-    //! link to the preset, so a document stays portable and a preset edited later rewrites no
-    //! song — the same reason a kept chord progression is copied rather than quoted. No built-in
-    //! swings, because swing is the song's decision rather than one part's.
+    //! `auris-core`; user presets saved from the panel live in one file in the configuration
+    //! directory ([`PerformancePresetBook`](crate::performance_presets::PerformancePresetBook))
+    //! shared by every project. Applying one
+    //! ([`apply_performance_preset`](crate::Session::apply_performance_preset) or
+    //! `set_performance` with `preset`) *copies* its stages into the clip, reseeded as that clip's
+    //! own take, in one undo step; the clip keeps no link to the preset, so a document stays
+    //! portable and a preset edited later rewrites no song — the same reason a kept chord
+    //! progression is copied rather than quoted. No built-in swings, because swing is the song's
+    //! decision rather than one part's.
     //!
     //! A writer installs its own stack as it writes; notes typed by hand, by a person or an agent,
-    //! arrive with none and play exactly on the grid. Listing presets for a clip therefore answers
-    //! with a [`suggested_preset`](crate::performance_presets::suggested_preset) read off the
-    //! instrument and the clip's shape, and the agent's arrangement instructions ask it to give
-    //! every part it wrote a starting feel. Nothing applies one unasked.
+    //! arrive with none and play exactly on the grid. The panel offers a
+    //! [`suggested_preset`](crate::performance_presets::suggested_preset) read off the instrument
+    //! and the clip's shape, and the agent's arrangement instructions ask it to give every part it
+    //! wrote a starting feel. Nothing applies one unasked.
     //!
     //! Every wander draws from a seed
     //! the transform stores, through the same named streams the composer draws from
@@ -3064,51 +3069,36 @@ pub mod harmony {
     //! each time around, which is the one thing baking the wobble into the notes could never do.
     //!
     //! Articulation is phrase-aware: [`performed_notes`](auris_core::performed_notes) sees
-    //! simultaneous chords and the spaces between them. Stroke spreads a chord in pitch order
-    //! (ascending, descending or alternating), mute replaces the tail with a short retrigger in notes held
-    //! for at least an eighth note, shortening the performed source and preserving its release.
-    //! Brush recalls the last chord on silent sixteenth-note grid
-    //! positions, and slide connects unambiguous single-note
-    //! attacks with an intermediate pitch. Inserted notes carry no copied lyrics. These are
-    //! note events, so their timbre still comes from the selected instrument.
+    //! simultaneous chords and the spaces between them. Inserted ghost notes carry no copied
+    //! lyrics; they are note events, so their timbre still comes from the selected instrument.
+    //! [`Interpretation`](auris_core::Interpretation) combines melodic contour, chord voicing
+    //! balance and phrase articulation in one score-reading stage.
     //! [`GhostNotes`](auris_core::GhostNotes) separates placement, probability, velocity and
     //! duration. Its seed addresses positions, so changing loudness does not reroll placement.
     //! A target pitch scopes the source and collision checks; rest protection preserves
-    //! phrase endings and long gaps. Older brushes use this same engine.
+    //! phrase endings and long gaps.
     //! [`Strum`](auris_core::Strum) can advance its alternating hand on a continuous eighth-
     //! or sixteenth-note clock, including rests. It supports partial upper-pitch upstrokes
     //! and lower-pitch downstroke accents. Skipped strings retain optional source slots
     //! through scoped stages; playback flattens them and freezing uses their positions to
     //! preserve hidden text and source mapping. Zero velocity still means the softest note.
     //! [`Expression`](auris_core::Expression) separates timing and velocity wander, adds a
-    //! phrase arch and signed beat accents, and blends private motion with a group-addressed
-    //! absolute-timeline gesture. The shared gesture uses the 120 BPM beat scale so clips
-    //! starting under different tempo segments agree; private timing retains milliseconds.
-    //! [`capture_clip_groove`](crate::Session::capture_clip_groove) stores a
-    //! [`GrooveTemplate`](auris_core::GrooveTemplate) from the reference's first performed
-    //! pass. It averages offsets and relative dynamics on a sixteenth-note grid and inserts
-    //! the stage before articulation. It neither copies pitches nor retains a live dependency
-    //! on the reference. Recapture is explicit and undoable; empty references change nothing.
-    //! [`PitchPerformance`](auris_core::PitchPerformance) is a derived channel bend for
-    //! monophonic instrument clips. It is sampled after the note stages in elapsed seconds,
-    //! added to the authored bend, and reset at gaps and pass ends. Connections meet at the
-    //! two notes' midpoint, replacing conflicting scoop/fall gestures on connected ends.
+    //! phrase arch, signed beat accents and millisecond pocket delay, and blends private motion
+    //! with a group-addressed absolute-timeline gesture. The shared gesture uses the 120 BPM beat
+    //! scale so clips starting under different tempo segments agree; private timing retains
+    //! milliseconds.
+    //! [`PitchPerformance`](auris_core::PitchPerformance) is a derived channel bend and brightness
+    //! stage for monophonic instrument clips. It is sampled after the note stages in elapsed
+    //! seconds, added to the authored bend, and reset at gaps and pass ends. Connections meet at
+    //! the two notes' midpoint, replacing conflicting scoop/fall gestures on connected ends.
     //! Overlapping and short notes are excluded because channel bend cannot distinguish voices.
     //! `MidiClip::performance_curves` and `sounding_performance_curve_events` are shared by
     //! the scheduler, MIDI writer and read-only preview. Freezing materialises the first
-    //! pass's combined bend along with its notes; source curves remain untouched otherwise.
-    //! The same evaluator adds delayed CC1 modulation using vibrato's onset envelope and
-    //! multiplies CC7 volume by an early dip and late swell on single notes at least 600 ms long.
-    //! Controller generation is independent of pitch depth and freezing retains these curves.
-    //! Volume defaults and resets to full level; modulation defaults and resets to zero.
-    //! `VolumeContour` stores normalized, ordered volume points independent of note duration.
-    //! Presets copy those points into an editable shape; their knot times are included in
-    //! sampling so the editor, scheduler, MIDI export and freezing use the same contour.
-    //! `NoteTransform::Octaves` adds independently weighted upper/lower octave copies, skipping
-    //! out-of-range pitches and resolving same-pitch collisions in favour of source notes.
+    //! pass's combined bend, sustain and brightness curves along with its notes; source curves
+    //! remain untouched otherwise.
     //!
     //! Playback and MIDI export use [`sounding_notes_with_meter`](auris_core::MidiClip::sounding_notes_with_meter)
-    //! with the project signature map: the brush's sixteenth-note grid starts at each bar line,
+    //! with the project signature map: the ghost grid starts at each bar line,
     //! even across meter changes or when a clip starts off the grid. Preparation allocates the performed phrase
     //! off the audio thread. Humanisation mixes smooth four-beat and one-beat random gestures
     //! with a smaller independent residual; timing and velocity have separate named streams.

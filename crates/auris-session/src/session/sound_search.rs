@@ -100,7 +100,10 @@ impl SoundFilter {
     fn matches(&self, sound: &Sound) -> bool {
         let source = match self.source {
             None => true,
-            Some(SoundSource::Builtin) => matches!(sound.source, Source::Builtin(_)),
+            Some(SoundSource::Builtin) => matches!(
+                sound.source,
+                Source::Builtin(_) | Source::BuiltinChoice { .. }
+            ),
             Some(SoundSource::Soundfont) => matches!(sound.source, Source::Font(_)),
             Some(SoundSource::Clap) => matches!(sound.source, Source::Clap { .. }),
             Some(SoundSource::Vst3) => matches!(sound.source, Source::Vst3 { .. }),
@@ -162,7 +165,7 @@ impl Sound {
     }
     fn value(&self) -> serde_json::Value {
         let source = match &self.source {
-            Source::Builtin(_) => "builtin",
+            Source::Builtin(_) | Source::BuiltinChoice { .. } => "builtin",
             Source::Font(_) => "soundfont",
             Source::Clap { .. } => "clap",
             Source::Vst3 { .. } => "vst3",
@@ -190,7 +193,7 @@ impl Sound {
             .saturating_add(self.tags.len())
             .saturating_add(self.stamp.len());
         let source_bytes = match &self.source {
-            Source::Builtin(id) => id.len(),
+            Source::Builtin(id) | Source::BuiltinChoice { id, .. } => id.len(),
             Source::Font(_) => 0,
             Source::Clap { file, id, preset } => {
                 let mut bytes = file.as_os_str().len().saturating_add(id.len());
@@ -1027,10 +1030,43 @@ impl Session {
             .instruments()
             .filter(|descriptor| !auris_sampler::needs_asset(&descriptor.id))
         {
+            if let Some(model) = auris_synth::Model::from_id(&descriptor.id)
+                && let Some(selector) = model.instrument_selector()
+            {
+                // Sharing the family description here would match every sibling for "cello".
+                for (index, label) in selector.choices.iter().enumerate() {
+                    let name = match (model, index) {
+                        (auris_synth::Model::TinWhistle, 0) => "Tin Whistle",
+                        (auris_synth::Model::TinWhistle, 1) => "Concert Flute",
+                        (auris_synth::Model::Violin, 1) => "Solo Violin",
+                        _ => label.as_ref(),
+                    };
+                    let source = if index as f32 == selector.default {
+                        Source::Builtin(model.id().into())
+                    } else {
+                        Source::BuiltinChoice {
+                            id: model.id().into(),
+                            choice: index as u8,
+                        }
+                    };
+                    let _ = budget.push_sound(
+                        &mut sounds,
+                        Sound::new(
+                            format!("{} / {name}", descriptor.name),
+                            "Auris".into(),
+                            if index as f32 == selector.default {
+                                model.id().into()
+                            } else {
+                                String::new()
+                            },
+                            source,
+                        ),
+                    );
+                }
+                continue;
+            }
             let _ = budget.push_sound(
                 &mut sounds,
-                // The description is searched too: it names what a family holds, so "horn"
-                // finds the brass and "cello" the strings.
                 Sound::new(
                     descriptor.name.to_string(),
                     "Auris".into(),
@@ -1148,14 +1184,25 @@ impl Session {
     ) -> Result<(), String> {
         let prepare = PrepareContext::new(self.sample_rate(), 512, 2);
         match source.clone() {
-            Source::Builtin(instrument_id) => self
-                .use_timbre_sound(track, &TimbreSound::builtin(name, instrument_id))
+            Source::Builtin(_) | Source::BuiltinChoice { .. } => self
+                .use_timbre_sound(
+                    track,
+                    &TimbreSound {
+                        name: name.into(),
+                        source: source.clone(),
+                    },
+                )
                 .map_err(|e| e.to_string()),
             Source::Font(preset) => self
                 .set_track_preset(track, preset)
                 .map_err(|e| e.to_string()),
             Source::Patch { sound, .. } => {
-                self.apply_sound(track, &sound).map_err(|e| e.to_string())
+                let result = if self.transaction.is_some() {
+                    self.apply_sound_in_transaction(track, &sound)
+                } else {
+                    self.apply_sound(track, &sound)
+                };
+                result.map_err(|e| e.to_string())
             }
             Source::Clap { file, id, preset } => {
                 // SAFETY: the selected ID was discovered from the user's configured plugin library.
@@ -1293,7 +1340,9 @@ impl SoundLibraryJob {
                             let sound = &catalog.sounds[i];
                             TimbreSound {
                                 name: match &sound.source {
-                                    Source::Builtin(_) | Source::Patch { .. } => sound.name.clone(),
+                                    Source::Builtin(_)
+                                    | Source::BuiltinChoice { .. }
+                                    | Source::Patch { .. } => sound.name.clone(),
                                     _ => format!("{} / {}", sound.library, sound.name),
                                 },
                                 source: sound.source.clone(),
@@ -1438,11 +1487,21 @@ impl SoundLibraryJob {
             .split_whitespace()
             .map(str::to_lowercase)
             .collect::<Vec<_>>();
-        let matches = catalog
+        let mut matches = catalog
             .sounds
             .iter()
             .filter(|s| s.matches(&words) && filter.matches(s))
             .collect::<Vec<_>>();
+        // Prefer a named member to a family-only match (Whistle vs Physical Whistles).
+        if !words.is_empty() {
+            matches.sort_by_key(|s| {
+                !(matches!(s.source, Source::Builtin(_) | Source::BuiltinChoice { .. })
+                    && s.name.rsplit_once(" / ").is_some_and(|(_, label)| {
+                        let label = label.to_lowercase();
+                        words.iter().all(|word| label.contains(word))
+                    }))
+            });
+        }
         if offset > matches.len() {
             return Err("offset exceeds matching sound count".into());
         }
@@ -1842,7 +1901,7 @@ impl Catalog {
 fn measurable(sound: &Sound) -> bool {
     match &sound.source {
         Source::Font(p) => p.bank != 128,
-        Source::Builtin(id) => !auris_synth::is_drum_kit(id),
+        Source::Builtin(id) | Source::BuiltinChoice { id, .. } => !auris_synth::is_drum_kit(id),
         Source::Patch { sound, .. } => {
             !auris_synth::is_drum_kit(&sound.instrument_id)
                 && sound.soundfont.as_ref().is_none_or(|font| font.bank != 128)
@@ -1855,7 +1914,7 @@ fn measurable(sound: &Sound) -> bool {
 /// plugins — so a plugin with thousands of presets fills the index last, not first.
 fn measuring_rank(sound: &Sound) -> u8 {
     match &sound.source {
-        Source::Builtin(_) => 0,
+        Source::Builtin(_) | Source::BuiltinChoice { .. } => 0,
         Source::Patch { .. } => 1,
         Source::Font(_) => 2,
         Source::Clap { .. } | Source::Vst3 { .. } => 3,
@@ -1922,7 +1981,7 @@ fn selection_stamp(source: &Source) -> String {
         Source::Clap { file, preset, .. } => clap_selection_stamp(file, preset.as_ref()),
         Source::Vst3 { file, preset, .. } => vst3_selection_stamp(file, preset.as_ref()),
         Source::Patch { sound, .. } => patch_stamp(sound),
-        Source::Builtin(_) | Source::Font(_) => String::new(),
+        Source::Builtin(_) | Source::BuiltinChoice { .. } | Source::Font(_) => String::new(),
     }
 }
 
@@ -2135,7 +2194,7 @@ fn listed_sound(listed: native::ListedSound) -> Sound {
 /// plays itself because nothing in it is a file or somebody else's code.
 pub(super) fn worker_sound(source: &Source) -> Option<native::WorkerSound> {
     match source {
-        Source::Builtin(_) | Source::Font(_) => None,
+        Source::Builtin(_) | Source::BuiltinChoice { .. } | Source::Font(_) => None,
         Source::Patch { sound, .. } if native::patch_is_builtin(sound) => None,
         Source::Patch { sound, .. } => Some(native::WorkerSound::Patch(sound.as_ref().clone())),
         Source::Clap { file, id, preset } => Some(native::WorkerSound::Clap {
@@ -2158,8 +2217,13 @@ pub(super) fn in_process_instrument(
     prepare: &PrepareContext,
 ) -> Result<Box<dyn Instrument>, String> {
     match source {
-        Source::Builtin(id) => {
+        Source::Builtin(id) | Source::BuiltinChoice { id, .. } => {
             let mut instrument = registry.create_instrument(id).map_err(|e| e.to_string())?;
+            if let Source::BuiltinChoice { choice, .. } = source {
+                instrument.load_state(
+                    &super::timbre::choice_state(id, *choice).map_err(|e| e.to_string())?,
+                );
+            }
             instrument.prepare(prepare);
             Ok(instrument)
         }
@@ -2189,7 +2253,7 @@ pub(super) fn measurement_key(
     fonts: &[(SoundFontId, PathBuf)],
 ) -> Option<String> {
     let identity = match source {
-        Source::Builtin(_) => return None,
+        Source::Builtin(_) | Source::BuiltinChoice { .. } => return None,
         Source::Patch { sound: patch, .. } if native::patch_is_builtin(patch) => return None,
         Source::Font(preset) => {
             let (_, path) = fonts.iter().find(|(id, _)| *id == preset.font)?;
@@ -2765,6 +2829,77 @@ mod tests {
         session.use_library_sound(track, id, &[]).unwrap();
 
         assert_eq!(session.undo(), Some(crate::Edit::ChangeInstrument));
+    }
+
+    #[test]
+    fn physical_choices_survive_setup_reselection_undo_and_reload() {
+        use crate::session::{SetupTrack, SetupTrackKind};
+        let _serial = serial_test();
+        let mut studio = session();
+        let scratch = Scratch::new("physical-choices");
+        let lookup = |name| {
+            let response = search(isolated_job(&studio), name, Some(SoundSource::Builtin));
+            let hit = &response["sounds"][0];
+            assert!(hit["name"].as_str().unwrap().contains(name), "{response}");
+            hit["id"].as_str().unwrap().to_owned()
+        };
+        assert_ne!(lookup("Whistle"), lookup("Flute"));
+        let piccolo = lookup("Piccolo");
+        let tracks = [
+            "Flute",
+            "Solo Violin",
+            "Cello",
+            "Oboe",
+            "Tuba",
+            "Glockenspiel",
+            "Handbell",
+        ]
+        .map(|name| SetupTrack {
+            name: name.into(),
+            kind: SetupTrackKind::Instrument,
+            sound_id: Some(lookup(name)),
+            clip: None,
+        });
+        let track_count = studio.project.tracks.len();
+        studio.setup_tracks(&tracks, &[]).unwrap();
+        let flute = studio.project.tracks[track_count].id;
+        let choice = |studio: &Session, index: usize| {
+            studio.project.tracks[track_count + index]
+                .kind
+                .as_instrument()
+                .unwrap()
+                .instrument_state
+                .params["instrument"]
+        };
+        studio.use_library_sound(flute, &piccolo, &[]).unwrap();
+        assert_eq!(choice(&studio, 0), 2.0);
+        assert_eq!(studio.undo(), Some(crate::Edit::ChangeInstrument));
+        assert_eq!(choice(&studio, 0), 1.0);
+        studio.save_as(&scratch.join("Choices.auris")).unwrap();
+        let mut restored = session();
+        restored
+            .open(&scratch.join("Choices/Choices.auris"))
+            .unwrap();
+        assert_eq!(
+            restored.project.tracks[track_count + 1]
+                .kind
+                .as_instrument()
+                .unwrap()
+                .instrument_state
+                .params["players"],
+            1.0
+        );
+        assert_eq!(
+            [0, 1, 2, 3, 4].map(|index| choice(&restored, index)),
+            [1., 1., 3., 1., 3.]
+        );
+        for (index, key, value) in [(5, "bar", 3.0), (6, "bell", 2.0)] {
+            let track = &restored.project.tracks[track_count + index];
+            assert_eq!(
+                track.kind.as_instrument().unwrap().instrument_state.params[key],
+                value
+            );
+        }
     }
 
     #[test]

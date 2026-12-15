@@ -38,7 +38,6 @@ mod colour_swatch;
 pub mod commands;
 pub(crate) mod comments;
 pub mod context_menu;
-mod contour_graph;
 mod convert;
 #[cfg(test)]
 mod design_language_tests;
@@ -163,6 +162,6 @@ pub mod typing_panel;
 pub(crate) mod updates;
 pub(crate) mod video_export;
 pub(crate) mod visualizer;
+pub(crate) mod voice_map;
 pub(crate) mod voice_shelf;
-pub(crate) mod volume_contour;
 pub mod widgets;

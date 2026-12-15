@@ -41,6 +41,10 @@ pub enum CoreError {
     #[error("invalid tempo map: {0}")]
     InvalidTempoMap(String),
 
+    /// An excerpt of one project could not be cut, or placed into another.
+    #[error("{0}")]
+    InvalidExcerpt(String),
+
     /// Text that was meant to be a time signature was not one.
     #[error("`{0}` is not a time signature like 4/4")]
     InvalidTimeSignature(String),

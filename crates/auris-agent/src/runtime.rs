@@ -445,6 +445,65 @@ impl Guard {
     }
 }
 
+/// Keep the latest inspection, failures and edits. Only modify the outgoing copy.
+fn compact_inspections(prompt: &Message, history: &mut [Arc<Message>]) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut changed = false;
+    let mut visit = |message: &mut Message, editable: bool| {
+        let Message::User { content } = message else {
+            return;
+        };
+        for item in content.iter_mut().rev() {
+            let UserContent::ToolResult(result) = item else {
+                continue;
+            };
+            let name = result.name.to_string();
+            if result.is_error
+                || !matches!(
+                    name.as_str(),
+                    "mixer_graph"
+                        | "inspect_project"
+                        | "lint_project"
+                        | "inspect_audio"
+                        | "read_notes"
+                )
+                || seen.insert(name)
+                || !editable
+            {
+                continue;
+            }
+            let serialized;
+            let body = match result.content.as_slice() {
+                [ToolResultContent::Text(text)] if text.native.is_none() => text.text.as_str(),
+                [ToolResultContent::Json { value }] => {
+                    serialized = value.to_string();
+                    serialized.as_str()
+                }
+                _ => continue,
+            };
+            if body.len() > 768 {
+                let excerpt: String = body.chars().take(160).collect();
+                result.content[0] = ToolResultContent::text(format!(
+                    "[Earlier inspection, excerpt only. Re-query if needed.] {excerpt}..."
+                ));
+                changed = true;
+            }
+        }
+    };
+    visit(&mut prompt.clone(), false);
+    for message in history.iter_mut().rev() {
+        if matches!(message.as_ref(), Message::User { .. }) {
+            visit(Arc::make_mut(message), true);
+        }
+    }
+    changed
+}
+
+fn fitted_output(estimate: usize, limit: usize, reserve: usize) -> Option<usize> {
+    let available = reserve.checked_sub(estimate.saturating_sub(limit))?;
+    (available >= reserve.min(4096)).then_some(available)
+}
+
 impl AgentHook for Guard {
     async fn on_completion_call(
         &self,
@@ -459,18 +518,32 @@ impl AgentHook for Guard {
             bridge.emit(serde_json::json!({"event":"phase", "phase":"prefill"}));
         }
         let visual = self.bridge.as_ref().and_then(Bridge::visual);
+        let mut outgoing = None;
+        let mut patch = rig::agent::RequestPatch::default();
         if let Some(limit) = self.context {
-            // Generated inspection images have a fixed size; reserve image tokens rather
-            // than counting the base64 encoding as natural-language text.
-            let estimate = self.context_estimate(event.prompt, event.history)
-                + visual.as_ref().map_or(0, inspection_tokens);
-            if estimate > limit as usize {
-                let reserve = self.output_tokens;
+            let limit = limit as usize;
+            let images = visual.as_ref().map_or(0, inspection_tokens);
+            let mut estimate = self.context_estimate(event.prompt, event.history) + images;
+            let reserve = self.output_tokens;
+            if estimate.saturating_sub(reserve) >= limit.saturating_sub(reserve) * 4 / 5 {
+                let mut shortened = event.history.to_vec();
+                if compact_inspections(event.prompt, &mut shortened) {
+                    let revised = self.context_estimate(event.prompt, &shortened) + images;
+                    if revised < estimate {
+                        estimate = revised;
+                        outgoing = Some(shortened);
+                    }
+                }
+            }
+            let Some(output) = fitted_output(estimate, limit, reserve) else {
                 return CompletionCallAction::Stop(format!(
                     "estimated context budget {estimate} tokens (tools, history and {reserve} output reserve) exceeds requested {limit}; increase Agent Panel context/--context-tokens or start a fresh conversation. Earlier edits remain in the open document and may be unsaved."
                 ));
+            };
+            if output < reserve {
+                patch = patch.max_tokens(output as u64);
             }
-            let request = request(event.prompt, event.history);
+            let request = request(event.prompt, outgoing.as_deref().unwrap_or(event.history));
             self.state.lock().unwrap().pending_request = request
                 .clone()
                 .all(has_only_known_text)
@@ -480,16 +553,20 @@ impl AgentHook for Guard {
         let audible = self.bridge.as_ref().and_then(Bridge::take_audible);
         if visual.is_some() || audible.is_some() {
             self.state.lock().unwrap().pending_request = None;
-            let mut history = event.history.to_vec();
+            let mut history = outgoing.take().unwrap_or_else(|| event.history.to_vec());
             // Preserve contiguous assistant-call/tool-result pairs. The extra context is
             // ephemeral and tagged with the snapshot revision, never persisted as a user turn.
             let index = history.iter().rposition(|message| matches!(&**message, Message::Assistant(assistant) if assistant.content.iter().any(|part| matches!(part, AssistantContent::ToolCall(_))))).unwrap_or(history.len());
             for message in audible.into_iter().chain(visual).rev() {
                 history.insert(index, Arc::new(message));
             }
-            return CompletionCallAction::Patch(
-                rig::agent::RequestPatch::default().history(history),
-            );
+            outgoing = Some(history);
+        }
+        if let Some(history) = outgoing {
+            return CompletionCallAction::Patch(patch.history(history));
+        }
+        if patch.max_tokens.is_some() {
+            return CompletionCallAction::Patch(patch);
         }
         CompletionCallAction::Continue
     }
@@ -740,6 +817,32 @@ mod tests {
         );
     }
     use rig_core::message::{CallId, ToolName};
+
+    #[test]
+    fn older_inspections_shrink_without_changing_the_saved_history() {
+        let reply = |id: &str, name: &str| {
+            Message::tool_result(
+                CallId::from_wire(id),
+                ToolName::new(name).unwrap(),
+                "x".repeat(14000),
+            )
+        };
+        let saved = Arc::new(reply("first", "mixer_graph"));
+        let edit = Arc::new(reply("edit", "automation"));
+        let instructions = Arc::new(reply("phase", "production_record"));
+        let record = Arc::new(reply("record", "production_record"));
+        let mut history = vec![saved.clone(), edit.clone(), instructions.clone(), record];
+        let prompt = reply("last", "mixer_graph");
+        assert!(compact_inspections(&prompt, &mut history));
+        assert!(message_tokens(&history[0]) < 150);
+        assert!(message_tokens(&saved) > 4000);
+        assert_eq!(history[1], edit);
+        assert_eq!(history[2], instructions);
+        assert!(!compact_inspections(&prompt, &mut history));
+        assert_eq!(fitted_output(132816, 131072, 32768), Some(31024));
+        assert_eq!(fitted_output(120000, 131072, 32768), Some(32768));
+        assert_eq!(fitted_output(160000, 131072, 32768), None);
+    }
 
     #[test]
     fn tool_reply_accounting_matches_unwrapped_provider_text() {

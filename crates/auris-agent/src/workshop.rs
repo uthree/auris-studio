@@ -1,8 +1,8 @@
 //! Conversational song director and bounded, independently cancellable composers.
 
 use auris_session::workshop::{
-    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, Message, Preferences, Round, Selection,
-    Store,
+    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, InputProject, Message, Preferences, Round,
+    Selection, Store,
 };
 use auris_session::{AgentPreferences, Session, SessionOptions, Settings, SongCandidate, SongIdea};
 use serde_json::json;
@@ -22,6 +22,8 @@ mod digest;
 mod preview;
 #[cfg(test)]
 mod scenario_tests;
+mod timing;
+pub use timing::LiveTiming;
 
 /// An immutable audition of an unfinished candidate, separate from adoptable music.
 #[derive(Clone)]
@@ -56,9 +58,13 @@ pub(crate) enum Route {
 }
 
 impl Route {
-    pub(crate) fn worker(&self, prefs: AgentPreferences) -> Result<crate::Worker, String> {
+    pub(crate) fn worker(
+        &self,
+        prefs: AgentPreferences,
+        workshop_epoch: Option<Instant>,
+    ) -> Result<crate::Worker, String> {
         match self {
-            Self::Configured => crate::Worker::spawn(prefs, None, true, None),
+            Self::Configured => crate::Worker::spawn_isolated(prefs, workshop_epoch),
             Self::Relay {
                 endpoint,
                 credential,
@@ -66,11 +72,16 @@ impl Route {
                 crate::Worker::spawn_isolated_relay(
                     prefs,
                     credential.as_ref().map(|secret| secret.expose().to_owned()),
+                    workshop_epoch,
                 )
             }
             Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
             Self::ChatGpt(token) if prefs.provider == "chatgpt" => {
-                crate::Worker::spawn_isolated_relay(prefs, Some(token.expose().to_owned()))
+                crate::Worker::spawn_isolated_relay(
+                    prefs,
+                    Some(token.expose().to_owned()),
+                    workshop_epoch,
+                )
             }
             Self::ChatGpt(_) => Err("Workshop ChatGPT connection changed.".into()),
         }
@@ -229,6 +240,17 @@ pub enum Command {
     ForgetChoice(String, u64),
 }
 
+/// Live production across the open and parked conversations.
+#[derive(Default)]
+pub struct CompositionProgress {
+    /// Number of conversations with an active director.
+    pub planning: usize,
+    /// Number of active candidates in each host stage.
+    pub stages: BTreeMap<String, usize>,
+    /// Terminal failures in this worker's lifetime. Restored errors and manual stops do not count.
+    pub failures: u64,
+}
+
 /// Full UI snapshot, containing immutable shared audition buffers.
 pub struct Snapshot {
     /// Project-local conversations available to the sidebar, including the archive.
@@ -248,6 +270,8 @@ pub struct Snapshot {
     /// When each running job was launched, so a card can count its production time up live on
     /// top of [`auris_session::workshop::Production::seconds`].
     pub running_since: BTreeMap<u64, std::time::Instant>,
+    /// Timing intervals that are still open in the current production jobs.
+    pub live_timings: BTreeMap<u64, LiveTiming>,
     /// The composer's own latest account of what it is doing, from its report_status calls.
     /// Shown only while its stage is the composer's; see [`Snapshot::status_line`].
     pub status: BTreeMap<u64, String>,
@@ -262,6 +286,8 @@ pub struct Snapshot {
     /// Conversations whose director or composers are at work, the open one included. A
     /// conversation left while busy keeps working in the background until it is done.
     pub working: BTreeSet<String>,
+    /// Window-wide composition state, including activity in parked conversations.
+    pub composition: CompositionProgress,
     /// How many commands the owner had handled when this snapshot was taken, to compare with
     /// [`Workshop::sent`]: a snapshot that has caught up has seen the effect of every send.
     pub handled: u64,
@@ -331,12 +357,14 @@ impl Workshop {
                         preview_errors: BTreeMap::new(),
                         progress: BTreeMap::new(),
                         running_since: BTreeMap::new(),
+                        live_timings: BTreeMap::new(),
                         status: BTreeMap::new(),
                         tool_failures: BTreeMap::new(),
                         planning: false,
                         preferences: Preferences::default(),
                         error: Some(error),
                         working: BTreeSet::new(),
+                        composition: CompositionProgress::default(),
                         handled: 0,
                     });
                 }
@@ -479,6 +507,33 @@ pub fn handoff_into(
     Ok(conversation.info.id)
 }
 
+/// The most projects one conversation may have attached over its whole life.
+pub const MAX_CONVERSATION_INPUTS: usize = 12;
+
+/// Whether an attached file is an Auris project, to be kept as an input of a medley or mashup.
+pub fn is_project_file(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("auris"))
+}
+
+/// What the director reads, in the conversation, about a project attached to a message: the
+/// reference the message carries in place of the file.
+pub fn input_reference(input: &InputProject) -> auris_session::workshop::Reference {
+    let missing = match input.missing.is_empty() {
+        true => String::new(),
+        false => format!(" Missing assets: {}.", input.missing.join(", ")),
+    };
+    auris_session::workshop::Reference {
+        path: input.origin.clone(),
+        text: format!(
+            "Input project {} \"{}\": another Auris song attached for a medley or mashup. Name it by this ID in inputs.{missing} Outline: {}",
+            input.id, input.title, input.outline
+        ),
+        snapshot: None,
+    }
+}
+
 /// Decode explicitly attached symbolic references once, on the background owner.
 fn capture_references(
     paths: &[PathBuf],
@@ -519,7 +574,18 @@ fn capture_references(
 }
 
 fn composition_assignment(candidate: &Candidate, document: &Document) -> String {
+    let inputs: Vec<_> = document
+        .inputs
+        .iter()
+        .filter(|input| candidate.direction.inputs.contains(&input.id))
+        .map(|input| {
+            json!({"source": input.id, "title": input.title,
+                "outline": serde_json::from_str::<serde_json::Value>(&input.outline).unwrap_or_default(),
+                "missing_assets": input.missing})
+        })
+        .collect();
     json!({"assignment":candidate.direction.instructions,
+        "input_projects":(!inputs.is_empty()).then_some(inputs),
         "conversation_summary":conversation_summary(document),
         "conversation":document.model_messages(),
         "user_feedback":feedback_context(document)})
@@ -679,7 +745,8 @@ fn numbered_choices(reply: &str) -> Option<(String, auris_session::choices::Choi
 }
 
 enum JobEvent {
-    Tool(u64, String, Option<Result<(), String>>),
+    Tool(u64, String, Option<Result<(), String>>, ToolObservation),
+    ModelWait(u64, Instant, bool),
     /// Input and output tokens one model turn reported.
     Tokens(u64, u64, u64),
     Progress(u64, String),
@@ -687,6 +754,11 @@ enum JobEvent {
     Preview(u64, Result<Preview, String>),
     Recovering(u64, u32, String),
     Done(u64, Result<Arc<SongCandidate>, String>),
+}
+
+struct ToolObservation {
+    call_id: String,
+    at: Instant,
 }
 
 /// The input and output tokens a worker event reports, if it reports any.
@@ -704,10 +776,11 @@ fn turn_tokens(event: &serde_json::Value) -> Option<(u64, u64)> {
 }
 
 // Backends can repeat call notifications while streaming. Count each invocation once,
-// and keep IDs local to an attempt because a restarted backend may reuse them.
+// and keep IDs local to a request because backends may reuse them.
 fn observe_tool_event(
     candidate: u64,
     event: &serde_json::Value,
+    at: Instant,
     calls: &mut BTreeMap<String, bool>,
     sender: &mpsc::Sender<JobEvent>,
 ) {
@@ -722,10 +795,18 @@ fn observe_tool_event(
     let id = event["call_id"].as_str().unwrap_or(name).to_owned();
     if let std::collections::btree_map::Entry::Vacant(entry) = calls.entry(id.clone()) {
         entry.insert(false);
-        let _ = sender.send(JobEvent::Tool(candidate, name.into(), None));
+        let _ = sender.send(JobEvent::Tool(
+            candidate,
+            name.into(),
+            None,
+            ToolObservation {
+                call_id: id.clone(),
+                at,
+            },
+        ));
     }
     if kind == "result" && calls.get(&id) == Some(&false) {
-        calls.insert(id, true);
+        calls.insert(id.clone(), true);
         let _ = sender.send(JobEvent::Tool(
             candidate,
             name.into(),
@@ -734,6 +815,7 @@ fn observe_tool_event(
             } else {
                 Err(composer_log::failure_text(event))
             }),
+            ToolObservation { call_id: id, at },
         ));
     }
 }
@@ -767,6 +849,8 @@ struct Owner {
     parked_changed: bool,
     /// Commands handled by this window's owner so far; carried across conversation changes.
     handled: u64,
+    /// Shared by all the conversation owners in this window, including short-lived parked owners.
+    failures: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Drop for Owner {
@@ -783,6 +867,27 @@ impl Drop for Owner {
 }
 
 impl Owner {
+    /// This conversation's own copies of the projects attached to the message being sent,
+    /// numbered after its last id. Run here, on the owner's thread, because each is a whole
+    /// project opened and saved again.
+    fn capture_inputs(&self, paths: &[PathBuf]) -> Result<Vec<InputProject>, String> {
+        let held = self.snapshot.document.inputs.len();
+        if held + paths.len() > MAX_CONVERSATION_INPUTS {
+            return Err(format!(
+                "A conversation holds at most {MAX_CONVERSATION_INPUTS} attached projects"
+            ));
+        }
+        let message = self.snapshot.document.messages.len();
+        paths
+            .iter()
+            .zip(self.snapshot.document.next_id + 1..)
+            .map(|(path, id)| {
+                self.store
+                    .capture_input(id, message, path, candidate_options(&self.settings))
+            })
+            .collect()
+    }
+
     fn new(store: Store, settings: Settings, events: mpsc::Sender<Snapshot>) -> Self {
         let (job_sender, job_receiver) = mpsc::channel();
         let mut error = None;
@@ -863,6 +968,7 @@ impl Owner {
             is_parked: false,
             parked_changed: false,
             handled: 0,
+            failures: Default::default(),
             snapshot: Snapshot {
                 threads,
                 document,
@@ -872,12 +978,14 @@ impl Owner {
                 preview_errors: BTreeMap::new(),
                 progress: BTreeMap::new(),
                 running_since: BTreeMap::new(),
+                live_timings: BTreeMap::new(),
                 status: BTreeMap::new(),
                 tool_failures: BTreeMap::new(),
                 planning: false,
                 preferences,
                 error,
                 working: BTreeSet::new(),
+                composition: CompositionProgress::default(),
                 handled: 0,
             },
         }
@@ -914,6 +1022,16 @@ impl Owner {
         if self.busy() {
             working.insert(self.thread_id().to_owned());
         }
+        let mut composition = CompositionProgress {
+            failures: self.failures.load(Ordering::Relaxed),
+            ..Default::default()
+        };
+        for owner in std::iter::once(&*self).chain(self.parked.values()) {
+            composition.planning += usize::from(owner.planner.is_some());
+            for stage in owner.snapshot.progress.values() {
+                *composition.stages.entry(stage.clone()).or_default() += 1;
+            }
+        }
         let _ = self.events.send(Snapshot {
             threads: self.snapshot.threads.clone(),
             document: self.snapshot.document.clone(),
@@ -923,12 +1041,14 @@ impl Owner {
             preview_errors: self.snapshot.preview_errors.clone(),
             progress: self.snapshot.progress.clone(),
             running_since: self.snapshot.running_since.clone(),
+            live_timings: self.snapshot.live_timings.clone(),
             status: self.snapshot.status.clone(),
             tool_failures: self.snapshot.tool_failures.clone(),
             planning: self.planner.is_some(),
             preferences: self.snapshot.preferences.clone(),
             error: self.snapshot.error.clone(),
             working,
+            composition,
             handled: self.handled,
         });
     }
@@ -1010,13 +1130,18 @@ impl Owner {
             self.publish(false);
         }
     }
+    fn failed_composition(&mut self, error: String) {
+        self.failures.fetch_add(1, Ordering::Relaxed);
+        self.snapshot.error = Some(error);
+    }
+
     /// Take in the director's answer and the composers' events for this conversation.
     fn tick(&mut self) {
         {
             if let Some(answer) = self.planner.as_mut().and_then(|p| p.poll_text()) {
                 self.planner = None;
                 match answer.and_then(|text| decision(&text)) {
-                    Err(e) => self.snapshot.error = Some(e),
+                    Err(e) => self.failed_composition(e),
                     Ok(mut answer) => {
                         // After "Continue with this song" the suggestions are always a card,
                         // even from a model that wrote them as a numbered list anyway.
@@ -1041,6 +1166,8 @@ impl Owner {
                                     usable_sources(&direction.sources, self.planned_parent, |id| {
                                         self.snapshot.candidates.contains_key(&id)
                                     });
+                                direction.inputs =
+                                    usable_inputs(&direction.inputs, &self.snapshot.document);
                                 self.snapshot.document.next_id += 1;
                                 candidates.push(Candidate {
                                     id: self.snapshot.document.next_id,
@@ -1068,7 +1195,7 @@ impl Owner {
             }
             while let Ok(event) = self.job_receiver.try_recv() {
                 match event {
-                    JobEvent::Tool(id, name, result) if self.jobs.contains_key(&id) => {
+                    JobEvent::Tool(id, name, result, observed) if self.jobs.contains_key(&id) => {
                         if let Some(candidate) = self
                             .snapshot
                             .document
@@ -1077,7 +1204,26 @@ impl Owner {
                             .flat_map(|r| &mut r.candidates)
                             .find(|c| c.id == id)
                         {
+                            let elapsed_us =
+                                match (self.snapshot.live_timings.get_mut(&id), &result) {
+                                    (Some(timing), None) => {
+                                        timing.tool_started(
+                                            &mut candidate.production.timing,
+                                            observed.at,
+                                            observed.call_id,
+                                            name.clone(),
+                                        );
+                                        0
+                                    }
+                                    (Some(timing), Some(_)) => timing.tool_finished(
+                                        &mut candidate.production.timing,
+                                        observed.at,
+                                        &observed.call_id,
+                                    ),
+                                    (None, _) => 0,
+                                };
                             let usage = candidate.tools.entry(name.clone()).or_default();
+                            usage.elapsed_us = usage.elapsed_us.saturating_add(elapsed_us);
                             match result {
                                 None => usage.total += 1,
                                 Some(Ok(())) => usage.succeeded += 1,
@@ -1092,6 +1238,28 @@ impl Owner {
                             }
                         }
                         self.publish(true);
+                    }
+                    JobEvent::ModelWait(id, at, waiting) if self.jobs.contains_key(&id) => {
+                        if let Some(timing) = self.snapshot.live_timings.get_mut(&id)
+                            && let Some(candidate) = self
+                                .snapshot
+                                .document
+                                .rounds
+                                .iter_mut()
+                                .flat_map(|r| &mut r.candidates)
+                                .find(|c| c.id == id)
+                        {
+                            if waiting {
+                                timing.model_wait(&mut candidate.production.timing, at, true);
+                            } else {
+                                timing.end_attempt(
+                                    &mut candidate.production.timing,
+                                    &mut candidate.tools,
+                                    at,
+                                );
+                            }
+                            self.publish(true);
+                        }
                     }
                     JobEvent::Tokens(id, input, output) if self.jobs.contains_key(&id) => {
                         if let Some(candidate) = self
@@ -1135,12 +1303,21 @@ impl Owner {
                             .find(|c| c.id == id)
                         {
                             candidate.recoveries = count;
+                            if let Some(timing) = self.snapshot.live_timings.get_mut(&id) {
+                                timing.end_attempt(
+                                    &mut candidate.production.timing,
+                                    &mut candidate.tools,
+                                    Instant::now(),
+                                );
+                            }
                             for usage in candidate.tools.values_mut() {
                                 usage.interrupt();
                             }
                             candidate.error = Some(error);
                         }
-                        self.snapshot.progress.insert(id, "recovering".into());
+                        if !self.jobs[&id].load(Ordering::Acquire) {
+                            self.snapshot.progress.insert(id, "recovering".into());
+                        }
                         // A new attempt has not said what it is doing yet.
                         self.snapshot.status.remove(&id);
                         self.publish(true);
@@ -1149,8 +1326,11 @@ impl Owner {
                         if stage == "planning" {
                             self.snapshot.status.remove(&id);
                         }
-                        self.snapshot.progress.insert(id, stage);
-                        self.publish(false);
+                        if !self.jobs[&id].load(Ordering::Acquire) {
+                            self.snapshot.progress.insert(id, stage);
+                            self.parked_changed |= self.is_parked;
+                            self.publish(false);
+                        }
                     }
                     JobEvent::Status(id, status) if self.jobs.contains_key(&id) => {
                         self.snapshot.status.insert(id, status);
@@ -1161,9 +1341,13 @@ impl Owner {
                             .jobs
                             .remove(&id)
                             .is_none_or(|c| c.load(Ordering::Acquire));
+                        if !cancelled && result.is_err() {
+                            self.failures.fetch_add(1, Ordering::Relaxed);
+                        }
                         self.snapshot.progress.remove(&id);
                         self.snapshot.status.remove(&id);
                         let started = self.snapshot.running_since.remove(&id);
+                        let timing = self.snapshot.live_timings.remove(&id);
                         // A single completed edit advances the selected song. Comparisons,
                         // older recovery jobs and a selection changed during production do not.
                         let advance_selection = !cancelled
@@ -1188,6 +1372,13 @@ impl Owner {
                                 .flat_map(|r| &mut r.candidates)
                                 .find(|c| c.id == id);
                             if let Some(entry) = entry {
+                                if let Some(mut timing) = timing {
+                                    timing.end_attempt(
+                                        &mut entry.production.timing,
+                                        &mut entry.tools,
+                                        Instant::now(),
+                                    );
+                                }
                                 for usage in entry.tools.values_mut() {
                                     usage.interrupt();
                                 }
@@ -1249,7 +1440,7 @@ impl Owner {
         preserve_draft: bool,
     ) {
         if text.trim().is_empty() || text.chars().count() > 16000 {
-            self.snapshot.error = Some("Enter 1..16000 characters".into());
+            self.failed_composition("Enter 1..16000 characters".into());
             return;
         }
         if !preserve_draft {
@@ -1258,19 +1449,23 @@ impl Owner {
         }
         self.route = route;
         self.prefs = prefs;
+        // The conversation keeps its own copies of project attachments for composers to use.
+        let (projects, attachments): (Vec<_>, Vec<_>) = attachments
+            .into_iter()
+            .partition(|path| is_project_file(path));
         let attachments = match crate::validate_attachments(&self.prefs, &attachments)
             .and_then(|()| self.store.capture_attachments(&attachments))
         {
             Ok(paths) => paths,
             Err(error) => {
-                self.snapshot.error = Some(error);
+                self.failed_composition(error);
                 return;
             }
         };
-        let references = match capture_references(&attachments) {
+        let mut references = match capture_references(&attachments) {
             Ok(references) => references,
             Err(error) => {
-                self.snapshot.error = Some(error);
+                self.failed_composition(error);
                 return;
             }
         };
@@ -1284,10 +1479,20 @@ impl Owner {
         match auris_session::workshop::load_preferences() {
             Ok(preferences) => self.snapshot.preferences = preferences,
             Err(e) => {
-                self.snapshot.error = Some(e);
+                self.failed_composition(e);
                 return;
             }
         }
+        let inputs = match self.capture_inputs(&projects) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                self.failed_composition(error);
+                return;
+            }
+        };
+        references.extend(inputs.iter().map(input_reference));
+        self.snapshot.document.next_id += inputs.len() as u64;
+        self.snapshot.document.inputs.extend(inputs);
         if !preserve_draft {
             self.snapshot.document.draft.clear();
             self.snapshot.document.draft_attachments.clear();
@@ -1311,6 +1516,7 @@ impl Owner {
         let prompt = json!({"conversation_summary": conversation_summary(&self.snapshot.document),
                     "conversation": self.snapshot.document.model_messages(), "selected": selected, "selected_score":self.planned_parent.and_then(|id| self.snapshot.candidates.get(&id)).map(|c| c.workshop_outline()),
                     "candidate_history": candidate_history,
+                    "input_projects": input_projects(&self.snapshot.document),
                     "preference_evidence": self.snapshot.preferences.context(), "installed_voices": voices}).to_string();
         let references = self
             .snapshot
@@ -1329,7 +1535,7 @@ impl Owner {
             &self.route,
         ) {
             Ok(planner) => self.planner = Some(planner),
-            Err(e) => self.snapshot.error = Some(e),
+            Err(e) => self.failed_composition(e),
         }
     }
 
@@ -1343,7 +1549,7 @@ impl Owner {
                 && !self.parked.contains_key(&thread)
                 && let Err(error) = self.park(&thread)
             {
-                self.snapshot.error = Some(error);
+                self.failed_composition(error);
                 return;
             }
             if let Some(owner) = self.parked.get_mut(&thread) {
@@ -1573,7 +1779,7 @@ impl Owner {
                     &self.route,
                 ) {
                     Ok(planner) => self.planner = Some(planner),
-                    Err(e) => self.snapshot.error = Some(e),
+                    Err(e) => self.failed_composition(e),
                 }
             }
             Command::Recover(id, prefs)
@@ -1765,6 +1971,7 @@ impl Owner {
         store.load()?;
         let mut owner = Self::new(store, self.settings.clone(), self.events.clone());
         owner.lease = Some(lease);
+        owner.failures = self.failures.clone();
         owner.is_parked = true;
         self.parked.insert(id.to_owned(), owner);
         Ok(())
@@ -1802,6 +2009,7 @@ impl Owner {
         self.store.save(&self.snapshot.document)?;
         next.parked = std::mem::take(&mut self.parked);
         next.handled = self.handled;
+        next.failures = self.failures.clone();
         let mut previous = std::mem::replace(self, next);
         if let Ok(threads) = self.store.threads() {
             self.snapshot.threads = threads;
@@ -1840,9 +2048,11 @@ impl Owner {
         self.snapshot
             .progress
             .insert(candidate.id, "planning".into());
+        let started = Instant::now();
+        self.snapshot.running_since.insert(candidate.id, started);
         self.snapshot
-            .running_since
-            .insert(candidate.id, std::time::Instant::now());
+            .live_timings
+            .insert(candidate.id, LiveTiming::new(started));
         let settings = self.settings.clone();
         let prefs = self.prefs.clone();
         let route = self.route.clone();
@@ -1907,7 +2117,8 @@ impl Owner {
                 self.jobs.remove(&id);
                 self.snapshot.progress.remove(&id);
                 self.snapshot.running_since.remove(&id);
-                self.snapshot.error = Some(e.to_string());
+                self.snapshot.live_timings.remove(&id);
+                self.failed_composition(e.to_string());
             }
         }
     }
@@ -2035,7 +2246,14 @@ fn reply(
 
 fn keep_record(worker: &crate::Worker, path: &std::path::Path) -> Result<(), AttemptError> {
     let record = worker.production_record()?;
-    let bytes = serde_json::to_vec(&record).map_err(|e| AttemptError::permanent(e.to_string()))?;
+    keep_record_value(&record, path)
+}
+
+fn keep_record_value(
+    record: &auris_session::production_record::Record,
+    path: &std::path::Path,
+) -> Result<(), AttemptError> {
+    let bytes = serde_json::to_vec(record).map_err(|e| AttemptError::permanent(e.to_string()))?;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|e| AttemptError::permanent(e.to_string()))?;
     }
@@ -2095,6 +2313,33 @@ fn usable_sources(requested: &[u64], parent: Option<u64>, saved: impl Fn(u64) ->
     sources
 }
 
+/// The input projects a direction may place bars of: ones this conversation holds, each once, at
+/// most [`auris_session::source_material::MAX_INPUTS`]. As with sources, a guessed ID is dropped
+/// rather than failing the assignment.
+fn usable_inputs(requested: &[u64], document: &Document) -> Vec<u64> {
+    let mut inputs = Vec::new();
+    for &id in requested {
+        if document.inputs.iter().any(|input| input.id == id) && !inputs.contains(&id) {
+            inputs.push(id);
+        }
+    }
+    inputs.truncate(auris_session::source_material::MAX_INPUTS);
+    inputs
+}
+
+/// The input projects the director may name, without their outlines: those travel in the
+/// conversation, on the message each was attached to.
+fn input_projects(document: &Document) -> Vec<serde_json::Value> {
+    document
+        .inputs
+        .iter()
+        .map(|input| {
+            json!({"id": input.id, "title": input.title, "attached_with_message": input.message,
+                "missing_assets": input.missing})
+        })
+        .collect()
+}
+
 fn candidate_options(settings: &Settings) -> SessionOptions {
     let installed = !cfg!(test);
     let mut options = SessionOptions::headless()
@@ -2112,7 +2357,9 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
             .with_soundfont_library(auris_session::config_dir().join("soundfonts.json"))
             .with_performance_presets(
                 auris_session::performance_presets::PerformancePresetBook::path(),
-            );
+            )
+            .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path())
+            .with_voice_timbres(auris_session::voice_timbres::VoiceTimbreBook::path());
     }
     options
 }
@@ -2131,7 +2378,8 @@ pub fn direct_trial(
     let voices = auris_session::library::voices_with_settings(settings);
     let prompt = json!({"conversation_summary": conversation_summary(document),
         "conversation": document.model_messages(), "selected": null, "selected_score": null,
-        "candidate_history": [], "preference_evidence": null, "installed_voices": voices})
+        "candidate_history": [], "input_projects": input_projects(document),
+        "preference_evidence": null, "installed_voices": voices})
     .to_string();
     let mut planner = crate::song_ideas::SongPlanner::conversation(prefs, prompt)?;
     loop {
@@ -2229,7 +2477,7 @@ pub fn compose_trial(
                 match event {
                     JobEvent::Progress(_, stage) => progress(format!("stage {stage}")),
                     JobEvent::Status(_, status) => progress(format!("status {status}")),
-                    JobEvent::Tool(_, name, Some(ok)) => progress(format!(
+                    JobEvent::Tool(_, name, Some(ok), _) => progress(format!(
                         "tool {name} {}",
                         if ok.is_ok() { "ok" } else { "FAILED" }
                     )),
@@ -2249,6 +2497,14 @@ pub fn compose_trial(
 
 // Render and voice inference share a conservative process-wide gate; model turns remain parallel.
 static AUDIO_WORK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+// Foreground audio tools increment this while waiting for or holding AUDIO_WORK so background
+// draft previews yield immediately instead of blocking composition.
+static FOREGROUND_AUDIO_WAITERS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Minimum interval between routine checkpoint writes during editing; milestone tools and phase
+/// boundaries still checkpoint immediately, and errors flush any pending dirty state.
+const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
 
 #[cfg(test)]
 #[expect(
@@ -2361,26 +2617,36 @@ fn compose_guided(
             ));
         }
     }
+    // Only the rig OpenAI-compatible backend and audio-capable Codex models can deliver audio
+    // input to the model. Codex probes `inputModalities` at startup and withholds `listen`
+    // itself for non-audio models; for every other backend, deny and withhold `listen` here.
+    let may_hear = (matches!(prefs.backend.as_str(), "" | "rig")
+        && prefs.provider.trim() == "openai")
+        || prefs.backend.trim() == "codex";
+    let mut deny: Vec<String> = [
+        "search_internet",
+        "read_web_page",
+        "cli_command",
+        "cli_file_change",
+        "cli_file_read",
+    ]
+    .into_iter()
+    .map(String::from)
+    .chain(
+        CANDIDATE_NO_EFFECT
+            .iter()
+            .map(|tool| candidate_operation(tool)),
+    )
+    .collect();
+    if !may_hear {
+        deny.push("edit_project.listen".into());
+    }
     prefs.policy = auris_session::agent_policy::Policy {
         mode: auris_session::agent_policy::Mode::Edit,
         allow: vec![],
         // Denying the shell outright starts CLI runtimes without their own shell and file
         // tools, so a composer is never offered one only to have it refused.
-        deny: [
-            "search_internet",
-            "edit_project.listen",
-            "cli_command",
-            "cli_file_change",
-            "cli_file_read",
-        ]
-        .into_iter()
-        .map(String::from)
-        .chain(
-            CANDIDATE_NO_EFFECT
-                .iter()
-                .map(|tool| candidate_operation(tool)),
-        )
-        .collect(),
+        deny,
     };
     prefs.system_prompt = match guidance {
         Guidance::Full => format!(
@@ -2396,13 +2662,13 @@ fn compose_guided(
             auris_toolbox::workshop::BARE_COMPOSER.into()
         }
     };
-    prefs.withheld_tools = candidate_withheld(&prefs.policy.deny);
-    let worker = route.worker(prefs.clone())?;
     let kept = folder.join(CHECKPOINT_RECORD);
-    if checkpoint_exists && kept.is_file() {
+    let mut carried_record = if checkpoint_exists && kept.is_file() {
         // A recovery resumes the record its checkpoint was saved with, phase and roles included.
-        worker.seed_production_record(read_record(&kept)?)?;
-    }
+        Some(read_record(&kept)?)
+    } else {
+        None
+    };
     let mut previews = preview::Renderer::start(candidate.id, sender.clone())?;
     if candidate.direction.protected_tracks.len() > 128
         || candidate
@@ -2415,12 +2681,18 @@ fn compose_guided(
     }
     session.begin_agent_request(&candidate.direction.instructions);
     let _ = sender.send(JobEvent::Progress(candidate.id, "planning".into()));
-    let assignment = json!({"assignment":candidate.direction.instructions,
+    let has_inputs = !candidate.direction.inputs.is_empty();
+    let has_sources = !candidate.direction.sources.is_empty() || has_inputs;
+    let base_assignment = json!({"assignment":candidate.direction.instructions,
     "budget":budget_brief(prefs.tool_call_limit()),
-    "status":"The user watches this candidate's card and sees only your report_status lines while you work. Call report_status with one short line in the assignment's language each time you start a new step, naming the concrete musical work.",
+    "status":"The user watches this candidate's card and sees only your report_status lines while you work. Always batch report_status in the same tool turn alongside your actual editing calls (never spend a turn calling report_status alone), with one short line in the assignment's language naming the concrete musical work.",
     "sources":(!candidate.direction.sources.is_empty()).then(|| json!({
         "candidates":candidate.direction.sources,
         "instruction":"These earlier versions are loaded read-only. To bring material back, call source_material list, then restore the named clips exactly; never rewrite remembered notes. Re-sing restored singer clips."
+    })),
+    "input_projects":has_inputs.then(|| json!({
+        "sources":candidate.direction.inputs,
+        "instruction":auris_toolbox::workshop::INPUT_PROJECTS,
     })),
     "recovery":candidate.error.as_ref().map(|error| json!({
         "last_error":error,
@@ -2439,196 +2711,497 @@ fn compose_guided(
                 AttemptError::permanent(format!("Source candidate {source} could not be read: {e}"))
             })?;
     }
+    // Songs the user attached, in the conversation's own copies beside the candidates.
+    for &input in &candidate.direction.inputs {
+        let path = folder
+            .parent()
+            .unwrap_or(&folder)
+            .join("inputs")
+            .join(input.to_string())
+            .join(auris_session::workshop::INPUT_DOCUMENT);
+        session
+            .add_input_project(input, &format!("input project {input}"), &path)
+            .map_err(|e| {
+                AttemptError::permanent(format!("Input project {input} could not be read: {e}"))
+            })?;
+    }
     let mut log = composer_log::Log::open(&folder);
     log.note(
         "assignment",
-        json!({"message":assignment,"backend":prefs.backend,"model":prefs.model}),
+        json!({"message":base_assignment,"backend":prefs.backend,"model":prefs.model}),
     );
-    reply(
-        &worker,
-        &mut log,
-        &json!({"say": assignment.to_string(),"policy":prefs.policy,"attachments":references})
-            .to_string(),
-    )?;
     let mut deadline = ComposerDeadline::new(Instant::now());
     let mut denials = 0;
-    let mut lint_sends = 0;
     let mut last_failure = String::new();
     let mut tool_calls = BTreeMap::new();
     // The voice's own answer to the last `sing`, kept until a later one succeeds: any
     // successful read clears `last_failure`, and a singer left without a take is otherwise
     // reported only as the absence, not as the engine that refused.
     let mut sing_failure: Option<String> = None;
-    let completion = loop {
-        if cancel.load(Ordering::Acquire) {
-            log.note("cancelled", json!(null));
-            return Err("Cancelled".into());
-        }
-        if deadline.expired(Instant::now()) {
-            log.note("timed_out", json!(null));
-            return Err("Candidate production timed out".into());
-        }
-        // Capturing is cheap; rendering happens separately while the model keeps composing.
-        previews.capture(&mut session);
-        let event = match worker.try_recv() {
-            Ok(event) => event,
-            Err(mpsc::TryRecvError::Empty) => {
-                std::thread::sleep(Duration::from_millis(20));
-                continue;
+
+    // A brand-new full-guidance song runs Score, Arrangement and Mix in three separate fresh
+    // sessions with phase-scoped tools, so context stays small instead of growing quadratically
+    // across phases. Edits to an existing parent candidate and Bare baseline trials keep one
+    // worker.
+    let phase_plan: Vec<Option<auris_session::production_record::Phase>> =
+        if guidance == Guidance::Full && parent.is_none() {
+            use auris_session::production_record::Phase;
+            match carried_record
+                .as_ref()
+                .and_then(|record| record.phase.as_ref())
+                .map(|state| state.phase)
+            {
+                Some(Phase::Mix) => vec![Some(Phase::Mix)],
+                Some(Phase::Arrangement) => vec![Some(Phase::Arrangement), Some(Phase::Mix)],
+                _ => vec![
+                    Some(Phase::Score),
+                    Some(Phase::Arrangement),
+                    Some(Phase::Mix),
+                ],
             }
-            Err(_) => return Err("Candidate worker stopped".into()),
+        } else {
+            vec![None]
         };
-        deadline.heard(Instant::now());
-        observe_tool_event(candidate.id, &event, &mut tool_calls, sender);
-        if let Some((input, output)) = turn_tokens(&event) {
-            let _ = sender.send(JobEvent::Tokens(candidate.id, input, output));
-        }
-        log.observe(&event);
-        match event["event"].as_str().unwrap_or_default() {
-            "permission" => {
-                let allowed = auris_session::agent_policy::Operation::parse(
-                    event["tool"].as_str().unwrap_or_default(),
-                    &event["args"],
-                )
-                .is_ok_and(|op| {
-                    op.name.starts_with("edit_project.")
-                        || matches!(
-                            op.name.as_str(),
-                            "search_instruments" | "instrument_diagnostics" | "production_record"
+    let mut completion = String::new();
+    let mut last_checkpoint_at: Option<Instant> = None;
+    let mut checkpoint_dirty = false;
+    for (step_index, phase_scope) in phase_plan.iter().copied().enumerate() {
+        use auris_session::production_record::{Operation, Phase};
+        let mut phase_prefs = prefs.clone();
+        phase_prefs.withheld_tools = match phase_scope {
+            Some(phase) => phase_withheld(phase, &prefs.policy.deny, has_sources),
+            None => candidate_withheld(&prefs.policy.deny),
+        };
+        let epoch = Instant::now();
+        let worker = route.worker(phase_prefs.clone(), Some(epoch))?;
+        let mut opening = base_assignment.clone();
+        let mut score_engaged = false;
+        const HOST_SCORE_REASON: &str = "Starting score phase for a new song.";
+        match phase_scope {
+            Some(Phase::Score) => {
+                let mut record = carried_record.take().unwrap_or_default();
+                score_engaged = record.roles.is_some()
+                    || !record.entries.is_empty()
+                    || record
+                        .phase
+                        .as_ref()
+                        .is_some_and(|state| state.phase > Phase::Score)
+                    || record
+                        .transitions
+                        .iter()
+                        .any(|transition| transition.reason != HOST_SCORE_REASON);
+                let mut inspect_doc = live_inspect_snapshot(&mut session)?;
+                if record.phase.as_ref().map(|state| state.phase) != Some(Phase::Score) {
+                    record
+                        .update_with_document(
+                            Operation::EnterPhase {
+                                phase: Phase::Score,
+                                reason: HOST_SCORE_REASON.into(),
+                                writing_order: None,
+                            },
+                            &inspect_doc,
                         )
-                        || auris_toolbox::runtime::live_references()
-                            .iter()
-                            .any(|t| t.name == op.name)
-                });
-                // A refusal is an answer the composer can act on: CLI runtimes reach for their
-                // own shell and file tools (Claude Code reads oversized tool output back from a
-                // file), and one such reach should not discard the whole candidate.
-                log.permission(event["tool"].as_str().unwrap_or_default(), allowed);
-                reply(&worker, &mut log, &json!({"event":"permission_result","id":event["id"],"ok":allowed,
-                    "reason":"Isolated candidate: only Auris music tools are available. Do not use shell or file tools; continue with the Auris tools."}).to_string())?;
-                if !allowed {
-                    denials += 1;
-                    if denials > 8 {
-                        return Err(AttemptError::permanent(format!(
-                            "Candidate operation was denied: {}",
-                            event["tool"].as_str().unwrap_or_default()
-                        )));
-                    }
+                        .map_err(AttemptError::permanent)?;
                 }
-            }
-            "edit" if event["command"]["action"] == "report_status" => {
-                // The composer's own words replace the stage guessed from its tool calls.
-                let result = auris_session::live_agent::report_status(
-                    event["command"]["status"].as_str().unwrap_or_default(),
+                worker.seed_production_record(record.clone())?;
+                worker.seed_phase_context(
+                    inspect_doc.clone(),
+                    Some(Phase::Score),
+                    Some(Phase::Score),
+                )?;
+                if let Some(facts) = inspect_doc["phase_facts"].as_object_mut() {
+                    facts.remove("score_bars");
+                }
+                inspect_doc["production_record"] = record.view(&inspect_doc);
+                opening["phase_instructions"] = crate::worker::production::phase_instructions_text(
+                    Phase::Score,
+                    record.phase.as_ref().and_then(|state| state.writing_order),
+                    &inspect_doc["style"],
+                    may_hear,
+                    true,
+                )
+                .into();
+                opening["current_project"] = inspect_doc;
+                if let Ok(voices) = live_voices_snapshot(&mut session, &settings)
+                    && voices["voices"]
+                        .as_array()
+                        .is_some_and(|list| !list.is_empty())
+                {
+                    opening["installed_voices"] = voices;
+                }
+                opening["phase_scope"] = json!(
+                    "SCORE PHASE ONLY. production_record is already in the score phase, and current_project, phase_instructions, and installed_voices are supplied above (no need to call inspect_project, production_record read/enter_phase, or list_voices first). Complete ONLY the score phase (set style/tempo/meter in one edit_timeline set_style call, write all sections/key/chords in one set_harmony call, create foreground and plain guide tracks with setup_tracks, write melody/lyrics, synthesize vocals if vocal, register roles with production_record set_roles, and run melody_shape with score:true clean). Do NOT arrange backing tracks or mix — stop and reply briefly once the score phase is complete, and the host will immediately launch dedicated Arrangement and Mix workers in fresh sessions."
                 );
-                if let Ok(status) = &result {
-                    let _ = sender.send(JobEvent::Status(candidate.id, status.clone()));
+            }
+            Some(phase @ (Phase::Arrangement | Phase::Mix)) => {
+                let mut record = carried_record.take().unwrap_or_default();
+                let mut inspect_doc = live_inspect_snapshot(&mut session)?;
+                ensure_roles_for_handoff(&mut record, &session, &inspect_doc);
+                if record.phase.as_ref().map(|state| state.phase) != Some(phase) {
+                    let reason = match phase {
+                        Phase::Arrangement => {
+                            "Score phase complete; host handing off to arrangement phase."
+                        }
+                        Phase::Mix => "Arrangement phase complete; host handing off to mix phase.",
+                        Phase::Score => unreachable!(),
+                    };
+                    record
+                        .update_with_document(
+                            Operation::EnterPhase {
+                                phase,
+                                reason: reason.into(),
+                                writing_order: None,
+                            },
+                            &inspect_doc,
+                        )
+                        .map_err(AttemptError::permanent)?;
                 }
-                let answer = match result {
-                    Ok(status) => {
-                        json!({"event":"edit_result","ok":true,"text":json!({"shown":status}).to_string()})
-                    }
-                    Err(error) => json!({"event":"edit_result","ok":false,"text":error}),
-                };
-                reply(&worker, &mut log, &answer.to_string())?;
-            }
-            "edit" => {
-                let action = event["command"]["action"].as_str().unwrap_or_default();
-                let stage = match action {
-                    "edit_harmony" | "suggest_harmony" => "harmony",
-                    "edit_notes" | "generate_phrase" => "melody",
-                    "sing" | "set_singer_voice" => "sing",
-                    "add_track" => "compose",
-                    _ => "arrange",
-                };
-                let _ = sender.send(JobEvent::Progress(candidate.id, stage.into()));
-                let lock = match event.get("lock") {
-                    Some(lock) => Some(
-                        serde_json::from_value::<auris_session::phase::Lock>(lock.clone())
-                            .map_err(|e| e.to_string())?,
-                    ),
-                    None => None,
-                };
-                let result = execute(
-                    &mut session,
-                    event["command"].clone(),
-                    lock.as_ref(),
-                    &settings,
-                    cancel,
-                );
-                // The tool ran here, holding the loop; its time is work, not silence.
-                deadline.heard(Instant::now());
-                if action == "sing" {
-                    sing_failure = result.as_ref().err().cloned();
+                worker.seed_production_record(record.clone())?;
+                worker.seed_phase_context(inspect_doc.clone(), Some(phase), Some(phase))?;
+                if let Some(facts) = inspect_doc["phase_facts"].as_object_mut() {
+                    facts.remove("score_bars");
                 }
-                if result.is_ok() && session.is_dirty() {
-                    validate_protected(&session)?;
-                    save_checkpoint(&mut session, &folder)?;
-                    keep_record(&worker, &folder.join(CHECKPOINT_RECORD))?;
-                }
-                let answer = match result {
-                    Ok(text) if action == "inspect_audio" => {
-                        json!({"event":"edit_result","ok":true,"inspection":serde_json::from_str::<serde_json::Value>(&text).map_err(|e|e.to_string())?})
+                inspect_doc["production_record"] = record.view(&inspect_doc);
+                opening["phase_instructions"] = crate::worker::production::phase_instructions_text(
+                    phase,
+                    None,
+                    &inspect_doc["style"],
+                    may_hear,
+                    phase == Phase::Arrangement,
+                )
+                .into();
+                opening["current_project"] = inspect_doc;
+                opening["phase_scope"] = match phase {
+                    Phase::Arrangement => {
+                        let mut by_family = serde_json::Map::new();
+                        for listed in session.performance_presets() {
+                            by_family
+                                .entry(listed.preset.family.name().to_owned())
+                                .or_insert_with(|| json!([]))
+                                .as_array_mut()
+                                .unwrap()
+                                .push(json!(listed.preset.name));
+                        }
+                        opening["performance_presets"] = serde_json::Value::Object(by_family);
+                        json!(
+                            "ARRANGEMENT PHASE ONLY. The score is complete and locked, and production_record is already in the arrangement phase (current_project and performance_presets are supplied above; no need to call inspect_project or enter_phase again). Complete ONLY the arrangement phase (delete the guide track, choose instruments, write section-by-section backing and drums, apply performance presets across tracks in ONE set_performance batch with edits:[{track,preset,...}], add sound-completing inserts like guitar_amp, check arrangement_shape and lint_project). Do NOT mix or call normalize_mix; finish with a short summary once the arrangement is complete so the host can hand off immediately to a fresh Mix worker."
+                        )
                     }
-                    result => {
-                        json!({"event":"edit_result","ok":result.is_ok(),"text":result.unwrap_or_else(|e|e)})
+                    Phase::Mix => {
+                        if let Ok(mixer) = live_mixer_snapshot(&mut session) {
+                            opening["current_mixer_graph"] = mixer;
+                        }
+                        json!(
+                            "MIX PHASE ONLY. The score and arrangement are complete and locked, and production_record is already in the mix phase (current_project and current_mixer_graph are supplied above; no need to call inspect_project, enter_phase or mixer_graph read first). Balance levels and panning, add style effects and shared reverb/delay return buses, run mix_balance and resolve warnings, finish with normalize_mix, run lint_project with audio true, and measure the final mix with inspect_audio (or listen when offered). Finish with a short description in the user's language."
+                        )
                     }
+                    Phase::Score => unreachable!(),
                 };
-                reply(&worker, &mut log, &answer.to_string())?;
             }
-            "result" if event["ok"] == false => {
-                last_failure = event["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(1000)
-                    .collect();
-            }
-            "result" if event["ok"] == true => last_failure.clear(),
-            "answer" => {
-                // A composer that reports done with warnings left, or with a song short of
-                // what its phases require, is sent back to them a bounded number of times:
-                // instructions alone are skipped by models that finish fast. What still remains
-                // after that is logged, not refused.
-                let structure = unmet_structure(&worker.production_record()?, &session);
-                let lint = session.unresolved_lint(LINT_SEND_BACK_FINDINGS);
-                if lint.is_some() || !structure.is_empty() {
-                    let unresolved = json!({"lint":lint,"structure":structure});
-                    if guidance == Guidance::Full && lint_sends < SEND_BACKS {
-                        lint_sends += 1;
-                        log.note("send_back", unresolved.clone());
-                        let _ = sender.send(JobEvent::Progress(candidate.id, "arrange".into()));
-                        deadline.sent_back();
-                        reply(&worker, &mut log, &json!({"say": send_back(&unresolved).to_string(),"policy":prefs.policy})
-                                .to_string(),)?;
-                        continue;
-                    }
-                    log.note("unresolved", unresolved);
+            None => {
+                if let Some(record) = carried_record.take() {
+                    worker.seed_production_record(record)?;
                 }
-                break event["text"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(2000)
-                    .collect::<String>();
             }
-            "error" => {
-                let message = event["message"]
-                    .as_str()
-                    .unwrap_or("Candidate failed")
-                    .to_owned();
-                // Repeating a deliberately exhausted allowance automatically would multiply
-                // the user's chosen limit. Explicit recovery starts a fresh allowance.
-                return Err(if crate::tool_calls::limit_from_error(&message).is_some() {
-                    AttemptError::permanent(message)
-                } else {
-                    message.into()
-                });
-            }
-            "ended" => return Err("Candidate ended without completing".into()),
-            _ => {}
         }
-    };
+        if step_index > 0 {
+            tool_calls.clear();
+            log.begin_request();
+        }
+        let step_attachments = if step_index == 0 { references } else { &[] };
+        let requested_at = Instant::now();
+        reply(
+            &worker,
+            &mut log,
+            &json!({"say": opening.to_string(),"policy":phase_prefs.policy,"attachments":step_attachments})
+                .to_string(),
+        )?;
+        let _ = sender.send(JobEvent::ModelWait(candidate.id, requested_at, true));
+        let mut lint_sends = 0;
+        let mut normalized_in_phase = false;
+        let phase_completion = loop {
+            if cancel.load(Ordering::Acquire) {
+                if checkpoint_dirty {
+                    let _ = save_checkpoint(&mut session, &folder);
+                    let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
+                }
+                log.note("cancelled", json!(null));
+                return Err("Cancelled".into());
+            }
+            if deadline.expired(Instant::now()) {
+                if checkpoint_dirty {
+                    let _ = save_checkpoint(&mut session, &folder);
+                    let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
+                }
+                log.note("timed_out", json!(null));
+                return Err("Candidate production timed out".into());
+            }
+            // Capturing is cheap; rendering happens separately while the model keeps composing.
+            previews.capture(&mut session);
+            let event = match worker.try_recv() {
+                Ok(event) => event,
+                Err(mpsc::TryRecvError::Empty) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(_) => return Err("Candidate worker stopped".into()),
+            };
+            let now = Instant::now();
+            let at = event["workshop_elapsed_us"]
+                .as_u64()
+                .and_then(|elapsed| epoch.checked_add(Duration::from_micros(elapsed)))
+                .unwrap_or(now);
+            deadline.heard(now);
+            observe_tool_event(candidate.id, &event, at, &mut tool_calls, sender);
+            if matches!(event["event"].as_str(), Some("answer" | "error" | "ended")) {
+                let _ = sender.send(JobEvent::ModelWait(candidate.id, at, false));
+            }
+            if let Some((input, output)) = turn_tokens(&event) {
+                let _ = sender.send(JobEvent::Tokens(candidate.id, input, output));
+            }
+            log.observe(&event);
+            match event["event"].as_str().unwrap_or_default() {
+                "permission" => {
+                    let allowed = auris_session::agent_policy::Operation::parse(
+                        event["tool"].as_str().unwrap_or_default(),
+                        &event["args"],
+                    )
+                    .is_ok_and(|op| {
+                        op.name.starts_with("edit_project.")
+                            || matches!(
+                                op.name.as_str(),
+                                "search_instruments"
+                                    | "instrument_diagnostics"
+                                    | "production_record"
+                            )
+                            || auris_toolbox::runtime::live_references()
+                                .iter()
+                                .any(|t| t.name == op.name)
+                    });
+                    if allowed && event["tool"] == "production_record" {
+                        score_engaged = true;
+                    }
+                    // A refusal is an answer the composer can act on: CLI runtimes reach for their
+                    // own shell and file tools (Claude Code reads oversized tool output back from a
+                    // file), and one such reach should not discard the whole candidate.
+                    log.permission(event["tool"].as_str().unwrap_or_default(), allowed);
+                    reply(&worker, &mut log, &json!({"event":"permission_result","id":event["id"],"ok":allowed,
+                        "reason":"Isolated candidate: only Auris music tools are available. Do not use shell or file tools; continue with the Auris tools."}).to_string())?;
+                    if !allowed {
+                        denials += 1;
+                        if denials > 8 {
+                            return Err(AttemptError::permanent(format!(
+                                "Candidate operation was denied: {}",
+                                event["tool"].as_str().unwrap_or_default()
+                            )));
+                        }
+                    }
+                }
+                "edit" if event["command"]["action"] == "report_status" => {
+                    // The composer's own words replace the stage guessed from its tool calls.
+                    let result = auris_session::live_agent::report_status(
+                        event["command"]["status"].as_str().unwrap_or_default(),
+                    );
+                    if let Ok(status) = &result {
+                        let _ = sender.send(JobEvent::Status(candidate.id, status.clone()));
+                    }
+                    let answer = match result {
+                        Ok(status) => {
+                            json!({"event":"edit_result","ok":true,"text":json!({"shown":status}).to_string()})
+                        }
+                        Err(error) => json!({"event":"edit_result","ok":false,"text":error}),
+                    };
+                    reply(&worker, &mut log, &answer.to_string())?;
+                }
+                "edit" => {
+                    let action = event["command"]["action"].as_str().unwrap_or_default();
+                    if matches!(
+                        action,
+                        "set_harmony"
+                            | "edit_harmony"
+                            | "edit_timeline"
+                            | "setup_tracks"
+                            | "melody_shape"
+                    ) {
+                        score_engaged = true;
+                    }
+                    let stage = match action {
+                        "edit_harmony" | "set_harmony" | "suggest_harmony" => "harmony",
+                        "edit_notes" | "generate_phrase" | "generate_phrases" => "melody",
+                        "sing" | "set_singer_voice" => "sing",
+                        "add_track" | "setup_tracks" => "compose",
+                        _ => "arrange",
+                    };
+                    let _ = sender.send(JobEvent::Progress(candidate.id, stage.into()));
+                    let lock = match event.get("lock") {
+                        Some(lock) => Some(
+                            serde_json::from_value::<auris_session::phase::Lock>(lock.clone())
+                                .map_err(|e| e.to_string())?,
+                        ),
+                        None => None,
+                    };
+                    sync_score_guide_tracks(&mut session, phase_scope, &worker);
+                    let result = execute(
+                        &mut session,
+                        event["command"].clone(),
+                        lock.as_ref(),
+                        &settings,
+                        cancel,
+                    );
+                    // The tool ran here, holding the loop; its time is work, not silence.
+                    deadline.heard(Instant::now());
+                    if action == "sing" {
+                        sing_failure = result.as_ref().err().cloned();
+                    }
+                    if action == "normalize_mix" && result.is_ok() {
+                        normalized_in_phase = true;
+                    }
+                    if result.is_ok() && session.is_dirty() {
+                        validate_protected(&session)?;
+                        checkpoint_dirty = true;
+                        let milestone = matches!(
+                            action,
+                            "sing"
+                                | "normalize_mix"
+                                | "set_harmony"
+                                | "setup_tracks"
+                                | "generate_phrases"
+                        );
+                        let due =
+                            last_checkpoint_at.is_none_or(|at| at.elapsed() >= CHECKPOINT_INTERVAL);
+                        if milestone || due {
+                            save_checkpoint(&mut session, &folder)?;
+                            keep_record(&worker, &folder.join(CHECKPOINT_RECORD))?;
+                            last_checkpoint_at = Some(Instant::now());
+                            checkpoint_dirty = false;
+                        }
+                    }
+                    let answer = match result {
+                        Ok(text) if action == "inspect_audio" => {
+                            json!({"event":"edit_result","ok":true,"inspection":serde_json::from_str::<serde_json::Value>(&text).map_err(|e|e.to_string())?})
+                        }
+                        Ok(text) if action == "listen" => {
+                            json!({"event":"edit_result","ok":true,"audition":serde_json::from_str::<serde_json::Value>(&text).map_err(|e|e.to_string())?})
+                        }
+                        result => {
+                            json!({"event":"edit_result","ok":result.is_ok(),"text":result.unwrap_or_else(|e|e)})
+                        }
+                    };
+                    reply(&worker, &mut log, &answer.to_string())?;
+                }
+                "result" if event["ok"] == false => {
+                    last_failure = event["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(1000)
+                        .collect();
+                }
+                "result" if event["ok"] == true => last_failure.clear(),
+                "answer" => {
+                    // A composer that reports done with warnings left, or with a song short of
+                    // what its phases require, is sent back to them a bounded number of times:
+                    // instructions alone are skipped by models that finish fast. What still remains
+                    // after that is logged, not refused.
+                    let record = worker.production_record()?;
+                    let mut structure = match phase_scope {
+                        Some(Phase::Score) if !score_engaged => vec![],
+                        Some(phase) if record.phase.is_some() => {
+                            auris_session::production_record::unmet_structure_through(
+                                &record, &session, phase,
+                            )
+                        }
+                        Some(_) => vec![],
+                        None => unmet_structure(&record, &session),
+                    };
+                    if phase_scope == Some(Phase::Mix) && !normalized_in_phase {
+                        structure.push(json!({
+                            "check": "normalize_mix",
+                            "phase": "mix",
+                            "unmet": ["call normalize_mix after the final sound, note or fader change"]
+                        }));
+                    }
+                    sync_score_guide_tracks(&mut session, phase_scope, &worker);
+                    let lint = session.unresolved_lint(LINT_SEND_BACK_FINDINGS);
+                    if lint.is_some() || !structure.is_empty() {
+                        let unresolved = json!({"lint":lint,"structure":structure});
+                        if guidance == Guidance::Full && lint_sends < SEND_BACKS {
+                            lint_sends += 1;
+                            log.note("send_back", unresolved.clone());
+                            let _ = sender.send(JobEvent::Progress(candidate.id, "arrange".into()));
+                            deadline.sent_back();
+                            tool_calls.clear();
+                            log.begin_request();
+                            let requested_at = Instant::now();
+                            reply(&worker, &mut log, &json!({"say": send_back(&unresolved).to_string(),"policy":phase_prefs.policy})
+                                    .to_string(),)?;
+                            let _ =
+                                sender.send(JobEvent::ModelWait(candidate.id, requested_at, true));
+                            continue;
+                        }
+                        log.note("unresolved", unresolved);
+                    }
+                    break event["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(2000)
+                        .collect::<String>();
+                }
+                "error" => {
+                    if checkpoint_dirty {
+                        let _ = save_checkpoint(&mut session, &folder);
+                        let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
+                    }
+                    let message = event["message"]
+                        .as_str()
+                        .unwrap_or("Candidate failed")
+                        .to_owned();
+                    // Repeating a deliberately exhausted allowance automatically would multiply
+                    // the user's chosen limit. Explicit recovery starts a fresh allowance.
+                    return Err(if crate::tool_calls::limit_from_error(&message).is_some() {
+                        AttemptError::permanent(message)
+                    } else {
+                        message.into()
+                    });
+                }
+                "ended" => {
+                    if checkpoint_dirty {
+                        let _ = save_checkpoint(&mut session, &folder);
+                        let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
+                    }
+                    return Err("Candidate ended without completing".into());
+                }
+                _ => {}
+            }
+        };
+        completion = phase_completion;
+        let finished_record = worker.production_record()?;
+        drop(worker);
+        carried_record = Some(finished_record);
+        if let Some(record) = &carried_record {
+            keep_record_value(record, &folder.join(CHECKPOINT_RECORD))?;
+        }
+        // If a Score worker never engaged the phased workflow (e.g. a minimal scripted mock test),
+        // finish without launching Arrangement or Mix workers.
+        if phase_scope == Some(Phase::Score)
+            && (!score_engaged
+                || carried_record
+                    .as_ref()
+                    .is_none_or(|record| record.phase.is_none()))
+        {
+            break;
+        }
+        if let Some(Some(next_phase)) = phase_plan.get(step_index + 1) {
+            save_checkpoint(&mut session, &folder)?;
+            last_checkpoint_at = Some(Instant::now());
+            checkpoint_dirty = false;
+            log.note(
+                "phase_split",
+                json!({"from": phase_scope, "to": next_phase}),
+            );
+        }
+    }
     // Join before publishing a finished candidate so no late draft can replace its audition.
     drop(previews);
     session.end_agent_request();
@@ -2647,7 +3220,9 @@ fn compose_guided(
         )));
     }
     validate_protected(&session)?;
-    keep_record(&worker, &folder.join(RECORD))?;
+    if let Some(record) = &carried_record {
+        keep_record_value(record, &folder.join(RECORD))?;
+    }
     if session.project() == &before {
         log.note("unchanged", json!(null));
         return Err(format!(
@@ -2678,9 +3253,13 @@ fn compose_guided(
 fn budget_brief(limit: usize) -> serde_json::Value {
     json!({"tool_calls":limit,
         "rule":"Every Auris tool call counts, reads included, and the candidate stops when the \
-            allowance runs out. Work in whole sections, not single bars or notes: one edit_harmony \
-            per section with its full chord string, one add_clip per track and section, one \
-            replace_notes or write_lyrics per clip. Do not redo work that already succeeded."})
+            allowance runs out. Work in whole sections and batch aggressively to minimize turns: \
+            use set_harmony for all sections in one call, search_instruments_batch for all needed \
+            sounds in one call, setup_tracks for all tracks + sound_ids + initial clips in one \
+            call, edit_notes across multiple clips in one call (no read_notes needed on empty \
+            clips), write_lyrics_batch for multiple vocal clips in one call, generate_phrases for \
+            multiple backing/drum sections in one call, and edit_clips for batch clip edits. Do \
+            not redo work that already succeeded."})
 }
 
 /// How many times a composer is sent back to an unfinished song before it is taken as it is.
@@ -2764,15 +3343,49 @@ fn send_back(unresolved: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+struct ForegroundAudioGuard {
+    _gate: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ForegroundAudioGuard {
+    fn drop(&mut self) {
+        FOREGROUND_AUDIO_WAITERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(super) fn foreground_audio_waiting() -> bool {
+    FOREGROUND_AUDIO_WAITERS.load(Ordering::Acquire) > 0
+}
+
+pub(super) fn try_audio_gate_for_preview() -> Option<std::sync::MutexGuard<'static, ()>> {
+    if foreground_audio_waiting() {
+        return None;
+    }
+    AUDIO_WORK.try_lock().ok()
+}
+
+fn audio_gate(cancel: &AtomicBool) -> Result<ForegroundAudioGuard, String> {
+    struct Waiter;
+    impl Drop for Waiter {
+        fn drop(&mut self) {
+            FOREGROUND_AUDIO_WAITERS.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    FOREGROUND_AUDIO_WAITERS.fetch_add(1, Ordering::AcqRel);
+    let waiter = Waiter;
     loop {
         if cancel.load(Ordering::Acquire) {
             return Err("Cancelled".into());
         }
         match AUDIO_WORK.try_lock() {
-            Ok(gate) => return Ok(gate),
+            Ok(gate) => {
+                // Transfer the waiter count ownership to ForegroundAudioGuard so previews remain
+                // preempted for the full duration of the foreground audio work.
+                std::mem::forget(waiter);
+                return Ok(ForegroundAudioGuard { _gate: gate });
+            }
             Err(std::sync::TryLockError::Poisoned(_)) => return Err("Audio worker failed".into()),
-            Err(_) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
 }
@@ -2786,7 +3399,6 @@ fn audio_gate(cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>,
 pub(crate) const CANDIDATE_REFUSED: &[&str] = &[
     "script_tools",
     "edit_recipe",
-    "listen",
     "import_transcription",
     "preview",
     "audio_assets",
@@ -2841,6 +3453,240 @@ fn candidate_withheld(deny: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Tools offered in every phase of a split-phase song composition.
+const PHASE_COMMON_TOOLS: &[&str] = &[
+    "capabilities",
+    "inspect_project",
+    "inspect_audio",
+    "production_record",
+    "report_status",
+    "lint_project",
+    "apply_lint_fixes",
+    "tool_help",
+    "search_documentation",
+    "read_report",
+    "listen",
+];
+
+/// Additional tools offered only during the Score phase.
+const PHASE_SCORE_TOOLS: &[&str] = &[
+    "edit_timeline",
+    "edit_harmony",
+    "set_harmony",
+    "set_loop",
+    "setup_tracks",
+    "add_track",
+    "rename_track",
+    "remove_track",
+    "add_clip",
+    "edit_clip",
+    "edit_clips",
+    "read_notes",
+    "edit_notes",
+    "generate_phrase",
+    "generate_phrases",
+    "search_instruments",
+    "search_instruments_batch",
+    "set_instrument",
+    "melody_shape",
+    "analyze_lyrics",
+    "write_lyrics",
+    "write_lyrics_batch",
+    "edit_lyrics",
+    "edit_vocal_notes",
+    "lyric_accent",
+    "lyric_rhythm",
+    "list_voices",
+    "measure_voice_range",
+    "search_voices",
+    "set_singer_voice",
+    "sing",
+    "inspect_singer",
+    "source_material",
+];
+
+/// Additional tools offered only during the Arrangement phase.
+const PHASE_ARRANGEMENT_TOOLS: &[&str] = &[
+    "setup_tracks",
+    "add_track",
+    "rename_track",
+    "remove_track",
+    "layer",
+    "search_instruments",
+    "search_instruments_batch",
+    "set_instrument",
+    "inspect_instrument",
+    "set_instrument_params",
+    "set_drum_assignment",
+    "add_clip",
+    "edit_clip",
+    "edit_clips",
+    "read_notes",
+    "edit_notes",
+    "edit_clip_curve",
+    "edit_glissando",
+    "generate_phrase",
+    "generate_phrases",
+    "inspect_performance",
+    "set_performance",
+    "arrangement_shape",
+    "modulation_spectrum",
+    "inspect_audio",
+    "mixer_graph",
+];
+
+/// Additional tools offered only during the Mix phase.
+const PHASE_MIX_TOOLS: &[&str] = &[
+    "add_track",
+    "remove_track",
+    "mixer_graph",
+    "mix_balance",
+    "automation",
+    "normalize_mix",
+    "inspect_audio",
+    "inspect_instrument",
+    "set_instrument_params",
+];
+
+/// Tools withheld from a single phase worker: everything [`candidate_withheld`] removes, plus
+/// every catalog tool outside `phase`'s allowlist, shrinking per-turn tool schema overhead and
+/// hiding phase-locked operations that would only fail if called.
+fn phase_withheld(
+    phase: auris_session::production_record::Phase,
+    deny: &[String],
+    has_sources: bool,
+) -> Vec<String> {
+    use auris_session::production_record::Phase;
+    let extras = match phase {
+        Phase::Score => PHASE_SCORE_TOOLS,
+        Phase::Arrangement => PHASE_ARRANGEMENT_TOOLS,
+        Phase::Mix => PHASE_MIX_TOOLS,
+    };
+    let mut withheld = candidate_withheld(deny);
+    for tool in crate::host::ToolHost::catalog_for(true) {
+        let allowed = PHASE_COMMON_TOOLS.contains(&tool.name.as_str())
+            || extras.contains(&tool.name.as_str())
+            || (has_sources && tool.name == "source_material");
+        if !allowed && !withheld.contains(&tool.name) {
+            withheld.push(tool.name);
+        }
+    }
+    withheld
+}
+
+/// Live `inspect_project` JSON for seeding a phase worker's opening context.
+fn live_inspect_snapshot(session: &mut Session) -> Result<serde_json::Value, AttemptError> {
+    let text = session
+        .agent_command(auris_session::live_agent::Command::Inspect {})
+        .map_err(AttemptError::permanent)?;
+    serde_json::from_str(&text).map_err(|e| AttemptError::permanent(e.to_string()))
+}
+
+/// Live `list_voices` JSON (first page with cached measured ranges) for seeding the Score worker.
+fn live_voices_snapshot(
+    session: &mut Session,
+    settings: &Settings,
+) -> Result<serde_json::Value, String> {
+    let job = session.begin_agent_vocal(
+        auris_session::live_agent::Command::ListVoices {
+            offset: 0,
+            speaker_offset: 0,
+        },
+        settings.clone(),
+    )?;
+    let cancel = AtomicBool::new(false);
+    let result = job.run(&cancel)?;
+    match session.continue_agent_vocal(result)? {
+        auris_session::live_agent::VocalStep::Done(text) => {
+            serde_json::from_str(&text).map_err(|e| e.to_string())
+        }
+        auris_session::live_agent::VocalStep::Work(_) => {
+            Err("Unexpected multi-step voice discovery".into())
+        }
+    }
+}
+
+/// Live `mixer_graph read` JSON for seeding the Mix worker's opening context.
+fn live_mixer_snapshot(session: &mut Session) -> Result<serde_json::Value, String> {
+    let action: auris_session::mixer_graph::commands::GraphAction =
+        serde_json::from_value(json!({"kind":"read"})).map_err(|e| e.to_string())?;
+    let text = session
+        .agent_command(auris_session::live_agent::Command::MixerGraph { operation: action })?;
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
+/// Syncs disposable Score-phase guide tracks onto `session` so temporary sketch voicings do not
+/// trigger accompaniment lint warnings before Arrangement replaces them.
+fn sync_score_guide_tracks(
+    session: &mut Session,
+    phase_scope: Option<auris_session::production_record::Phase>,
+    worker: &crate::Worker,
+) {
+    use auris_session::prelude::TrackId;
+    if phase_scope != Some(auris_session::production_record::Phase::Score) {
+        session.set_guide_tracks(std::iter::empty());
+        return;
+    }
+    let mut guides: Vec<TrackId> = worker
+        .production_record()
+        .ok()
+        .and_then(|record| record.roles)
+        .map(|roles| roles.guide.into_iter().map(TrackId).collect())
+        .unwrap_or_default();
+    if guides.is_empty() {
+        for track in &session.project().tracks {
+            if !track.kind.is_singer() && track.name.to_ascii_lowercase().contains("guide") {
+                guides.push(track.id);
+            }
+        }
+    }
+    session.set_guide_tracks(guides);
+}
+
+/// Ensures roles are registered before entering Arrangement when Score finished without them.
+fn ensure_roles_for_handoff(
+    record: &mut auris_session::production_record::Record,
+    session: &Session,
+    inspect_doc: &serde_json::Value,
+) {
+    if record.roles.is_some() {
+        return;
+    }
+    let singers: Vec<u64> = session
+        .project()
+        .tracks
+        .iter()
+        .filter(|t| t.kind.is_singer())
+        .map(|t| t.id.0)
+        .collect();
+    let foreground = if !singers.is_empty() {
+        singers
+    } else {
+        session
+            .project()
+            .tracks
+            .iter()
+            .filter(|t| t.kind.as_instrument().is_some())
+            .take(1)
+            .map(|t| t.id.0)
+            .collect()
+    };
+    let op = if foreground.is_empty() {
+        auris_session::production_record::Operation::SetRoles {
+            foreground: vec![],
+            guide: vec![],
+            no_foreground: Some("Instrumental texture without a single foreground track".into()),
+        }
+    } else {
+        auris_session::production_record::Operation::SetRoles {
+            foreground,
+            guide: vec![],
+            no_foreground: None,
+        }
+    };
+    let _ = record.update_with_document(op, inspect_doc);
+}
+
 /// File tools a candidate may use only on paths inside its own project workspace, so they stay
 /// offered and are refused anywhere else on disk.
 const CANDIDATE_WORKSPACE_FILES: &[&str] = &[
@@ -2870,7 +3716,11 @@ fn execute(
         return Err("This operation is not available inside candidate production".into());
     }
     let workspace_file = CANDIDATE_WORKSPACE_FILES.contains(&action);
-    let vocal = matches!(action, "list_voices" | "set_singer_voice" | "sing");
+    let vocal = matches!(
+        action,
+        "list_voices" | "measure_voice_range" | "search_voices" | "set_singer_voice" | "sing"
+    );
+    let vocal_heavy = matches!(action, "measure_voice_range" | "search_voices" | "sing");
     let command: auris_session::live_agent::Command =
         serde_json::from_value(command).map_err(|e| e.to_string())?;
     if let Some(request) = command.inspection_request() {
@@ -2878,9 +3728,18 @@ fn execute(
         let report = session.audio_inspection_job(&request)?.run(cancel)?;
         return serde_json::to_string(&report).map_err(|e| e.to_string());
     }
+    if let Some(request) = command.listening_request() {
+        let _gate = audio_gate(cancel)?;
+        let job = session.begin_listening_request(&request)?;
+        let result = job.run(cancel)?;
+        let audition = session.continue_listening(result)?;
+        return serde_json::to_string(&audition).map_err(|e| e.to_string());
+    }
     if matches!(
         command,
         auris_session::live_agent::Command::SoundDesign { .. }
+            | auris_session::live_agent::Command::MixBalance { .. }
+            | auris_session::live_agent::Command::ModulationSpectrum { .. }
     ) {
         let _gate = audio_gate(cancel)?;
         let result = session
@@ -2894,12 +3753,25 @@ fn execute(
         };
     }
     if workspace_file {
-        // Rendering shares the audio budget with the other candidates' inspections.
+        // Rendering shares the audio budget with other candidates' inspections and preempts
+        // background draft previews.
         let _gate = audio_gate(cancel)?;
         return session.agent_command_with_plugin_paths(command, &settings.plugin_paths);
     }
-    if vocal {
+    if matches!(
+        command,
+        auris_session::live_agent::Command::NormalizeMix { .. }
+            | auris_session::live_agent::Command::LintProject { audio: true, .. }
+    ) {
         let _gate = audio_gate(cancel)?;
+        return session.agent_command_locked(command, lock, &settings.plugin_paths);
+    }
+    if vocal {
+        let _gate = if vocal_heavy {
+            Some(audio_gate(cancel)?)
+        } else {
+            None
+        };
         let mut job = session.begin_agent_vocal(command, settings.clone())?;
         loop {
             let result = job.run(cancel)?;
@@ -2976,15 +3848,20 @@ mod tests {
                 "{tool} is not a live tool"
             );
         }
-        let deny: Vec<String> = ["search_internet", "edit_project.listen", "cli_command"]
-            .into_iter()
-            .map(String::from)
-            .chain(
-                super::CANDIDATE_NO_EFFECT
-                    .iter()
-                    .map(|t| super::candidate_operation(t)),
-            )
-            .collect();
+        let deny: Vec<String> = [
+            "search_internet",
+            "read_web_page",
+            "edit_project.listen",
+            "cli_command",
+        ]
+        .into_iter()
+        .map(String::from)
+        .chain(
+            super::CANDIDATE_NO_EFFECT
+                .iter()
+                .map(|t| super::candidate_operation(t)),
+        )
+        .collect();
         let withheld = super::candidate_withheld(&deny);
         assert!(!withheld.iter().any(|tool| tool.starts_with("cli_")));
         let offered: Vec<_> = crate::host::ToolHost::definitions_for(true, &withheld)
@@ -2994,7 +3871,7 @@ mod tests {
         for gone in super::CANDIDATE_REFUSED
             .iter()
             .chain(super::CANDIDATE_NO_EFFECT)
-            .chain(&["listen", "search_internet"])
+            .chain(&["listen", "search_internet", "read_web_page"])
         {
             assert!(!offered.iter().any(|name| name == gone), "{gone}");
         }
@@ -3005,6 +3882,61 @@ mod tests {
         assert!(offered.iter().any(|name| name == "edit_notes"));
         // The audition and the opened project read the loop, so a composer must be able to set it.
         assert!(offered.iter().any(|name| name == "set_loop"));
+    }
+
+    #[test]
+    fn phase_catalogs_are_valid_and_shrink_each_phase() {
+        use auris_session::production_record::Phase;
+        let catalog: Vec<String> = crate::host::ToolHost::catalog_for(true)
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        for name in super::PHASE_COMMON_TOOLS
+            .iter()
+            .chain(super::PHASE_SCORE_TOOLS)
+            .chain(super::PHASE_ARRANGEMENT_TOOLS)
+            .chain(super::PHASE_MIX_TOOLS)
+        {
+            assert!(
+                catalog.iter().any(|c| c == name),
+                "phase allowlist names unknown tool {name}"
+            );
+        }
+        let deny = vec!["search_internet".into(), "edit_project.listen".into()];
+        let full = crate::host::ToolHost::definitions_for(false, &super::candidate_withheld(&deny));
+        let score = crate::host::ToolHost::definitions_for(
+            false,
+            &super::phase_withheld(Phase::Score, &deny, false),
+        );
+        let arr = crate::host::ToolHost::definitions_for(
+            false,
+            &super::phase_withheld(Phase::Arrangement, &deny, false),
+        );
+        let mix = crate::host::ToolHost::definitions_for(
+            false,
+            &super::phase_withheld(Phase::Mix, &deny, false),
+        );
+        assert!(score.len() < full.len() / 2 + 5, "score={}", score.len());
+        assert!(arr.len() < full.len() / 2 + 5, "arr={}", arr.len());
+        assert!(mix.len() <= 20, "mix={}", mix.len());
+        assert!(
+            mix.iter()
+                .all(|t| t.name != "edit_clip" && t.name != "edit_notes")
+        );
+        assert!(
+            mix.iter()
+                .any(|t| t.name == "mixer_graph" && t.name != "sing")
+        );
+        assert!(mix.iter().any(|t| t.name == "normalize_mix"));
+        assert!(
+            arr.iter()
+                .all(|t| t.name != "sing" && t.name != "normalize_mix")
+        );
+        assert!(
+            score
+                .iter()
+                .all(|t| t.name != "mixer_graph" && t.name != "normalize_mix")
+        );
     }
 
     #[test]
@@ -3199,10 +4131,47 @@ mod tests {
             candidates: vec![assignment()],
         });
         owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        let started = Instant::now() - Duration::from_secs(90);
+        let at = |seconds| started + Duration::from_secs(seconds);
+        owner.snapshot.running_since.insert(1, started);
         owner
             .snapshot
-            .running_since
-            .insert(1, Instant::now() - Duration::from_secs(90));
+            .live_timings
+            .insert(1, LiveTiming::new(started));
+        for event in [
+            JobEvent::ModelWait(1, at(1), true),
+            JobEvent::Tool(
+                1,
+                "normalize_mix".into(),
+                None,
+                ToolObservation {
+                    call_id: "mix".into(),
+                    at: at(5),
+                },
+            ),
+            JobEvent::Tool(
+                1,
+                "normalize_mix".into(),
+                Some(Ok(())),
+                ToolObservation {
+                    call_id: "mix".into(),
+                    at: at(25),
+                },
+            ),
+            JobEvent::ModelWait(1, at(31), false),
+            JobEvent::ModelWait(1, at(70), true),
+            JobEvent::Tool(
+                1,
+                "inspect_audio".into(),
+                None,
+                ToolObservation {
+                    call_id: "inspection".into(),
+                    at: at(80),
+                },
+            ),
+        ] {
+            owner.job_sender.send(event).unwrap();
+        }
         // Turns add up, the send-backs and recoveries of one candidate included.
         for (input, output) in [(1200, 40), (300, 12)] {
             owner
@@ -3216,13 +4185,22 @@ mod tests {
             .unwrap();
         owner.tick();
         assert!(owner.snapshot.running_since.is_empty());
-        let production = store.load().unwrap().rounds[0].candidates[0].production;
+        assert!(owner.snapshot.live_timings.is_empty());
+        let document = store.load().unwrap();
+        let candidate = &document.rounds[0].candidates[0];
+        let production = candidate.production;
         assert_eq!(
             (production.input_tokens, production.output_tokens),
             (1500, 52)
         );
         assert_eq!(production.tokens(), 1552);
         assert!((90.0..95.0).contains(&production.seconds), "{production:?}");
+        assert_eq!(production.timing.model_wait_us, 20_000_000);
+        assert!((30_000_000..35_000_000).contains(&production.timing.tool_us));
+        assert_eq!(production.timing.other_us(), 40_000_000);
+        assert_eq!(candidate.tools["normalize_mix"].elapsed_us, 20_000_000);
+        assert_eq!(candidate.tools["inspect_audio"].interrupted, 1);
+        assert!(candidate.tools["inspect_audio"].elapsed_us >= 10_000_000);
     }
     #[test]
     fn workshop_tool_failures_are_local_and_scoped_to_the_open_thread() {
@@ -3243,7 +4221,7 @@ mod tests {
             serde_json::json!({"event":"result","call_id":"a","tool":"production_record","ok":false,"text":"missing basis"}),
         ] {
             log.observe(&event);
-            observe_tool_event(1, &event, &mut calls, &owner.job_sender);
+            observe_tool_event(1, &event, Instant::now(), &mut calls, &owner.job_sender);
         }
         owner.tick();
         assert_eq!(
@@ -3263,6 +4241,59 @@ mod tests {
             &*owner.snapshot.tool_failures[&1]["production_record"],
             "missing basis"
         );
+    }
+
+    #[test]
+    fn composition_status_survives_parked_failures_without_counting_restored_errors_or_stops() {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().into());
+        let mut restored = assignment();
+        restored.error = Some("Failed during a previous launch".into());
+        let mut cancelled = assignment();
+        cancelled.id = 2;
+        store
+            .save(&Document {
+                rounds: vec![Round {
+                    after_message: 0,
+                    candidates: vec![restored, cancelled],
+                }],
+                ..Document::default()
+            })
+            .unwrap();
+        let (sender, events) = mpsc::channel();
+        let mut owner = Owner::new(store.clone(), Settings::default(), sender);
+        owner.lease = Some(store.lease().unwrap());
+        owner.publish(false);
+        assert_eq!(events.try_iter().last().unwrap().composition.failures, 0);
+
+        owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        owner.jobs.insert(2, Arc::new(AtomicBool::new(true)));
+        owner.snapshot.progress.insert(2, "stopping".into());
+        owner.command(Command::NewThread);
+        let parked = owner.parked["default"].job_sender.clone();
+        parked.send(JobEvent::Progress(1, "melody".into())).unwrap();
+        owner.tick_parked();
+        let progress = events.try_iter().last().unwrap().composition;
+        assert_eq!(progress.stages["melody"], 1);
+        assert_eq!(progress.stages["stopping"], 1);
+
+        parked
+            .send(JobEvent::Done(1, Err("New failure".into())))
+            .unwrap();
+        parked
+            .send(JobEvent::Done(2, Err("Cancelled".into())))
+            .unwrap();
+        owner.tick_parked();
+        assert!(owner.parked.is_empty());
+        let progress = events.try_iter().last().unwrap().composition;
+        assert!(progress.stages.is_empty());
+        assert_eq!(progress.failures, 1);
+
+        owner.command(Command::OpenThread("default".into()));
+        owner.publish(false);
+        assert_eq!(events.try_iter().last().unwrap().composition.failures, 1);
     }
 
     #[test]
@@ -3296,7 +4327,15 @@ mod tests {
         // The parked conversation still hears from its composer and saves what it hears.
         let job_sender = owner.parked["default"].job_sender.clone();
         job_sender
-            .send(JobEvent::Tool(1, "add_track".into(), None))
+            .send(JobEvent::Tool(
+                1,
+                "add_track".into(),
+                None,
+                ToolObservation {
+                    call_id: "add_track".into(),
+                    at: Instant::now(),
+                },
+            ))
             .unwrap();
         owner.tick_parked();
         assert_eq!(
@@ -3525,12 +4564,12 @@ mod tests {
             json!({"event":"result","call_id":"b","tool":"edit_notes","ok":false}),
             json!({"event":"result","call_id":"c","tool":"inspect_project","ok":true}),
         ] {
-            observe_tool_event(1, &event, &mut calls, &sender);
+            observe_tool_event(1, &event, Instant::now(), &mut calls, &sender);
         }
         let observed: Vec<_> = receiver
             .try_iter()
             .map(|event| match event {
-                JobEvent::Tool(id, name, result) => (id, name, result.map(|r| r.is_ok())),
+                JobEvent::Tool(id, name, result, _) => (id, name, result.map(|r| r.is_ok())),
                 _ => panic!("Expected a tool observation"),
             })
             .collect();
@@ -3725,7 +4764,7 @@ mod tests {
             endpoint: "https://relay.invalid/v1".into(),
             credential: Some("dummy".into()),
         };
-        assert!(route.worker(prefs.clone()).is_err());
+        assert!(route.worker(prefs.clone(), None).is_err());
         assert!(
             route
                 .summary(
@@ -4199,6 +5238,99 @@ mod tests {
     }
 
     #[test]
+    fn inputs_keep_attached_projects_once() {
+        let mut document = Document::default();
+        for id in [4, 7] {
+            document.inputs.push(InputProject {
+                id,
+                ..Default::default()
+            });
+        }
+        assert_eq!(usable_inputs(&[7, 9, 4, 7], &document), [7, 4]);
+        assert!(is_project_file(std::path::Path::new("songs/Old.AURIS")));
+        assert!(!is_project_file(std::path::Path::new("songs/old.mid")));
+    }
+
+    #[test]
+    fn an_attached_project_becomes_an_input_the_director_and_composer_see() {
+        use auris_session::prelude::{Note, Ticks};
+        let dir = tempfile::tempdir().unwrap();
+        let mut song = Session::new(SessionOptions::headless()).unwrap();
+        let track = song.add_singer_track("Voice");
+        let clip = song
+            .add_midi_clip(track, "Hook", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        song.add_note(clip, Note::new(67, Ticks::ZERO, Ticks(960)))
+            .unwrap();
+        let saved = song.save_as(&dir.path().join("Old Song.auris")).unwrap();
+        let answer = json!({"role":"assistant","content":"{\"reply\":\"A medley it is\",\"directions\":[]}"}).to_string();
+        let (url, seen) =
+            crate::tests::mock_server(vec![crate::tests::completion(&answer, "stop")]);
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let (events, _) = mpsc::channel();
+        let store = Store::new(dir.path().join("library"));
+        let mut owner = Owner::new(store.clone(), Settings::default(), events);
+        owner.command(Command::Send(
+            "Make a medley of this".into(),
+            Box::new(prefs),
+            vec![saved.document.clone()],
+        ));
+        assert_eq!(owner.snapshot.error, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(result) = owner.planner.as_mut().unwrap().poll_text() {
+                result.unwrap();
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let document = &owner.snapshot.document;
+        assert_eq!(document.inputs.len(), 1);
+        let input = &document.inputs[0];
+        assert_eq!(input.title, "Old Song");
+        assert_eq!(document.next_id, input.id);
+        assert!(
+            store
+                .input_path(input.id)
+                .join(auris_session::workshop::INPUT_DOCUMENT)
+                .is_file()
+        );
+        // The message keeps no copy of the project as an attachment: it is an input.
+        assert!(document.messages[0].attachments.is_empty());
+        assert!(document.messages[0].references[0].text.contains("Voice"));
+        let requests = seen.lock().unwrap();
+        assert!(requests[0].contains("input_projects"), "{}", requests[0]);
+        assert!(requests[0].contains("Old Song"));
+        drop(requests);
+        let mut candidate = assignment();
+        candidate.direction.inputs = vec![input.id];
+        let brief = composition_assignment(&candidate, document);
+        assert!(brief.contains("\"input_projects\""), "{brief}");
+        assert!(brief.contains("Voice"), "{brief}");
+        // A composer's session holds the conversation's copy, read-only, to place bars from.
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        session
+            .add_input_project(
+                input.id,
+                "input",
+                &store
+                    .input_path(input.id)
+                    .join(auris_session::workshop::INPUT_DOCUMENT),
+            )
+            .unwrap();
+        let listed = session
+            .agent_source_material(auris_session::source_material::Operation::List)
+            .unwrap();
+        assert!(listed.contains("input_project"), "{listed}");
+    }
+
+    #[test]
     fn a_composer_restores_from_a_named_source_candidate() {
         let root = tempfile::tempdir().unwrap();
         let mut earlier = Session::new(SessionOptions::headless()).unwrap();
@@ -4251,6 +5383,7 @@ mod tests {
                 instructions: "Create a short chiptune instrumental".into(),
                 protected_tracks: vec![],
                 sources: vec![],
+                inputs: Vec::new(),
             },
         }
     }
@@ -4841,6 +5974,7 @@ mod tests {
         );
         let answer = json!({"role":"assistant","content":"Finished"}).to_string();
         let (url, seen) = crate::tests::mock_server(vec![
+            // Score phase worker:
             crate::tests::completion(&record, "tool_calls"),
             crate::tests::completion(&setup, "tool_calls"),
             crate::tests::completion(&status, "tool_calls"),
@@ -4848,7 +5982,15 @@ mod tests {
             crate::tests::completion(&inspect, "tool_calls"),
             crate::tests::completion(&answer, "stop"),
             // A two-bar drum sketch with no sections or roles is sent back twice for its
-            // structure, then kept as it is.
+            // structure, then handed off to Arrangement and Mix workers.
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            // Arrangement phase worker (sent back twice for unmet checks, then hands off):
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            // Mix phase worker (sent back twice for unmet checks, then finishes):
+            crate::tests::completion(&answer, "stop"),
             crate::tests::completion(&answer, "stop"),
             crate::tests::completion(&answer, "stop"),
         ]);
@@ -4873,14 +6015,14 @@ mod tests {
         .unwrap();
         assert!(result.audio.peak() > 1e-8);
         assert!(dir.path().join("1/song/song.auris").is_file());
-        assert_eq!(seen.lock().unwrap().len(), 8);
+        assert_eq!(seen.lock().unwrap().len(), 14);
         assert!(seen.lock().unwrap()[1].contains("worker_lifetime"));
         assert!(seen.lock().unwrap()[6].contains("roles_registered"));
         let events: Vec<_> = receiver.try_iter().collect();
         let completed: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                JobEvent::Tool(_, name, Some(ok)) => Some((name.as_str(), ok.is_ok())),
+                JobEvent::Tool(_, name, Some(ok), _) => Some((name.as_str(), ok.is_ok())),
                 _ => None,
             })
             .collect();
@@ -4921,12 +6063,14 @@ mod tests {
             preview_errors: BTreeMap::new(),
             progress: BTreeMap::new(),
             running_since: BTreeMap::new(),
+            live_timings: BTreeMap::new(),
             status: BTreeMap::new(),
             tool_failures: BTreeMap::new(),
             planning: false,
             preferences: Preferences::default(),
             error: None,
             working: BTreeSet::new(),
+            composition: CompositionProgress::default(),
             handled: 0,
         };
         snapshot.progress.insert(1, "melody".into());
@@ -5096,6 +6240,109 @@ mod tests {
         assert_eq!(
             assignment["conversation"].as_array().unwrap().len(),
             CONVERSATION_KEEP
+        );
+    }
+
+    #[test]
+    fn hearing_composer_can_call_listen_and_mix_balance_and_sees_listening_guidance() {
+        let call = |id: &str, name: &str, arguments: serde_json::Value| {
+            json!({"role":"assistant","tool_calls":[{"id":id,"type":"function","function":{"name":name,"arguments":arguments.to_string()}}]}).to_string()
+        };
+        let enter_score = call(
+            "score-phase",
+            "production_record",
+            json!({"operation":{"kind":"enter_phase","phase":"score","reason":"new song","writing_order":"rhythm_first"}}),
+        );
+        let setup = call("setup-1", "add_track", json!({"name":"Kit","kind":"drum"}));
+        let phrase = call(
+            "phrase-1",
+            "generate_phrase",
+            json!({"track":1,"part":"drums","start_bar":1,"bars":2,"seed":42}),
+        );
+        let balance = call("balance-1", "mix_balance", json!({"start_bar":1,"bars":2}));
+        let audition = call("listen-1", "listen", json!({"start_bar":1,"bars":2}));
+        let help = call("help-1", "tool_help", json!({"name":"listen"}));
+        let answer = json!({"role":"assistant","content":"Finished"}).to_string();
+        let (url, seen) = crate::tests::mock_server(vec![
+            // Score phase worker:
+            crate::tests::completion(&enter_score, "tool_calls"),
+            crate::tests::completion(&setup, "tool_calls"),
+            crate::tests::completion(&phrase, "tool_calls"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            // Arrangement phase worker:
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            // Mix phase worker (runs mix_balance, listen and tool_help with hearing guidance):
+            crate::tests::completion(&balance, "tool_calls"),
+            crate::tests::completion(&audition, "tool_calls"),
+            crate::tests::completion(&help, "tool_calls"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+            crate::tests::completion(&answer, "stop"),
+        ]);
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let result = compose(
+            &assignment(),
+            prefs,
+            Settings::default(),
+            dir.path().join("1"),
+            None,
+            &AtomicBool::new(false),
+            &sender,
+            &[],
+        )
+        .unwrap();
+        assert!(result.audio.peak() > 1e-8);
+        let completed: Vec<_> = receiver
+            .try_iter()
+            .filter_map(|event| match event {
+                JobEvent::Tool(_, name, Some(ok), _) => Some((name, ok)),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            completed
+                .iter()
+                .any(|(n, ok)| n == "mix_balance" && ok.is_ok()),
+            "{completed:?}"
+        );
+        assert!(
+            completed.iter().any(|(n, ok)| n == "listen" && ok.is_ok()),
+            "{completed:?}"
+        );
+        assert!(
+            completed
+                .iter()
+                .any(|(n, ok)| n == "tool_help" && ok.is_ok()),
+            "{completed:?}"
+        );
+        let requests = seen.lock().unwrap();
+        // Mix phase instructions include hearing guidance for an audio-capable composer.
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.contains("Listening pass (audio input active):")),
+            "expected hearing phase instructions in mix phase"
+        );
+        // Listen delivered actual WAV audio to the next request.
+        assert!(
+            requests.iter().any(|r| r.contains("input_audio")),
+            "expected audio payload after listen tool call"
+        );
+        // tool_help exposed listen's schema when hearing is enabled.
+        assert!(
+            requests.iter().any(|r| r.contains("\"include_tail\"")),
+            "expected listen schema from tool_help"
         );
     }
 }

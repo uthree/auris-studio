@@ -707,8 +707,20 @@ fn arrange(
     })
 }
 
-/// Resolves Auris' IPA spelling to a voicebank token, preserving an exact match first.
+/// Resolves IPA to voicebank tokens, accounting for the Japanese glide spelling.
 fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
+    // OpenUtau Japanese dictionaries use j for the affricate and y for IPA /j/.
+    if symbol == "j"
+        && !symbols
+            .iter()
+            .any(|known| matches!(known.as_str(), "dʑ" | "ja/dʑ"))
+        && let Some(id) = symbols
+            .iter()
+            .position(|known| known == "ja/y")
+            .or_else(|| symbols.iter().position(|known| known == "y"))
+    {
+        return Some(id);
+    }
     let alias = match symbol {
         "ɯ" | "ɯ̥" => "u",
         "ḁ" => "a",
@@ -722,6 +734,7 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
         "ɕ" => "sh",
         "tɕ" => "ch",
         "dʑ" => "j",
+        "dz" => "z",
         "ç" => "hy",
         "kʲ" => "ky",
         "gʲ" => "gy",
@@ -737,6 +750,11 @@ fn diffsinger_symbol(symbol: &str, symbols: &[String]) -> Option<usize> {
     symbols
         .iter()
         .position(|known| known == symbol)
+        .or_else(|| {
+            symbols
+                .iter()
+                .position(|known| known.strip_prefix("ja/") == Some(symbol))
+        })
         .or_else(|| symbols.iter().position(|known| known == alias))
         .or_else(|| {
             symbols
@@ -955,6 +973,19 @@ mod tests {
         ];
         for (ipa, expected) in [("ɯ", 1), ("ɴ", 2), ("ɕ", 3), ("ɾʲ", 4)] {
             assert_eq!(diffsinger_symbol(ipa, &symbols), Some(expected));
+        }
+    }
+
+    #[test]
+    fn japanese_glide_and_affricates_use_distinct_tokens() {
+        for prefix in ["", "ja/"] {
+            let symbols = ["j", "y", "z"].map(|s| format!("{prefix}{s}"));
+            assert_eq!(diffsinger_symbol("j", &symbols), Some(1));
+            assert_eq!(diffsinger_symbol("dʑ", &symbols), Some(0));
+            assert_eq!(diffsinger_symbol("dz", &symbols), Some(2));
+            let ipa = ["j", "y", "z", "dʑ", "dz"].map(|s| format!("{prefix}{s}"));
+            assert_eq!(diffsinger_symbol("j", &ipa), Some(0));
+            assert_eq!(diffsinger_symbol("dz", &ipa), Some(4));
         }
     }
 

@@ -36,7 +36,6 @@ enum Choice {
     Clock(StrumClock),
     UpNotes(u8),
     Group(u64),
-    Capture(ClipId),
     Pattern(GhostPattern),
     Target(Option<u8>),
     ToggleRests,
@@ -78,7 +77,6 @@ impl Choice {
                     ..expression_settings(stack, clip.0)
                 },
             ),
-            Self::Capture(source) => return editor.capture_groove(clip, source),
             Self::Pattern(pattern) => with_ghost_settings(
                 stack,
                 GhostNotes {
@@ -210,15 +208,6 @@ pub(super) fn choices(
                 ));
             }
         }
-        Panel::GrooveSource => {
-            let mut sources = groove_sources(session.project(), clip).peekable();
-            if sources.peek().is_none() {
-                return rows.child(Key::PerformGrooveNoSource.get(lang));
-            }
-            for (index, (id, label)) in sources.enumerate() {
-                rows = rows.child(option(index, label, false, Choice::Capture(id)));
-            }
-        }
         Panel::GhostPattern => {
             for (index, pattern) in GHOST_PATTERNS.into_iter().enumerate() {
                 rows = rows.child(option(
@@ -280,13 +269,12 @@ pub(super) fn panel(
     let mut details = Vec::new();
     for technique in techniques_shown(family, stack, &added_for(added, clip)) {
         match technique {
-            Technique::Sustain => details.push(Sustain),
             Technique::Pedal => details.push(Pedal),
             Technique::Articulate => details.push(Articulate),
             Technique::Voicing => details.push(Voicing),
-            Technique::Ghost => details.extend([Brush, GhostDensity, GhostLength, GhostVariation]),
-            Technique::Slide => details.push(Slide),
-            Technique::Mute => details.push(Mute),
+            Technique::Ghost => {
+                details.extend([GhostLevel, GhostDensity, GhostLength, GhostVariation])
+            }
             Technique::Strum => details.extend([
                 Stroke,
                 StrumUpVelocity,
@@ -303,8 +291,6 @@ pub(super) fn panel(
         BeatAccent,
         EnsembleShared,
         PerformanceDelay,
-        GrooveTiming,
-        GrooveVelocity,
         Contour,
     ]);
     let picker = |id: &'static str, panel: Panel, value: String| {
@@ -323,21 +309,8 @@ pub(super) fn panel(
                     ),
             );
         }
-        if dial == GrooveTiming {
-            let reference =
-                groove_reference(stack).unwrap_or_else(|| Key::PerformGrooveChoose.get(lang));
-            rows = rows.child(
-                button(
-                    "perform-groove-reference",
-                    format!("{} · {reference}", Panel::GrooveSource.label()),
-                )
-                .flex_shrink_0()
-                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::GrooveSource, cx))),
-            );
-        }
         if !offers_dial(family, stack, dial)
             || (matches!(dial, Pitch(_)) && (editor.is_drum() || editor.is_singer()))
-            || (matches!(dial, GrooveTiming | GrooveVelocity) && groove_reference(stack).is_none())
         {
             continue;
         }
@@ -346,9 +319,10 @@ pub(super) fn panel(
             Stroke | StrumUpVelocity | StrumLowAccent | StrumStringTime | StrumVariation => {
                 Key::PerformStrumSettings
             }
-            Brush | GhostDensity | GhostLength | GhostVariation => Key::PerformGhostSettings,
-            ExpressionBalance | PhraseSwell | BeatAccent | EnsembleShared | PerformanceDelay
-            | GrooveTiming | GrooveVelocity => Key::PerformExpressionSettings,
+            GhostLevel | GhostDensity | GhostLength | GhostVariation => Key::PerformGhostSettings,
+            ExpressionBalance | PhraseSwell | BeatAccent | EnsembleShared | PerformanceDelay => {
+                Key::PerformExpressionSettings
+            }
             _ if PERFORM_DIALS.contains(&dial) => Key::PerformHeading,
             _ => Key::PerformTechniques,
         };
@@ -430,21 +404,6 @@ pub(super) fn panel(
                 cx.notify();
             },
         ));
-        if dial == Pitch(PitchDial::VolumeSwell) {
-            let name = pitch_settings(stack)
-                .volume_contour
-                .preset()
-                .map(super::contour_graph::preset_key)
-                .unwrap_or(Key::VolumeContourCustom);
-            rows = rows.child(
-                button(
-                    "volume-contour-preset",
-                    format!("{} · {}", Panel::VolumeContour.label(), name.get(lang)),
-                )
-                .flex_shrink_0()
-                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::VolumeContour, cx))),
-            );
-        }
         if dial == GhostVariation {
             let ghost = ghost_settings(stack, clip.0);
             let target = ghost.target_pitch.map_or_else(
@@ -632,39 +591,6 @@ mod tests {
         let added = [(clip, Technique::Pitch)];
         assert!(added_for(&added, ClipId(clip.0 + 1)).is_empty());
         assert_eq!(added_for(&added, clip), [Technique::Pitch]);
-    }
-
-    #[test]
-    fn capturing_again_preserves_strength_and_never_copies_source_notes() {
-        let root = tempfile::tempdir().unwrap();
-        let mut editor =
-            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
-        editor.add_track(false).unwrap();
-        editor.toggle(0, 60).unwrap();
-        let source = editor.roll_clip().unwrap();
-        editor.add_track(false).unwrap();
-        editor.toggle(1, 67).unwrap();
-        let target = editor.roll_clip().unwrap();
-        let original = editor.session().midi_clip(target).unwrap().notes.clone();
-        let options = groove_sources(editor.project(), target)
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
-        assert!(options.contains(&source) && !options.contains(&target));
-        Choice::Capture(source).apply(&mut editor, target).unwrap();
-        let snapshot = editor.session().clip_transforms(target).unwrap().to_vec();
-        assert!(groove_reference(&snapshot).is_some());
-        let next = adjusted_stack(
-            &snapshot,
-            PerformDial::GrooveTiming,
-            0.37,
-            target,
-            PresetFamily::Keys,
-        );
-        editor.update_performance(target, next).unwrap();
-        Choice::Capture(source).apply(&mut editor, target).unwrap();
-        let held = editor.session().clip_transforms(target).unwrap();
-        assert!((dial_fraction(held, PerformDial::GrooveTiming) - 0.37).abs() < 0.001);
-        assert_eq!(editor.session().midi_clip(target).unwrap().notes, original);
     }
 
     #[test]

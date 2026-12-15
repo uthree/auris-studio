@@ -41,6 +41,11 @@ impl ToolHost {
             description: toolbox::internet_search::DESCRIPTION.into(),
             parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
         });
+        catalog.push(toolbox::live_agent::Definition {
+            name: toolbox::web_page::NAME.into(),
+            description: toolbox::web_page::DESCRIPTION.into(),
+            parameters: toolbox::parameter_schema::<toolbox::web_page::Args>(),
+        });
         catalog
     }
 
@@ -53,7 +58,17 @@ impl ToolHost {
     /// The compact schemas this worker's model is offered, without the tools its caller
     /// withheld ([`auris_session::AgentPreferences::withheld_tools`]).
     pub(crate) fn offered(&self) -> Vec<toolbox::live_agent::Definition> {
-        Self::definitions_for(false, self.bridge.withheld())
+        Self::definitions_for(self.bridge.hearing(), self.bridge.withheld())
+    }
+
+    /// Whether this worker's model accepts audio input and may call `listen`.
+    pub(crate) fn hearing(&self) -> bool {
+        self.bridge.hearing()
+    }
+
+    /// Queues clean `listen` report text and playable clips for the CLI backend's `result` event.
+    pub(crate) fn record_mcp_audition(&self, text: String, clips: Vec<Value>) {
+        self.bridge.push_mcp_audition(text, clips);
     }
 
     /// The compact schemas a model is offered; see [`Self::catalog_for`]. `withheld` names
@@ -206,6 +221,16 @@ impl ToolHost {
             let text = crate::search_internet(&request).await?;
             return Ok(json!({"event":"edit_result","ok":true,"text":text}));
         }
+        if name == toolbox::web_page::NAME {
+            let request: toolbox::web_page::Args =
+                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            // Each page is its own approval: the card shows the URL that will be fetched. A URL
+            // that would be refused anyway is refused before the person is asked.
+            crate::web_page::precheck(&request)?;
+            permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
+            let text = crate::web_page::read(&request).await?;
+            return Ok(json!({"event":"edit_result","ok":true,"text":text}));
+        }
         if name == "edit_notes" && args["input"]["kind"] == "file" {
             let request: toolbox::score_input::Args =
                 serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -293,13 +318,17 @@ impl ToolHost {
             // The desktop answers with the whole audition; its report is the production record.
             let report = reply["audition"]["report"].clone();
             if let Some(revision) = report["revision"].as_u64() {
-                self.bridge.observe_production(
-                    name,
-                    revision,
-                    args["start_bar"].as_u64().zip(args["bars"].as_u64()),
-                    None,
-                    report,
-                )?;
+                let range = report["range"]["start_bar"]
+                    .as_u64()
+                    .zip(report["range"]["bars"].as_u64());
+                // Solo listening does not verify the full mix, so record a track ID whenever
+                // tracks were isolated.
+                let solo_track = report["solo_tracks"]
+                    .as_array()
+                    .and_then(|tracks| tracks.first())
+                    .and_then(|t| t["track"].as_u64());
+                self.bridge
+                    .observe_production(name, revision, range, solo_track, report)?;
             }
         } else if reply["ok"] == true && name == "edit_timeline" {
             let mut value: Value = reply["text"]
@@ -358,6 +387,17 @@ mod tests {
         let text = result["style_guidance"].as_str().unwrap();
         assert!(text.starts_with("# Genre: Hip-hop"), "{text}");
         assert!(text.contains("## Mix"), "{text}");
+
+        let mut setup_result = styled.clone();
+        let setup_chosen =
+            json!({"operation":{"kind":"set_style","genre":"hip_hop_lofi","bpm":82}});
+        assert!(attach_style_guidance(&setup_chosen, &mut setup_result));
+        assert!(
+            setup_result["style_guidance"]
+                .as_str()
+                .unwrap()
+                .starts_with("# Genre: Hip-hop")
+        );
 
         let mut tempo = styled.clone();
         let other = json!({"operation":{"kind":"set_tempo","at_tick":0,"bpm":80}});

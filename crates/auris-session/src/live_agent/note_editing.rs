@@ -506,11 +506,51 @@ impl Session {
         }
         let replacements = note_replacements(self.project(), edits)?;
         let changed = self.replace_notes_batch(replacements)?;
-        Ok(
-            serde_json::json!({"changed_clips":changed,"revision":self.agent_document_revision()?})
-                .to_string(),
-        )
+        let mut response = serde_json::json!({
+            "changed_clips": changed,
+            "revision": self.agent_document_revision()?,
+        });
+        let singer_overlaps = edited_singer_overlaps(self.project(), &clips);
+        if !singer_overlaps.is_empty() {
+            response["singer_overlap_warnings"] = serde_json::json!({
+                "count": singer_overlaps.len(),
+                "first": singer_overlaps.into_iter().take(6).collect::<Vec<_>>(),
+                "hint": "A singer cannot sing two overlapping notes at once; trim the earlier note before calling sing."
+            });
+        }
+        Ok(response.to_string())
     }
+}
+
+fn edited_singer_overlaps(project: &Project, clips: &[ClipId]) -> Vec<serde_json::Value> {
+    let mut overlaps = Vec::new();
+    for &clip_id in clips {
+        let Some((track_id, clip)) = project.midi_clip(clip_id) else {
+            continue;
+        };
+        if !project
+            .track(track_id)
+            .is_some_and(|track| track.kind.is_singer())
+        {
+            continue;
+        }
+        let mut order: Vec<usize> = (0..clip.notes.len()).collect();
+        order.sort_by_key(|&i| (clip.notes[i].start, i));
+        for pair in order.windows(2) {
+            let a = &clip.notes[pair[0]];
+            let b = &clip.notes[pair[1]];
+            if a.start + a.length > b.start {
+                let (bar, beat, _) = project.signatures.bar_beat_at(clip.start + b.start);
+                overlaps.push(serde_json::json!({
+                    "clip": clip_id.0,
+                    "notes": [pair[0], pair[1]],
+                    "bar": bar,
+                    "beat": beat,
+                }));
+            }
+        }
+    }
+    overlaps
 }
 
 fn note_replacements(

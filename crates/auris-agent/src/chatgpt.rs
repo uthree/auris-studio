@@ -451,7 +451,13 @@ mod tests {
         ])
         .await;
         let options = options(&prefs(), TOKEN.into()).unwrap();
-        let agent = armed(builder_at(&options, &base).unwrap(), None, "Guide", false);
+        let agent = armed(
+            builder_at(&options, &base).unwrap(),
+            None,
+            "Guide",
+            false,
+            false,
+        );
 
         let result = converse_with_bridge(
             &agent,

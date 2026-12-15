@@ -46,7 +46,9 @@ pub mod agent_policy;
 mod audio_attachment;
 pub mod audio_audition;
 pub mod audio_inspection;
+pub mod audio_metrics;
 pub mod choices;
+pub mod mix_balance;
 pub mod modulation;
 pub use audio_attachment::{AudioAttachmentCopy, copy_audio_attachment, prepare_audio_attachment};
 pub mod audio_input;
@@ -106,15 +108,20 @@ pub use video::{
     BackgroundImage, Ffmpeg, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, VideoCodec,
     VideoError, VideoJob, VideoSize, VideoSummary, ffmpeg_install_command, ffmpeg_install_page,
 };
+pub mod speaker_book;
+pub mod voice_ranges;
 pub mod voice_setup;
+pub mod voice_timbres;
 pub mod voicevox_engine;
 
 pub use auris_analysis::transcription::{NoteTranscription, TranscribedNote, TranscriptionSource};
 mod transcription;
 mod transcription_draft;
+pub use auris_analysis::audio_chords::KeyCandidate;
 pub use auris_analysis::chords::{
     ChordCandidate, ChordOptions, ChordReading, ChordState, SymbolicChordSegment,
 };
+pub use auris_analysis::hum::TranscribeProfile;
 pub use auris_analysis::{AnalysisControl, AnalysisError};
 /// Workspace-owned error variants exposed for frontend localisation.
 pub use auris_core::CoreError;
@@ -180,7 +187,10 @@ pub use session::{
     input_level_of, master_gain_db, quantized, read_soundfont, read_soundfont_onto, recovery_dir,
     shadows_musical_typing, take_fingerprint,
 };
-pub use session::{AudioAnalysisJob, ChordAnalysisJob, ChordAnalysisReport, ClipHumTranscription};
+pub use session::{
+    AudioAnalysisJob, AudioChordSummary, AudioTranscriptionReport, ChordAnalysisJob,
+    ChordAnalysisReport, ClipHumTranscription, PitchRegisterSummary, TranscribedNoteView,
+};
 pub use session::{CheckpointJob, CheckpointOperation, CheckpointResult};
 pub use session::{ClipEvent, ClipEventKind, EventEdit, EventRef, clip_events};
 pub use session::{
@@ -346,16 +356,13 @@ pub mod prelude {
         ConsonantWidths, Destination, DrumMap, DrumRole, DrumVoiceRecipe, EffectSlot, EffectSlotId,
         FadeCurve, Fall, GhostNotes, GhostPattern, LayerShape, LayerVoice, MAX_LAYER_OFFSET,
         MAX_STRING_MS, MidiClip, MixerStrip, Note, NoteTransform, Output, PluginRegistry,
-        PresetRef, Project, STRUM_VALUES, SUSTAIN_MAX_TICKS, Scoop, SectionMap, SectionPoint,
-        SectionSpan, SingerPitch, SingerTrack, SoundFontId, SoundFontRef, SourceId,
-        StrokeDirection, Subdivision, Tap, Track, TrackId, TrackKind, Vibrato, default_frame_hop,
-        default_loop_end, loop_passes, sounding_length,
+        PresetRef, Project, STRUM_VALUES, Scoop, SectionMap, SectionPoint, SectionSpan,
+        SingerPitch, SingerTrack, SoundFontId, SoundFontRef, SourceId, StrokeDirection,
+        Subdivision, Tap, Track, TrackId, TrackKind, Vibrato, default_frame_hop, default_loop_end,
+        loop_passes, sounding_length,
     };
     pub use auris_core::{Comment, CommentId, JoinRefusal};
-    pub use auris_core::{
-        Expression, GroovePoint, GrooveTemplate, PitchPerformance, Strum, StrumClock,
-        VolumeContour, VolumeContourPreset,
-    };
+    pub use auris_core::{Expression, Interpretation, PitchPerformance, Strum, StrumClock};
     pub use auris_core::{Glissando, GlissandoId, PitchClasses};
     pub use auris_core::{PerformancePreset, PresetFamily, builtin_performance_presets};
     pub use auris_core::{Tuning, TuningError, TuningPreset};

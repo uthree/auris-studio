@@ -39,7 +39,7 @@ pub struct RecipePatch {
     pub low_root: Option<bool>,
     /// Chords and pad only: stagger each chord's onsets from the bottom note upward, by this
     /// note value (16 = a sixteenth between successive notes, 32 = a thirty-second, 64, 128);
-    /// 0 strikes them together. Written into the notes; releases are unchanged.
+    /// 0 strikes them together. Use 0 for guitar performance presets. Positive values write a roll into the notes and prevent simultaneous stroke grouping.
     #[schemars(extend("enum" = [0, 16, 32, 64, 128, null]))]
     pub strum: Option<u16>,
     /// Chords and pad only: the MIDI note (0..127, 60 = middle C) the voicings average to. The
@@ -204,6 +204,9 @@ impl PhraseSettings {
             ..RecipePatch::default()
         }
         .apply(recipe)?;
+        if recipe.strum > 0 {
+            notes.push("Written roll: leave performance strum off. For alternating guitar strokes generate with strum=0 instead.".into());
+        }
         Ok(notes)
     }
 

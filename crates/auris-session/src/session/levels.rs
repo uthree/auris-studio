@@ -104,14 +104,6 @@ impl Session {
         if faders.is_empty() {
             return Err(SessionError::MixNormalization("no source tracks".into()));
         }
-        if faders
-            .iter()
-            .any(|(id, _)| self.is_automated(ParamTarget::TrackGain(*id)))
-        {
-            return Err(SessionError::MixNormalization(
-                "a source gain is automated; clear its gain lane before normalizing".into(),
-            ));
-        }
         Ok(faders)
     }
     fn begin_normalized_edit(
@@ -327,7 +319,7 @@ pub struct BalanceReport {
     pub now_lufs: Option<f32>,
 }
 
-/// Measured result of moving every source fader by one common offset.
+/// Measured result of applying one common gain to the mix.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NormalizeMixReport {
     /// Requested integrated loudness in LUFS.
@@ -338,7 +330,9 @@ pub struct NormalizeMixReport {
     pub before: super::MixAnalysis,
     /// Measured whole-mix loudness and peak after the change.
     pub after: super::MixAnalysis,
-    /// Shared change applied to every source fader in dB.
+    /// Master gain insert used when the source faders carry automation.
+    pub trim_slot: Option<EffectSlotId>,
+    /// Shared change applied to the mix in dB.
     pub offset_db: f32,
     /// Whether the master limiter held the ceiling, its own ceiling set to the requested one.
     ///
@@ -373,8 +367,8 @@ impl Session {
     /// Adjusts overall loudness while preserving source-fader differences.
     ///
     /// The target is approached without exceeding the measured true-peak ceiling or the
-    /// faders' travel. Master gain and any authored automation remain untouched. Refuses
-    /// automated source gain, which would make the common offset ineffective.
+    /// gain control's travel. With automated source faders, adjust a dedicated gain insert
+    /// before the final limiter. Leave the master fader and authored automation untouched.
     ///
     /// One render where it can: the signal arriving at a master limiter, which the limiter is
     /// then run over here for the mix before and, where everything after the source faders
@@ -415,21 +409,83 @@ impl Session {
                 (self.analysis_of(&mix, false)?, None, Some(mix))
             }
         };
-        let offset_db = normalization_offset(
-            &faders,
-            limiter.as_ref(),
-            target_lufs,
-            ceiling_db,
-            before.lufs,
-            before.true_peak_db,
-            dry_peak,
-        )?;
-        self.begin_normalized_edit(faders, limiter.as_ref(), ceiling_db, offset_db);
+        let Some(lufs) = before.lufs else {
+            return Err(SessionError::MixNormalization("the mix is silent".into()));
+        };
+        let automated = faders
+            .iter()
+            .any(|(id, _)| self.is_automated(ParamTarget::TrackGain(*id)));
+        let peak_room = match (&limiter, dry_peak) {
+            (Some(limiter), Some(dry)) => {
+                NORMALIZE_LIMITER_ALLOWANCE_DB + ceiling_db - limiter.input_db - dry
+            }
+            _ => ceiling_db - before.true_peak_db,
+        };
+        let desired = (target_lufs - lufs).min(peak_room);
+        let stop = limiter.as_ref().map(|limiter| limiter.slot);
+        let insert_at = self
+            .project
+            .master
+            .effects
+            .iter()
+            .position(|slot| Some(slot.id) == stop)
+            .unwrap_or(self.project.master.effects.len());
+        let trim = self.normalization_trim(insert_at);
+        let use_trim = automated || trim.is_some();
+        let current = trim.map_or(0.0, |(_, gain)| gain);
+        let offset_db = if use_trim {
+            (current + desired).clamp(FADER_RANGE_DB.0, FADER_RANGE_DB.1) - current
+        } else {
+            normalization_offset(
+                &faders,
+                limiter.as_ref(),
+                target_lufs,
+                ceiling_db,
+                before.lufs,
+                before.true_peak_db,
+                dry_peak,
+            )?
+        };
+        self.begin_transaction(Edit::BalanceLevels);
+        if let Some(limiter) = &limiter {
+            let held = (ceiling_db - self.project.master.gain_db).clamp(-24.0, 0.0);
+            self.set_param(limiter.ceiling, held);
+        }
+        let mut trim_slot = trim.map(|(id, _)| id);
+        if use_trim {
+            if offset_db != 0.0 {
+                self.record(Edit::BalanceLevels);
+                let id = *trim_slot.get_or_insert_with(|| {
+                    let id = self.project.next_effect_slot_id();
+                    self.project
+                        .master
+                        .effects
+                        .insert(insert_at, EffectSlot::new(id, "auris.fx.gain"));
+                    self.project.normalization_slot = Some(id);
+                    id
+                });
+                let slot = self
+                    .project
+                    .master
+                    .effects
+                    .iter_mut()
+                    .find(|slot| slot.id == id)
+                    .expect("normalization insert is present");
+                slot.state
+                    .params
+                    .insert("gain_db".into(), current + offset_db);
+                self.invalidate_graph();
+            }
+        } else {
+            for (id, gain) in faders {
+                self.set_param(ParamTarget::TrackGain(id), gain + offset_db);
+            }
+        }
         // Moving every source fader by one offset scales everything up to the first stage that
         // is not proportional by the same factor. Where nothing before the limiter (or, without
         // one, before the output) is such a stage, the new mix is the old signal scaled and run
         // through the limiter's new ceiling, and needs no render of its own.
-        let linear = self.scales_with_a_common_fader_offset(limiter.as_ref().map(|l| l.slot));
+        let linear = use_trim || self.scales_with_a_common_fader_offset(stop);
         let offset = db_to_gain(offset_db);
         let measured = match (&limiter, &arriving, plain) {
             (Some(limiter), Some(arriving), _) if linear => self
@@ -455,8 +511,32 @@ impl Session {
             before,
             after,
             offset_db,
+            trim_slot,
             limited: limiter.is_some(),
         })
+    }
+
+    /// Reuse only our own last active gain before the limiter or output. If the user
+    /// bypassed, moved or automated that insert, its new role belongs to the user.
+    fn normalization_trim(&self, insert_at: usize) -> Option<(EffectSlotId, f32)> {
+        let id = self.project.normalization_slot?;
+        let slot = self.project.master.effects[..insert_at]
+            .iter()
+            .rev()
+            .find(|s| s.enabled)?;
+        if slot.id != id
+            || slot.effect_id != "auris.fx.gain"
+            || slot.file.is_some()
+            || self
+                .project
+                .automation
+                .lanes()
+                .iter()
+                .any(|lane| matches!(lane.target, ParamTarget::Effect { slot, .. } if slot == id))
+        {
+            return None;
+        }
+        Some((id, slot.state.params.get("gain_db").copied().unwrap_or(0.0)))
     }
 
     /// What arrives at the master limiter, rendered once: the limiter left out and the master
@@ -571,13 +651,14 @@ impl Session {
     /// The inserts on a source track sit before its fader and do not matter. What does is
     /// everything after it: an output tapped before the fader keeps its level, an effect keyed
     /// from another track hears a key that changed, and a bus or master effect that is not one
-    /// of the proportional built-ins (an equaliser, a delay, a reverb, a chorus, a gain)
-    /// answers a louder input with something other than a louder output.
+    /// of the proportional built-ins (an equaliser, a delay, a reverb, a plate reverb, a chorus,
+    /// a gain) answers a louder input with something other than a louder output.
     fn scales_with_a_common_fader_offset(&self, stop: Option<EffectSlotId>) -> bool {
-        const PROPORTIONAL: [&str; 5] = [
+        const PROPORTIONAL: [&str; 6] = [
             "auris.fx.eq",
             "auris.fx.delay",
             "auris.fx.reverb",
+            "auris.fx.plate",
             "auris.fx.chorus",
             "auris.fx.gain",
         ];
@@ -843,6 +924,43 @@ mod tests {
     }
 
     #[test]
+    fn normalization_keeps_automated_faders_and_reuses_only_its_own_trim() {
+        use auris_core::time::Ticks;
+        for strip_master in [true, false] {
+            let mut session = written_by_hand(strip_master);
+            let user_gain = session.add_effect(None, "auris.fx.gain").unwrap();
+            session.move_effect(None, user_gain, -1);
+            let target = ParamTarget::TrackGain(session.project.tracks[0].id);
+            assert!(session.set_automation_point(target, Ticks::ZERO, -6.0));
+            assert!(session.set_automation_point(target, Ticks::QUARTER, -2.0));
+            let before = session.project.clone();
+            let report = session.normalize_mix(-24.0, -1.0).unwrap();
+            let trim = report.trim_slot.unwrap();
+            assert_ne!(trim, user_gain);
+            assert_eq!(report.limited, !strip_master);
+            assert_eq!(session.project.master.effects[1].id, trim);
+            assert_eq!(session.project.master.effects[0], before.master.effects[0]);
+            assert_eq!(session.project.automation, before.automation);
+            assert_eq!(session.project.tracks, before.tracks);
+            assert_eq!(session.project.master.gain_db, before.master.gain_db);
+            assert!(report.after.true_peak_db <= -0.9);
+            assert_measures_alike(&report.after, &session.analyze(false).unwrap());
+            let saved = serde_json::to_vec(&session.project).unwrap();
+            session.project = serde_json::from_slice(&saved).unwrap();
+            let again = session.normalize_mix(-27.0, -1.0).unwrap();
+            assert_eq!(again.trim_slot, Some(trim));
+            assert_eq!(
+                session.project.master.effects.len(),
+                before.master.effects.len() + 1
+            );
+            assert_measures_alike(&again.after, &session.analyze(false).unwrap());
+            assert_eq!(session.undo(), Some(Edit::BalanceLevels));
+            assert_eq!(session.undo(), Some(Edit::BalanceLevels));
+            assert_eq!(session.project, before);
+        }
+    }
+
+    #[test]
     fn normalization_preserves_fader_difference_and_undoes_together() {
         let (mut session, _) = balanced();
         let ids: Vec<_> = session
@@ -1091,12 +1209,26 @@ mod tests {
 
     #[test]
     fn normalizing_leans_on_the_master_limiter_instead_of_stopping_at_the_first_drum_hit() {
-        let mut bare = written_by_hand(true);
+        // Put the drum kit forward enough that its snare transient caps an unlimited mix well
+        // below the loudness target, independent of the default piano's attack crest factor.
+        let drum_forward = |strip_master| {
+            let mut session = written_by_hand(strip_master);
+            let drums = session
+                .project
+                .tracks
+                .iter()
+                .find(|t| t.name == "Drums")
+                .unwrap()
+                .id;
+            session.write_fader(drums, 6.0);
+            session
+        };
+        let mut bare = drum_forward(true);
         let without = bare
             .normalize_mix(TARGET_LUFS, -1.0)
             .expect("the mix renders");
         assert!(!without.limited);
-        let mut limited = written_by_hand(false);
+        let mut limited = drum_forward(false);
         let with = limited
             .normalize_mix(TARGET_LUFS, -1.0)
             .expect("the mix renders");
@@ -1314,5 +1446,139 @@ mod tests {
             }
             last = Some((midi, peak));
         }
+    }
+
+    /// The SoundFont sampler's default gain lands the General MIDI reference library on the
+    /// built-in instruments' loudness target.
+    ///
+    /// Ignored for the same reason as `strikes_harder` — it needs the optional MuseScore General
+    /// SoundFont installed locally:
+    ///
+    /// ```text
+    /// cargo test -p auris-session --lib soundfont_median_plays_at_the_built_in_reference_loudness -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore]
+    fn soundfont_median_plays_at_the_built_in_reference_loudness() {
+        use std::sync::Arc;
+
+        use auris_core::{Parameterized, PluginState, PresetRef, SoundFontId};
+        use auris_dsp::loudness::integrated_lufs;
+        use auris_sampler::{SampleBank, Sampler, SoundFontBank, store_preset};
+        use auris_synth::level_reference::{REFERENCE_LUFS, VELOCITY, melody, render};
+
+        let path = crate::library::installed(&crate::library::GENERAL_MIDI_FONT)
+            .expect("this test needs MuseScore General; see `tools/fetch-soundfonts.sh`");
+        let font = auris_io::load_soundfont(&path).expect("MuseScore General loads");
+        let bank = SoundFontBank::shared();
+        let font_id = SoundFontId(1);
+        bank.insert(font_id, Arc::clone(&font));
+
+        let phrase = melody(60, VELOCITY);
+        let mut lufs = Vec::with_capacity(128);
+        let mut peaks = Vec::with_capacity(128);
+        for patch in 0..128 {
+            let mut sampler = Sampler::new(Arc::clone(&bank), SampleBank::shared());
+            let mut state = PluginState::empty();
+            store_preset(
+                &mut state,
+                PresetRef {
+                    font: font_id,
+                    bank: 0,
+                    patch,
+                },
+            );
+            sampler.load_state(&state);
+            let rendered = render(&mut sampler, &phrase);
+            if let Some(level) = integrated_lufs(&rendered) {
+                lufs.push(level);
+                let peak = rendered
+                    .channels()
+                    .iter()
+                    .flat_map(|ch| ch.iter())
+                    .fold(0.0f32, |acc, s| acc.max(s.abs()));
+                peaks.push(20.0 * peak.max(1.0e-12).log10());
+            }
+        }
+        assert!(
+            lufs.len() >= 120,
+            "expected melodic programs to sound, got {}",
+            lufs.len()
+        );
+        lufs.sort_by(f32::total_cmp);
+        peaks.sort_by(f32::total_cmp);
+        let median_lufs = lufs[lufs.len() / 2];
+        let median_peak = peaks[peaks.len() / 2];
+        println!(
+            "MuseScore General ({} melodic patches): median {median_lufs:.2} LUFS (target {REFERENCE_LUFS:.1}), median peak {median_peak:.2} dBFS",
+            lufs.len()
+        );
+        assert!(
+            (median_lufs - REFERENCE_LUFS).abs() < 1.0,
+            "MuseScore General median was {median_lufs:.2} LUFS, more than 1 LU from {REFERENCE_LUFS:.1}"
+        );
+        assert!(
+            median_peak < -1.0,
+            "MuseScore General median phrase peak was {median_peak:.2} dBFS"
+        );
+    }
+
+    #[test]
+    fn normalize_mix_treats_plate_reverb_bus_as_proportional_and_matches_real_render() {
+        use super::super::SessionOptions;
+        use auris_core::Note;
+        use auris_core::time::Ticks;
+
+        let mut session = Session::new(SessionOptions::headless().with_master_limiter(true))
+            .expect("session opens");
+        let track = session.add_default_instrument_track("Lead").expect("track");
+        let clip = session
+            .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::from_beats(8.0))
+            .expect("clip");
+        for beat in 0..4 {
+            session
+                .add_note(
+                    clip,
+                    Note::new(
+                        60 + beat * 2,
+                        Ticks::from_beats(f64::from(beat)),
+                        Ticks::QUARTER,
+                    ),
+                )
+                .expect("note");
+        }
+        let bus = session.add_bus_track("Plate");
+        session
+            .add_effect(Some(bus), "auris.fx.plate")
+            .expect("plate reverb on bus");
+        session
+            .project
+            .track_mut(track)
+            .expect("lead track")
+            .outputs
+            .push(auris_core::project::Output {
+                to: auris_core::project::Destination::Bus(bus),
+                gain_db: -6.0,
+                tap: Tap::PostFader,
+            });
+        let limiter = session.leaning_limiter().expect("master limiter");
+        assert!(
+            session.scales_with_a_common_fader_offset(Some(limiter.slot)),
+            "plate reverb bus should use the single-render linear path"
+        );
+        let report = session.normalize_mix(-14.0, -1.0).expect("normalize_mix");
+        let real = session.analyze(false).expect("real analyze");
+        let predicted = report.after.lufs.expect("after lufs");
+        let actual = real.lufs.expect("actual lufs");
+        assert!(
+            (predicted - actual).abs() < 0.15,
+            "single-render prediction ({predicted:.2} LUFS) drifted from full render ({actual:.2} LUFS)"
+        );
+        assert!(
+            (report.after.true_peak_db - real.true_peak_db).abs() < 0.15,
+            "single-render peak ({:.2} dBTP) drifted from full render ({:.2} dBTP)",
+            report.after.true_peak_db,
+            real.true_peak_db
+        );
     }
 }

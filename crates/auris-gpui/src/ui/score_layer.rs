@@ -168,9 +168,13 @@ mod tests {
             this.session
                 .set_clip_transforms(
                     clip,
-                    vec![NoteTransform::Humanize {
-                        amount: 0.8,
-                        seed: 41,
+                    vec![NoteTransform::Expression {
+                        settings: Expression {
+                            timing: 0.8,
+                            velocity: 0.8,
+                            seed: 41,
+                            ..Expression::default()
+                        },
                     }],
                 )
                 .unwrap();
@@ -274,7 +278,18 @@ mod tests {
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
                 .unwrap();
             this.session
-                .set_clip_transforms(clip, vec![NoteTransform::Brush { amount: 1.0 }])
+                .set_clip_transforms(
+                    clip,
+                    vec![NoteTransform::Ghost {
+                        settings: GhostNotes {
+                            density: 1.0,
+                            velocity: 0.3,
+                            pattern: GhostPattern::Sixteenths,
+                            preserve_rests: false,
+                            ..GhostNotes::default()
+                        },
+                    }],
+                )
                 .unwrap();
             this.open_clip_in_editor(clip);
             this.selected_notes.insert(0);
@@ -354,7 +369,7 @@ mod tests {
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
                 .unwrap();
             this.session
-                .set_clip_transforms(clip, vec![NoteTransform::Transpose { semitones: 7 }])
+                .set_clip_transforms(clip, vec![NoteTransform::Gate { amount: 0.5 }])
                 .unwrap();
             this.open_clip_in_editor(clip);
             this.selected_notes.insert(0);
@@ -383,7 +398,7 @@ mod tests {
             assert_eq!(this.session.midi_clip(clip).unwrap().notes, original);
             let overlay = this.score_preview_notes().unwrap();
             assert_eq!(overlay.len(), 1);
-            assert_eq!(overlay[0].pitch, 67);
+            assert_eq!(overlay[0].length, Ticks(Ticks::QUARTER.raw() / 2));
         });
     }
 }
