@@ -30,7 +30,7 @@ use crate::render::{fill_stretches, source_at_rate};
 use super::Session;
 
 /// What kind of file a reference that could not be followed named.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingAssetKind {
     /// An audio file: a clip's recording, a sampler's sample, a singer's take.
@@ -43,7 +43,7 @@ pub enum MissingAssetKind {
 ///
 /// What opening a project hands back, so that a frontend can say which file, what kind of file
 /// and — the part a path alone never said — which tracks are silent for the want of it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct MissingAsset {
     /// The reference as the document stores it.
     pub path: PathBuf,

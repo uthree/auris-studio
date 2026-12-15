@@ -269,6 +269,71 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn saved_versions_round_trip_through_the_mobile_agent_worker() {
+        assert!(crate::agent_modes::available("checkpoints", false, false));
+        assert!(
+            auris_toolbox::live_agent::definitions()
+                .iter()
+                .any(|d| d.name == "checkpoints")
+        );
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let document = editor.document.clone();
+        let flag = AtomicBool::new(false);
+        let prepare = |editor: &mut Editor, args: Value| {
+            let cmd = auris_toolbox::live_agent::command("checkpoints", &args)?.unwrap();
+            assert!(cmd.needs_worker());
+            Job::begin_with_shelf(editor, cmd, None)?.run(&flag)
+        };
+        let run = |editor: &mut Editor, args| {
+            let Reply::Text(reply) = prepare(editor, args)
+                .unwrap()
+                .finish(editor, None, &flag)
+                .unwrap()
+            else {
+                panic!("Expected checkpoint report")
+            };
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        let create = json!({"operation":{"kind":"create","name":"Verse"}});
+        let created = run(&mut editor, create.clone());
+        assert_eq!(created["created"], "Verse");
+        assert!(prepare(&mut editor, create).is_err());
+        let list = run(&mut editor, json!({"operation":{"kind":"list"}}));
+        assert!(
+            list["versions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["version"] == "Verse")
+        );
+        let track = editor.track();
+        editor.rename_track(track, "Other").unwrap();
+        let compare = json!({"operation":{"kind":"compare","from":"Verse"}});
+        let changed = run(&mut editor, compare.clone());
+        assert_eq!(changed["identical"], false);
+        let restore = |r: &Value| json!({"operation":{"kind":"restore","version":"Verse"},"expected_revision":r});
+        assert!(prepare(&mut editor, restore(&created["revision"])).is_err());
+        let stale = prepare(&mut editor, restore(&changed["revision"])).unwrap();
+        editor.rename_track(track, "Newer").unwrap();
+        assert!(stale.finish(&mut editor, None, &flag).is_err());
+        let latest = run(&mut editor, compare.clone());
+        let cancelled = prepare(&mut editor, restore(&latest["revision"])).unwrap();
+        assert!(
+            cancelled
+                .finish(&mut editor, None, &AtomicBool::new(true))
+                .is_err()
+        );
+        assert_eq!(editor.session.project().track(track).unwrap().name, "Newer");
+        let restored = run(&mut editor, restore(&latest["revision"]));
+        assert_eq!(restored["changed"], true);
+        assert_eq!(run(&mut editor, compare)["identical"], true);
+        assert_eq!(editor.document, document);
+        editor.undo();
+        assert_eq!(editor.session.project().track(track).unwrap().name, "Newer");
+    }
+
+    #[test]
     fn agent_approval_expires_on_reopening_the_same_song_and_on_undo() {
         let root = tempfile::tempdir().unwrap();
         let document = Editor::open(root.path(), SessionOptions::headless())

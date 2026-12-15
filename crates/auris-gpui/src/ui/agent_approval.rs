@@ -352,6 +352,35 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "checkpoints" => {
+            let op = &command["operation"];
+            let reference = |key: &str| op[key].as_str().map(str::to_owned);
+            match op["kind"].as_str()? {
+                "list" => Some(format!(
+                    "{} · #{}",
+                    t(Key::HistoryVersions),
+                    op["offset"].as_u64().unwrap_or_default().saturating_add(1)
+                )),
+                "create" => Some(format!(
+                    "{} · {}",
+                    t(Key::AgentVersionCreate),
+                    reference("name")?
+                )),
+                "compare" => Some(format!(
+                    "{} · {} → {}",
+                    t(Key::AgentVersionCompare),
+                    reference("from")?,
+                    reference("to").unwrap_or_else(|| t(Key::AgentCurrentSong).into())
+                )),
+                "restore" => Some(format!(
+                    "{} · {}\n{}",
+                    t(Key::HistoryRestore),
+                    reference("version")?,
+                    t(Key::AgentVersionRestore)
+                )),
+                _ => None,
+            }
+        }
         "history" => {
             let op = &command["operation"];
             let kind = op["kind"].as_str()?;
@@ -740,6 +769,26 @@ mod tests {
                 && summary.contains("glide_ms")
                 && !summary.contains("unused")
         );
+    }
+
+    #[test]
+    fn checkpoint_cards_distinguish_comparison_from_restoration() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let card = |op| {
+            edit_details(
+                &session,
+                &json!({"action":"checkpoints","operation":op}),
+                auris_i18n::Language::English,
+            )
+            .unwrap()
+        };
+        assert!(card(json!({"kind":"list","offset":20})).contains("#21"));
+        assert!(card(json!({"kind":"create","name":"Verse"})).contains("Verse"));
+        assert!(card(json!({"kind":"compare","from":"Verse"})).contains("Verse → Current song"));
+        assert!(card(json!({"kind":"compare","from":"Verse","to":"#2"})).contains("Verse → #2"));
+        let restore = card(json!({"kind":"restore","version":"#2"}));
+        assert!(restore.contains("#2") && restore.contains("Undo"));
     }
 
     #[test]

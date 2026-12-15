@@ -188,6 +188,10 @@ impl Approval {
             )
         };
         let (label, summary) = match &parsed {
+            Command::Checkpoints { .. } => (
+                "a saved version operation",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::History { .. } | Command::ComposeCue { .. } => (
                 if matches!(parsed, Command::History { .. }) {
                     "a history operation"

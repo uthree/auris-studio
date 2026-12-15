@@ -2799,11 +2799,19 @@ impl Editor {
         if !matches!(
             command,
             auris_session::live_agent::Command::LintProject { audio: true, .. }
+                | auris_session::live_agent::Command::Checkpoints { .. }
                 | auris_session::live_agent::Command::NormalizeMix { .. }
                 | auris_session::live_agent::Command::Accompaniment { .. }
                 | auris_session::live_agent::Command::ModulationSpectrum { .. }
         ) {
             return Err("Unsupported Android worker operation".into());
+        }
+        if matches!(
+            &command,
+            auris_session::live_agent::Command::Checkpoints { .. }
+        ) && command.is_mutating()
+        {
+            self.prepare_history_restore()?;
         }
         self.session
             .begin_agent_job(command, auris_session::Settings::default())
@@ -2816,6 +2824,11 @@ impl Editor {
         lock: Option<&auris_session::phase::Lock>,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> std::result::Result<String, String> {
+        let history = matches!(&result, auris_session::live_agent::AgentResult::History(_));
+        if history && self.session.is_recording() {
+            return Err("Agent history operation interrupted by recording.".into());
+        }
+        let before = self.session.revision();
         let measurement = matches!(
             &result,
             auris_session::live_agent::AgentResult::Modulation(_)
@@ -2831,10 +2844,31 @@ impl Editor {
         else {
             return Err("Unexpected additional worker stage".into());
         };
-        if !measurement {
+        if history && self.session.revision() != before {
+            self.selected_clip = None;
+            self.selected = self.track();
+            // Only a successful restore changes the score. The response is
+            // produced by the local session, never supplied by the model.
+            if let Ok(mut report) = serde_json::from_str::<serde_json::Value>(&reply)
+                && let Ok(missing) = serde_json::from_value(report["missing_assets"].take())
+            {
+                self.missing_assets = missing;
+            }
+        }
+        if !measurement && (!history || self.session.revision() != before) {
             self.problems = None;
         }
         Ok(reply)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    fn prepare_history_restore(&mut self) -> std::result::Result<(), String> {
+        if self.session.is_recording() {
+            return Err("Stop recording before restoring history".into());
+        }
+        #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+        self.end_version_audition();
+        Ok(())
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
@@ -2851,11 +2885,7 @@ impl Editor {
         let reversing = matches!(&command, auris_session::live_agent::Command::History { .. })
             && command.is_mutating();
         if reversing {
-            if self.session.is_recording() {
-                return Err("Stop recording before restoring history".into());
-            }
-            #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-            self.end_version_audition();
+            self.prepare_history_restore()?;
         }
         let removing_selection = matches!(&command,auris_session::live_agent::Command::RemoveTrack{track} if TrackId(*track)==self.track());
         let reply = self.session.agent_command_locked(command, lock, &[])?;
@@ -4888,6 +4918,37 @@ mod tests {
             .unwrap();
         let id = editor.selected_clip.unwrap();
         (temp, editor, id)
+    }
+
+    #[test]
+    fn checkpoint_restore_reports_the_unavailable_recording_and_clears_clip_focus() {
+        use auris_session::{CheckpointOperation, live_agent::Command};
+        let (root, mut editor, id) = open_editor_with_audio_clip();
+        let track = editor.track();
+        editor.session.name_version("Take").unwrap();
+        let folder = editor.document.parent().unwrap();
+        let project = editor.session.project();
+        let source = &project.audio_sources[&project.audio_clip(id).unwrap().source];
+        let path = source.path.resolve(Some(folder)).unwrap();
+        assert!(path.starts_with(root.path()));
+        std::fs::rename(path, root.path().join("Unavailable.wav")).unwrap();
+        editor.rename_track(track, "Changed").unwrap();
+        let cmd = Command::Checkpoints {
+            operation: CheckpointOperation::Restore {
+                version: "Take".into(),
+            },
+            expected_revision: Some(editor.session.agent_document_revision().unwrap()),
+        };
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let result = editor.begin_agent_job(cmd).unwrap().run(&cancel).unwrap();
+        editor.finish_agent_job(result, None, &cancel).unwrap();
+        assert_eq!(editor.selected_clip, None);
+        assert_eq!(editor.missing_assets().len(), 1);
+        assert_eq!(
+            editor.missing_assets()[0].kind,
+            auris_session::MissingAssetKind::Audio
+        );
+        assert_eq!(editor.missing_assets()[0].tracks, vec![track]);
     }
 
     #[test]
