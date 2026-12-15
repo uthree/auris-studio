@@ -3,6 +3,13 @@
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use ::gpui;
 
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+#[path = "../src/agent_modes.rs"]
+mod agent_modes;
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+#[path = "../../auris-gpui/src/ui/agent_selection.rs"]
+mod agent_selection;
+
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 #[path = "../src/editor.rs"]
 #[allow(dead_code)]

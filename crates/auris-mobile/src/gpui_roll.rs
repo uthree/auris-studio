@@ -1211,18 +1211,23 @@ pub(super) fn disclosure_button(
     label: String,
     expanded: bool,
 ) -> Stateful<Div> {
+    #[cfg(target_os = "android")]
     let icon: &'static [u8] = if expanded {
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 6l5 5 5-5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
     } else {
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
     };
+    #[cfg(target_os = "android")]
+    let chevron = crate::gpui::svg().data(icon);
+    // The desktop probe's GPUI only loads SVGs through an asset source.
+    #[cfg(not(target_os = "android"))]
+    let chevron = div().child(if expanded { "⌄" } else { "›" });
     button(id, "")
         .min_h(px(44.))
         .h_auto()
         .flex_shrink_0()
         .child(
-            crate::gpui::svg()
-                .data(icon)
+            chevron
                 .size(px(18.))
                 .text_color(rgb(0xe9edf5))
                 .flex_shrink_0(),

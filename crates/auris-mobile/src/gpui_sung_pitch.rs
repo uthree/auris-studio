@@ -12,7 +12,6 @@ use std::{cell::RefCell, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct SungState {
-    pub(super) hidden: bool,
     pub(super) drag: Option<HandleDrag>,
     cached: RefCell<Option<Rc<Overlay>>>,
 }
@@ -28,15 +27,16 @@ pub(super) struct Overlay {
     spans: Vec<(Ticks, Ticks)>,
 }
 
-impl SungState {
+impl super::GridState {
     pub(super) fn overlay(&self, editor: &Editor, clip: ClipId) -> Option<Rc<Overlay>> {
-        if self.hidden || !editor.is_singer() {
+        if self.preferences.hide_sung_pitch || !editor.is_singer() {
             return None;
         }
         let session = editor.session();
         let revision = session.revision();
         let track = editor.track();
         if let Some(overlay) = self
+            .sung
             .cached
             .borrow()
             .as_ref()
@@ -60,7 +60,7 @@ impl SungState {
                 target.start + target.length,
             ),
         });
-        self.cached.replace(Some(overlay.clone()));
+        self.sung.cached.replace(Some(overlay.clone()));
         Some(overlay)
     }
 }
@@ -275,7 +275,7 @@ mod tests {
             .singer_session()
             .set_note_scoop(clip, 0, Some(Default::default()))
             .unwrap();
-        let mut state = SungState::default();
+        let mut state = super::super::GridState::default();
         let overlay = state.overlay(&editor, clip).unwrap();
         assert!(Rc::ptr_eq(&overlay, &state.overlay(&editor, clip).unwrap()));
         assert_eq!(overlay.spans, vec![(Ticks(120), Ticks(840))]);
@@ -334,7 +334,15 @@ mod tests {
         let final_state = state.overlay(&editor, clip).unwrap();
         assert_eq!(final_state.notes[0].fall.unwrap().depth, 2.);
         assert_eq!(final_state.notes[0].vibrato.unwrap().depth, 1.);
-        state.hidden = true;
+        state.toggle_sung_pitch();
         assert!(state.overlay(&editor, clip).is_none());
+        let path = root.path().join("roll.json");
+        state.save_preferences(&path).unwrap();
+        state.reset_score();
+        assert!(state.overlay(&editor, clip).is_none());
+        let mut restored = super::super::GridState::load(&path);
+        assert!(restored.overlay(&editor, clip).is_none());
+        restored.toggle_sung_pitch();
+        assert!(restored.overlay(&editor, clip).is_some());
     }
 }

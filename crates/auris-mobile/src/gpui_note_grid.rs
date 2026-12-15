@@ -249,6 +249,7 @@ struct RollPreferences {
     piano_roll_grid: PianoRollGrid,
     relative_note_snap: bool,
     snap_note_lengths: bool,
+    hide_sung_pitch: bool,
 }
 
 impl Default for RollPreferences {
@@ -257,6 +258,7 @@ impl Default for RollPreferences {
             piano_roll_grid: PianoRollGrid::default(),
             relative_note_snap: false,
             snap_note_lengths: true,
+            hide_sung_pitch: false,
         }
     }
 }
@@ -316,6 +318,11 @@ impl Default for GridState {
 }
 
 impl GridState {
+    fn toggle_sung_pitch(&mut self) {
+        self.preferences.hide_sung_pitch = !self.preferences.hide_sung_pitch;
+        self.sung.drag = None;
+    }
+
     fn playback(
         &self,
         editor: &Editor,
@@ -740,7 +747,7 @@ impl PianoRoll {
         )
     }
 
-    fn remember_note_snap(&mut self) {
+    fn remember_roll_preferences(&mut self) {
         #[cfg(target_os = "android")]
         if let Some(projects) = &self.projects
             && let Err(error) = self.grid.save_preferences(&projects.roll_settings_path())
@@ -939,9 +946,7 @@ impl PianoRoll {
         }
         let clip_length = editor.length();
         let clip_start = editor.clip_start();
-        let overlay = editable
-            .then(|| self.grid.sung.overlay(editor, clip))
-            .flatten();
+        let overlay = editable.then(|| self.grid.overlay(editor, clip)).flatten();
         let hit_overlay = overlay.clone();
         let handle_drag = self.grid.sung.drag.clone();
         let local_start = start - clip_start;
@@ -1822,7 +1827,7 @@ impl PianoRoll {
                                 }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.grid.preferences.piano_roll_grid = division;
-                                    view.remember_note_snap();
+                                    view.remember_roll_preferences();
                                     view.grid.menu = None;
                                     view.grid.note_drag = None;
                                     cx.notify();
@@ -1839,7 +1844,7 @@ impl PianoRoll {
                                     )
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.grid.preferences.relative_note_snap = relative;
-                                        view.remember_note_snap();
+                                        view.remember_roll_preferences();
                                         cx.notify();
                                     }))
                             },
@@ -1853,7 +1858,7 @@ impl PianoRoll {
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.grid.preferences.snap_note_lengths =
                                         !view.grid.preferences.snap_note_lengths;
-                                    view.remember_note_snap();
+                                    view.remember_roll_preferences();
                                     cx.notify();
                                 })),
                         )
@@ -1978,13 +1983,13 @@ impl PianoRoll {
                     .gap(px(6.))
                     .children(page_controls)
                     .when(self.editor.as_ref().is_ok_and(Editor::is_singer), |bar| {
-                        let visible = !self.grid.sung.hidden;
+                        let visible = !self.grid.preferences.hide_sung_pitch;
                         bar.child(
                             button("roll-sung-pitch", Key::SingerPitchCurve.get(ui_language()))
                                 .bg(rgb(if visible { 0x26635f } else { 0x354760 }))
                                 .on_click(cx.listener(|view, _, _, cx| {
-                                    view.grid.sung.hidden = !view.grid.sung.hidden;
-                                    view.grid.sung.drag = None;
+                                    view.grid.toggle_sung_pitch();
+                                    view.remember_roll_preferences();
                                     cx.notify();
                                 })),
                         )
@@ -2963,6 +2968,7 @@ mod run_tests {
             piano_roll_grid: PianoRollGrid::SixteenthTriplet,
             relative_note_snap: true,
             snap_note_lengths: false,
+            hide_sung_pitch: true,
         };
         grid.preferences = expected;
         grid.bar = 9;
@@ -2976,13 +2982,14 @@ mod run_tests {
         assert_eq!(GridState::load(&path).preferences, expected);
         let data = std::fs::read(&path).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 3);
+        assert_eq!(json.as_object().unwrap().len(), 4);
         let desktop: auris_session::Settings = serde_json::from_slice(&data).unwrap();
         assert_eq!(desktop.piano_roll_grid, expected.piano_roll_grid);
         assert!(desktop.relative_note_snap && !desktop.snap_note_lengths);
         std::fs::write(&path, r#"{"relative_note_snap":true}"#).unwrap();
         let partial = GridState::load(&path).preferences;
         assert!(partial.relative_note_snap && partial.snap_note_lengths);
+        assert!(!partial.hide_sung_pitch);
         std::fs::write(&path, b"{").unwrap();
         assert_eq!(
             GridState::load(&path).preferences,
