@@ -766,17 +766,40 @@ impl PianoRoll {
             && let Ok(cmd) = serde_json::from_str::<serde_json::Value>(args)
             && cmd["action"] == "preview"
             && let Ok(editor) = &self.editor
-            && let Some(folder) = editor.session().project_folder()
-            && let Some(file) = super::agent_analysis::RenderedPreview::from_report(folder, detail)
-        {
+            && let Some(file) = self
+                .agent
+                .history
+                .store()
+                .and_then(|store| {
+                    let path = super::agent_analysis::RenderedPreview::from_archive(
+                        store,
+                        conversation,
+                        detail,
+                    )?;
+                    Some(Source::Archive {
+                        store: store.clone(),
+                        conversation: conversation.to_owned(),
+                        path,
+                    })
+                })
+                .or_else(|| {
+                    Some(Source::Rendered(
+                        super::agent_analysis::RenderedPreview::from_report(
+                            editor.session().project_folder()?,
+                            detail,
+                        )?,
+                    ))
+                }) {
             entry.child(
                 button(
                     ("agent-rendered-preview", id as usize),
                     Key::HistoryListen.get(ui_language()),
                 )
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.open_agent_file_preview(Source::Rendered(file.clone()), cx)
-                })),
+                .on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.open_agent_file_preview(file.clone(), cx)
+                    }),
+                ),
             )
         } else {
             entry

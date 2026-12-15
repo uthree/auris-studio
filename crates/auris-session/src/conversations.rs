@@ -247,6 +247,14 @@ impl ConversationStore {
         crate::conversation_attachments::capture(&self.folder(id)?, paths)
     }
 
+    /// Build a portable attachment reference without disk access. Before reading it on a
+    /// worker, call [`Self::owns_attachment`] to check the actual file and directory links.
+    pub fn archived_attachment_path(&self, id: &str, relative: &Path) -> Option<PathBuf> {
+        let folder = self.folder(id).ok()?;
+        let resolved = crate::conversation_attachments::resolve(&folder, relative);
+        (relative.is_relative() && resolved == folder.join(relative)).then_some(resolved)
+    }
+
     /// Check whether a reference belongs to this conversation's private file archive.
     pub fn owns_attachment(&self, id: &str, path: &Path) -> bool {
         self.folder(id)

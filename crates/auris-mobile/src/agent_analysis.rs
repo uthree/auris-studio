@@ -3,6 +3,7 @@ use super::Editor;
 use auris_session::{
     audio_audition::{Audition, AuditionClip, ListeningJob, ListeningResult},
     audio_inspection::InspectionJob,
+    conversations::ConversationStore,
     live_agent::{AgentJob, AgentResult, Command},
     phase::Lock,
 };
@@ -57,7 +58,42 @@ impl Auditions {
     }
 }
 
+pub(crate) struct PreviewArchive {
+    pub(crate) store: ConversationStore,
+    pub(crate) conversation: String,
+    pub(crate) file: RenderedPreview,
+    pub(crate) report: String,
+}
+
+pub(crate) struct PreviewReply {
+    pub(crate) report: String,
+    pub(crate) local: Option<String>,
+}
+
+impl PreviewArchive {
+    // Only newly rendered output enters the archive. Never capture a path from saved chat.
+    fn capture(&self) -> Result<String, String> {
+        let path = self
+            .file
+            .checked_path()
+            .ok_or("Unavailable audio preview")?;
+        let paths = self
+            .store
+            .capture_attachments(&self.conversation, &[path.to_owned()])?;
+        let archived = paths.first().ok_or("Missing archived preview")?;
+        let digest = archived
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+            .ok_or("Missing preview digest")?;
+        let mut detail: Value = serde_json::from_str(&self.report).map_err(|e| e.to_string())?;
+        detail["preview_digest"] = Value::String(digest.to_owned());
+        Ok(detail.to_string())
+    }
+}
+
 pub(crate) enum Job {
+    ArchivePreview(Box<PreviewArchive>),
     Library(Box<(auris_session::SoundLibraryJob, Command)>),
     Edit(AgentJob),
     Listen(Box<ListeningJob>),
@@ -65,6 +101,7 @@ pub(crate) enum Job {
 }
 
 pub(crate) enum Output {
+    Archived(PreviewReply),
     Library(String),
     Edit(AgentResult),
     Listen(Box<ListeningResult>),
@@ -155,6 +192,20 @@ impl Job {
         progress: impl FnMut(Option<(usize, usize)>),
     ) -> Result<Output, String> {
         match self {
+            Self::ArchivePreview(job) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Preview cancelled".into());
+                }
+                let local = job.capture().ok();
+                #[cfg(target_os = "android")]
+                if local.is_none() {
+                    log::warn!("Could not retain the rendered preview in conversation history");
+                }
+                Ok(Output::Archived(PreviewReply {
+                    report: job.report,
+                    local,
+                }))
+            }
             Self::Library(job) => {
                 let (library, command) = *job;
                 match command {
@@ -187,6 +238,7 @@ impl Job {
 }
 
 pub(crate) enum Reply {
+    Archived(PreviewReply),
     Continue(Job),
     Text(String),
     Audition(Audition),
@@ -201,6 +253,12 @@ impl Output {
         cancel: &AtomicBool,
     ) -> Result<Reply, String> {
         match self {
+            Self::Archived(reply) => {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("Preview cancelled".into());
+                }
+                Ok(Reply::Archived(reply))
+            }
             Self::Library(text) => {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("Sound search cancelled".into());
@@ -261,6 +319,24 @@ mod test_engine;
 pub(crate) struct RenderedPreview(std::path::PathBuf);
 
 impl RenderedPreview {
+    pub(crate) fn from_archive(
+        store: &ConversationStore,
+        id: &str,
+        detail: &str,
+    ) -> Option<std::path::PathBuf> {
+        let report = serde_json::from_str::<Value>(detail).ok()?;
+        let digest = report["preview_digest"].as_str()?;
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        let path = std::path::Path::new(report["files"][0]["path"].as_str()?);
+        let name = Self::file_name(path)?;
+        store.archived_attachment_path(
+            id,
+            &std::path::Path::new("attachments").join(digest).join(name),
+        )
+    }
+
     pub(crate) fn from_report(root: &std::path::Path, detail: &str) -> Option<Self> {
         let report = serde_json::from_str::<serde_json::Value>(detail).ok()?;
         let path = std::path::Path::new(report["files"][0]["path"].as_str()?);
@@ -268,6 +344,10 @@ impl RenderedPreview {
         if path.parent()? != folder {
             return None;
         }
+        Some(Self(folder.join(Self::file_name(path)?)))
+    }
+
+    fn file_name(path: &std::path::Path) -> Option<&str> {
         let name = path.file_name()?.to_str()?;
         let (pid, index) = name
             .strip_prefix("preview-")?
@@ -279,7 +359,7 @@ impl RenderedPreview {
         {
             return None;
         }
-        Some(Self(folder.join(name)))
+        Some(name)
     }
 
     pub(crate) fn checked_path(&self) -> Option<&std::path::Path> {
@@ -298,6 +378,68 @@ mod tests {
     use super::*;
     use auris_session::prelude::SessionOptions;
     use serde_json::json;
+
+    #[test]
+    fn rendered_preview_survives_recovery_and_save_as_only_in_its_own_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("original");
+        let new = root.path().join("recovered");
+        let history = root.path().join("history");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        let store = ConversationStore::for_unsaved_document_in(&old, &history).unwrap();
+        let id = store.create().unwrap().info.id;
+        let dir = old.join(".auris-previews");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preview-23-1.wav");
+        std::fs::write(&path, b"audio").unwrap();
+        let report = json!({"files":[{"path":path}]}).to_string();
+        let job = || {
+            Job::ArchivePreview(Box::new(PreviewArchive {
+                store: store.clone(),
+                conversation: id.clone(),
+                file: RenderedPreview::from_report(&old, &report).unwrap(),
+                report: report.clone(),
+            }))
+        };
+        assert!(job().run(&AtomicBool::new(true)).is_err());
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let cancel = AtomicBool::new(false);
+        let Reply::Archived(reply) = job()
+            .run(&cancel)
+            .unwrap()
+            .finish(&mut editor, None, &cancel)
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(reply.report, report);
+        let local = reply.local.unwrap();
+        ConversationStore::copy_recovery_identity(&old, &new).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let recovered = ConversationStore::for_unsaved_document_in(&new, &history).unwrap();
+        let saved = ConversationStore::for_project(&root.path().join("saved"));
+        recovered.copy_to(&saved).unwrap();
+        for target in [&recovered, &saved] {
+            let file = RenderedPreview::from_archive(target, &id, &local).unwrap();
+            assert!(target.owns_attachment(&id, &file));
+            assert!(!target.owns_attachment("elsewhere", &file));
+            assert_eq!(std::fs::read(file).unwrap(), b"audio");
+            assert!(RenderedPreview::from_archive(target, "../", &local).is_none());
+            assert!(
+                RenderedPreview::from_archive(
+                    target,
+                    &id,
+                    &local.replace("preview-23-1.wav", "private.txt")
+                )
+                .is_none()
+            );
+            assert!(RenderedPreview::from_archive(target, &id, &report).is_none());
+            let mut bad: Value = serde_json::from_str(&local).unwrap();
+            bad["preview_digest"] = json!("../elsewhere");
+            assert!(RenderedPreview::from_archive(target, &id, &bad.to_string()).is_none());
+        }
+    }
 
     #[test]
     fn saved_versions_round_trip_through_the_mobile_agent_worker() {

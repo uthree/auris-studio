@@ -30,6 +30,7 @@ use super::{
     button,
 };
 
+#[derive(Clone)]
 pub(super) enum Source {
     Audition(Arc<auris_session::audio_audition::AuditionClip>),
     Spectrum(String),

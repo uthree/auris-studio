@@ -2242,6 +2242,15 @@ impl AgentPanel {
     }
 
     fn reply_tool(&mut self, args: &Value, result: Result<String, String>) -> Result<(), String> {
+        self.reply_with_local_detail(args, result, None)
+    }
+
+    fn reply_with_local_detail(
+        &mut self,
+        args: &Value,
+        result: Result<String, String>,
+        local: Option<String>,
+    ) -> Result<(), String> {
         let ok = result.is_ok();
         let detail = result.unwrap_or_else(|error| error);
         if ok
@@ -2270,7 +2279,7 @@ impl AgentPanel {
                 args: args.to_string(),
                 ok,
                 line,
-                detail: detail.clone(),
+                detail: local.unwrap_or_else(|| detail.clone()),
             },
             self.settings.profile().model.clone(),
         );
@@ -2730,7 +2739,32 @@ impl AgentPanel {
                     }
                 }
             };
+            let result = match result {
+                Ok(agent_analysis::Reply::Text(report))
+                    if job.command["action"] == "preview"
+                        && let Some(store) = self.history.store()
+                        && let Some(active) = &self.history.active
+                        && let Some(folder) = editor.session().project_folder()
+                        && let Some(file) =
+                            agent_analysis::RenderedPreview::from_report(folder, &report) =>
+                {
+                    Ok(agent_analysis::Reply::Continue(
+                        agent_analysis::Job::ArchivePreview(Box::new(
+                            agent_analysis::PreviewArchive {
+                                store: store.clone(),
+                                conversation: active.info.id.clone(),
+                                file,
+                                report,
+                            },
+                        )),
+                    ))
+                }
+                other => other,
+            };
             let sent = match result {
+                Ok(agent_analysis::Reply::Archived(reply)) => {
+                    self.reply_with_local_detail(&job.command, Ok(reply.report), reply.local)
+                }
                 Ok(agent_analysis::Reply::Continue(next)) => {
                     match self.spawn_agent_job(
                         next,
