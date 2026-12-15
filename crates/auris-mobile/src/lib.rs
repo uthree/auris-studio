@@ -24,6 +24,11 @@ mod agent_modes;
 #[path = "../../auris-gpui/src/ui/agent_selection.rs"]
 mod agent_selection;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_tool_events.rs"]
+mod agent_tool_events;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_tool_history;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod auto_sing;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod queued_selection;

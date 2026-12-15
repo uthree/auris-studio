@@ -954,6 +954,7 @@ impl Drop for PendingAgentJob {
 }
 
 pub(super) struct AgentPanel {
+    tool_history: crate::agent_tool_history::ToolHistory,
     pub(crate) midi: Option<crate::agent_midi::Draft>,
     midi_pending: bool,
     pub(crate) midi_render: Option<Task<()>>,
@@ -1023,6 +1024,7 @@ impl AgentPanel {
         Self {
             settings,
             midi: None,
+            tool_history: Default::default(),
             midi_pending: false,
             midi_render: None,
             job: None,
@@ -1803,6 +1805,7 @@ impl AgentPanel {
     }
 
     fn finish(&mut self, editor: &mut Editor) {
+        self.tool_history = Default::default();
         if self.busy && !self.manual_compact {
             editor.end_agent_request();
         }
@@ -1933,6 +1936,7 @@ impl AgentPanel {
             .as_ref()
             .ok_or("The agent is disconnected")?
             .send(&wire)?;
+        self.tool_history.recorded_edit(true);
         self.history.push(
             ConversationContent::Tool {
                 name: "edit_project".into(),
@@ -1976,6 +1980,7 @@ impl AgentPanel {
             self.settings.profile().model.clone(),
         );
 
+        self.tool_history.recorded_edit(ok);
         self.send(json!({"event":"edit_result","ok":ok,"text":detail}))
     }
 
@@ -2060,6 +2065,11 @@ impl AgentPanel {
     }
 
     fn receive(&mut self, editor: &mut Editor, event: Value) -> Result<(), String> {
+        if let Some(row) = self.tool_history.observe(&event) {
+            self.history
+                .push(row, self.settings.profile().model.clone());
+            self.follow_reply();
+        }
         match event["event"].as_str().unwrap_or_default() {
             "permission" => {
                 // A new request supersedes any unredeemed permission, even if denied.
@@ -2177,6 +2187,7 @@ impl AgentPanel {
                             self.settings.profile().model.clone(),
                         );
                         self.follow_reply();
+                        self.tool_history.recorded_edit(true);
                         self.send(json!({"event":"edit_result","ok":true,"text":detail}))?;
                         self.save_history();
                     }
@@ -2395,6 +2406,7 @@ impl AgentPanel {
                         },
                         self.settings.profile().model.clone(),
                     );
+                    self.tool_history.recorded_edit(true);
                     self.send(json!({"event":"edit_result","ok":true,"inspection":report}))
                 }
                 Ok(agent_analysis::Reply::Text(text)) => self.reply_tool(&job.command, Ok(text)),

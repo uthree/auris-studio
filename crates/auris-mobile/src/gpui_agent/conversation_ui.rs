@@ -608,10 +608,21 @@ impl PianoRoll {
                 args,
                 line,
                 detail,
-                ..
+                ok,
             } => (
-                Some(Key::AgentTranscriptTool),
-                format!("{name} · {line}"),
+                Some(if *ok {
+                    Key::AgentTranscriptTool
+                } else {
+                    Key::AgentTranscriptError
+                }),
+                format!(
+                    "{} {name} · {line}",
+                    // The Android UI font lacks the desktop ballot X.
+                    match super::agent_transcript::tool_mark(*ok, line) {
+                        "✗" => "×",
+                        mark => mark,
+                    }
+                ),
                 Some(format!("{args}\n{detail}")),
             ),
             ConversationContent::Choices { .. } => {
@@ -677,8 +688,11 @@ impl PianoRoll {
         match detail {
             Some(detail) => entry
                 .child(
-                    button(("agent-message-details", id as usize), text).on_click(cx.listener(
-                        move |view, _, _, cx| {
+                    button(("agent-message-details", id as usize), "")
+                        .w_full()
+                        .min_h(px(44.))
+                        .child(div().flex_1().min_w_0().text_ellipsis().child(text))
+                        .on_click(cx.listener(move |view, _, _, cx| {
                             let expanded = if preview {
                                 &mut view.agent.preview_expanded
                             } else {
@@ -686,8 +700,7 @@ impl PianoRoll {
                             };
                             *expanded = (*expanded != Some(id)).then_some(id);
                             cx.notify();
-                        },
-                    )),
+                        })),
                 )
                 .children((expanded == Some(id)).then_some(detail)),
             None => entry

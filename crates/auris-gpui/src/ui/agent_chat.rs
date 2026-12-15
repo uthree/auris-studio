@@ -665,35 +665,16 @@ pub(crate) fn parse_event(line: &str) -> Option<AgentEvent> {
         "call" => {
             let tool = text("tool");
             AgentEvent::Call {
-                call_id: parsed
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("legacy:{tool}")),
+                call_id: super::agent_tool_events::call_id(&parsed, &tool),
                 tool,
-                args: parsed
-                    .get("args")
-                    .and_then(|args| {
-                        args.as_str()
-                            .and_then(|args| serde_json::from_str::<serde_json::Value>(args).ok())
-                            .as_ref()
-                            .map_or_else(
-                                || serde_json::to_string_pretty(args).ok(),
-                                |args| serde_json::to_string_pretty(args).ok(),
-                            )
-                    })
-                    .unwrap_or_default(),
+                args: super::agent_tool_events::arguments(&parsed),
             }
         }
         "result" => {
             let detail = text("text");
             let tool = text("tool");
             AgentEvent::Result {
-                call_id: parsed
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("legacy:{tool}")),
+                call_id: super::agent_tool_events::call_id(&parsed, &tool),
                 tool,
                 ok: parsed
                     .get("ok")
