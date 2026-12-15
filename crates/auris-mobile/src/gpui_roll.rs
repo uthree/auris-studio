@@ -245,6 +245,9 @@ mod recording;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/recording_ui.rs"]
 mod recording_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_reference_take.rs"]
+mod reference_take;
 #[path = "../../auris-gpui/src/ui/roll_drum.rs"]
 mod roll_drum;
 #[path = "../../auris-gpui/src/ui/roll_glissando.rs"]
@@ -379,6 +382,8 @@ pub(super) struct PianoRoll {
     message: Option<SharedString>,
     audio: audio::AudioState,
     #[cfg(target_os = "android")]
+    reference_take: Option<reference_take::Take>,
+    #[cfg(target_os = "android")]
     midi: midi::MidiState,
     #[cfg(target_os = "android")]
     recording: recording::RecordingState,
@@ -455,7 +460,14 @@ impl PianoRoll {
                 }
             }
             #[cfg(target_os = "android")]
-            view.midi_foreground(window.is_window_active(), cx);
+            {
+                if !window.is_window_active() {
+                    view.stop_reference_take(false, cx);
+                }
+                if view.reference_take.is_none() {
+                    view.midi_foreground(window.is_window_active(), cx);
+                }
+            }
             if !window.is_window_active() && view.audio.active() {
                 view.stop_audio(cx);
             }
@@ -491,6 +503,8 @@ impl PianoRoll {
             Panel::Roll
         };
         Self {
+            #[cfg(target_os = "android")]
+            reference_take: None,
             #[cfg(target_os = "android")]
             midi: midi::MidiState::new(
                 projects
@@ -748,6 +762,10 @@ impl Render for PianoRoll {
                     log::debug!("could not release an attachment preview: {error}");
                 }
             }
+        }
+        #[cfg(target_os = "android")]
+        if let Some(take) = &self.reference_take {
+            return panel.child(self.render_reference_take(take, cx));
         }
         #[cfg(target_os = "android")]
         if let Some(label) = self.document_transfer {

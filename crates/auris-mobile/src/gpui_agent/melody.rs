@@ -235,6 +235,18 @@ impl PianoRoll {
             .child(Key::AgentMidiHint.get(lang))
             .child(
                 row()
+                    .child(
+                        button("record-melody", Key::AgentMidiRecord.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| view.start_reference_take(false, cx)),
+                        ),
+                    )
+                    .child(
+                        button("voice-melody", Key::AgentMidiVoice.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.request_melody_voice(cx))),
+                    ),
+            )
+            .child(
+                row()
                     .child(button("part-back", "‹").on_click(act(Part(-1))))
                     .child(format!(
                         "{}/{} {}",

@@ -19,8 +19,8 @@ const POLL: Duration = Duration::from_millis(100);
 
 pub(super) struct MidiState {
     path: Option<PathBuf>,
-    preferences: MidiPreferences,
-    foreground: bool,
+    pub(super) preferences: MidiPreferences,
+    pub(super) foreground: bool,
     poll: Option<Task<()>>,
     opened_audio: bool,
     audio_failed: bool,

@@ -21,6 +21,10 @@ pub(super) enum Action {
     Undo,
 }
 
+enum Change {
+    Note(usize, Option<Note>, bool),
+    Take(Vec<Note>, Option<usize>, i64, u8),
+}
 pub(super) struct Draft {
     pub score: MidiReference,
     pub replacing: Option<PathBuf>,
@@ -29,7 +33,7 @@ pub(super) struct Draft {
     pub selected: Option<usize>,
     pub low: u8,
     pub start: i64,
-    undo: Vec<(usize, usize, Option<Note>, bool)>,
+    undo: Vec<(usize, Change)>,
 }
 
 impl Draft {
@@ -71,11 +75,35 @@ impl Draft {
         self.notes().get(self.selected?)
     }
     fn remember(&mut self, i: usize, deleted: bool) {
+        self.push(Change::Note(i, self.notes().get(i).cloned(), deleted));
+    }
+    pub fn land_take(&mut self, notes: Vec<Note>) -> Result<(), String> {
+        if notes == self.notes() {
+            return Ok(());
+        }
+        let old = std::mem::replace(&mut self.score.tracks[self.track].notes, notes);
+        if let Err(error) = self.score.encode() {
+            self.score.tracks[self.track].notes = old;
+            return Err(error);
+        }
+        // Whole takes may approach the reference size limit. Retain only one full backup.
+        if let Some(i) = self
+            .undo
+            .iter()
+            .rposition(|(_, change)| matches!(change, Change::Take(..)))
+        {
+            self.undo.drain(..=i);
+        }
+        self.push(Change::Take(old, self.selected, self.start, self.low));
+        self.selected = self.notes().iter().position(|n| n.start.0 >= self.start);
+        self.focus();
+        Ok(())
+    }
+    fn push(&mut self, change: Change) {
         if self.undo.len() == 128 {
             self.undo.remove(0);
         }
-        self.undo
-            .push((self.track, i, self.notes().get(i).cloned(), deleted));
+        self.undo.push((self.track, change));
     }
     pub fn lyric(&mut self, value: &str) {
         if let Some(i) = self.selected
@@ -138,9 +166,19 @@ impl Draft {
                 self.selected = Some(i);
             }
             Undo => {
-                if let Some((track, i, prior, deleted)) = self.undo.pop() {
+                if let Some((track, change)) = self.undo.pop() {
                     self.track = track;
                     let notes = &mut self.score.tracks[track].notes;
+                    let (i, prior, deleted) = match change {
+                        Change::Take(old, selected, start, low) => {
+                            self.start = start;
+                            self.low = low;
+                            *notes = old;
+                            self.selected = selected;
+                            return;
+                        }
+                        Change::Note(i, n, deleted) => (i, n, deleted),
+                    };
                     self.selected = prior.as_ref().map(|_| i);
                     match prior {
                         None => {
@@ -180,6 +218,36 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::{Action::*, *};
+    #[test]
+    fn recording_merges_as_one_undo_and_rejects_invalid_notes() {
+        let mut d = Draft::new(
+            MidiReference::new("part".into(), Default::default(), Default::default()),
+            "chat".into(),
+            None,
+        );
+        d.apply(Cell(60, 0));
+        let before = d.score.clone();
+        let mut notes = d.notes().to_vec();
+        notes.push(Note::new(64, Ticks(STEP), Ticks(STEP)));
+        notes.push(Note::new(67, Ticks(STEP * 2), Ticks(STEP)));
+        d.land_take(notes).unwrap();
+        assert_eq!(d.notes().len(), 3);
+        let mut invalid = d.notes().to_vec();
+        invalid[0].length = Ticks::ZERO;
+        assert!(d.land_take(invalid).is_err());
+        assert_eq!(d.notes().len(), 3);
+        d.apply(Undo);
+        assert_eq!(d.score, before);
+        d.apply(Undo);
+        assert!(d.notes().is_empty());
+        d.apply(Page(1));
+        d.land_take(vec![Note::new(80, Ticks(PAGE * 5), Ticks(STEP))])
+            .unwrap();
+        assert_eq!(d.start, PAGE * 5);
+        d.apply(Undo);
+        assert_eq!((d.low, d.start), (60, PAGE));
+    }
+
     #[test]
     fn editing_a_copy_leaves_the_original_file_and_reading_intact() {
         let mut score = MidiReference::new("Singer".into(), Default::default(), Default::default());

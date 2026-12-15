@@ -25,6 +25,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_commitBack(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Take,
     Issue,
     Crash,
     Recovery,
@@ -109,6 +110,9 @@ impl PianoRoll {
     }
 
     fn back_action(&self) -> Option<Action> {
+        if self.reference_take.is_some() {
+            return Some(Action::Take);
+        }
         if self.document_transfer.is_some() {
             return None;
         }
@@ -190,6 +194,7 @@ impl PianoRoll {
 
     fn dismiss(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            Action::Take => return self.stop_reference_take(true, cx),
             Action::Issue => return self.leave_issue(cx),
             Action::Crash => {
                 self.crash = None;

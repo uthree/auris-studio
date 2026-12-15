@@ -28,6 +28,7 @@ pub(super) struct RecordingState {
 
 #[derive(Clone, Copy)]
 enum MicrophoneUse {
+    Melody,
     Record,
     Monitor(TrackId),
 }
@@ -72,6 +73,10 @@ impl PianoRoll {
         }
     }
 
+    pub(crate) fn request_melody_voice(&mut self, cx: &mut Context<Self>) {
+        self.stop_reference_audio();
+        self.request_microphone(MicrophoneUse::Melody, cx);
+    }
     fn request_microphone(&mut self, request: MicrophoneUse, cx: &mut Context<Self>) {
         if self.recording.requesting {
             return;
@@ -110,6 +115,10 @@ impl PianoRoll {
                 {
                     if granted {
                         let result = match request {
+                            MicrophoneUse::Melody => {
+                                view.start_reference_take(true, cx);
+                                Ok(())
+                            }
                             MicrophoneUse::Record => view.start_take(Editor::start_recording, cx),
                             MicrophoneUse::Monitor(track) => view.set_monitor(track, true, cx),
                         };

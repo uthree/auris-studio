@@ -266,10 +266,81 @@ impl MidiReference {
     }
 }
 
+impl crate::Session {
+    /// Fold additional recording clips into a detached score part, keeping absolute onsets.
+    /// Only use this in a reference session with one clip per part.
+    pub fn fold_reference_take(
+        &mut self,
+        part: auris_core::ClipId,
+        parts: &[auris_core::ClipId],
+    ) -> Result<(), crate::SessionError> {
+        use auris_core::{ClipId, time::Ticks};
+        let Some(track) = self.track_of_clip(part) else {
+            return Ok(());
+        };
+        let Some(base) = self.midi_clip(part).cloned() else {
+            return Ok(());
+        };
+        let strays: Vec<MidiClip> = self
+            .project()
+            .track(track)
+            .and_then(|track| track.kind.note_clips())
+            .map(|clips| {
+                clips
+                    .iter()
+                    .filter(|clip| clip.id != part && !parts.contains(&clip.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if strays.is_empty() {
+            return Ok(());
+        }
+        let mut notes = base.notes.clone();
+        let mut end = base.start + base.length;
+        for stray in &strays {
+            let offset = stray.start.raw() - base.start.raw();
+            notes.extend(stray.notes.iter().filter_map(|note| {
+                let start = note.start.raw() + offset;
+                (start >= 0).then(|| {
+                    let mut note = note.clone();
+                    note.start = Ticks(start);
+                    note
+                })
+            }));
+            end = end.max(stray.start + stray.length);
+        }
+        notes.sort_by_key(|note| (note.start, note.pitch));
+        let ids: Vec<ClipId> = strays.iter().map(|clip| clip.id).collect();
+        self.resize_clip(part, end)
+            .and_then(|()| self.replace_notes(part, notes))
+            .and_then(|()| self.remove_clips(&ids))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use auris_core::time::Ticks;
+
+    #[test]
+    fn fold_reference_recording_beyond_the_end_keeps_the_take_offset() {
+        let mut session = crate::Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("melody").unwrap();
+        let beat = Ticks::QUARTER;
+        let base = session
+            .add_midi_clip(track, "part", Ticks::ZERO, beat)
+            .unwrap();
+        let extra = session
+            .add_midi_clip(track, "take", beat * 4, beat * 2)
+            .unwrap();
+        session.add_note(extra, Note::new(64, beat, beat)).unwrap();
+        session.fold_reference_take(base, &[base]).unwrap();
+        let clip = session.midi_clip(base).unwrap();
+        assert_eq!(clip.notes[0].start, beat * 5);
+        assert_eq!(clip.length, beat * 6);
+        assert!(session.midi_clip(extra).is_none());
+    }
 
     #[test]
     fn audition_preserves_origin_ramps_gaps_and_page_start() {

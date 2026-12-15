@@ -954,7 +954,7 @@ impl Drop for PendingAgentJob {
 }
 
 pub(super) struct AgentPanel {
-    midi: Option<crate::agent_midi::Draft>,
+    pub(crate) midi: Option<crate::agent_midi::Draft>,
     midi_pending: bool,
     pub(crate) midi_render: Option<Task<()>>,
     job: Option<PendingAgentJob>,
@@ -992,7 +992,7 @@ pub(super) struct AgentPanel {
     queue_paused: bool,
     history: History,
     issue_invitation: Option<(String, auris_session::issue_report::Suggestion)>,
-    status: Option<String>,
+    pub(crate) status: Option<String>,
     transcript_window: crate::agent_limits::TranscriptWindow,
     preview_window: crate::agent_limits::TranscriptWindow,
     scroll: ScrollHandle,
