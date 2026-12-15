@@ -938,24 +938,14 @@ impl AurisApp {
     /// Splits the addressed selection as one edit and selects all right-hand arrivals.
     fn split_clips_for_command(&mut self, clip: ClipId, at: Ticks) {
         let chosen = self.clips_for_command(clip);
-        self.session.begin_transaction(Edit::SplitClip);
-        let mut rights = std::collections::BTreeSet::new();
-        let mut failure = None;
-        for chosen_clip in chosen {
-            match self.session.split_clip(chosen_clip, at) {
-                Ok(right) => {
-                    rights.insert(right);
-                }
-                Err(error) => failure = Some(error),
+        match self.session.split_clips(&chosen, at) {
+            Ok(rights) if !rights.is_empty() => {
+                self.select_clips(rights.into_iter().collect(), None);
+                self.selected_notes.clear();
+                self.set_status(self.t(Key::SplitClipStatus));
             }
-        }
-        self.session.end_transaction();
-        if !rights.is_empty() {
-            self.select_clips(rights, None);
-            self.selected_notes.clear();
-            self.set_status(self.t(Key::SplitClipStatus));
-        } else if let Some(error) = failure {
-            self.set_failed_status(self.failure(Key::MenuSplitAtPlayhead, &error));
+            Ok(_) => {}
+            Err(error) => self.set_failed_status(self.failure(Key::MenuSplitAtPlayhead, &error)),
         }
     }
 
@@ -1411,11 +1401,9 @@ impl AurisApp {
             MenuCommand::ToggleClipMute(clip) => {
                 let muted = self.clip_is_muted(clip);
                 let chosen = self.clips_for_command(clip);
-                self.session.begin_transaction(Edit::MuteClip);
-                for chosen_clip in chosen {
-                    let _ = self.session.set_clip_muted(chosen_clip, !muted);
+                if let Err(error) = self.session.set_clips_muted(&chosen, !muted) {
+                    self.set_failed_status(self.failure(Key::MenuMuteClip, &error));
                 }
-                self.session.end_transaction();
             }
             MenuCommand::SplitClipAtPlayhead(clip) => {
                 let at = self.playhead_ticks();

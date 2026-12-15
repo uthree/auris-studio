@@ -29,6 +29,70 @@ use crate::history::Edit;
 use super::Session;
 
 impl Session {
+    // A timeline frontend can extend the same transaction to follow the new song length.
+    fn clip_batch<T>(
+        &mut self,
+        edit: Edit,
+        apply: impl FnOnce(&mut Self) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        let own = self.transaction.is_none();
+        if own {
+            self.begin_transaction(edit);
+        }
+        let result = apply(self);
+        if own {
+            if result.is_ok() {
+                self.end_transaction();
+            } else {
+                self.revert_transaction();
+            }
+        }
+        result
+    }
+
+    /// Set a selection to the same mute state in one history step.
+    pub fn set_clips_muted(&mut self, ids: &[ClipId], muted: bool) -> Result<(), SessionError> {
+        self.clip_batch(Edit::MuteClip, |session| {
+            for &id in ids {
+                session.set_clip_muted(id, muted)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Invert each selected clip's loop and return the number now looping.
+    pub fn toggle_clip_loops(&mut self, ids: &[ClipId]) -> Result<usize, SessionError> {
+        self.clip_batch(Edit::LoopClip, |session| {
+            let mut looped = 0;
+            for &id in ids {
+                looped += usize::from(session.toggle_clip_loop(id)?);
+            }
+            Ok(looped)
+        })
+    }
+
+    /// Split the clips crossing the cursor and return their right halves in selection order.
+    /// A clip outside the cut is left alone. If none can split, report the last refusal.
+    pub fn split_clips(&mut self, ids: &[ClipId], at: Ticks) -> Result<Vec<ClipId>, SessionError> {
+        self.clip_batch(Edit::SplitClip, |session| {
+            let mut rights = Vec::new();
+            let mut failure = None;
+            for &id in ids {
+                match session.split_clip(id, at) {
+                    Ok(right) => rights.push(right),
+                    Err(error @ SessionError::CannotSplit(_)) => failure = Some(error),
+                    Err(error) => return Err(error),
+                }
+            }
+            if rights.is_empty()
+                && let Some(error) = failure
+            {
+                return Err(error);
+            }
+            Ok(rights)
+        })
+    }
+
     /// Resize a playback window while preserving authored MIDI notes and generation recipes.
     /// Audio windows use the ordinary validated trim command.
     pub fn resize_clip_window(&mut self, clip: ClipId, end: Ticks) -> Result<(), SessionError> {

@@ -5,7 +5,7 @@ use auris_i18n::{Key, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
 use crate::{
-    editor::{ClipAction, ClipRow, Editor},
+    editor::{BatchClipEdit, ClipAction, ClipRow, Editor},
     gpui::{
         AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
         ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
@@ -1122,6 +1122,51 @@ pub(super) fn clip_actions(
                             Key::MobileSelectClips.get(ui_language()),
                             selected.len()
                         ))
+                        .children(
+                            [
+                                (
+                                    "multi-mute",
+                                    Key::MenuMuteClip,
+                                    BatchClipEdit::Mute(!clip.muted),
+                                    clip.muted,
+                                ),
+                                (
+                                    "multi-loop",
+                                    Key::MenuLoopClip,
+                                    BatchClipEdit::Loop,
+                                    clip.length > clip.content_length,
+                                ),
+                                (
+                                    "multi-split",
+                                    Key::MenuSplitAtPlayhead,
+                                    BatchClipEdit::Split(
+                                        playhead.unwrap_or_else(|| editor.initial_cue()),
+                                    ),
+                                    false,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(key, label, action, active)| {
+                                let control = button(key, label.get(ui_language()))
+                                    .when(active, |b| b.bg(rgb(0x26635f)));
+                                if let BatchClipEdit::Split(at) = action
+                                    && !selected.iter().any(|&clip| {
+                                        let session = editor.session();
+                                        session
+                                            .clip_start(clip)
+                                            .zip(session.clip_content_length(clip))
+                                            .is_some_and(|(start, len)| {
+                                                start < at && at < start + len
+                                            })
+                                    })
+                                {
+                                    return control.opacity(0.5);
+                                }
+                                control.on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.edit_selected_clips(id, action), cx);
+                                }))
+                            }),
+                        )
                         .child(
                             button("multi-all", Key::CmdSelectAllClips.get(ui_language()))
                                 .on_click(cx.listener(move |view, _, _, cx| {

@@ -202,6 +202,14 @@ pub(super) fn roll_translation(
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 #[derive(Clone, Copy)]
+pub(super) enum BatchClipEdit {
+    Mute(bool),
+    Loop,
+    Split(Ticks),
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
 pub(super) enum ClipAction {
     Copy,
     Cut,
@@ -1902,6 +1910,39 @@ impl Editor {
                 joining: false,
             });
         }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn edit_selected_clips(&mut self, id: ClipId, action: BatchClipEdit) -> Result<()> {
+        let Some(ids) = self.clip_selection(id).map(<[_]>::to_vec) else {
+            return Ok(());
+        };
+        let follow = self.follow_timeline_loop();
+        self.session.begin_transaction(match action {
+            BatchClipEdit::Mute(_) => Edit::MuteClip,
+            BatchClipEdit::Loop => Edit::LoopClip,
+            BatchClipEdit::Split(_) => Edit::SplitClip,
+        });
+        let result = match action {
+            BatchClipEdit::Mute(muted) => self.session.set_clips_muted(&ids, muted).map(|_| ids),
+            BatchClipEdit::Loop => self.session.toggle_clip_loops(&ids).map(|_| ids),
+            BatchClipEdit::Split(at) => self.session.split_clips(&ids, at),
+        };
+        let ids = match result {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.session.revert_transaction();
+                return Err(error.into());
+            }
+        };
+        self.finish_timeline_edit(follow);
+        self.select_clip(ids[0])?;
+        self.clip_draft = Some(ClipDraft {
+            revision: self.session.revision(),
+            ids,
+            joining: false,
+        });
         Ok(())
     }
 
@@ -4260,6 +4301,62 @@ mod tests {
         }
         editor.undo();
         assert!(editor.session.all_clip_ids().eq(originals));
+    }
+
+    #[test]
+    fn batch_clip_mute_loop_and_split_keep_selection_and_undo_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let second = editor.clip().unwrap().id;
+        editor.duplicate_clip(second).unwrap();
+        let later = editor.clip().unwrap().id;
+        editor.select_clip(first).unwrap();
+        let select = |editor: &mut Editor| {
+            editor.begin_clip_selection(first).unwrap();
+            editor.toggle_clip_target(first, second).unwrap();
+        };
+        let before = editor.session.project().clone();
+        select(&mut editor);
+        editor
+            .edit_selected_clips(first, BatchClipEdit::Mute(true))
+            .unwrap();
+        for id in [first, second] {
+            assert!(editor.session.project().midi_clip(id).unwrap().1.muted);
+        }
+        assert_eq!(editor.clip_selection(first).unwrap(), &[first, second]);
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        select(&mut editor);
+        editor
+            .edit_selected_clips(first, BatchClipEdit::Loop)
+            .unwrap();
+        assert!(editor.session.clip_is_looped(first));
+        assert!(editor.session.clip_is_looped(second));
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        select(&mut editor);
+        editor.toggle_clip_target(first, later).unwrap();
+        assert!(
+            editor
+                .edit_selected_clips(first, BatchClipEdit::Split(Ticks::ZERO))
+                .is_err()
+        );
+        editor
+            .edit_selected_clips(first, BatchClipEdit::Split(Ticks(240)))
+            .unwrap();
+        let rights = editor
+            .clip_selection(editor.selected_clip.unwrap())
+            .unwrap();
+        assert_eq!(rights.len(), 2);
+        assert!(
+            rights
+                .iter()
+                .all(|&id| editor.session.clip_start(id) == Some(Ticks(240)))
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
     }
 
     #[test]

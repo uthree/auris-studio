@@ -607,14 +607,13 @@ impl AurisApp {
     /// that was clicked, because a mixed selection has no single answer to flip.
     pub(crate) fn toggle_clip_loop(&mut self, clip: ClipId) {
         let chosen = self.clips_for_command(clip);
-        let mut looped = 0usize;
-        self.session.begin_transaction(Edit::LoopClip);
-        for clip in &chosen {
-            if self.session.toggle_clip_loop(*clip).unwrap_or(false) {
-                looped += 1;
+        let looped = match self.session.toggle_clip_loops(&chosen) {
+            Ok(count) => count,
+            Err(error) => {
+                self.set_failed_status(self.failure(Key::MenuLoopClip, &error));
+                return;
             }
-        }
-        self.session.end_transaction();
+        };
         self.set_status(self.t(match looped * 2 >= chosen.len() {
             true => Key::ClipLooped,
             false => Key::ClipUnlooped,
