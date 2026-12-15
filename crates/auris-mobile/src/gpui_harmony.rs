@@ -119,6 +119,13 @@ pub(super) fn harmony_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div 
                 |numeral| format!("{}  ({numeral})", numeral.name_in(harmony.key_at(at))),
             );
             let row = harmony_row(at, signatures)
+                .when(point.chord.is_some(), |row| {
+                    row.child(
+                        button(("audition-chord", index), t(TextKey::PhysicalAudition)).on_click(
+                            cx.listener(move |view, _, _, cx| view.audition_chord(at, false, cx)),
+                        ),
+                    )
+                })
                 .child(
                     button(("chord-value", index), caption).on_click(cx.listener(
                         move |view, _, _, cx| {
@@ -166,6 +173,7 @@ pub(super) fn harmony_lanes(
     editor: &Editor,
     (from, to): (Ticks, Ticks),
     key_width: Pixels,
+    listen: bool,
     cx: &Context<PianoRoll>,
 ) -> Div {
     let harmony = editor.harmony();
@@ -198,6 +206,7 @@ pub(super) fn harmony_lanes(
             }))
         }));
     let chord_lane = div()
+        .id("harmony-chord-lane")
         .relative()
         .flex_1()
         .h(px(27.))
@@ -216,11 +225,45 @@ pub(super) fn harmony_lanes(
                         0x26635f,
                     )
                     .id(("harmony-chord-block", index))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit_harmony_value(HarmonyKind::Chord, at, cx);
-                    }))
+                    .when(!listen, |block| {
+                        block.on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit_harmony_value(HarmonyKind::Chord, at, cx);
+                        }))
+                    })
                 }),
         );
+    let chord_lane = if listen {
+        use super::pointer_input::{Pointer, pointer_input};
+        pointer_input(chord_lane, cx, move |view, area, phase, pos, cx| {
+            match phase {
+                Pointer::Start => {
+                    view.release_audition();
+                    view.arrangement.chord_sweep = true;
+                }
+                Pointer::Move if view.arrangement.chord_sweep => {}
+                Pointer::End if view.arrangement.chord_sweep => {
+                    view.arrangement.chord_sweep = false;
+                    view.end_chord_sweep();
+                    return;
+                }
+                Pointer::Cancel if view.arrangement.chord_sweep => {
+                    view.arrangement.chord_sweep = false;
+                    view.release_audition();
+                    return;
+                }
+                _ => return,
+            }
+            if !area.contains(&pos) {
+                view.release_audition();
+                return;
+            }
+            let fraction = (pos.x - area.origin.x) / area.size.width.max(px(1.));
+            let tick = from + Ticks((fraction * (to - from).raw() as f32).floor() as i64);
+            view.audition_chord(tick.min(to - Ticks(1)), true, cx);
+        })
+    } else {
+        chord_lane
+    };
     let label = |text| {
         div()
             .w(key_width)
@@ -243,7 +286,23 @@ pub(super) fn harmony_lanes(
         .child(
             div()
                 .flex()
-                .child(label(t(TextKey::CmdShowChordLane)))
+                .child(
+                    label(t(if listen {
+                        TextKey::PhysicalAudition
+                    } else {
+                        TextKey::CmdShowChordLane
+                    }))
+                    .id("chord-lane-listen")
+                    .bg(rgb(if listen { 0x26635f } else { 0x354760 }))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.release_audition();
+                        view.arrangement.chord_sweep = false;
+                        view.arrangement.listen_chords = !view.arrangement.listen_chords;
+                        cx.notify();
+                    })),
+                )
                 .child(chord_lane),
         )
 }

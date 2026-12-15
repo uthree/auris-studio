@@ -3694,6 +3694,29 @@ impl Editor {
         feature = "gpui-desktop-probe",
         all(target_os = "android", feature = "gpui-experiment")
     ))]
+    pub(super) fn audition_chord(
+        &mut self,
+        track: TrackId,
+        pitches: &[u8],
+        velocity: f32,
+    ) -> Result<()> {
+        self.start_audio()?;
+        self.session.notes_on(track, pitches, velocity);
+        Ok(())
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) fn release_chord(&mut self, track: TrackId, pitches: &[u8]) {
+        self.session.notes_off(track, pitches);
+    }
+
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
     pub(super) fn audition_selection(&mut self, notes: &[RollNote]) -> Result<std::time::Duration> {
         self.roll_selection_clip(notes)?;
         self.start_audio()?;

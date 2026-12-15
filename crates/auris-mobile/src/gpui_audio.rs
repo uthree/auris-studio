@@ -17,14 +17,18 @@ use super::{Panel, PianoRoll};
 #[path = "gpui_sung_preview.rs"]
 mod sung_preview;
 
+#[path = "../../auris-gpui/src/chord_audition.rs"]
+mod chord_audition;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(33);
 // Android delivers a tap on release. Give it time to sound and leave room for the release and
 // effects before giving back the output. More taps reuse the open stream.
 const AUDITION_LENGTH: Duration = Duration::from_millis(220);
 const AUDITION_TAIL: Duration = Duration::from_secs(2);
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(PartialEq)]
 enum Sounding {
+    Chord(TrackId, Vec<u8>, Instant),
     Note(TrackId, u8),
     Selection,
 }
@@ -74,12 +78,17 @@ impl AudioState {
     }
 
     pub(super) fn sounding(&self, track: TrackId, pitch: u8) -> bool {
-        self.audition.as_ref().and_then(|preview| preview.sounding)
-            == Some(Sounding::Note(track, pitch))
+        self.audition
+            .as_ref()
+            .and_then(|preview| preview.sounding.as_ref())
+            == Some(&Sounding::Note(track, pitch))
     }
 
     pub(super) fn previewing_selection(&self) -> bool {
-        self.audition.as_ref().and_then(|preview| preview.sounding) == Some(Sounding::Selection)
+        self.audition
+            .as_ref()
+            .and_then(|preview| preview.sounding.as_ref())
+            == Some(&Sounding::Selection)
     }
 
     #[cfg(target_os = "android")]
@@ -240,6 +249,74 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn audition_chord(
+        &mut self,
+        tick: auris_session::prelude::Ticks,
+        sweep: bool,
+        cx: &mut Context<Self>,
+    ) {
+        use chord_audition::{Audition as Action, CHORD_VELOCITY, audition_for};
+        let Ok(editor) = &self.editor else { return };
+        let pitches = editor.session().harmony_voicing(tick);
+        let track = editor.session().audition_track(Some(editor.track()));
+        let sounding = match self
+            .audio
+            .audition
+            .as_ref()
+            .and_then(|a| a.sounding.as_ref())
+        {
+            Some(Sounding::Chord(owner, notes, _)) if sweep && Some(*owner) == track => {
+                Some(notes.as_slice())
+            }
+            _ => None,
+        };
+        match audition_for(sounding, &pitches) {
+            Action::Hold => return,
+            Action::Silence => {
+                self.release_audition();
+                return;
+            }
+            Action::Strike => self.release_audition(),
+        };
+        let Some(track) = track else {
+            self.message = Some(
+                auris_i18n::Key::NoInstrumentToHearItOn
+                    .get(ui_language())
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        match self.start_output(|editor| editor.audition_chord(track, &pitches, CHORD_VELOCITY)) {
+            Ok(()) => {
+                let now = Instant::now();
+                self.audio.audition = Some(Audition {
+                    sounding: Some(Sounding::Chord(track, pitches, now)),
+                    release_at: now
+                        + if sweep {
+                            Duration::from_secs(30)
+                        } else {
+                            Duration::from_millis(800)
+                        },
+                });
+                self.ensure_audio_poll(cx);
+            }
+            Err(error) => self.message = Some(error.to_string().into()),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn end_chord_sweep(&mut self) {
+        if let Some(Audition {
+            sounding: Some(Sounding::Chord(_, _, start)),
+            release_at,
+        }) = &mut self.audio.audition
+        {
+            // Preserve a short tap even when Android delivers press and release together.
+            *release_at = (*start + AUDITION_LENGTH).max(Instant::now());
+        }
+    }
+
     pub(super) fn audition_selection(
         &mut self,
         notes: &[crate::editor::RollNote],
@@ -319,11 +396,12 @@ impl PianoRoll {
             .audition
             .as_mut()
             .and_then(|preview| preview.sounding.take());
-        if let Some(active) = note
+        if let Some(active) = &note
             && let Ok(editor) = &mut self.editor
         {
             match active {
-                Sounding::Note(track, pitch) => editor.release_note(track, pitch),
+                Sounding::Chord(track, pitches, _) => editor.release_chord(*track, pitches),
+                Sounding::Note(track, pitch) => editor.release_note(*track, *pitch),
                 Sounding::Selection => editor.release_selection(),
             }
         }

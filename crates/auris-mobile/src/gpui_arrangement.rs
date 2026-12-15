@@ -74,6 +74,8 @@ pub(super) struct ArrangementState {
     #[cfg(target_os = "android")]
     punch_gesture: RulerGesture,
     show_harmony: bool,
+    pub(super) listen_chords: bool,
+    pub(super) chord_sweep: bool,
     pub(super) automation: AutomationEditor,
     #[cfg(target_os = "android")]
     structure: structure::StructureLane,
@@ -1350,8 +1352,17 @@ impl PianoRoll {
                 lane
             })
             .children(
-                (state.show_harmony || !harmony.keys.is_constant() || !harmony.is_empty())
-                    .then(|| harmony_lanes(editor, (range.start, range.end), key_width, cx)),
+                (state.show_harmony || !harmony.keys.is_constant() || !harmony.is_empty()).then(
+                    || {
+                        harmony_lanes(
+                            editor,
+                            (range.start, range.end),
+                            key_width,
+                            state.listen_chords,
+                            cx,
+                        )
+                    },
+                ),
             )
             .child(div().flex().flex_shrink_0().child(labels).child(lanes));
         div().flex().flex_col().min_h_0().flex_1().child(content)
