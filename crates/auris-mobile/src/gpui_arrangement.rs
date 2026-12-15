@@ -790,11 +790,21 @@ impl PianoRoll {
                     .child(
                         div()
                             .id(("arrangement-select-track", index))
+                            .flex()
+                            .flex_col()
+                            .justify_center()
                             .flex_1()
                             .text_size(px(12.))
                             .min_w_0()
                             .truncate()
-                            .child(track.name.to_owned())
+                            .child(div().truncate().child(track.name.to_owned()))
+                            .children({
+                                #[cfg(target_os = "android")]
+                                let badge = self.singer.header_badge(editor, track.id);
+                                #[cfg(not(target_os = "android"))]
+                                let badge: Option<Div> = None;
+                                badge
+                            })
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit(|editor| editor.select(index as i32), cx);
                             })),

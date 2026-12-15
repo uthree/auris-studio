@@ -9,6 +9,14 @@ pub(crate) fn backend_key(backend: BackendKind) -> Key {
     }
 }
 
+pub(crate) fn header_key(singing: bool, state: SingerTakeState) -> Option<Key> {
+    match (singing, state) {
+        (true, _) => Some(Key::TakeRendering),
+        (false, SingerTakeState::Behind) => Some(Key::TakeBehind),
+        _ => None,
+    }
+}
+
 pub(crate) fn take_key(state: SingerTakeState) -> Key {
     match state {
         SingerTakeState::Absent => Key::SingerTakeAbsent,
@@ -45,6 +53,21 @@ pub(crate) fn select_variant(manifest: &mut LeapSingerManifest, variant: LeapSin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rendering_supersedes_a_stale_take() {
+        for state in [
+            SingerTakeState::Absent,
+            SingerTakeState::Current,
+            SingerTakeState::Behind,
+        ] {
+            assert!(matches!(header_key(true, state), Some(Key::TakeRendering)));
+            assert_eq!(
+                header_key(false, state).is_some(),
+                state == SingerTakeState::Behind
+            );
+        }
+    }
 
     #[test]
     fn leapsinger_full_resets_the_extended_hop() {

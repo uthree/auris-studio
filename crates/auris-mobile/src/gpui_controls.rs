@@ -526,12 +526,20 @@ impl PianoRoll {
                         .children(midi_panel_button(cx)),
                 )
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
-                    let row = div()
-                        .flex()
-                        .flex_col()
-                        .flex_shrink_0()
-                        .gap(px(4.))
-                        .child(track_header(editor, &track, index, cx));
+                    let row =
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .gap(px(4.))
+                            .child(track_header(
+                                editor,
+                                &track,
+                                index,
+                                cx,
+                                #[cfg(target_os = "android")]
+                                self.singer.header_badge(editor, track.id),
+                            ));
                     if track.selected {
                         row.child(track_actions(
                             editor,
@@ -847,10 +855,13 @@ fn track_header(
     track: &crate::editor::TrackRow<'_>,
     index: usize,
     cx: &Context<PianoRoll>,
+    #[cfg(target_os = "android")] badge: Option<Div>,
 ) -> Div {
     let session = editor.session();
     let id = track.id;
     let lang = ui_language();
+    #[cfg(not(target_os = "android"))]
+    let badge: Option<Div> = None;
     let sound = track_sound::label(
         session,
         id,
@@ -917,6 +928,7 @@ fn track_header(
                         .text_color(rgb(if sound.is_unset() { 0xffbf66 } else { 0xb7c5d8 }))
                         .child(sound.tooltip(lang)),
                 )
+                .children(badge)
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(|editor| editor.select(index as i32), cx)
                 })),

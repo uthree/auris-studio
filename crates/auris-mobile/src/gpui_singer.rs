@@ -73,10 +73,46 @@ pub(super) struct SingerPanel {
     timer: Option<(TrackId, u64, crate::gpui::Task<()>)>,
     menu: Menu,
     work: Option<Arc<Work>>,
-    badge: Option<(TrackId, u64, SingerTakeState)>,
+    badges: std::cell::RefCell<TakeBadges>,
+}
+
+#[derive(Default)]
+struct TakeBadges {
+    revision: u64,
+    states: std::collections::HashMap<TrackId, SingerTakeState>,
 }
 
 impl SingerPanel {
+    fn take_state(&self, editor: &Editor, track: TrackId) -> SingerTakeState {
+        let session = editor.session();
+        let mut cache = self.badges.borrow_mut();
+        if cache.revision != session.revision() {
+            cache.states.clear();
+            cache.revision = session.revision();
+        }
+        *cache.states.entry(track).or_insert_with(|| {
+            session
+                .singer_take_state(track)
+                .unwrap_or(SingerTakeState::Behind)
+        })
+    }
+
+    pub(super) fn header_badge(&self, editor: &Editor, track: TrackId) -> Option<Div> {
+        editor.project().track(track)?.kind.as_singer()?;
+        let singing = self
+            .work
+            .as_ref()
+            .is_some_and(|w| w.track == track && w.singing && !w.cancelled.load(Ordering::Relaxed));
+        let key = singer_labels::header_key(singing, self.take_state(editor, track))?;
+        Some(
+            div()
+                .text_size(px(11.))
+                .truncate()
+                .text_color(gpui::rgb(if singing { 0x75dfcf } else { 0xffbf66 }))
+                .child(key.get(ui_language())),
+        )
+    }
+
     #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
         self.work.is_some()
@@ -92,7 +128,7 @@ impl SingerPanel {
             work.cancelled.store(true, Ordering::Relaxed);
         }
         self.menu = Menu::Hidden;
-        self.badge = None;
+        self.badges.get_mut().states.clear();
     }
 
     pub(super) fn controls(
@@ -259,18 +295,7 @@ impl SingerPanel {
         };
 
         let revision = session.revision();
-        let badge = self
-            .badge
-            .filter(|(old_track, old_revision, _)| *old_track == track && *old_revision == revision)
-            .map_or_else(
-                || {
-                    session
-                        .singer_take_state(track)
-                        .unwrap_or(SingerTakeState::Behind)
-                },
-                |(_, _, state)| state,
-            );
-        self.badge = Some((track, revision, badge));
+        let badge = self.take_state(editor, track);
         let speaker = info
             .speaker
             .clone()
@@ -1225,7 +1250,7 @@ impl PianoRoll {
             return false;
         }
         self.singer.work = None;
-        self.singer.badge = None;
+        self.singer.badges.get_mut().states.clear();
         let cancelled = work.cancelled.load(Ordering::Relaxed);
         if cancelled && self.message.as_deref() == Some(Key::SingerCancelling.get(ui_language())) {
             self.message = Some(Key::SingCancelled.get(ui_language()).into());
