@@ -265,6 +265,29 @@ fn prompt_error(error: PromptError, token: &str) -> String {
     turn_failure(error, token).message
 }
 
+// Only static categories go to shareable logs. A stream can reject a request
+// after HTTP 200, so classify permanent failures independently of HTTP status.
+fn rejection_reason(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "subscription_sharing_usage_limit_exceeded" | "insufficient_quota" => "quota",
+        "subscription_sharing_user_not_eligible" => "eligibility",
+        "subscription_sharing_unsupported_capability" => "capability",
+        "subscription_sharing_invalid_user" | "invalid_api_key" => "sign_in",
+        "subscription_sharing_route_not_supported" => "route",
+        "chatpass_v2_scope_not_authorized" | "chatpass_v2_invalid_authorization_context" => "grant",
+        "context_length_exceeded" => "context",
+        "invalid_function_parameters" => "tool_schema",
+        "model_not_found" => "model",
+        "unsupported_parameter"
+        | "unsupported_value"
+        | "missing_required_parameter"
+        | "invalid_value"
+        | "invalid_type" => "parameter",
+        "invalid_request_error" => "request_format",
+        _ => return None,
+    })
+}
+
 pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
     // Stream hooks can relay only the structured report, without the HTTP body.
     let report = match &error {
@@ -297,27 +320,42 @@ pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
         PromptError::Memory { .. } => "memory",
         _ => "agent",
     };
-    // The handset support log may be shared. Keep all free-form provider data out.
-    log::warn!("ChatGPT generation failed (stage={stage}, http={status:?})");
-    // Do not multiply a rejected request across Workshop recovery attempts.
-    // Some streamed errors carry a code but no HTTP failure status.
-    let retryable = !matches!(status, Some(400..=499) if !matches!(status, Some(408 | 409 | 425 | 429)))
-        && !matches!(
-            code,
+    let rejection = code.and_then(rejection_reason).or_else(|| {
+        (code.is_none() && detail["type"] == "invalid_request_error").then_some("request_format")
+    });
+    let retryable = rejection.is_none()
+        && !matches!(status, Some(400..=499) if !matches!(status, Some(408 | 409 | 425 | 429)))
+        && !matches!(stage, "request" | "url" | "cancelled")
+        && !matches!(error, PromptError::MaxTurns { .. });
+    let reason = rejection.unwrap_or(match (code, status) {
+        (Some("rate_limit_exceeded"), _) | (_, Some(429)) => "rate_limit",
+        (
             Some(
-                "subscription_sharing_usage_limit_exceeded"
-                    | "subscription_sharing_user_not_eligible"
-                    | "subscription_sharing_unsupported_capability"
-                    | "subscription_sharing_invalid_user"
-                    | "subscription_sharing_route_not_supported"
-                    | "chatpass_v2_scope_not_authorized"
-                    | "chatpass_v2_invalid_authorization_context"
-                    | "context_length_exceeded"
-                    | "invalid_function_parameters"
-            )
+                "subscription_sharing_usage_unavailable" | "subscription_sharing_user_unavailable",
+            ),
+            _,
         )
-        && !matches!(stage, "request" | "url" | "cancelled");
+        | (_, Some(500..=599)) => "service",
+        (_, Some(401)) => "sign_in",
+        (_, Some(403)) => "permission",
+        (_, Some(400 | 422)) => "request_format",
+        _ => "other",
+    });
+    log::warn!(
+        "ChatGPT generation failed (stage={stage}, http={status:?}, reason={reason}, retryable={retryable})"
+    );
     let message = match (code, status, &error) {
+        (Some("model_not_found"), _, _) => {
+            "ChatGPT could not access the selected model. Refresh the model list and select an available model."
+        }
+        (Some("insufficient_quota"), _, _) => {
+            "ChatGPT reported insufficient quota. Check usage for the selected account."
+        }
+        (Some("invalid_api_key"), _, _) => "ChatGPT rejected the credential. Sign in again.",
+        (_, _, _) if rejection == Some("parameter") => {
+            "ChatGPT rejected a request parameter. Check the selected model and its settings."
+        }
+        (_, _, _) if rejection == Some("request_format") => "ChatGPT rejected the request format.",
         (Some("subscription_sharing_route_not_supported"), _, _) => {
             "The ChatGPT plan does not support this request route."
         }
@@ -730,6 +768,44 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn streamed_rejection_stops_workshop_retries_without_an_http_error() {
+        assert_eq!(rejection_reason(TOKEN), None);
+        let (base, captured) = mock(vec![sse(&[json!({
+            "type":"response.failed",
+            "response":{"status":"failed","error":{
+                "code":"unsupported_parameter","message":TOKEN,"param":"reasoning.effort"
+            }}
+        })])])
+        .await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = armed(
+            builder_at(&options, &base).unwrap(),
+            None,
+            "Guide",
+            false,
+            false,
+        );
+        let failure = converse_with_bridge(
+            &agent,
+            Message::user("Inspect."),
+            Vec::new(),
+            (&options).into(),
+            None,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(!failure.retryable, "{}", failure.message);
+        assert!(
+            failure.message.contains("request parameter"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.message.contains(TOKEN));
+        assert_eq!(captured.lock().unwrap().len(), 1);
+    }
+
     #[test]
     fn plan_limits_and_transient_outages_have_different_recovery_policies() {
         use rig_core::error::{ErrorKind, ErrorReport};
@@ -743,6 +819,11 @@ mod tests {
             ("subscription_sharing_user_not_eligible", Some(403), false),
             ("chatpass_v2_scope_not_authorized", None, false),
             ("invalid_function_parameters", None, false),
+            ("model_not_found", None, false),
+            ("unsupported_parameter", Some(200), false),
+            ("invalid_value", None, false),
+            ("insufficient_quota", Some(429), false),
+            ("invalid_request_error", None, false),
             ("rate_limit_exceeded", Some(429), true),
             ("subscription_sharing_usage_unavailable", Some(503), true),
         ] {
