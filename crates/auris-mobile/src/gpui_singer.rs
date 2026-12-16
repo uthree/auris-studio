@@ -1173,7 +1173,13 @@ impl PianoRoll {
                     .track(id)
                     .is_some_and(|t| t.kind.is_singer())
             },
-            |id| self.singer.failures.contains_key(&id),
+            |id| {
+                self.singer.failures.contains_key(&id)
+                    || !editor
+                        .project()
+                        .track(id)
+                        .is_some_and(super::singer_schedule::eligible)
+            },
         ) else {
             self.singer.timer = None;
             return;
@@ -1203,19 +1209,22 @@ impl PianoRoll {
                 }
                 let Ok(editor) = &v.editor else { return };
                 let session = editor.session();
-                if !v.singer.auto.claim(track, revision, session.revision()) {
-                    return;
-                }
-                if !editor
-                    .project()
-                    .track(track)
-                    .is_some_and(super::singer_schedule::eligible)
-                {
-                    return;
-                }
-                if matches!(
-                    session.singer_take_state(track),
-                    Ok(SingerTakeState::Absent | SingerTakeState::Behind)
+                let failures = &v.singer.failures;
+                if let Some(track) = v.singer.auto.claim_ready(
+                    track,
+                    revision,
+                    session.revision(),
+                    |id| failures.contains_key(&id),
+                    |id| {
+                        editor
+                            .project()
+                            .track(id)
+                            .is_some_and(super::singer_schedule::eligible)
+                            && matches!(
+                                session.singer_take_state(id),
+                                Ok(SingerTakeState::Absent | SingerTakeState::Behind)
+                            )
+                    },
                 ) {
                     v.run_singer_action(track, Action::Auto, cx);
                 }
