@@ -37,7 +37,7 @@ pub(in crate::gpui_roll) fn view_buttons(
     id: &'static str,
     camera: plot::TimbreView,
     cx: &Context<PianoRoll>,
-    select: fn(&mut PianoRoll, usize),
+    active_camera: fn(&mut PianoRoll) -> Option<&mut plot::TimbreView>,
 ) -> Div {
     div()
         .flex()
@@ -49,10 +49,27 @@ pub(in crate::gpui_roll) fn view_buttons(
                 .min_h(px(44.))
                 .when(camera.preset == Some(i), |tab| tab.bg(rgb(0x26635f)))
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    select(view, i);
+                    if let Some(camera) = active_camera(view) {
+                        camera.set_view(i);
+                    }
                     cx.notify();
                 }))
         }))
+        .children(
+            plot::TURNS
+                .into_iter()
+                .enumerate()
+                .map(|(i, (label, dx, dy))| {
+                    button((id, plot::VIEW_LABELS.len() + i), t(label))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Some(camera) = active_camera(view) {
+                                camera.turn(dx, dy);
+                                cx.notify();
+                            }
+                        }))
+                }),
+        )
 }
 
 impl PianoRoll {
@@ -134,7 +151,10 @@ impl PianoRoll {
                 "timbre-orbit-view",
                 state.camera,
                 cx,
-                |view, i| view.timbre_finder.camera.set_view(i),
+                |view| {
+                    view.timbre_finder.orbit = None;
+                    Some(&mut view.timbre_finder.camera)
+                },
             ))
             .child(surface)
             .child(

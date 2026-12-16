@@ -13,7 +13,7 @@ use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use std::sync::Arc;
 #[path = "timbre_plot.rs"]
 pub(crate) mod plot;
-use plot::{TimbreView, VIEW_LABELS, plot_data};
+use plot::{TURNS, TimbreView, VIEW_LABELS, plot_data};
 #[path = "timbre_envelope.rs"]
 mod envelope;
 pub(crate) use envelope::EnvelopeFilter;
@@ -1109,36 +1109,15 @@ impl AurisApp {
                 // Dragging orbits the map; these are the same turns for a keyboard, and they
                 // stay because a map nobody can turn without a pointer is a map half shown.
                 let mut turns = div().flex().items_center().gap(spacing.xs);
-                for (id, icon, label, azimuth, elevation) in [
-                    (
-                        "timbre-left",
-                        IconName::ChevronLeft,
-                        Key::TimbreMapTurnLeft,
-                        -15.,
-                        0.,
-                    ),
-                    (
-                        "timbre-right",
-                        IconName::ChevronRight,
-                        Key::TimbreMapTurnRight,
-                        15.,
-                        0.,
-                    ),
-                    (
-                        "timbre-up",
-                        IconName::ChevronUp,
-                        Key::TimbreMapTiltUp,
-                        0.,
-                        15.,
-                    ),
-                    (
-                        "timbre-down",
-                        IconName::ChevronDown,
-                        Key::TimbreMapTiltDown,
-                        0.,
-                        -15.,
-                    ),
-                ] {
+                for ((id, icon), (label, azimuth, elevation)) in [
+                    ("timbre-left", IconName::ChevronLeft),
+                    ("timbre-right", IconName::ChevronRight),
+                    ("timbre-up", IconName::ChevronUp),
+                    ("timbre-down", IconName::ChevronDown),
+                ]
+                .into_iter()
+                .zip(TURNS)
+                {
                     turns = turns.child(
                         Button::icon_only(id, icon)
                             .ghost()

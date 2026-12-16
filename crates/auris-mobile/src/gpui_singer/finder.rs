@@ -600,8 +600,10 @@ impl PianoRoll {
                     page = page.child(t(Key::VoiceMapSelect));
                 }
                 page = page
-                    .child(crate::gpui_roll::timbre_finder::surface::view_buttons("voice-view", f.camera,cx, |v,i|{
-                        if let Some(f)=v.finder(){ f.map_orbit=None; f.camera.set_view(i); }
+                    .child(crate::gpui_roll::timbre_finder::surface::view_buttons("voice-view", f.camera,cx, |v| {
+                        let f = v.finder()?;
+                        f.map_orbit = None;
+                        Some(&mut f.camera)
                     }))
                     .child(section(
                         plot::render(map, f.selected, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), f.camera, cx).into_any_element(),

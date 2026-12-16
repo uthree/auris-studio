@@ -23,7 +23,7 @@ use gpui::{
     AnyElement, App, Context, IntoElement, SharedString, WeakEntity, Window, div, prelude::*,
 };
 
-use super::timbre_map::plot::{TimbreView, VIEW_LABELS, plot_data};
+use super::timbre_map::plot::{TURNS, TimbreView, VIEW_LABELS, plot_data};
 
 use super::voice_finder::{
     self, KeyboardControls, RangeControls, RangeFits, VoiceFinderAction, VoiceFinderButton,
@@ -536,36 +536,15 @@ impl AurisApp {
         }));
         // The same turns as dragging, for a keyboard.
         let mut turns = div().flex().items_center().gap(spacing.xs);
-        for (id, icon, label, azimuth, elevation) in [
-            (
-                "voice-left",
-                IconName::ChevronLeft,
-                Key::TimbreMapTurnLeft,
-                -15.,
-                0.,
-            ),
-            (
-                "voice-right",
-                IconName::ChevronRight,
-                Key::TimbreMapTurnRight,
-                15.,
-                0.,
-            ),
-            (
-                "voice-up",
-                IconName::ChevronUp,
-                Key::TimbreMapTiltUp,
-                0.,
-                15.,
-            ),
-            (
-                "voice-down",
-                IconName::ChevronDown,
-                Key::TimbreMapTiltDown,
-                0.,
-                -15.,
-            ),
-        ] {
+        for ((id, icon), (label, azimuth, elevation)) in [
+            ("voice-left", IconName::ChevronLeft),
+            ("voice-right", IconName::ChevronRight),
+            ("voice-up", IconName::ChevronUp),
+            ("voice-down", IconName::ChevronDown),
+        ]
+        .into_iter()
+        .zip(TURNS)
+        {
             turns = turns.child(
                 Button::icon_only(id, icon)
                     .ghost()

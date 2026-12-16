@@ -16,6 +16,14 @@ pub(crate) const VIEW_LABELS: [auris_i18n::Key; 4] = [
     auris_i18n::Key::TimbreMapViewSide,
 ];
 
+/// Button labels and angular steps for both voice and instrument maps.
+pub(crate) const TURNS: [(auris_i18n::Key, f32, f32); 4] = [
+    (auris_i18n::Key::TimbreMapTurnLeft, -15., 0.),
+    (auris_i18n::Key::TimbreMapTurnRight, 15., 0.),
+    (auris_i18n::Key::TimbreMapTiltUp, 0., 15.),
+    (auris_i18n::Key::TimbreMapTiltDown, 0., -15.),
+];
+
 /// View angles in the order of the controls: 3-D, top, front, side.
 const VIEWS: [(f32, f32); 4] = [(-37.5, 30.), (0., 90.), (0., 0.), (90., 0.)];
 
@@ -133,6 +141,28 @@ mod tests {
     use super::*;
     use atelier::plot::{Plot3d, ViewPreset};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn turn_buttons_leave_presets_and_respect_the_camera_limits() {
+        for ((_, dx, dy), expected) in
+            TURNS
+                .into_iter()
+                .zip([(-15., 0.), (15., 0.), (0., 15.), (0., -15.)])
+        {
+            let mut view = TimbreView::default();
+            view.set_view(2);
+            view.turn(dx, dy);
+            assert_eq!((view.azimuth, view.elevation), expected);
+            assert_eq!(view.preset, None);
+            for _ in 1..24 {
+                view.turn(dx, dy);
+            }
+            assert_eq!(view.azimuth, 0.);
+            assert_eq!(view.elevation, expected.1 * 6.);
+            view.set_view(0);
+            assert_eq!(view.preset, Some(0));
+        }
+    }
 
     #[test]
     fn touch_projection_agrees_with_desktop_plots() {
