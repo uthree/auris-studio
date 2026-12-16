@@ -1033,10 +1033,7 @@ impl PianoRoll {
         let overlay = self.grid.pitch_overlay(&geometry);
         let manual = editable
             && editor.is_singer()
-            && editor
-                .session()
-                .singer_capabilities(editor.track())
-                .is_ok_and(|c| c.manual_phonemes && c.phoneme_timing);
+            && super::roll_singing::clip_accepts_phonemes(editor.session(), clip);
         let show_static = manual && geometry.is_none();
         let timed = manual && geometry.is_some();
         let hit_overlay = overlay.clone();

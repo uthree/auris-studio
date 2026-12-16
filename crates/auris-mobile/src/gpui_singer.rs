@@ -1964,19 +1964,12 @@ pub(super) fn lyric_button(
         return None;
     }
     let single = notes.len() == 1;
-    let manual_phonemes = single
-        && editor
-            .session()
-            .singer_capabilities(editor.track())
-            .is_ok_and(|capabilities| capabilities.manual_phonemes);
     let phoneme_note = notes.first().copied();
+    let manual_phonemes =
+        single && super::roll_singing::clip_accepts_phonemes(editor.session(), notes[0].clip);
     let pinned = phoneme_note.filter(|note| {
         manual_phonemes
-            && editor
-                .project()
-                .midi_clip(note.clip)
-                .and_then(|(_, clip)| clip.notes.get(note.index))
-                .is_some_and(|note| !note.phoneme_seconds.is_empty())
+            && super::roll_singing::has_timing_pin(editor.session(), note.clip, note.index)
     });
     let reading_notes = notes.to_vec();
     let notes = notes.to_vec();
@@ -2005,7 +1998,15 @@ pub(super) fn lyric_button(
                     view.write_singer_reading(&reading_notes, cx);
                 })),
             )
+            .children((single && !manual_phonemes).then(|| {
+                div()
+                    .text_sm()
+                    .text_color(gpui::rgb(0xb7c7dd))
+                    .child(Key::VoicevoxPhonemesMenu.get(ui_language()))
+            }))
             .children(pinned.map(|note| {
+                let document = editor.document().to_owned();
+                let revision = editor.session().revision();
                 button(
                     "singer-reset-timing",
                     Key::MenuResetPhonemeTiming.get(ui_language()),
@@ -2013,10 +2014,7 @@ pub(super) fn lyric_button(
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(
                         |editor| {
-                            editor
-                                .singer_session()
-                                .clear_phoneme_timing(note.clip, note.index)?;
-                            Ok(())
+                            editor.reset_singer_timing(&document, revision, note, ui_language())
                         },
                         cx,
                     );

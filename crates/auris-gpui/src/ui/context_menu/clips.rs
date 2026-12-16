@@ -372,10 +372,7 @@ impl AurisApp {
                 singing
                     && manual_phonemes
                     && under_pointer.is_some_and(|index| {
-                        self.session
-                            .midi_clip(clip)
-                            .and_then(|target| target.notes.get(index))
-                            .is_some_and(|note| !note.phoneme_seconds.is_empty())
+                        crate::ui::roll_singing::has_timing_pin(&self.session, clip, index)
                     }),
                 self.t(Key::MenuResetPhonemeTiming),
                 MenuCommand::ResetPhonemeTiming {

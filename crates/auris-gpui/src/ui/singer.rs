@@ -30,10 +30,7 @@ impl AurisApp {
 
     /// Whether the clip's backend accepts manual IPA and phoneme boundary edits.
     pub(crate) fn clip_accepts_phonemes(&self, clip: ClipId) -> bool {
-        self.project()
-            .track_of_clip(clip)
-            .and_then(|track| self.session.singer_capabilities(track).ok())
-            .is_some_and(|capabilities| capabilities.manual_phonemes && capabilities.phoneme_timing)
+        super::roll_singing::clip_accepts_phonemes(&self.session, clip)
     }
 
     /// Persistent controls and feedback for a singer; ordinary tracks add no rows.

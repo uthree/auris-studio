@@ -6,6 +6,23 @@ use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
 
 pub(super) type PitchContour = Vec<Vec<(Ticks, f32)>>;
 
+/// Both piano rolls edit phonemes only on voices that expose editable timing.
+pub(super) fn clip_accepts_phonemes(session: &Session, clip: ClipId) -> bool {
+    session
+        .project()
+        .track_of_clip(clip)
+        .and_then(|track| session.singer_capabilities(track).ok())
+        .is_some_and(|c| c.manual_phonemes && c.phoneme_timing)
+}
+
+/// A timing reset is meaningful only on a note with a manual duration.
+pub(super) fn has_timing_pin(session: &Session, clip: ClipId, index: usize) -> bool {
+    session
+        .midi_clip(clip)
+        .and_then(|target| target.notes.get(index))
+        .is_some_and(|note| !note.phoneme_seconds.is_empty())
+}
+
 /// Which of a sung note's pitch ornaments a handle drag is shaping.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OrnamentHandle {

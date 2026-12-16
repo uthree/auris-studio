@@ -3543,6 +3543,21 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn reset_singer_timing(
+        &mut self,
+        document: &Path,
+        revision: u64,
+        note: RollNote,
+        lang: auris_i18n::Language,
+    ) -> Result<()> {
+        if !self.singer_prompt_matches(document, revision, &[note]) {
+            return Err(auris_i18n::Key::SingerClipChanged.get(lang).into());
+        }
+        self.session.clear_phoneme_timing(note.clip, note.index)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn write_singer_reading(
         &mut self,
         clip: ClipId,
@@ -7055,6 +7070,61 @@ mod tests {
         assert_eq!(editor.session.project(), &before);
         editor.redo();
         assert!(editor.session.project().tracks.is_empty());
+    }
+
+    #[test]
+    fn timing_reset_rejects_a_stale_note_and_undo_restores_the_pin() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let track = editor.session.add_singer_track("Vocal");
+        let clip = editor
+            .session
+            .add_midi_clip(track, "Verse", Ticks::ZERO, BAR)
+            .unwrap();
+        editor
+            .session
+            .add_note(
+                clip,
+                auris_session::prelude::Note::new(60, Ticks::ZERO, Ticks(480)),
+            )
+            .unwrap();
+        editor.select_clip(clip).unwrap();
+        editor.session.set_note_lyric(clip, 0, "か").unwrap();
+        let note = editor.roll_notes().next().unwrap();
+        let document = editor.document().to_owned();
+        let stale = editor.session.revision();
+        editor
+            .session
+            .set_phoneme_duration(clip, 0, 0, Some(0.125))
+            .unwrap();
+        let revision = editor.session.revision();
+        let pinned = editor.session.project().clone();
+        assert!(
+            editor
+                .reset_singer_timing(&document, stale, note, auris_i18n::Language::Japanese)
+                .is_err()
+        );
+        assert!(
+            editor
+                .reset_singer_timing(
+                    Path::new("other.auris"),
+                    revision,
+                    note,
+                    auris_i18n::Language::Japanese
+                )
+                .is_err()
+        );
+        assert_eq!(editor.session.project(), &pinned);
+        editor
+            .reset_singer_timing(&document, revision, note, auris_i18n::Language::Japanese)
+            .unwrap();
+        assert!(
+            editor.session.midi_clip(clip).unwrap().notes[0]
+                .phoneme_seconds
+                .is_empty()
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &pinned);
     }
 
     #[test]
