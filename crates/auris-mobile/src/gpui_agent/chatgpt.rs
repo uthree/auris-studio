@@ -28,6 +28,9 @@ impl AgentPanel {
                 _ => {}
             }
         }
+        if self.settings.provider == Provider::ChatGpt {
+            self.model_efforts = next.efforts_for(&self.settings.profile().model);
+        }
         self.chat_session = Some(next);
     }
 }

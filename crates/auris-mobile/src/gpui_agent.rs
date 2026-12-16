@@ -18,7 +18,7 @@ fn command_menu(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)>
         )
 }
 
-fn composer_commands(relay: bool, scope: Scope) -> String {
+fn composer_commands(choices: &[auris_session::ReasoningEffort], scope: Scope) -> String {
     let lang = ui_language();
     let entries = command_menu(scope).flat_map(|entry| {
         let name = entry.0;
@@ -27,9 +27,8 @@ fn composer_commands(relay: bool, scope: Scope) -> String {
                 .into_iter()
                 .filter(move |item| {
                     name != "/effort"
-                        || auris_session::ReasoningEffort::named(&item.label).is_some_and(
-                            |effort| reasoning_options::effort_choices(relay).contains(&effort),
-                        )
+                        || auris_session::ReasoningEffort::named(&item.label)
+                            .is_some_and(|effort| choices.contains(&effort))
                 }),
         )
     });
@@ -1083,6 +1082,7 @@ pub(super) struct AgentPanel {
     tokens_in: u64,
     tokens_out: u64,
     context_window: Option<u64>,
+    model_efforts: Option<Vec<auris_session::ReasoningEffort>>,
     manual_compact: bool,
     compacting: bool,
     stop_requested: bool,
@@ -1261,6 +1261,7 @@ impl AgentPanel {
             tokens_in: 0,
             tokens_out: 0,
             context_window: None,
+            model_efforts: None,
             manual_compact: false,
             compacting: false,
             stop_requested: false,
@@ -1499,7 +1500,7 @@ impl AgentPanel {
                     Key::WorkshopMessage.get(ui_language()),
                     self.composer_text(),
                     self.send_label(),
-                    &composer_commands(self.settings.provider == Provider::Relay, Scope::Agent),
+                    &composer_commands(&self.effort_choices(), Scope::Agent),
                 )?;
                 self.input = Some((input, receiver));
                 self.status = None;
@@ -1668,6 +1669,7 @@ impl AgentPanel {
     }
 
     fn pause_queue_for_connection_change(&mut self) {
+        self.model_efforts = None;
         self.tokens_in = 0;
         self.tokens_out = 0;
         self.context_window = None;
@@ -1719,7 +1721,7 @@ impl AgentPanel {
         Ok(auris_session::workshop::Store::new(root.to_owned()))
     }
     pub(crate) fn workshop_commands(&self) -> String {
-        composer_commands(self.settings.provider == Provider::Relay, Scope::Workshop)
+        composer_commands(&self.effort_choices(), Scope::Workshop)
     }
 
     pub(crate) fn workshop_control(&mut self, text: &str) -> Result<Option<String>, String> {
@@ -1784,9 +1786,21 @@ impl AgentPanel {
         self.models = Some(picker);
     }
 
+    fn effort_choices(&self) -> Vec<auris_session::ReasoningEffort> {
+        if let Some(levels) = &self.model_efforts {
+            return reasoning_options::normalized_choices(levels);
+        }
+        let mut levels =
+            reasoning_options::effort_choices(self.settings.provider != Provider::Ollama).to_vec();
+        if self.settings.provider == Provider::ChatGpt {
+            levels.push(auris_session::ReasoningEffort::Max);
+        }
+        levels
+    }
+
     fn change_effort(&mut self, arg: &str) -> Result<(), String> {
         let mut settings = self.settings.clone();
-        let choices = reasoning_options::effort_choices(settings.provider == Provider::Relay);
+        let choices = self.effort_choices();
         let effort = auris_session::ReasoningEffort::named(arg)
             .filter(|value| choices.contains(value))
             .ok_or_else(|| Key::AgentSlashEffort.get(ui_language()).to_owned())?;
@@ -3640,34 +3654,31 @@ impl PianoRoll {
             )
             .children((self.agent.choosing_effort && !self.agent.busy).then(|| {
                 let provider = settings.provider;
-                let choices = div().flex().flex_wrap().gap(px(6.)).children(
-                    reasoning_options::effort_choices(provider == Provider::Relay)
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .map(|(index, effort)| {
-                            button(
-                                ("agent-effort-option", index),
-                                reasoning_options::effort_key(effort).get(ui_language()),
-                            )
-                            .min_h(px(44.))
-                            .when(profile.effort == effort, |b| b.bg(rgb(0x26635f)))
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if view.agent.can_switch_conversation()
-                                        && view.agent.settings.provider == provider
-                                    {
-                                        let mut settings = view.agent.settings.clone();
-                                        settings.profile_mut().effort = effort;
-                                        view.agent.status =
-                                            view.agent.save_connection(settings).err();
-                                        view.agent.choosing_effort = false;
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                        }),
-                );
+                let choices =
+                    div().flex().flex_wrap().gap(px(6.)).children(
+                        self.agent.effort_choices().into_iter().enumerate().map(
+                            |(index, effort)| {
+                                button(
+                                    ("agent-effort-option", index),
+                                    reasoning_options::effort_key(effort).get(ui_language()),
+                                )
+                                .min_h(px(44.))
+                                .when(profile.effort == effort, |b| b.bg(rgb(0x26635f)))
+                                .on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        if view.agent.can_switch_conversation()
+                                            && view.agent.settings.provider == provider
+                                        {
+                                            view.agent.status =
+                                                view.agent.change_effort(effort.as_str()).err();
+                                            view.agent.choosing_effort = false;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                            },
+                        ),
+                    );
                 div().flex().flex_col().gap(px(6.)).child(choices).when(
                     settings.supports_fast_mode(),
                     |panel| {

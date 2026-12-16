@@ -4,7 +4,7 @@ use auris_i18n::{Key, Language};
 use auris_session::ReasoningEffort;
 use gpui::{prelude::*, *};
 
-use super::reasoning_options::{effort_key, short_key};
+use super::reasoning_options::{effort_key, normalized_choices, short_key};
 use crate::theme::Theme;
 
 /// Dismiss the topmost reasoning popover before editor-wide Escape bindings run.
@@ -67,17 +67,6 @@ impl ReasoningPicker {
         self.focus.focus(window);
         cx.notify();
     }
-}
-
-/// Keep provider order while always offering a distinct provider-default position.
-pub(crate) fn normalized_choices(choices: &[ReasoningEffort]) -> Vec<ReasoningEffort> {
-    let mut result = vec![ReasoningEffort::Default];
-    for effort in choices {
-        if !result.contains(effort) {
-            result.push(*effort);
-        }
-    }
-    result
 }
 
 impl Render for ReasoningPicker {

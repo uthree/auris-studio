@@ -48,3 +48,28 @@ pub(crate) fn short_key(effort: ReasoningEffort) -> Key {
         effort => effort_key(effort),
     }
 }
+
+/// Keep provider order while always offering a distinct provider-default position.
+pub(crate) fn normalized_choices(choices: &[ReasoningEffort]) -> Vec<ReasoningEffort> {
+    let mut result = vec![ReasoningEffort::Default];
+    for effort in choices {
+        if !result.contains(effort) {
+            result.push(*effort);
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn model_levels_preserve_order_with_one_auto_choice() {
+        use ReasoningEffort::*;
+        assert_eq!(
+            normalized_choices(&[Low, High, Default, High]),
+            [Default, Low, High]
+        );
+        assert_eq!(normalized_choices(&[]), [Default]);
+    }
+}

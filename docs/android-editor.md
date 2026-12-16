@@ -312,6 +312,13 @@ the listening tool are unavailable on this route. For a first test, open a
 disposable sketch, enable manual approvals, ask for one note and verify both
 denial and Undo before using an existing song.
 
+Use **Reasoning effort** or `/effort` to set the model's reasoning level.
+**Auto** leaves this choice to the model. The picker uses the levels in the
+selected catalog entry when available. Without that information, the picker
+offers the known levels and the model may reject an unsupported choice.
+Re-selecting a model with a reported list resets an unsupported level to Auto.
+The same preference applies to the agent and AI Workshop.
+
 If model selection succeeds but generation fails, check the failed turn for
 the stage, HTTP status and any code, parameter or request ID. The support
 log records the stage and HTTP status only. When reporting a failure, omit

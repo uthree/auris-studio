@@ -20,9 +20,11 @@ impl Picker {
                     Ok(session) if session.status == "ready" => {
                         self.models = session
                             .models
-                            .into_iter()
+                            .iter()
+                            .cloned()
                             .map(|name| ModelOption {
                                 display_name: session.model_labels.get(&name).cloned(),
+                                efforts: session.efforts_for(&name),
                                 name,
                                 ..Default::default()
                             })
@@ -160,9 +162,14 @@ impl PianoRoll {
                         model.apply_to(&mut prefs);
                         let window = model.context_length;
                         // A listing cannot switch the endpoint bound to the Android credential.
-                        match view.agent.apply_input(Input::Model, &prefs.model) {
+                        let levels = model.efforts.clone();
+                        let mut settings = view.agent.settings.clone();
+                        settings.profile_mut().model = prefs.model;
+                        settings.profile_mut().effort = prefs.effort;
+                        match view.agent.save_connection(settings) {
                             Ok(()) => {
                                 view.agent.context_window = window;
+                                view.agent.model_efforts = levels;
                                 view.agent.models = None;
                                 view.agent.status = None;
                             }

@@ -68,7 +68,11 @@ fn builder_at(options: &Options, base: &str) -> Result<AgentBuilder, String> {
     );
     // Rig uses this value to serialize replayed tool calls and encrypted reasoning
     // as self-contained input items.
-    Ok(AgentBuilder::new(model).additional_params(json!({"store": false})))
+    let mut params = json!({"store": false});
+    if options.effort != ReasoningEffort::Default {
+        params["reasoning"] = json!({"effort": options.effort.as_str()});
+    }
+    Ok(AgentBuilder::new(model).additional_params(params))
 }
 
 #[derive(Clone)]
@@ -514,6 +518,47 @@ mod tests {
                 .via_chatgpt(TOKEN.into())
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn plan_requests_use_nested_effort_and_keep_auto_unspecified() {
+        let choices = [
+            ReasoningEffort::Default,
+            ReasoningEffort::None,
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::Xhigh,
+            ReasoningEffort::Max,
+        ];
+        let (base, captured) = mock(
+            choices
+                .iter()
+                .map(|_| sse(&[completed(vec![answer("OK")])]))
+                .collect(),
+        )
+        .await;
+        for effort in choices {
+            let mut prefs = prefs();
+            prefs.effort = effort;
+            let options = options(&prefs, TOKEN.into()).unwrap();
+            let agent = builder_at(&options, &base).unwrap().build();
+            complete_text(&agent, "Hello", TOKEN).await.unwrap();
+        }
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), choices.len());
+        for (request, effort) in requests.iter().zip(choices) {
+            let body = &request.body;
+            assert!(body.get("reasoning_effort").is_none());
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            if effort == ReasoningEffort::Default {
+                assert!(body.pointer("/reasoning/effort").is_none());
+            } else {
+                assert_eq!(body["reasoning"]["effort"], effort.as_str());
+            }
+        }
     }
 
     #[tokio::test]

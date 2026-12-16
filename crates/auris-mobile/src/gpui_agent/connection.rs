@@ -290,6 +290,9 @@ impl Connection {
     fn chatgpt_session(&self, action: &str) -> Result<ChatSession, String> {
         let session = Self::chatgpt(action)?;
         if session.status == "ready" && session.models.contains(&self.profile().model) {
+            if !session.supports_profile(self.profile()) {
+                return Err(Key::ChatGptUnsupportedEffort.get(ui_language()).into());
+            }
             return Ok(session);
         }
         Err(if session.status == "busy" {
@@ -346,7 +349,7 @@ impl Connection {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub(super) struct ChatSession {
@@ -356,9 +359,28 @@ pub(super) struct ChatSession {
     pub(super) accounts: Vec<ChatAccount>,
     pub(super) models: Vec<String>,
     pub(super) model_labels: std::collections::HashMap<String, String>,
+    pub(super) model_efforts: std::collections::HashMap<String, Vec<String>>,
     pub(super) token: Option<String>,
 }
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+impl ChatSession {
+    fn supports_profile(&self, profile: &Profile) -> bool {
+        profile.effort == auris_session::ReasoningEffort::Default
+            || self
+                .efforts_for(&profile.model)
+                .is_none_or(|levels| levels.contains(&profile.effort))
+    }
+
+    pub(super) fn efforts_for(&self, model: &str) -> Option<Vec<auris_session::ReasoningEffort>> {
+        self.model_efforts.get(model).map(|levels| {
+            levels
+                .iter()
+                .filter_map(|level| auris_session::ReasoningEffort::named(level))
+                .collect()
+        })
+    }
+}
+#[cfg(any(target_os = "android", test))]
 #[derive(Deserialize)]
 pub(super) struct ChatAccount {
     pub(super) id: String,
@@ -367,6 +389,34 @@ pub(super) struct ChatAccount {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chatgpt_catalog_distinguishes_unknown_levels_from_default_only() {
+        use auris_session::ReasoningEffort::*;
+        let session: super::ChatSession = serde_json::from_str(
+            r#"{"account":"qa","accounts":[{"id":"qa","label":"Test account"}],"model_efforts":{
+            "a":["low","high","future"], "b":[]
+        }}"#,
+        )
+        .unwrap();
+        assert_eq!(session.accounts[0].id, session.account);
+        assert_eq!(session.accounts[0].label, "Test account");
+        let mut profile = super::Profile {
+            model: "a".into(),
+            effort: High,
+            ..super::Profile::default()
+        };
+        assert_eq!(session.efforts_for("a"), Some(vec![Low, High]));
+        assert!(session.supports_profile(&profile));
+        profile.effort = Minimal;
+        assert!(!session.supports_profile(&profile));
+        profile.model = "unlisted".into();
+        assert!(session.supports_profile(&profile));
+        profile.model = "b".into();
+        assert!(!session.supports_profile(&profile));
+        profile.effort = Default;
+        assert!(session.supports_profile(&profile));
+    }
+
     #[test]
     fn chatgpt_profile_is_isolated_and_cannot_redirect_credentials() {
         let mut settings: Connection =

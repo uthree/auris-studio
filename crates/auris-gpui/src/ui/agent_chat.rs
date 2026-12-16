@@ -1580,9 +1580,7 @@ impl AgentChat {
             .find(|option| option.matches(&prefs))
             .and_then(|option| option.efforts.as_ref())
         {
-            return std::iter::once(ReasoningEffort::Default)
-                .chain(efforts.iter().copied())
-                .collect();
+            return super::reasoning_options::normalized_choices(efforts);
         }
         if self.backend == "antigravity" {
             return vec![
