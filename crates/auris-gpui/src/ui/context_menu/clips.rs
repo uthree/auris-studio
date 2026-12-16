@@ -223,15 +223,12 @@ impl AurisApp {
     /// clip overlaps at most one neighbour in any arrangement somebody meant, and the nearest is
     /// the join in every arrangement they did not.
     pub(crate) fn crossfade_clip(&mut self, clip: ClipId) {
-        let Some((partner, _)) = self.session.crossfade_partner(clip) else {
-            self.set_failed_status(self.t(Key::ErrorNotOverlapping));
-            return;
-        };
-        match self.session.crossfade_clips(clip, partner) {
-            Ok(overlap) => {
-                let seconds = self.project().tempo_map.ticks_to_seconds(overlap).0;
-                let status = messages::crossfaded(self.language, seconds);
-                self.set_status(status);
+        match self.session.crossfade_neighbour(clip) {
+            Ok(seconds) => {
+                self.set_status(messages::crossfaded(self.language, seconds.0));
+            }
+            Err(auris_session::SessionError::NotOverlapping) => {
+                self.set_failed_status(self.t(Key::ErrorNotOverlapping));
             }
             Err(error) => {
                 let text = self.failure(Key::CmdCrossfade, &error);

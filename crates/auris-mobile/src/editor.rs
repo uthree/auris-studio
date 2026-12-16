@@ -105,7 +105,6 @@ pub(super) enum AudioClipEdit {
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[derive(Clone, Copy)]
 pub(super) enum AudioClipOption {
-    Crossfade,
     FadeIn(auris_session::prelude::FadeCurve),
     FadeOut(auris_session::prelude::FadeCurve),
     ClearFades,
@@ -2060,19 +2059,17 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn crossfade_clip(&mut self, id: ClipId) -> Result<f64> {
+        Ok(self.session.crossfade_neighbour(id)?.0)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn set_audio_clip_option(
         &mut self,
         id: ClipId,
         option: AudioClipOption,
     ) -> Result<()> {
         match option {
-            AudioClipOption::Crossfade => {
-                let (partner, _) = self
-                    .session
-                    .crossfade_partner(id)
-                    .ok_or(auris_session::SessionError::NotOverlapping)?;
-                self.session.crossfade_clips(id, partner)?;
-            }
             AudioClipOption::FadeIn(curve) => self.session.set_fade_in_curve(id, curve)?,
             AudioClipOption::FadeOut(curve) => self.session.set_fade_out_curve(id, curve)?,
             AudioClipOption::ClearFades => self.session.set_clip_fades(id, 0, 0)?,
@@ -5831,11 +5828,7 @@ mod tests {
         editor.split_clip(left, cut).unwrap();
         let right = editor.selected_clip.unwrap();
         let track = editor.track();
-        assert!(
-            editor
-                .set_audio_clip_option(right, AudioClipOption::Crossfade)
-                .is_err()
-        );
+        assert!(editor.crossfade_clip(right).is_err());
         editor.move_clip(right, cut, track, quarter).unwrap();
         let clip = |editor: &Editor, id| editor.session.project().audio_clip(id).unwrap().clone();
         assert_eq!(clip(&editor, left).fade_out_frames, 24_000);
@@ -5860,9 +5853,7 @@ mod tests {
             .unwrap();
         assert_eq!(clip(&editor, right).fade_in_frames, 0);
         assert_eq!(clip(&editor, left).fade_out_frames, 24_000);
-        editor
-            .set_audio_clip_option(right, AudioClipOption::Crossfade)
-            .unwrap();
+        assert_eq!(editor.crossfade_clip(right).unwrap(), 0.5);
         assert_eq!(clip(&editor, left).fade_out_curve, EqualPower);
         assert_eq!(clip(&editor, right).fade_in_curve, EqualPower);
         assert_eq!(clip(&editor, right).fade_in_frames, 24_000);

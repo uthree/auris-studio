@@ -1169,6 +1169,24 @@ impl Session {
             .min_by_key(|(_, overlap)| *overlap)
     }
 
+    /// Crossfades the nearest overlapping neighbour and reports the applied
+    /// duration at the join's position, including any intervening tempo changes.
+    pub fn crossfade_neighbour(&mut self, clip: ClipId) -> Result<Seconds, SessionError> {
+        let (partner, _) = self
+            .crossfade_partner(clip)
+            .ok_or(SessionError::NotOverlapping)?;
+        let start = self
+            .require_audio_clip(clip)?
+            .start
+            .max(self.require_audio_clip(partner)?.start);
+        // The actual fade may be shorter than the overlap for looped clips.
+        let length = self.crossfade_clips(clip, partner)?;
+        let map = &self.project.tempo_map;
+        Ok(Seconds(
+            map.ticks_to_seconds(start + length).0 - map.ticks_to_seconds(start).0,
+        ))
+    }
+
     /// Crossfades two overlapping audio clips into each other, and says how long the join is.
     ///
     /// The earlier clip fades out across the overlap while the later one fades in across the same
@@ -2048,6 +2066,21 @@ mod tests {
         );
         assert_eq!(session.undo(), Some(Edit::LintFix));
         assert_eq!(overlaps(&session).len(), 1);
+    }
+
+    #[test]
+    fn crossfade_neighbour_reports_seconds_at_the_join_and_undoes_once() {
+        let mut session = session();
+        let beat = Ticks::QUARTER;
+        let (left, right) = overlapping(&mut session, 48_000, beat);
+        session.set_tempo_point(beat, 60.0);
+        session.forget_history();
+        for clip in [left, right] {
+            let seconds = session.crossfade_neighbour(clip).unwrap();
+            assert!((seconds.0 - 0.5).abs() < 1e-6, "{seconds:?}");
+            assert_eq!(session.undo(), Some(Edit::Crossfade));
+            assert!(!session.can_undo());
+        }
     }
 
     #[test]
