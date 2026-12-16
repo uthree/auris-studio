@@ -9,6 +9,25 @@ use jni::{
     sys::jboolean,
 };
 
+use std::sync::atomic::{AtomicI32, Ordering};
+
+// The native popup owns the text and send button while focused. Reserve its
+// measured height in GPUI, including wrapped lines and command suggestions.
+static COMPOSER_HEIGHT: AtomicI32 = AtomicI32::new(0);
+
+pub(super) fn composer_height() -> i32 {
+    COMPOSER_HEIGHT.load(Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_composerHeight(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    height: jni::sys::jint,
+) {
+    COMPOSER_HEIGHT.store(height.max(0), Ordering::Relaxed);
+}
+
 type TextSender = mpsc::Sender<Option<String>>;
 static PENDING: Mutex<Option<TextSender>> = Mutex::new(None);
 
@@ -19,6 +38,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
     accepted: jboolean,
     text: JString<'local>,
 ) {
+    COMPOSER_HEIGHT.store(0, Ordering::Relaxed);
     mobile_jni::set_live_input_overlay(false);
     env.with_env(|env| -> jni::errors::Result<()> {
         let text = text.try_to_string(env)?;

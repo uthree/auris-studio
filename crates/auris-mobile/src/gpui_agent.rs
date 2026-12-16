@@ -4208,6 +4208,7 @@ impl PianoRoll {
                 self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
                 |frame| {
                     frame.child(inline_composer(
+                        matches!(self.agent.input, Some((Input::Prompt, _))),
                         self.agent.composer_text(),
                         self.agent.send_label(),
                         cx,
@@ -4264,12 +4265,19 @@ fn search_field(
 }
 
 pub(crate) fn inline_composer(
+    focused: bool,
     text: &str,
     action: &'static str,
     cx: &Context<PianoRoll>,
     focus: fn(&mut PianoRoll, &mut Context<PianoRoll>),
     send: fn(&mut PianoRoll, &mut Context<PianoRoll>),
 ) -> crate::gpui::Div {
+    if focused {
+        let height = crate::gpui_text_input::composer_height();
+        return div()
+            .flex_shrink_0()
+            .h(px(if height > 0 { height as f32 } else { 58. }));
+    }
     div()
         .flex()
         .items_end()

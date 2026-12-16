@@ -49,6 +49,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static native void previewSearch(String value);
+    private static native void composerHeight(int heightDp);
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
@@ -1070,6 +1071,14 @@ public final class SketchActivity extends NativeActivity {
                     if (id != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
                     bar.dismiss();
                     return true;
+                });
+            }
+            if (!search) {
+                panel.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    if (composer == bar) {
+                        float scale = v.getResources().getDisplayMetrics().density;
+                        composerHeight((int)Math.ceil((b - t) / scale));
+                    }
                 });
             }
             composer = bar;

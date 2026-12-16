@@ -260,6 +260,7 @@ impl PianoRoll {
         if state.worker.is_some() && state.watcher.is_none() {
             let executor = cx.background_executor().clone();
             let mut clock = std::time::Instant::now();
+            let mut composer_height = 0;
             state.watcher = Some(cx.spawn(async move |view, cx| {
                 loop {
                     executor.timer(Duration::from_millis(125)).await;
@@ -267,6 +268,11 @@ impl PianoRoll {
                         .update(cx, |view, cx| {
                             view.poll_workshop_picker(cx);
                             view.poll_workshop_composer(cx);
+                            let height = crate::gpui_text_input::composer_height();
+                            if view.workshop.composer.is_some() && height != composer_height {
+                                cx.notify();
+                            }
+                            composer_height = height;
                             let state = &mut view.workshop;
                             if let Some(id) = state.listening
                                 && let Some(player) = state.players.get_mut(&id)
@@ -1940,6 +1946,7 @@ impl PianoRoll {
             .children(self.workshop_queue_view(queue_height, cx))
             .when(!pending || state.composer.is_some(), |frame| {
                 frame.child(crate::gpui_agent::inline_composer(
+                    state.composer.is_some(),
                     &doc.draft,
                     state.submit_label(),
                     cx,
