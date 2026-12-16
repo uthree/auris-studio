@@ -16,7 +16,7 @@ pub(crate) fn agent_error_text(error: &str, language: Language, workshop: bool) 
 
 // Worker diagnostics use a fixed English sentence followed by technical fields.
 // Match the complete sentence so unrelated errors and quoted user text pass through.
-fn chatgpt_message(error: &str, language: Language) -> Option<String> {
+fn chatgpt_diagnostic(error: &str) -> Option<(Key, &str)> {
     let (message, fields) = error.split_once(" Stage ")?;
     let key = if message == Key::ChatGptFailureNetwork.get(Language::English) {
         match fields
@@ -72,12 +72,64 @@ fn chatgpt_message(error: &str, language: Language) -> Option<String> {
         .into_iter()
         .find(|key| key.get(Language::English) == message)?
     };
+    Some((key, fields))
+}
+
+fn chatgpt_message(error: &str, language: Language) -> Option<String> {
+    let (key, fields) = chatgpt_diagnostic(error)?;
     Some(format!("{}\nStage {fields}", key.get(language)))
+}
+
+/// Only static translations may leave the app. Never forward provider text,
+/// tool parameters, diagnostic suffixes or conversation content to Android.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn notification_failure(count: u64, error: Option<&str>, language: Language) -> String {
+    if count > 1 {
+        return Key::MobileGenerationMultipleFailures
+            .get(language)
+            .replace("{count}", &count.to_string());
+    }
+    error
+        .and_then(|text| {
+            messages::agent_interruption(text)
+                .or_else(|| chatgpt_diagnostic(text).map(|(key, _)| key))
+        })
+        .unwrap_or(Key::MobileGenerationFailureDetails)
+        .get(language)
+        .to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_never_includes_diagnostics_or_unrecognized_text() {
+        let raw = format!(
+            "{} Stage http. Transport refused. secret",
+            Key::ChatGptFailureNetwork.get(Language::English)
+        );
+        for lang in [Language::English, Language::Japanese] {
+            assert_eq!(
+                notification_failure(1, Some(&raw), lang),
+                Key::ChatGptFailureRefused.get(lang)
+            );
+            assert_eq!(
+                notification_failure(1, Some("The agent disconnected"), lang),
+                Key::AgentWorkerDisconnected.get(lang)
+            );
+            for error in [None, Some("secret"), Some("The agent disconnected: secret")] {
+                assert_eq!(
+                    notification_failure(1, error, lang),
+                    Key::MobileGenerationFailureDetails.get(lang)
+                );
+            }
+            let multiple = notification_failure(3, Some(&raw), lang);
+            assert!(
+                multiple.contains('3') && !multiple.contains("secret") && !multiple.contains('{')
+            );
+        }
+    }
 
     #[test]
     fn interrupted_turns_keep_the_reason_when_reopened_in_another_language() {

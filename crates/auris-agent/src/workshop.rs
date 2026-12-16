@@ -249,6 +249,9 @@ pub struct CompositionProgress {
     pub stages: BTreeMap<String, usize>,
     /// Terminal failures in this worker's lifetime. Restored errors and manual stops do not count.
     pub failures: u64,
+    /// Latest bounded terminal diagnostic, including parked threads. Never display it
+    /// verbatim in notifications. Use only to select a fixed localized message.
+    pub last_failure: Option<Arc<str>>,
 }
 
 /// Full UI snapshot, containing immutable shared audition buffers.
@@ -851,7 +854,13 @@ struct Owner {
     /// Commands handled by this window's owner so far; carried across conversation changes.
     handled: u64,
     /// Shared by all the conversation owners in this window, including short-lived parked owners.
-    failures: Arc<std::sync::atomic::AtomicU64>,
+    failures: Arc<std::sync::Mutex<FailureState>>,
+}
+
+#[derive(Default)]
+struct FailureState {
+    count: u64,
+    latest: Option<Arc<str>>,
 }
 
 impl Drop for Owner {
@@ -1023,9 +1032,13 @@ impl Owner {
         if self.busy() {
             working.insert(self.thread_id().to_owned());
         }
-        let mut composition = CompositionProgress {
-            failures: self.failures.load(Ordering::Relaxed),
-            ..Default::default()
+        let mut composition = {
+            let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+            CompositionProgress {
+                failures: failures.count,
+                last_failure: failures.latest.clone(),
+                ..Default::default()
+            }
         };
         for owner in std::iter::once(&*self).chain(self.parked.values()) {
             composition.planning += usize::from(owner.planner.is_some());
@@ -1131,8 +1144,15 @@ impl Owner {
             self.publish(false);
         }
     }
+    fn record_failure(&self, error: &str) {
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        failures.count += 1;
+        // Never keep an unbounded provider response or match a truncated prefix.
+        failures.latest = (error.len() <= 1024).then(|| Arc::from(error));
+    }
+
     fn failed_composition(&mut self, error: String) {
-        self.failures.fetch_add(1, Ordering::Relaxed);
+        self.record_failure(&error);
         self.snapshot.error = Some(error);
     }
 
@@ -1342,8 +1362,8 @@ impl Owner {
                             .jobs
                             .remove(&id)
                             .is_none_or(|c| c.load(Ordering::Acquire));
-                        if !cancelled && result.is_err() {
-                            self.failures.fetch_add(1, Ordering::Relaxed);
+                        if !cancelled && let Err(error) = &result {
+                            self.record_failure(error);
                         }
                         self.snapshot.progress.remove(&id);
                         self.snapshot.status.remove(&id);
@@ -4313,6 +4333,7 @@ mod tests {
         let progress = events.try_iter().last().unwrap().composition;
         assert!(progress.stages.is_empty());
         assert_eq!(progress.failures, 1);
+        assert_eq!(progress.last_failure.as_deref(), Some("New failure"));
 
         owner.command(Command::OpenThread("default".into()));
         owner.publish(false);

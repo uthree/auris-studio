@@ -95,7 +95,7 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
         }
     }
 
-    pub(crate) fn failed(&self, count: u64) {
+    pub(crate) fn failed(&self, count: u64, error: Option<&str>) {
         use ::jni::objects::JValue;
         use auris_i18n::Key;
 
@@ -105,13 +105,7 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
         } else {
             Key::MobileAgentGenerationFailed
         };
-        let details = if count > 1 {
-            Key::MobileGenerationMultipleFailures
-                .get(lang)
-                .replace("{count}", &count.to_string())
-        } else {
-            Key::MobileGenerationFailureDetails.get(lang).into()
-        };
+        let details = crate::agent_errors::notification_failure(count, error, lang);
         let result = jni::with_env(|env| {
             let activity = jni::activity(env)?;
             let mut string = |value: &str| env.new_string(value).map_err(|e| e.to_string());

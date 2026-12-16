@@ -211,7 +211,7 @@ impl State {
     fn send_generation(&mut self, result: Result<Command, String>) -> bool {
         self.send(result);
         if self.error.is_some() {
-            self.generation.failed(1);
+            self.generation.failed(1, self.error.as_deref());
             return false;
         }
         self.generation
@@ -311,9 +311,10 @@ impl PianoRoll {
                                 }
                                 let failures = snapshot.composition.failures;
                                 if failures > state.generation_failures {
-                                    state
-                                        .generation
-                                        .failed(failures - state.generation_failures);
+                                    state.generation.failed(
+                                        failures - state.generation_failures,
+                                        snapshot.composition.last_failure.as_deref(),
+                                    );
                                 }
                                 state.generation_failures = failures;
                                 state.snapshot = Some(snapshot);

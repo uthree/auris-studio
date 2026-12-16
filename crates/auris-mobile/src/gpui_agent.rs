@@ -2188,7 +2188,7 @@ impl AgentPanel {
 
     fn fail_turn(&mut self, editor: &mut Editor, error: String) {
         if !self.manual_compact && !self.stop_requested {
-            self.generation.failed(1);
+            self.generation.failed(1, Some(&error));
         }
         self.queue_paused = true;
         self.history.push(
