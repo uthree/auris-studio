@@ -59,7 +59,7 @@ use auris_i18n::Key;
 use auris_session::{
     AgentPreferences, SfxDesign,
     conversations::ConversationContent,
-    live_agent::{Command, TrackKind, note_editing::NoteEdit},
+    live_agent::{Command, TrackKind},
     prelude::{TrackId, midi_name},
 };
 use serde_json::{Value, json};
@@ -432,7 +432,10 @@ impl Approval {
             ),
             Command::SuggestIssueReport { .. } => ("offering an issue draft", String::new()),
             Command::OfferChoices { .. } => ("showing choices", String::new()),
-            Command::EditNotes { edits, .. } => ("editing notes", note_edit_summary(edits)),
+            Command::EditNotes { .. } => (
+                "editing notes",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::SetupTracks { .. }
             | Command::SetHarmony { .. }
             | Command::GeneratePhrases { .. }
@@ -980,52 +983,6 @@ fn approval_value(value: &str) -> String {
     } else {
         format!("“{excerpt}”")
     }
-}
-
-fn note_edit_summary(edits: &[NoteEdit]) -> String {
-    if let [
-        NoteEdit::Patch {
-            clip,
-            add,
-            remove,
-            update,
-        },
-    ] = edits
-        && remove.is_empty()
-        && update.is_empty()
-        && let [note] = add.as_slice()
-    {
-        return format!(
-            "Add {} at bar {}, beat {} to clip {}.",
-            midi_name(i32::from(note.pitch)),
-            note.bar,
-            note.beat,
-            clip
-        );
-    }
-    let mut added = 0;
-    let mut updated = 0;
-    let mut removed = 0;
-    let mut replaced = 0;
-    for edit in edits {
-        match edit {
-            NoteEdit::Patch {
-                add,
-                update,
-                remove,
-                ..
-            } => {
-                added += add.len();
-                updated += update.len();
-                removed += remove.len();
-            }
-            NoteEdit::Replace { .. } => replaced += 1,
-        }
-    }
-    format!(
-        "{} clip(s): add {added}, update {updated}, remove {removed} notes, replace all notes in {replaced} clip(s).",
-        edits.len()
-    )
 }
 
 struct PendingAgentJob {

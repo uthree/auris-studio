@@ -890,6 +890,65 @@ fn source_details(
     Some(lines.join("\n"))
 }
 
+/// Keep destructive replacements distinct from incremental changes on each clip.
+fn note_edit_summary(
+    session: &auris_session::Session,
+    edits: &[serde_json::Value],
+    language: auris_i18n::Language,
+) -> Option<String> {
+    use auris_session::prelude::{ClipId, midi_name};
+    let t = |key: Key| key.get(language);
+    // A replacement can contain 65,536 notes. Read array lengths without
+    // cloning or deserializing the entire score on every frame.
+    let mut lines = Vec::new();
+    for edit in edits {
+        let id = edit["clip"].as_u64()?;
+        let change = match edit["kind"].as_str()? {
+            "patch" => {
+                let list = |key: &str| match edit.get(key) {
+                    None => Some(&[][..]),
+                    Some(v) => v.as_array().map(Vec::as_slice),
+                };
+                let add = list("add")?;
+                let remove = list("remove")?;
+                let update = list("update")?;
+                if let [value] = add
+                    && remove.is_empty()
+                    && update.is_empty()
+                {
+                    let note: auris_session::live_agent::note_editing::AuthoredNote =
+                        serde_json::from_value(value.clone()).ok()?;
+                    t(Key::AgentNoteInsert)
+                        .replace("{pitch}", &midi_name(i32::from(note.pitch)))
+                        .replace("{bar}", &note.bar.to_string())
+                        .replace("{beat}", &note.beat.to_string())
+                        .replace("{length}", &note.length_beats.to_string())
+                } else {
+                    t(Key::AgentNotePatch)
+                        .replace("{added}", &add.len().to_string())
+                        .replace("{updated}", &update.len().to_string())
+                        .replace("{removed}", &remove.len().to_string())
+                }
+            }
+            "replace" => match edit["notes"].as_array()?.len() {
+                0 => t(Key::AgentNoteClear).to_owned(),
+                n => t(Key::AgentNoteReplace).replace("{count}", &n.to_string()),
+            },
+            _ => return None,
+        };
+        let mut target = format!("{} #{id}", t(Key::InspectorClip));
+        if let Some((_, clip)) = session.project().midi_clip(ClipId(id)) {
+            target.push_str(&format!(
+                " {} ({})",
+                vocal_excerpt(&clip.name),
+                auris_i18n::messages::note_count(language, clip.notes.len())
+            ));
+        }
+        lines.push(format!("{target} · {change}"));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 /// Show all affected targets without changing the command submitted for approval.
 pub(crate) fn edit_details(
     session: &auris_session::Session,
@@ -898,6 +957,7 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "edit_notes" => note_edit_summary(session, command["edits"].as_array()?, language),
         "setup_tracks" | "set_harmony" | "generate_phrases" | "edit_clips"
         | "write_lyrics_batch" => batch_details(session, command, language),
         "preview" => {
@@ -1666,6 +1726,44 @@ mod tests {
         );
         for text in ["Keys", "a.wav", "b.wav", "48"] {
             assert!(samples.contains(text));
+        }
+    }
+
+    #[test]
+    fn note_cards_distinguish_patch_replace_and_clear_in_both_languages() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let note = json!({"pitch":60,"bar":3,"beat":2.5,"length_beats":0.5,"velocity":0.7});
+        let cmd = json!({"action":"edit_notes","edits":[
+            {"kind":"patch","clip":91,"add":[note]},
+            {"kind":"patch","clip":92,"remove":[2,3],"update":[{"index":0,"pitch":64}]},
+            {"kind":"replace","clip":93,"notes":[note,note]},
+            {"kind":"replace","clip":94,"notes":[]}
+        ]});
+        for (language, fragments) in [
+            (
+                auris_i18n::Language::English,
+                [
+                    "bar 3",
+                    "remove 2",
+                    "Replace all notes with 2",
+                    "Clear all notes",
+                ],
+            ),
+            (
+                auris_i18n::Language::Japanese,
+                ["3小節", "削除 2", "2音に", "全削除"],
+            ),
+        ] {
+            let text = edit_details(&session, &cmd, language).unwrap();
+            assert_eq!(text.lines().count(), 4);
+            assert!(text.contains("2.5") && text.contains("0.5"));
+            for (i, (line, fragment)) in text.lines().zip(fragments).enumerate() {
+                assert!(
+                    line.contains(&format!("#{}", 91 + i)) && line.contains(fragment),
+                    "{line}"
+                );
+            }
         }
     }
 
