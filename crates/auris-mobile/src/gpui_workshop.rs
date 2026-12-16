@@ -117,6 +117,8 @@ impl Audition {
 pub(super) struct State {
     generation: crate::gpui_android::Generation<true>,
     generation_failures: u64,
+    examples: super::workshop_ui::BriefExamples,
+    suggestion: Option<(i64, auris_agent::input_suggestion::SuggestionJob)>,
     pub(super) open: bool,
     references: References,
     queues: std::collections::BTreeMap<String, queue::Queue>,
@@ -296,6 +298,7 @@ impl PianoRoll {
                         .update(cx, |view, cx| {
                             view.poll_workshop_picker(cx);
                             view.poll_workshop_composer(cx);
+                            view.poll_brief_assist(cx);
                             let height = crate::gpui_text_input::composer_height();
                             if view.workshop.composer.is_some() && height != composer_height {
                                 cx.notify();
@@ -764,6 +767,7 @@ impl PianoRoll {
             self.agent.close_workshop_models();
         }
         self.workshop.composer = None;
+        self.workshop.suggestion = None;
         self.workshop.choosing_model = false;
         self.workshop.help = None;
         self.workshop.menu = None;
@@ -1978,6 +1982,7 @@ impl PianoRoll {
                 frame.child(crate::gpui_agent::inline_composer(
                     state.composer.is_some(),
                     &doc.draft,
+                    state.examples.placeholder(),
                     state.submit_label(),
                     cx,
                     Self::focus_workshop_composer,
@@ -2246,10 +2251,11 @@ impl PianoRoll {
             return;
         }
         match crate::gpui_text_input::focus_composer(
-            t(Key::WorkshopMessage),
+            t(state.examples.placeholder()),
             &s.document.draft,
             state.submit_label(),
             &self.agent.workshop_commands(),
+            (!s.planning && s.progress.is_empty()).then(|| t(Key::MobileBriefSuggest)),
         ) {
             Ok(receiver) => {
                 state.composer = Some((s.document.thread_id.clone(), receiver));
@@ -2259,6 +2265,52 @@ impl PianoRoll {
             Err(error) => state.error = Some(error),
         }
         cx.notify();
+    }
+
+    fn poll_brief_assist(&mut self, cx: &mut Context<Self>) {
+        use crate::gpui_text_input::{show_brief_result, take_brief_request};
+        let state = &mut self.workshop;
+        if !state.open {
+            return;
+        }
+        let Some(snapshot) = &state.snapshot else {
+            return;
+        };
+        let empty = state.composer.is_none() && snapshot.document.draft.is_empty();
+        if state.examples.tick(empty, std::time::Instant::now()) {
+            cx.notify();
+        }
+        let Some((thread, _)) = &state.composer else {
+            state.suggestion = None;
+            return;
+        };
+        if thread != &snapshot.document.thread_id
+            || snapshot.planning
+            || !snapshot.progress.is_empty()
+        {
+            if let Some((id, _)) = state.suggestion.take() {
+                show_brief_result(id, None);
+            }
+            if let Some((id, _)) = take_brief_request() {
+                show_brief_result(id, None);
+            }
+            return;
+        }
+        if let Some((id, draft)) = take_brief_request() {
+            state.suggestion = None;
+            if !draft.is_empty() {
+                match self.agent.suggest_brief(draft) {
+                    Ok(job) => state.suggestion = Some((id, job)),
+                    Err(_) => show_brief_result(id, None),
+                }
+            }
+        }
+        if let Some((id, job)) = &state.suggestion
+            && let Some(result) = job.poll()
+        {
+            show_brief_result(*id, result.ok().flatten().as_deref());
+            state.suggestion = None;
+        }
     }
 
     fn poll_workshop_composer(&mut self, cx: &mut Context<Self>) {

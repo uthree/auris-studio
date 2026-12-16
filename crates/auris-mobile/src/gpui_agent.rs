@@ -1509,6 +1509,7 @@ impl AgentPanel {
                     self.composer_text(),
                     self.send_label(),
                     &composer_commands(&self.effort_choices(), Scope::Agent),
+                    None,
                 )?;
                 self.input = Some((input, receiver));
                 self.status = None;
@@ -1849,6 +1850,21 @@ impl AgentPanel {
 
     fn preferences(&self) -> AgentPreferences {
         self.settings.preferences()
+    }
+
+    pub(super) fn suggest_brief(
+        &self,
+        draft: String,
+    ) -> Result<auris_agent::input_suggestion::SuggestionJob, String> {
+        use auris_agent::input_suggestion::SuggestionJob;
+        let prefs = self.workshop_preferences()?;
+        let lang = ui_language().code();
+        match self.settings.provider {
+            Provider::Ollama => SuggestionJob::start(prefs, draft, lang),
+            Provider::Relay | Provider::ChatGpt => {
+                SuggestionJob::start_relay(prefs, self.settings.credential()?, draft, lang)
+            }
+        }
     }
 
     pub(super) fn start_issue_diagnosis(
@@ -4248,6 +4264,7 @@ impl PianoRoll {
                     frame.child(inline_composer(
                         matches!(self.agent.input, Some((Input::Prompt, _))),
                         self.agent.composer_text(),
+                        Key::WorkshopMessage,
                         self.agent.send_label(),
                         cx,
                         |view, cx| view.agent_input(Input::Prompt, cx),
@@ -4305,6 +4322,7 @@ fn search_field(
 pub(crate) fn inline_composer(
     focused: bool,
     text: &str,
+    placeholder: Key,
     action: &'static str,
     cx: &Context<PianoRoll>,
     focus: fn(&mut PianoRoll, &mut Context<PianoRoll>),
@@ -4334,7 +4352,7 @@ pub(crate) fn inline_composer(
                 .bg(rgb(0x252e40))
                 .text_color(rgb(if text.is_empty() { 0xa8b5c9 } else { 0xe0e8f5 }))
                 .child(if text.is_empty() {
-                    Key::WorkshopMessage.get(ui_language()).to_owned()
+                    placeholder.get(ui_language()).to_owned()
                 } else {
                     text.to_owned()
                 })

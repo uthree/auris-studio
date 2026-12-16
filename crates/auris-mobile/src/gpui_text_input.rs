@@ -98,12 +98,60 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_previewSearch<'loca
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+// A draft only crosses JNI when the user explicitly requests a continuation.
+static BRIEF_REQUEST: Mutex<Option<(i64, String)>> = Mutex::new(None);
+
+pub(super) fn take_brief_request() -> Option<(i64, String)> {
+    BRIEF_REQUEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_requestBriefSuggestion<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    id: i64,
+    draft: JString<'local>,
+) {
+    env.with_env(|env| -> jni::errors::Result<()> {
+        let draft = draft.try_to_string(env)?;
+        *BRIEF_REQUEST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id, draft));
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+pub(super) fn show_brief_result(id: i64, suffix: Option<&str>) {
+    if mobile_jni::with_env(|env| {
+        let activity = mobile_jni::activity(env)?;
+        let value = env
+            .new_string(suffix.unwrap_or_default())
+            .map_err(|e| e.to_string())?;
+        env.call_method(
+            &activity,
+            jni_str!("showBriefSuggestion"),
+            jni_sig!("(JLjava/lang/String;)V"),
+            &[JValue::Long(id), JValue::Object(&value)],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+    .is_err()
+    {
+        log::warn!("Could not display Workshop input suggestion");
+    }
+}
+
 pub(super) fn focus_search(
     hint: &str,
     current: &str,
     close: &str,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, false, Entry::Text, Some((close, "[]")))
+    request(hint, current, false, Entry::Text, Some((close, "[]", None)))
 }
 
 pub(super) fn focus_composer(
@@ -111,8 +159,16 @@ pub(super) fn focus_composer(
     current: &str,
     action: &str,
     commands: &str,
+    suggest: Option<&str>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, true, Entry::Text, Some((action, commands)))
+    let _ = take_brief_request();
+    request(
+        hint,
+        current,
+        true,
+        Entry::Text,
+        Some((action, commands, suggest)),
+    )
 }
 
 // A follow-up dialog takes PENDING synchronously before the edit callback
@@ -154,7 +210,7 @@ fn request(
     value: &str,
     multiline: bool,
     entry: Entry,
-    composer_action: Option<(&str, &str)>,
+    composer_action: Option<(&str, &str, Option<&str>)>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let (sender, receiver) = mpsc::channel();
     {
@@ -171,7 +227,11 @@ fn request(
         let request = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
-            if let Some((action, commands)) = composer_action {
+            if let Some((action, commands, suggest)) = composer_action {
+                let suggest = env.new_string(suggest.unwrap_or_default())?;
+                let confirm = env.new_string(
+                    auris_i18n::Key::MobileBriefConfirm.get(crate::gpui_roll::ui_language()),
+                )?;
                 let search = !multiline;
                 if search {
                     let _ = take_search_preview();
@@ -184,12 +244,15 @@ fn request(
                 env.call_method(
                     &activity,
                     jni_str!("focusComposer"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V"),
                     &[
                         JValue::Object(&title),
                         JValue::Object(&value),
                         JValue::Object(&action),
-                        JValue::Object(&commands),JValue::Bool(search),
+                        JValue::Object(&commands),
+                        JValue::Bool(search),
+                        JValue::Object(&suggest),
+                        JValue::Object(&confirm),
                     ],
                 )?;
                 return Ok(());

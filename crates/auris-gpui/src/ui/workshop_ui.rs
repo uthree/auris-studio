@@ -3,6 +3,54 @@
 use crate::gpui;
 use auris_agent::workshop::{Command, Snapshot};
 use auris_i18n::Key;
+use std::time::{Duration, Instant};
+const EXAMPLES: &[Key] = &[
+    Key::WorkshopBriefHint,
+    Key::WorkshopBriefHintGame,
+    Key::WorkshopBriefHintVocal,
+    Key::WorkshopBriefHintAmbient,
+    Key::WorkshopBriefHintDance,
+    Key::WorkshopBriefHintLoop,
+];
+
+/// Rotating examples for the empty Workshop input on desktop and Android.
+pub(crate) struct BriefExamples {
+    index: usize,
+    since: Instant,
+}
+
+impl Default for BriefExamples {
+    fn default() -> Self {
+        Self::new(0, Instant::now())
+    }
+}
+
+impl BriefExamples {
+    pub(crate) const INTERVAL: Duration = Duration::from_secs(8);
+
+    pub(crate) fn new(opening: u64, now: Instant) -> Self {
+        Self {
+            index: opening as usize % EXAMPLES.len(),
+            since: now,
+        }
+    }
+
+    pub(crate) fn placeholder(&self) -> Key {
+        EXAMPLES[self.index]
+    }
+
+    pub(crate) fn tick(&mut self, empty: bool, now: Instant) -> bool {
+        if !empty {
+            self.since = now;
+        } else if now.duration_since(self.since) >= Self::INTERVAL {
+            self.index = (self.index + 1) % EXAMPLES.len();
+            self.since = now;
+            return true;
+        }
+        false
+    }
+}
+
 use auris_session::workshop::Feedback;
 use auris_session::{
     AgentPreferences,

@@ -963,7 +963,18 @@ public final class SketchActivity extends NativeActivity {
     // separate input connection so Japanese composition and selection stay native.
     private android.widget.PopupWindow composer;
 
-    public void focusComposer(String hint, String current, String action, String commands, boolean search) {
+    private static native void requestBriefSuggestion(long id, String draft);
+    private static long nextBriefRequest;
+    private java.util.function.BiConsumer<Long, String> briefResult;
+
+    public void showBriefSuggestion(long id, String suffix) {
+        runOnUiThread(() -> {
+            if (briefResult != null) briefResult.accept(id, suffix);
+        });
+    }
+
+    public void focusComposer(String hint, String current, String action, String commands,
+                              boolean search, String suggest, String confirm) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || composer != null) {
                 finishTextInput(false, "");
@@ -1079,6 +1090,74 @@ public final class SketchActivity extends NativeActivity {
                     if (bar.isShowing()) bar.update();
                 }
             };
+            if (!suggest.isEmpty()) {
+                android.widget.Button assist = new android.widget.Button(this);
+                assist.setAllCaps(false);
+                assist.setMaxLines(3);
+                assist.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                assist.setTextColor(0xffe0e8f5);
+                assist.setMinHeight(Math.round(44 * density));
+                android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+                pill.setCornerRadius(22 * density);
+                pill.setColor(0xff354760);
+                assist.setBackground(pill);
+                assist.setPadding(pad, pad, pad, pad);
+                panel.addView(assist, 0, new android.widget.LinearLayout.LayoutParams(-1, -2));
+                class Brief implements android.text.TextWatcher {
+                    long request;
+                    String suffix;
+                    boolean atEnd() {
+                        return input.getSelectionStart() == input.length()
+                            && input.getSelectionEnd() == input.length()
+                            && android.view.inputmethod.BaseInputConnection.getComposingSpanStart(input.getText()) < 0;
+                    }
+                    void reset() {
+                        if (request != 0) requestBriefSuggestion(request, "");
+                        request = 0;
+                        suffix = null;
+                        assist.setText(suggest);
+                    }
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                    public void afterTextChanged(android.text.Editable s) {
+                        reset();
+                        int n = Character.codePointCount(s, 0, s.length());
+                        String trimmed = s.toString().trim();
+                        boolean eligible = n >= 4 && n <= 2048 && !trimmed.isEmpty() && !trimmed.startsWith("/");
+                        assist.setVisibility(eligible ? android.view.View.VISIBLE : android.view.View.GONE);
+                        if (bar.isShowing()) bar.update();
+                    }
+                    void tap() {
+                        if (request != 0) { reset(); return; }
+                        if (!atEnd()) {
+                            android.widget.Toast.makeText(SketchActivity.this, confirm,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (suffix != null) {
+                            input.append(suffix);
+                            input.setSelection(input.length());
+                        } else {
+                            request = ++nextBriefRequest;
+                            assist.setText("...  \u00d7");
+                            requestBriefSuggestion(request, input.getText().toString());
+                        }
+                    }
+                    void result(long id, String value) {
+                        if (id != request || composer != bar) return;
+                        request = 0;
+                        if (!atEnd()) { reset(); return; }
+                        suffix = value.isEmpty() ? null : value;
+                        assist.setText(suffix == null ? "\u21bb " + suggest : "+ " + suffix);
+                        bar.update();
+                    }
+                }
+                Brief brief = new Brief();
+                briefResult = brief::result;
+                assist.setOnClickListener(v -> brief.tap());
+                input.addTextChangedListener(brief);
+                brief.afterTextChanged(input.getText());
+            }
             input.addTextChangedListener(filter);
             filter.afterTextChanged(input.getText());
             if (search) {
@@ -1110,6 +1189,8 @@ public final class SketchActivity extends NativeActivity {
             });
             bar.setOnDismissListener(() -> {
                 composer = null;
+                if (briefResult != null) requestBriefSuggestion(0, "");
+                briefResult = null;
                 finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());
             });
             bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
