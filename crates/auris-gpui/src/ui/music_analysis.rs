@@ -31,294 +31,6 @@ pub(crate) enum AnalysisCommand {
     Results,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::harness::{
-        CLIP_LENGTH, click, drag_to, lane_point, open, paint, press, release, with_a_clip,
-    };
-    use gpui::{Entity, TestAppContext, VisualTestContext};
-
-    fn analysis_window(app: &Entity<AurisApp>, cx: &mut VisualTestContext) -> VisualTestContext {
-        let handle = app.read_with(cx, |app, _| {
-            app.auxiliary_windows[&crate::auxiliary_window::Surface::Analysis]
-        });
-        VisualTestContext::from_window(handle.into(), cx)
-    }
-
-    #[test]
-    fn analysis_candidate_labels_name_the_unit_and_score() {
-        assert_eq!(
-            scored_candidate("Cmaj7", "score", 0.876),
-            "Cmaj7 · score 0.88"
-        );
-    }
-
-    #[test]
-    fn music_analysis_state_distinguishes_every_terminal_outcome() {
-        let state = |running, report, current, outcome| {
-            music_analysis_view_state(running, report, current, outcome)
-        };
-        assert_eq!(
-            state(false, false, true, &MusicAnalysisOutcome::Empty),
-            MusicAnalysisViewState::Empty
-        );
-        assert_eq!(
-            state(true, false, true, &MusicAnalysisOutcome::Empty),
-            MusicAnalysisViewState::Running
-        );
-        assert_eq!(
-            state(false, true, true, &MusicAnalysisOutcome::Empty),
-            MusicAnalysisViewState::Ready
-        );
-        assert_eq!(
-            state(false, true, false, &MusicAnalysisOutcome::Empty),
-            MusicAnalysisViewState::Stale
-        );
-        assert_eq!(
-            state(false, false, true, &MusicAnalysisOutcome::Stale),
-            MusicAnalysisViewState::Stale
-        );
-        assert_eq!(
-            state(false, false, true, &MusicAnalysisOutcome::Cancelled),
-            MusicAnalysisViewState::Cancelled
-        );
-        assert_eq!(
-            state(
-                false,
-                false,
-                true,
-                &MusicAnalysisOutcome::Failed("decoder stopped".into()),
-            ),
-            MusicAnalysisViewState::Failed
-        );
-    }
-
-    #[gpui::test]
-    fn narrow_analysis_keeps_state_primary_action_and_close_reachable(cx: &mut TestAppContext) {
-        let (app, cx) = open(cx);
-        cx.dispatch_action(crate::actions::OpenAnalysisResults);
-        paint(&app, cx);
-        let mut analysis = analysis_window(&app, cx);
-        analysis.simulate_resize(gpui::size(gpui::px(320.0), gpui::px(240.0)));
-        analysis.run_until_parked();
-
-        let panel = analysis
-            .debug_bounds("analysis-panel")
-            .expect("the analysis panel is visible");
-        for selector in ["analysis-state", "music-all", "analysis-close"] {
-            let bounds = analysis
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("`{selector}` is visible"));
-            assert!(bounds.size.width > gpui::px(0.0));
-            assert!(bounds.left() >= panel.left());
-            assert!(bounds.right() <= panel.right());
-            assert!(bounds.top() >= panel.top());
-            assert!(bounds.bottom() <= panel.bottom());
-        }
-    }
-
-    fn written_triad(app: &mut AurisApp) -> ClipId {
-        app.panels = crate::dock::PanelLayout::default();
-        let track = app
-            .session
-            .add_default_instrument_track("Analysis fixture")
-            .unwrap();
-        let clip = app
-            .session
-            .add_midi_clip(track, "C major", Ticks::ZERO, Ticks::QUARTER)
-            .unwrap();
-        for pitch in [60, 64, 67] {
-            app.session
-                .add_note(clip, Note::new(pitch, Ticks::ZERO, Ticks::QUARTER))
-                .unwrap();
-        }
-        app.selected_track = None;
-        clip
-    }
-
-    #[gpui::test]
-    fn analysis_panel_reports_without_editing_then_accepts_with_undo(cx: &mut TestAppContext) {
-        let (app, cx) = open(cx);
-        let before = app.update(cx, |this, _| {
-            written_triad(this);
-            assert!(!this.analysis_panel);
-            this.project().clone()
-        });
-        paint(&app, cx);
-        assert!(cx.debug_bounds("music-all").is_none());
-        cx.dispatch_action(crate::actions::AnalyzeAllChords);
-        cx.run_until_parked();
-        app.read_with(cx, |this, _| {
-            assert!(this.music_analysis.report.is_some());
-            assert_eq!(this.project(), &before);
-        });
-        paint(&app, cx);
-        let mut analysis = analysis_window(&app, cx);
-        click("music-apply", &mut analysis);
-        app.update(cx, |this, _| {
-            assert!(this.music_analysis.report.is_none());
-            assert_eq!(
-                this.session
-                    .harmony()
-                    .chord_at(Ticks::ZERO)
-                    .unwrap()
-                    .to_string(),
-                "C"
-            );
-            this.session.undo();
-            assert_eq!(this.project(), &before);
-        });
-        paint(&app, cx);
-        click("analysis-close", &mut analysis);
-        app.read_with(cx, |this, _| assert!(!this.analysis_panel));
-    }
-
-    #[gpui::test]
-    fn analysis_presentation_tracks_stale_failed_and_cancelled_work(cx: &mut TestAppContext) {
-        let (app, cx) = open(cx);
-        app.update(cx, |this, cx| {
-            written_triad(this);
-            this.begin_chord_analysis(None, cx);
-        });
-        cx.run_until_parked();
-        app.update(cx, |this, cx| {
-            assert_eq!(this.music_analysis_state(), MusicAnalysisViewState::Ready);
-
-            this.session
-                .add_default_instrument_track("Newer document state")
-                .unwrap();
-            assert_eq!(this.music_analysis_state(), MusicAnalysisViewState::Stale);
-
-            this.begin_chord_analysis(Some(TrackId(u64::MAX)), cx);
-            assert_eq!(this.music_analysis_state(), MusicAnalysisViewState::Failed);
-            assert!(matches!(
-                &this.music_analysis.outcome,
-                MusicAnalysisOutcome::Failed(detail) if !detail.is_empty()
-            ));
-
-            this.begin_chord_analysis(None, cx);
-            this.run_menu_command(MenuCommand::CancelMusicAnalysis, cx);
-            assert_eq!(
-                this.music_analysis_state(),
-                MusicAnalysisViewState::Cancelled
-            );
-        });
-        cx.run_until_parked();
-        app.read_with(cx, |this, _| {
-            assert_eq!(
-                this.music_analysis_state(),
-                MusicAnalysisViewState::Cancelled,
-                "the cancelled worker cannot overwrite its terminal state"
-            );
-        });
-    }
-
-    #[gpui::test]
-    fn escape_cancels_a_clip_drag_before_closing_analysis_results(cx: &mut TestAppContext) {
-        let (app, cx, track, clip) = with_a_clip(cx);
-        let (before, selection) = app.update(cx, |this, _| {
-            this.select_track(track);
-            this.select_clip(Some(clip));
-            (
-                this.project().clone(),
-                (
-                    this.selected_track,
-                    this.selected_clip,
-                    this.selected_clips.clone(),
-                    this.selected_notes.clone(),
-                ),
-            )
-        });
-        cx.dispatch_action(crate::actions::OpenAnalysisResults);
-        paint(&app, cx);
-        let from = lane_point(&app, cx, track, Ticks(CLIP_LENGTH.0 / 2));
-        let middle = lane_point(&app, cx, track, CLIP_LENGTH);
-        let to = lane_point(&app, cx, track, Ticks(CLIP_LENGTH.0 * 3 / 2));
-        press(cx, from);
-        drag_to(cx, middle);
-        drag_to(cx, to);
-        app.read_with(cx, |this, _| {
-            assert!(this.analysis_panel);
-            assert!(this.dragging(), "the gesture is still held");
-            assert_eq!(this.session.midi_clip(clip).unwrap().start, CLIP_LENGTH);
-        });
-
-        cx.simulate_keystrokes("escape");
-        app.read_with(cx, |this, _| {
-            assert!(
-                !this.dragging(),
-                "Escape must cancel the active gesture first"
-            );
-            assert_eq!(this.project(), &before);
-            assert_eq!(
-                (
-                    this.selected_track,
-                    this.selected_clip,
-                    this.selected_clips.clone(),
-                    this.selected_notes.clone(),
-                ),
-                selection
-            );
-            assert!(
-                this.analysis_panel,
-                "the modeless panel stays open after cancellation"
-            );
-        });
-        release(cx, to);
-        app.update(cx, |this, _| {
-            assert_eq!(
-                this.project(),
-                &before,
-                "release must not commit the abandoned drag"
-            );
-            this.session
-                .rename_track(track, "After cancellation")
-                .unwrap();
-            assert_ne!(this.project(), &before);
-        });
-        cx.dispatch_action(crate::actions::Undo);
-        app.read_with(cx, |this, _| {
-            assert_eq!(
-                this.project(),
-                &before,
-                "a later edit has its own undo step"
-            );
-        });
-        let mut analysis = analysis_window(&app, cx);
-        analysis.simulate_keystrokes("escape");
-        app.read_with(cx, |this, _| assert!(!this.analysis_panel));
-    }
-
-    #[gpui::test]
-    fn stale_cancelled_and_replaced_documents_do_not_receive_worker_results(
-        cx: &mut TestAppContext,
-    ) {
-        let (app, cx) = open(cx);
-        app.update(cx, |this, cx| {
-            let clip = written_triad(this);
-            this.begin_chord_analysis(None, cx);
-            this.session
-                .add_note(clip, Note::new(61, Ticks::ZERO, Ticks::QUARTER))
-                .unwrap();
-        });
-        cx.run_until_parked();
-        app.update(cx, |this, cx| {
-            assert!(this.music_analysis.report.is_none());
-            this.begin_chord_analysis(None, cx);
-            this.run_menu_command(MenuCommand::CancelMusicAnalysis, cx);
-        });
-        cx.run_until_parked();
-        app.update(cx, |this, cx| {
-            assert!(this.music_analysis.report.is_none());
-            this.begin_chord_analysis(None, cx);
-            this.new_project();
-        });
-        cx.run_until_parked();
-        app.read_with(cx, |this, _| assert!(this.music_analysis.report.is_none()));
-    }
-}
-
 impl AurisApp {
     /// Dispatches the analysis menu against the current selection.
     pub(crate) fn open_analysis_command(
@@ -756,5 +468,293 @@ impl AurisApp {
             );
         }
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::{
+        CLIP_LENGTH, click, drag_to, lane_point, open, paint, press, release, with_a_clip,
+    };
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    fn analysis_window(app: &Entity<AurisApp>, cx: &mut VisualTestContext) -> VisualTestContext {
+        let handle = app.read_with(cx, |app, _| {
+            app.auxiliary_windows[&crate::auxiliary_window::Surface::Analysis]
+        });
+        VisualTestContext::from_window(handle.into(), cx)
+    }
+
+    #[test]
+    fn analysis_candidate_labels_name_the_unit_and_score() {
+        assert_eq!(
+            scored_candidate("Cmaj7", "score", 0.876),
+            "Cmaj7 · score 0.88"
+        );
+    }
+
+    #[test]
+    fn music_analysis_state_distinguishes_every_terminal_outcome() {
+        let state = |running, report, current, outcome| {
+            music_analysis_view_state(running, report, current, outcome)
+        };
+        assert_eq!(
+            state(false, false, true, &MusicAnalysisOutcome::Empty),
+            MusicAnalysisViewState::Empty
+        );
+        assert_eq!(
+            state(true, false, true, &MusicAnalysisOutcome::Empty),
+            MusicAnalysisViewState::Running
+        );
+        assert_eq!(
+            state(false, true, true, &MusicAnalysisOutcome::Empty),
+            MusicAnalysisViewState::Ready
+        );
+        assert_eq!(
+            state(false, true, false, &MusicAnalysisOutcome::Empty),
+            MusicAnalysisViewState::Stale
+        );
+        assert_eq!(
+            state(false, false, true, &MusicAnalysisOutcome::Stale),
+            MusicAnalysisViewState::Stale
+        );
+        assert_eq!(
+            state(false, false, true, &MusicAnalysisOutcome::Cancelled),
+            MusicAnalysisViewState::Cancelled
+        );
+        assert_eq!(
+            state(
+                false,
+                false,
+                true,
+                &MusicAnalysisOutcome::Failed("decoder stopped".into()),
+            ),
+            MusicAnalysisViewState::Failed
+        );
+    }
+
+    #[gpui::test]
+    fn narrow_analysis_keeps_state_primary_action_and_close_reachable(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        cx.dispatch_action(crate::actions::OpenAnalysisResults);
+        paint(&app, cx);
+        let mut analysis = analysis_window(&app, cx);
+        analysis.simulate_resize(gpui::size(gpui::px(320.0), gpui::px(240.0)));
+        analysis.run_until_parked();
+
+        let panel = analysis
+            .debug_bounds("analysis-panel")
+            .expect("the analysis panel is visible");
+        for selector in ["analysis-state", "music-all", "analysis-close"] {
+            let bounds = analysis
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("`{selector}` is visible"));
+            assert!(bounds.size.width > gpui::px(0.0));
+            assert!(bounds.left() >= panel.left());
+            assert!(bounds.right() <= panel.right());
+            assert!(bounds.top() >= panel.top());
+            assert!(bounds.bottom() <= panel.bottom());
+        }
+    }
+
+    fn written_triad(app: &mut AurisApp) -> ClipId {
+        app.panels = crate::dock::PanelLayout::default();
+        let track = app
+            .session
+            .add_default_instrument_track("Analysis fixture")
+            .unwrap();
+        let clip = app
+            .session
+            .add_midi_clip(track, "C major", Ticks::ZERO, Ticks::QUARTER)
+            .unwrap();
+        for pitch in [60, 64, 67] {
+            app.session
+                .add_note(clip, Note::new(pitch, Ticks::ZERO, Ticks::QUARTER))
+                .unwrap();
+        }
+        app.selected_track = None;
+        clip
+    }
+
+    #[gpui::test]
+    fn analysis_panel_reports_without_editing_then_accepts_with_undo(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        let before = app.update(cx, |this, _| {
+            written_triad(this);
+            assert!(!this.analysis_panel);
+            this.project().clone()
+        });
+        paint(&app, cx);
+        assert!(cx.debug_bounds("music-all").is_none());
+        cx.dispatch_action(crate::actions::AnalyzeAllChords);
+        cx.run_until_parked();
+        app.read_with(cx, |this, _| {
+            assert!(this.music_analysis.report.is_some());
+            assert_eq!(this.project(), &before);
+        });
+        paint(&app, cx);
+        let mut analysis = analysis_window(&app, cx);
+        click("music-apply", &mut analysis);
+        app.update(cx, |this, _| {
+            assert!(this.music_analysis.report.is_none());
+            assert_eq!(
+                this.session
+                    .harmony()
+                    .chord_at(Ticks::ZERO)
+                    .unwrap()
+                    .to_string(),
+                "C"
+            );
+            this.session.undo();
+            assert_eq!(this.project(), &before);
+        });
+        paint(&app, cx);
+        click("analysis-close", &mut analysis);
+        app.read_with(cx, |this, _| assert!(!this.analysis_panel));
+    }
+
+    #[gpui::test]
+    fn analysis_presentation_tracks_stale_failed_and_cancelled_work(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        app.update(cx, |this, cx| {
+            written_triad(this);
+            this.begin_chord_analysis(None, cx);
+        });
+        cx.run_until_parked();
+        app.update(cx, |this, cx| {
+            assert_eq!(this.music_analysis_state(), MusicAnalysisViewState::Ready);
+
+            this.session
+                .add_default_instrument_track("Newer document state")
+                .unwrap();
+            assert_eq!(this.music_analysis_state(), MusicAnalysisViewState::Stale);
+
+            this.begin_chord_analysis(Some(TrackId(u64::MAX)), cx);
+            assert_eq!(this.music_analysis_state(), MusicAnalysisViewState::Failed);
+            assert!(matches!(
+                &this.music_analysis.outcome,
+                MusicAnalysisOutcome::Failed(detail) if !detail.is_empty()
+            ));
+
+            this.begin_chord_analysis(None, cx);
+            this.run_menu_command(MenuCommand::CancelMusicAnalysis, cx);
+            assert_eq!(
+                this.music_analysis_state(),
+                MusicAnalysisViewState::Cancelled
+            );
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.music_analysis_state(),
+                MusicAnalysisViewState::Cancelled,
+                "the cancelled worker cannot overwrite its terminal state"
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn escape_cancels_a_clip_drag_before_closing_analysis_results(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = with_a_clip(cx);
+        let (before, selection) = app.update(cx, |this, _| {
+            this.select_track(track);
+            this.select_clip(Some(clip));
+            (
+                this.project().clone(),
+                (
+                    this.selected_track,
+                    this.selected_clip,
+                    this.selected_clips.clone(),
+                    this.selected_notes.clone(),
+                ),
+            )
+        });
+        cx.dispatch_action(crate::actions::OpenAnalysisResults);
+        paint(&app, cx);
+        let from = lane_point(&app, cx, track, Ticks(CLIP_LENGTH.0 / 2));
+        let middle = lane_point(&app, cx, track, CLIP_LENGTH);
+        let to = lane_point(&app, cx, track, Ticks(CLIP_LENGTH.0 * 3 / 2));
+        press(cx, from);
+        drag_to(cx, middle);
+        drag_to(cx, to);
+        app.read_with(cx, |this, _| {
+            assert!(this.analysis_panel);
+            assert!(this.dragging(), "the gesture is still held");
+            assert_eq!(this.session.midi_clip(clip).unwrap().start, CLIP_LENGTH);
+        });
+
+        cx.simulate_keystrokes("escape");
+        app.read_with(cx, |this, _| {
+            assert!(
+                !this.dragging(),
+                "Escape must cancel the active gesture first"
+            );
+            assert_eq!(this.project(), &before);
+            assert_eq!(
+                (
+                    this.selected_track,
+                    this.selected_clip,
+                    this.selected_clips.clone(),
+                    this.selected_notes.clone(),
+                ),
+                selection
+            );
+            assert!(
+                this.analysis_panel,
+                "the modeless panel stays open after cancellation"
+            );
+        });
+        release(cx, to);
+        app.update(cx, |this, _| {
+            assert_eq!(
+                this.project(),
+                &before,
+                "release must not commit the abandoned drag"
+            );
+            this.session
+                .rename_track(track, "After cancellation")
+                .unwrap();
+            assert_ne!(this.project(), &before);
+        });
+        cx.dispatch_action(crate::actions::Undo);
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.project(),
+                &before,
+                "a later edit has its own undo step"
+            );
+        });
+        let mut analysis = analysis_window(&app, cx);
+        analysis.simulate_keystrokes("escape");
+        app.read_with(cx, |this, _| assert!(!this.analysis_panel));
+    }
+
+    #[gpui::test]
+    fn stale_cancelled_and_replaced_documents_do_not_receive_worker_results(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx) = open(cx);
+        app.update(cx, |this, cx| {
+            let clip = written_triad(this);
+            this.begin_chord_analysis(None, cx);
+            this.session
+                .add_note(clip, Note::new(61, Ticks::ZERO, Ticks::QUARTER))
+                .unwrap();
+        });
+        cx.run_until_parked();
+        app.update(cx, |this, cx| {
+            assert!(this.music_analysis.report.is_none());
+            this.begin_chord_analysis(None, cx);
+            this.run_menu_command(MenuCommand::CancelMusicAnalysis, cx);
+        });
+        cx.run_until_parked();
+        app.update(cx, |this, cx| {
+            assert!(this.music_analysis.report.is_none());
+            this.begin_chord_analysis(None, cx);
+            this.new_project();
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |this, _| assert!(this.music_analysis.report.is_none()));
     }
 }

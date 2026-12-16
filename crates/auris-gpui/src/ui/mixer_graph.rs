@@ -17,10 +17,12 @@ use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled, chann
 
 #[path = "mixer_graph_ui.rs"]
 mod shared;
+#[cfg(test)]
+use shared::KEY_HANDLE;
 pub(crate) use shared::output_levels_shown;
 use shared::{
-    Gesture, KEY_HANDLE, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, SIGNAL_FLOW_LENGTH, SIGNAL_FLOW_SPACING,
-    edge_id, flow_edge, gesture, gesture_port, node_handles, node_id, positions, signal_flow_phase,
+    Gesture, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, SIGNAL_FLOW_LENGTH, SIGNAL_FLOW_SPACING, edge_id,
+    flow_edge, gesture, gesture_port, node_handles, node_id, positions, signal_flow_phase,
     strip_targets, wire_activity, wire_lanes,
 };
 

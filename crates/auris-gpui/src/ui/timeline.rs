@@ -156,7 +156,9 @@ impl PitchView {
     }
 }
 
-pub use super::key_face::{is_black_key, pitch_name};
+pub use super::key_face::is_black_key;
+#[cfg(test)]
+use super::key_face::pitch_name;
 
 #[cfg(test)]
 mod tests {

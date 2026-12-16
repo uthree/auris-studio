@@ -1709,14 +1709,14 @@ pub(crate) fn vocal_details(
     if matches!(action, "write_lyrics" | "edit_vocal_notes") {
         let id = auris_session::prelude::ClipId(command["clip"].as_u64()?);
         let mut lines = vec![format!("{} #{}", t(Key::InspectorClip), id.0)];
-        if let Some((track, clip)) = session.project().midi_clip(id) {
-            if let Some(track) = session.project().track(track) {
-                lines[0].push_str(&format!(
-                    " · {} / {}",
-                    vocal_excerpt(&track.name),
-                    vocal_excerpt(&clip.name)
-                ));
-            }
+        if let Some((track, clip)) = session.project().midi_clip(id)
+            && let Some(track) = session.project().track(track)
+        {
+            lines[0].push_str(&format!(
+                " · {} / {}",
+                vocal_excerpt(&track.name),
+                vocal_excerpt(&clip.name)
+            ));
         }
         if action == "write_lyrics" {
             if let Some(from) = command["from"].as_u64() {

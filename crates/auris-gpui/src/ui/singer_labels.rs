@@ -129,50 +129,6 @@ pub(crate) fn select_variant(manifest: &mut LeapSingerManifest, variant: LeapSin
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queued_and_running_takes_cannot_start_a_second_render() {
-        let queued = TakeStatus::idle(true, Some("old failure".into()), || unreachable!());
-        assert!(matches!(queued, TakeStatus::Queued));
-        assert!(queued.action().is_none());
-        assert!(TakeStatus::Rendering("50%".into()).action().is_none());
-        assert!(TakeStatus::idle(false, None, || None).action().is_none());
-        let failed = TakeStatus::idle(false, Some("bad lyric".into()), || unreachable!());
-        assert!(matches!(failed.action(), Some(Key::SingerRetry)));
-        let ready = TakeStatus::idle(false, None, || Some(SingerTakeState::Behind));
-        assert!(matches!(ready.action(), Some(Key::CmdSing)));
-    }
-
-    #[test]
-    fn rendering_supersedes_a_stale_take() {
-        for state in [
-            SingerTakeState::Absent,
-            SingerTakeState::Current,
-            SingerTakeState::Behind,
-        ] {
-            assert!(matches!(header_key(true, state), Some(Key::TakeRendering)));
-            assert_eq!(
-                header_key(false, state).is_some(),
-                state == SingerTakeState::Behind
-            );
-        }
-    }
-
-    #[test]
-    fn leapsinger_full_resets_the_extended_hop() {
-        let mut manifest = LeapSingerManifest::default();
-        select_variant(&mut manifest, LeapSingerVariant::Diffsinger);
-        assert!(supports_hop(manifest.variant, 512));
-        manifest.hop_size = 512;
-        select_variant(&mut manifest, LeapSingerVariant::Full);
-        assert_eq!(manifest.hop_size, 256);
-        assert!(!supports_hop(manifest.variant, 512));
-    }
-}
-
 pub(crate) fn voice_selected(
     voice: &auris_session::ShelfVoice,
     current: Option<&auris_session::SingerVoiceInfo>,
@@ -226,4 +182,48 @@ pub(crate) fn take_voice_row(
             .text_sm()
             .child(note),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_and_running_takes_cannot_start_a_second_render() {
+        let queued = TakeStatus::idle(true, Some("old failure".into()), || unreachable!());
+        assert!(matches!(queued, TakeStatus::Queued));
+        assert!(queued.action().is_none());
+        assert!(TakeStatus::Rendering("50%".into()).action().is_none());
+        assert!(TakeStatus::idle(false, None, || None).action().is_none());
+        let failed = TakeStatus::idle(false, Some("bad lyric".into()), || unreachable!());
+        assert!(matches!(failed.action(), Some(Key::SingerRetry)));
+        let ready = TakeStatus::idle(false, None, || Some(SingerTakeState::Behind));
+        assert!(matches!(ready.action(), Some(Key::CmdSing)));
+    }
+
+    #[test]
+    fn rendering_supersedes_a_stale_take() {
+        for state in [
+            SingerTakeState::Absent,
+            SingerTakeState::Current,
+            SingerTakeState::Behind,
+        ] {
+            assert!(matches!(header_key(true, state), Some(Key::TakeRendering)));
+            assert_eq!(
+                header_key(false, state).is_some(),
+                state == SingerTakeState::Behind
+            );
+        }
+    }
+
+    #[test]
+    fn leapsinger_full_resets_the_extended_hop() {
+        let mut manifest = LeapSingerManifest::default();
+        select_variant(&mut manifest, LeapSingerVariant::Diffsinger);
+        assert!(supports_hop(manifest.variant, 512));
+        manifest.hop_size = 512;
+        select_variant(&mut manifest, LeapSingerVariant::Full);
+        assert_eq!(manifest.hop_size, 256);
+        assert!(!supports_hop(manifest.variant, 512));
+    }
 }

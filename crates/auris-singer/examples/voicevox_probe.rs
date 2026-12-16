@@ -71,10 +71,9 @@ fn main() {
         if lifecycle.is_none() {
             auris_singer::set_voicevox_core_directory(PathBuf::from(root));
         }
-        assert!(
-            cfg!(target_os = "android"),
-            "CORE is Android-only: {root:?}"
-        );
+        if !cfg!(target_os = "android") {
+            panic!("CORE is Android-only: {root:?}");
+        }
         "voicevox://local".to_owned()
     } else {
         std::env::var("AURIS_VOICEVOX_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:50021".into())

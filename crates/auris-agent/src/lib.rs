@@ -438,6 +438,8 @@ pub use worker::{
     load_history_background,
 };
 mod backends;
+// Rig's streaming client trait fixes the HTTP error type, including its response details.
+#[allow(clippy::result_large_err)]
 mod chatgpt;
 mod compact_reply;
 mod compaction;

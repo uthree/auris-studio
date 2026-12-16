@@ -1989,13 +1989,14 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn toggle_clip_target(&mut self, id: ClipId, target: ClipId) -> Result<()> {
-        if id != target && self.clip_selection(id).is_some() {
-            if let Some(ClipDraft { ids, .. }) = &mut self.clip_draft {
-                if ids.contains(&target) {
-                    ids.retain(|&other| other != target);
-                } else {
-                    ids.push(target);
-                }
+        if id != target
+            && self.clip_selection(id).is_some()
+            && let Some(ClipDraft { ids, .. }) = &mut self.clip_draft
+        {
+            if ids.contains(&target) {
+                ids.retain(|&other| other != target);
+            } else {
+                ids.push(target);
             }
         }
         Ok(())
