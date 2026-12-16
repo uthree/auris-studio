@@ -477,6 +477,10 @@ impl PianoRoll {
         let add_bus = Some(super::routing::add_bus_button(cx));
         #[cfg(not(target_os = "android"))]
         let add_bus: Option<Stateful<Div>> = None;
+        #[cfg(target_os = "android")]
+        let content = content.when(self.panel == Panel::Sound, |content| {
+            content.children(self.singer.active_job(editor, cx))
+        });
         let content = match self.panel {
             #[cfg(target_os = "android")]
             Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),

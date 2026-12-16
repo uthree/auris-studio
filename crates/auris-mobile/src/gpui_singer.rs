@@ -254,6 +254,95 @@ impl SingerPanel {
         self.badges.get_mut().states.clear();
     }
 
+    // Keep the job visible even when a different instrument is selected.
+    pub(super) fn active_job(&self, editor: &Editor, cx: &Context<PianoRoll>) -> Option<Div> {
+        let work = self.work.as_ref()?;
+        let lang = ui_language();
+        let cancelled = work.cancelled.load(Ordering::Relaxed);
+        let progress = work.progress.load(Ordering::Relaxed);
+        let status = if cancelled {
+            Key::SingerCancelling.get(ui_language()).to_string()
+        } else if progress == CHECKING_SYNTHESIS {
+            Key::VoiceSetupTestingSynthesis.get(lang).to_string()
+        } else if progress == MODEL_LOADING {
+            Key::SingerLoadingModel.get(ui_language()).to_string()
+        } else {
+            format!(
+                "{} {:.0}%",
+                Key::TakeRendering.get(ui_language()),
+                f32::from_bits(progress) * 100.0
+            )
+        };
+        let track = work.track;
+        let active = editor.project().track(track);
+        let name = active.map_or_else(|| format!("#{}", track.0), |t| t.name.clone());
+        let displayed = Arc::clone(work);
+        let cancel_target = Arc::clone(work);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .w_full()
+                .flex_shrink_0()
+                .child(format!("{} · {}", Key::SingerActiveJob.get(lang), name))
+                .child(
+                    singer_labels::TakeStatus::Rendering(status)
+                        .row(
+                            lang,
+                            gpui::rgb(0x75dfcf).into(),
+                            gpui::rgb(0xffbf66).into(),
+                            None,
+                        )
+                        .text_sm()
+                        .w_full(),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children((track != editor.track() && active.is_some()).then(|| {
+                            button("show-active-singer", Key::SingerShowTrack.get(lang))
+                                .min_h(px(44.))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if !view.singer_is_working(&displayed) {
+                                        return;
+                                    }
+                                    view.edit(
+                                        |editor| {
+                                            if let Some(index) = editor
+                                                .project()
+                                                .tracks
+                                                .iter()
+                                                .position(|t| t.id == track)
+                                            {
+                                                editor.select(index as i32)?;
+                                            }
+                                            Ok(())
+                                        },
+                                        cx,
+                                    );
+                                }))
+                        }))
+                        .children((!cancelled).then(|| {
+                            button("cancel-singer", Key::Cancel.get(lang))
+                                .min_h(px(44.))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if !view.singer_is_working(&cancel_target) {
+                                        return;
+                                    }
+                                    cancel_target.cancelled.store(true, Ordering::Relaxed);
+                                    view.singer.auto.disable(track);
+                                    view.message =
+                                        Some(Key::SingerCancelling.get(ui_language()).into());
+                                    cx.notify();
+                                }))
+                        })),
+                ),
+        )
+    }
+
     pub(super) fn controls(
         &mut self,
         content: Stateful<Div>,
@@ -324,40 +413,18 @@ impl SingerPanel {
                 .text_sm()
         };
         if let Some(work) = &self.work {
-            let cancelled = work.cancelled.load(Ordering::Relaxed);
-            let progress = work.progress.load(Ordering::Relaxed);
-            let status = if cancelled {
-                Key::SingerCancelling.get(ui_language()).to_string()
-            } else if progress == CHECKING_SYNTHESIS {
-                Key::VoiceSetupTestingSynthesis.get(lang).to_string()
-            } else if progress == MODEL_LOADING {
-                Key::SingerLoadingModel.get(ui_language()).to_string()
-            } else {
-                format!(
-                    "{} {:.0}%",
-                    Key::TakeRendering.get(ui_language()),
-                    f32::from_bits(progress) * 100.0
-                )
-            };
-            let active = session
-                .project()
-                .track(work.track)
-                .map_or_else(|| format!("#{}", work.track.0), |track| track.name.clone());
-            return content
-                .child(active)
-                .child(status_row(&singer_labels::TakeStatus::Rendering(status)))
-                .children((!cancelled).then(|| {
-                    button("cancel-singer", Key::Cancel.get(ui_language())).on_click(cx.listener(
-                        |view, _, _, cx| {
-                            if let Some(work) = &view.singer.work {
-                                work.cancelled.store(true, Ordering::Relaxed);
-                                view.singer.auto.disable(work.track);
-                            }
-                            view.message = Some(Key::SingerCancelling.get(ui_language()).into());
-                            cx.notify();
-                        },
-                    ))
-                }));
+            let content = content.child(voice_label);
+            if work.track == track {
+                return content;
+            }
+            let status = singer_labels::TakeStatus::idle(
+                false,
+                self.failures
+                    .get(&track)
+                    .map(|failure| failure.message.clone()),
+                || info.as_ref().map(|_| self.take_state(editor, track)),
+            );
+            return content.child(status_row(&status));
         }
 
         let extra = match &self.menu {
