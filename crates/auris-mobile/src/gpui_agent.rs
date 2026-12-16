@@ -1452,7 +1452,7 @@ impl AgentPanel {
             if self.settings.provider != Provider::Relay {
                 return Ok(());
             }
-            auris_agent::relay_url(&self.settings.profile().server, true)?;
+            connection::relay_server(&self.settings.profile().server, true)?;
             let receiver = request_secret(Key::AgentRelayTokenInput.get(ui_language()))?;
             self.input = Some((input, receiver));
             self.status = None;

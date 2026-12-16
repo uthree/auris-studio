@@ -2,7 +2,6 @@
 
 #[cfg(target_os = "android")]
 use crate::gpui_roll::ui_language;
-#[cfg(target_os = "android")]
 use auris_i18n::Key;
 #[cfg(target_os = "android")]
 use gpui_mobile::android::jni as mobile_jni;
@@ -203,6 +202,26 @@ impl Connection {
     }
 }
 
+fn ollama_server(value: &str) -> Result<&str, Key> {
+    let url = url::Url::parse(value).map_err(|_| Key::AgentOllamaUrlInvalid)?;
+    if url.scheme() != "http"
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Key::AgentOllamaUrlInvalid);
+    }
+    Ok(value)
+}
+
+#[cfg(target_os = "android")]
+pub(super) fn relay_server(value: &str, authenticated: bool) -> Result<url::Url, String> {
+    auris_agent::relay_url(value, authenticated)
+        .map_err(|_| Key::AgentRelayUrlInvalid.get(ui_language()).into())
+}
+
 #[cfg(target_os = "android")]
 impl Connection {
     pub(super) fn check_ready(&self) -> Result<(), String> {
@@ -216,30 +235,18 @@ impl Connection {
             self.chatgpt_session("status")?;
         }
         if self.provider == Provider::Relay {
-            auris_agent::relay_url(&profile.server, false)?;
+            relay_server(&profile.server, false)?;
         }
         Ok(())
     }
 
     pub(super) fn set_server(&mut self, value: &str) -> Result<(), String> {
         let server = match self.provider {
-            Provider::ChatGpt => return Err("ChatGPT uses a fixed endpoint.".into()),
-            Provider::Relay => auris_agent::relay_url(value, false)?.to_string(),
-            Provider::Ollama => {
-                let url = url::Url::parse(value).map_err(|_| "Enter a valid Ollama server URL.")?;
-                if url.scheme() != "http"
-                    || url.host().is_none()
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.query().is_some()
-                    || url.fragment().is_some()
-                {
-                    return Err(
-                        "Enter an HTTP Ollama URL without credentials or query parameters.".into(),
-                    );
-                }
-                value.to_owned()
-            }
+            Provider::ChatGpt => return Err(Key::ChatGptFixedEndpoint.get(ui_language()).into()),
+            Provider::Relay => relay_server(value, false)?.to_string(),
+            Provider::Ollama => ollama_server(value)
+                .map_err(|key| key.get(ui_language()))?
+                .to_owned(),
         };
         self.profile_mut().server = server;
         Ok(())
@@ -283,8 +290,10 @@ impl Connection {
     }
 
     pub(super) fn chatgpt(action: &str) -> Result<ChatSession, String> {
-        let json = Self::bridge(true, action)?.ok_or("ChatGPT unavailable")?;
-        serde_json::from_str(&json).map_err(|_| "Invalid ChatGPT session response".into())
+        let json = Self::bridge(true, action)?
+            .ok_or_else(|| Key::ChatGptSessionUnavailable.get(ui_language()))?;
+        serde_json::from_str(&json)
+            .map_err(|_| Key::ChatGptSessionInvalid.get(ui_language()).into())
     }
 
     fn chatgpt_session(&self, action: &str) -> Result<ChatSession, String> {
@@ -321,10 +330,10 @@ impl Connection {
 
     pub(super) fn write_credential(&self, value: &str) -> Result<(), String> {
         if self.provider != Provider::Relay {
-            return Err("Relay credentials require a relay.".into());
+            return Err(Key::AgentRelayRequired.get(ui_language()).into());
         }
         let endpoint = &self.profile().server;
-        auris_agent::relay_url(endpoint, !value.is_empty())?;
+        relay_server(endpoint, !value.is_empty())?;
         if value.len() > 4096 || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(Key::AgentRelayTokenInvalid.get(ui_language()).into());
         }
@@ -439,6 +448,25 @@ pub(super) struct ChatAccount {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ollama_server_preserves_paths_and_rejects_private_url_parts() {
+        let valid = "http://[::1]:11434/proxy";
+        assert_eq!(super::ollama_server(valid).ok(), Some(valid));
+        for invalid in [
+            "not a URL",
+            "file:///tmp",
+            "https://example.org",
+            "http://user:password@example.org",
+            "http://example.org/?token=test",
+            "http://example.org/#fragment",
+        ] {
+            assert!(matches!(
+                super::ollama_server(invalid),
+                Err(super::Key::AgentOllamaUrlInvalid)
+            ));
+        }
+    }
+
     #[test]
     fn restoring_chatgpt_hides_stale_account_choices_until_ready() {
         let mut session: ChatSession = serde_json::from_str(
