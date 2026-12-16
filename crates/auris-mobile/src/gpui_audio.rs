@@ -454,7 +454,12 @@ impl PianoRoll {
         self.count_in_beats = 0;
         if let Ok(editor) = &mut self.editor {
             #[cfg(target_os = "android")]
-            editor.recording_session().cancel_input_calibration();
+            {
+                editor.recording_session().cancel_input_calibration();
+                if editor.session().calibrating_midi() {
+                    editor.recording_session().cancel_typing_calibration();
+                }
+            }
             #[cfg(target_os = "android")]
             let recorded = editor.stop_recording();
             let stopped = if keep_output {
@@ -511,11 +516,20 @@ impl PianoRoll {
             return false;
         };
         #[cfg(target_os = "android")]
-        if editor.session().calibrating_input()
-            && (self.panel != Panel::Recording || self.project_browser.open)
+        if (editor.session().calibrating_input()
+            && (self.panel != Panel::Recording || self.project_browser.open))
+            || (editor.session().calibrating_midi()
+                && (self.panel != Panel::Midi
+                    || self.project_browser.open
+                    || !self.midi.keeps_audio_open()))
         {
+            // A connected keyboard or input monitor still needs this poll after cancellation.
+            let keep_output = self.keeps_output_open();
+            if !keep_output {
+                self.detach_poll();
+            }
             self.stop_transport(cx);
-            return false;
+            return keep_output;
         }
         let (position, beats) = match editor.poll_transport() {
             Ok(reading) => reading,
@@ -533,7 +547,17 @@ impl PianoRoll {
             }
         };
         #[cfg(target_os = "android")]
-        if let Some(result) = editor.recording_session().take_input_calibration() {
+        if let Some(result) = editor
+            .recording_session()
+            .take_input_calibration()
+            .map(|r| r.map(|_| ()))
+            .or_else(|| {
+                editor
+                    .recording_session()
+                    .take_midi_calibration()
+                    .map(|r| r.map(|_| ()))
+            })
+        {
             self.playhead = Some(position);
             self.audio.set_playing(false);
             self.count_in_beats = 0;

@@ -798,6 +798,7 @@ impl PianoRoll {
             }
             #[cfg(target_os = "android")]
             Panel::Midi => content.child(super::midi::midi_controls(
+                editor,
                 &self.midi,
                 self.audio.needs_resume,
                 cx,

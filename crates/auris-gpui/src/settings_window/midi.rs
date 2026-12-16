@@ -31,20 +31,7 @@ impl SettingsWindow {
             .read_with(cx, |app, _| app.session.calibrating_midi())
             .unwrap_or(false);
         let measured = self.audio.midi_calibration;
-        let note = if tapping {
-            self.t(Key::MidiTappingAlong).to_owned()
-        } else {
-            measured.map_or_else(
-                || self.t(Key::MidiLatencyUncalibrated).to_owned(),
-                |found| {
-                    messages::typing_latency_measured(
-                        self.language,
-                        found.offset_ms,
-                        found.spread_ms,
-                    )
-                },
-            )
-        };
+        let note = crate::ui::midi_ui::latency_note(&self.audio, tapping, self.language);
         let mut buttons = div().flex().gap_2().child(
             Button::new("measure-midi-latency", self.t(Key::MeasureInputLatency))
                 .size(ControlSize::Small)

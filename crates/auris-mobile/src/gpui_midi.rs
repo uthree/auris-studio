@@ -140,6 +140,7 @@ impl PianoRoll {
             .midi_target()
             .filter(|_| !suspended)
             .map(|track| (track, editor.session().midi_sounding()));
+        let interrupted = editor.session().calibrating_midi() && connected != self.midi.connected;
         let changed = available != self.midi.available
             || connected != self.midi.connected
             || sounding != self.midi.sounding;
@@ -155,6 +156,16 @@ impl PianoRoll {
                     .into(),
             );
         }
+        if interrupted {
+            self.stop_transport(cx);
+            self.message = Some(
+                Key::MobileMidiCalibrationInterrupted
+                    .get(ui_language())
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         if self.midi.connected.is_empty() {
             self.midi.audio_failed = false;
             if self.midi.opened_audio && self.audio.idle() && !self.monitoring_input() {
@@ -169,6 +180,42 @@ impl PianoRoll {
         if changed || error.is_some() {
             cx.notify();
         }
+    }
+
+    fn measure_midi_latency(&mut self, cx: &mut Context<Self>) {
+        let lang = ui_language();
+        if !self.midi.keeps_audio_open()
+            || !self
+                .editor
+                .as_ref()
+                .is_ok_and(|e| e.session().midi_target().is_some())
+        {
+            self.message = Some(Key::MobileMidiCalibrationNeedsInput.get(lang).into());
+            cx.notify();
+            return;
+        }
+        if self.audio.playing || self.is_recording() || self.monitoring_input() {
+            self.message = Some(Key::MobileStopForCalibration.get(lang).into());
+            cx.notify();
+            return;
+        }
+        self.release_audition();
+        self.stop_reference_audio();
+        match self.start_output(|editor| {
+            editor.prepare_midi_audio()?;
+            editor.recording_session().start_midi_calibration()?;
+            Ok(())
+        }) {
+            Ok(()) => {
+                self.message = None;
+                self.midi.opened_audio = true;
+                self.midi.audio_failed = false;
+                self.audio.set_playing(true);
+                self.ensure_audio_poll(cx);
+            }
+            Err(error) => self.message = Some(super::failure_text(error.as_ref()).into()),
+        }
+        cx.notify();
     }
 
     fn open_midi_output(&mut self, cx: &mut Context<Self>) {
@@ -205,7 +252,30 @@ impl PianoRoll {
     }
 }
 
-pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<PianoRoll>) -> Div {
+pub(super) fn midi_controls(
+    editor: &Editor,
+    midi: &MidiState,
+    needs_resume: bool,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let lang = ui_language();
+    let session = editor.session();
+    let audio = session.audio_preferences();
+    let measuring = session.calibrating_midi();
+    let note = super::midi_ui::latency_note(audio, measuring, lang);
+    if measuring {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(Key::MidiLatency.get(lang))
+            .child(note)
+            .child(
+                button("cancel-midi-latency", Key::Cancel.get(lang))
+                    .on_click(cx.listener(|v, _, _, cx| v.stop_transport(cx))),
+            );
+    }
+    let ready = midi.keeps_audio_open() && session.midi_target().is_some();
     let settings = &midi.preferences;
     let keyboards = input_rows(&midi.available, &settings.ignored_inputs);
     let octave = settings.octave;
@@ -259,6 +329,35 @@ pub(super) fn midi_controls(midi: &MidiState, needs_resume: bool, cx: &Context<P
                     );
                 }))
         }))
+        .child(Key::MidiLatency.get(lang))
+        .child(Key::MidiLatencyNote.get(lang))
+        .child(note)
+        .child(Key::MobileMidiCalibrationSession.get(lang))
+        .when(!ready, |d| {
+            d.child(Key::MobileMidiCalibrationNeedsInput.get(lang))
+        })
+        .child(
+            row()
+                .child(
+                    button("measure-midi-latency", Key::MeasureInputLatency.get(lang))
+                        .when(!ready, |b| b.opacity(0.45))
+                        .when(ready, |b| {
+                            b.on_click(cx.listener(|v, _, _, cx| v.measure_midi_latency(cx)))
+                        }),
+                )
+                .when(audio.midi_calibration.is_some(), |d| {
+                    d.child(
+                        button("reset-midi-latency", Key::ResetInputLatency.get(lang)).on_click(
+                            cx.listener(|v, _, _, cx| {
+                                if let Ok(editor) = &mut v.editor {
+                                    editor.recording_session().clear_midi_calibration();
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                }),
+        )
         .child(format!("{} {octave:+}", Key::MidiOctave.get(ui_language())))
         .child(
             row().children([(-1, "−"), (1, "+")].into_iter().map(|(delta, label)| {

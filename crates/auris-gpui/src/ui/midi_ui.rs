@@ -52,3 +52,47 @@ pub(crate) const RECORD_MODES: [(NoteRecordMode, Key); 3] = [
     (NoteRecordMode::Merge, Key::RecordModeMerge),
     (NoteRecordMode::Replace, Key::RecordModeReplace),
 ];
+
+/// Report the current tap-along or its measured correction on either frontend.
+pub(crate) fn latency_note(
+    audio: &auris_session::AudioPreferences,
+    tapping: bool,
+    lang: auris_i18n::Language,
+) -> String {
+    if tapping {
+        return Key::MidiTappingAlong.get(lang).to_owned();
+    }
+    audio.midi_calibration.map_or_else(
+        || Key::MidiLatencyUncalibrated.get(lang).to_owned(),
+        |found| {
+            auris_i18n::messages::typing_latency_measured(lang, found.offset_ms, found.spread_ms)
+        },
+    )
+}
+
+#[test]
+fn midi_latency_note_shows_the_active_run_before_the_previous_result() {
+    let mut audio = auris_session::AudioPreferences::default();
+    for lang in [
+        auris_i18n::Language::English,
+        auris_i18n::Language::Japanese,
+    ] {
+        assert_eq!(
+            latency_note(&audio, false, lang),
+            Key::MidiLatencyUncalibrated.get(lang)
+        );
+        audio.midi_calibration = Some(auris_session::TypingCalibration {
+            offset_ms: -12.0,
+            spread_ms: 3.0,
+        });
+        assert_eq!(
+            latency_note(&audio, true, lang),
+            Key::MidiTappingAlong.get(lang)
+        );
+        assert_eq!(
+            latency_note(&audio, false, lang),
+            auris_i18n::messages::typing_latency_measured(lang, -12.0, 3.0)
+        );
+        audio.midi_calibration = None;
+    }
+}
