@@ -31,11 +31,24 @@ impl AgentPanel {
         if self.settings.provider == Provider::ChatGpt {
             self.model_efforts = next.efforts_for(&self.settings.profile().model);
         }
+        if let Some(picker) = &mut self.models {
+            picker.accept_chat_catalog(&next);
+        }
         self.chat_session = Some(next);
     }
 }
 
 impl PianoRoll {
+    // Restore the signed-in profile without forcing the account screen open.
+    pub(crate) fn restore_chat_catalog(&mut self, cx: &mut Context<Self>) {
+        if self.agent.settings.provider == Provider::ChatGpt && !self.agent.chat_waiting() {
+            self.agent.read_chat_session("status");
+            if self.agent.chat_waiting() {
+                self.watch_agent_if_needed(cx);
+            }
+        }
+    }
+
     pub(super) fn chat_action(&mut self, action: &str, cx: &mut Context<Self>) {
         if self.agent.settings.provider != Provider::ChatGpt
             || !self.agent.can_switch_conversation()
@@ -45,6 +58,7 @@ impl PianoRoll {
         if action.starts_with("login") || action == "logout" {
             self.agent.pause_queue_for_connection_change();
         }
+        self.agent.chat_account_open = true;
         self.agent.read_chat_session(action);
         if self.agent.chat_waiting() {
             self.watch_agent_if_needed(cx);
@@ -69,7 +83,7 @@ impl PianoRoll {
             .child(
                 button("chatgpt-back", Key::AgentBackToConversation.get(lang)).on_click(
                     cx.listener(|view, _, _, cx| {
-                        view.agent.chat_session = None;
+                        view.agent.chat_account_open = false;
                         cx.notify();
                     }),
                 ),
@@ -94,7 +108,7 @@ impl PianoRoll {
             panel = panel.child(
                 button("chatgpt-model", Key::AgentChooseModel.get(lang)).on_click(cx.listener(
                     |view, _, _, cx| {
-                        view.agent.chat_session = None;
+                        view.agent.chat_account_open = false;
                         view.fetch_models(cx);
                     },
                 )),

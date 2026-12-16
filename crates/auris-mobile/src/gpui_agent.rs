@@ -1057,6 +1057,7 @@ pub(super) struct AgentPanel {
     pending_problem: Option<String>,
     settings: Connection,
     chat_session: Option<connection::ChatSession>,
+    chat_account_open: bool,
     choosing_provider: bool,
     models: Option<model_picker::Picker>,
     choosing_mode: bool,
@@ -1145,7 +1146,7 @@ impl AgentPanel {
             });
         }
         if !self.busy {
-            if self.chat_session.is_some() {
+            if self.chat_account_open {
                 return Some(ChatAccount);
             }
             if self.models.is_some() {
@@ -1190,7 +1191,7 @@ impl AgentPanel {
                 self.history.preview = None;
                 self.history.browser = true;
             }
-            ChatAccount => self.chat_session = None,
+            ChatAccount => self.chat_account_open = false,
             Models => self.models = None,
             Help => self.showing_help = false,
             ToolLimit => self.expanded_tool_limit = None,
@@ -1236,6 +1237,7 @@ impl AgentPanel {
             auditions: Default::default(),
             pending_problem: None,
             chat_session: None,
+            chat_account_open: false,
             choosing_provider: false,
             models: None,
             choosing_mode: false,
@@ -1659,6 +1661,10 @@ impl AgentPanel {
         if limits_changed {
             self.context_window = None;
         }
+        if self.settings.provider != settings.provider {
+            self.chat_session = None;
+            self.chat_account_open = false;
+        }
         self.settings = settings;
         if policy_changed || effort_changed || limits_changed {
             self.queue_paused = !self.history.queued().is_empty();
@@ -1768,11 +1774,25 @@ impl AgentPanel {
         self.models = None;
     }
 
+    fn selected_model_label(&self) -> String {
+        let model = &self.settings.profile().model;
+        let display_name = self
+            .chat_session
+            .as_ref()
+            .and_then(|s| s.selected_label(model));
+        model_search::ModelOption {
+            name: model.clone(),
+            display_name: display_name.map(str::to_owned),
+            ..Default::default()
+        }
+        .label()
+    }
+
     pub(crate) fn workshop_profile_label(&self) -> String {
         let profile = self.settings.profile();
         format!(
             "{} · {} · {}",
-            profile.model,
+            self.selected_model_label(),
             Key::AgentEffort.get(ui_language()),
             reasoning_options::effort_key(profile.effort).get(ui_language())
         )
@@ -1782,7 +1802,7 @@ impl AgentPanel {
         self.status = None;
         let mut picker = model_picker::Picker::default();
         picker.search(query);
-        picker.fetch(self);
+        picker.fetch(self, false);
         self.models = Some(picker);
     }
 
@@ -2954,6 +2974,7 @@ impl PianoRoll {
     }
 
     pub(super) fn open_agent_history(&mut self, cx: &mut Context<Self>) {
+        self.restore_chat_catalog(cx);
         if self.agent.history.active.is_some() || self.agent.history.pending() {
             return;
         }
@@ -3158,7 +3179,9 @@ impl PianoRoll {
         }
         let history = &self.agent.history;
         let settings = &self.agent.settings;
-        if let Some(session) = &self.agent.chat_session {
+        if self.agent.chat_account_open
+            && let Some(session) = &self.agent.chat_session
+        {
             return frame.child(self.chat_account(session, cx));
         }
         if let Some(picker) = &self.agent.models
@@ -3620,7 +3643,7 @@ impl PianoRoll {
                                 if profile.model.is_empty() {
                                     Key::AgentChooseModel.get(ui_language()).into()
                                 } else {
-                                    profile.model.clone()
+                                    self.agent.selected_model_label()
                                 },
                             ),
                         ]

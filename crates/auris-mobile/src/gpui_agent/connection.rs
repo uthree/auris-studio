@@ -364,6 +364,26 @@ pub(super) struct ChatSession {
 }
 #[cfg(any(target_os = "android", test))]
 impl ChatSession {
+    // During account changes Java keeps the previous catalog in its snapshot.
+    // Never offer those entries before the new account finishes restoring.
+    pub(super) fn catalog(&self) -> Result<Option<&[String]>, &str> {
+        match self.status.as_str() {
+            "busy" => Ok(None),
+            "ready" => Ok(Some(&self.models)),
+            _ => Err(&self.message),
+        }
+    }
+
+    pub(super) fn selected_label(&self, model: &str) -> Option<&str> {
+        self.catalog()
+            .ok()
+            .flatten()?
+            .iter()
+            .find(|name| name.as_str() == model)
+            .and_then(|name| self.model_labels.get(name))
+            .map(String::as_str)
+    }
+
     fn supports_profile(&self, profile: &Profile) -> bool {
         profile.effort == auris_session::ReasoningEffort::Default
             || self
@@ -372,6 +392,23 @@ impl ChatSession {
     }
 
     pub(super) fn efforts_for(&self, model: &str) -> Option<Vec<auris_session::ReasoningEffort>> {
+        if !self
+            .catalog()
+            .ok()
+            .flatten()?
+            .iter()
+            .any(|name| name == model)
+        {
+            return None;
+        }
+        self.listed_efforts(model)
+    }
+
+    // Callers iterating a ready catalog already checked membership.
+    pub(super) fn listed_efforts(
+        &self,
+        model: &str,
+    ) -> Option<Vec<auris_session::ReasoningEffort>> {
         self.model_efforts.get(model).map(|levels| {
             levels
                 .iter()
@@ -390,10 +427,37 @@ pub(super) struct ChatAccount {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn restoring_chatgpt_hides_stale_account_choices_until_ready() {
+        let mut session: ChatSession = serde_json::from_str(
+            r#"{
+            "status":"busy", "models":["a"], "model_labels":{"a":"Lead","b":"Stale"},
+            "model_efforts":{"a":["high"],"b":["low"]}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(session.catalog(), Ok(None));
+        assert_eq!(session.selected_label("a"), None);
+        assert_eq!(session.efforts_for("a"), None);
+        session.status = "ready".into();
+        assert_eq!(session.catalog().unwrap().unwrap(), ["a"]);
+        assert_eq!(session.selected_label("a"), Some("Lead"));
+        assert!(session.efforts_for("a").is_some());
+        assert_eq!(session.selected_label("b"), None);
+        assert_eq!(session.efforts_for("b"), None);
+        session.status = "error".into();
+        session.message = "Network unavailable".into();
+        assert_eq!(session.catalog(), Err("Network unavailable"));
+        assert_eq!(session.selected_label("a"), None);
+        session.status = "signed_out".into();
+        session.message.clear();
+        assert_eq!(session.catalog(), Err(""));
+    }
+
+    #[test]
     fn chatgpt_catalog_distinguishes_unknown_levels_from_default_only() {
         use auris_session::ReasoningEffort::*;
         let session: super::ChatSession = serde_json::from_str(
-            r#"{"account":"qa","accounts":[{"id":"qa","label":"Test account"}],"model_efforts":{
+            r#"{"status":"ready","models":["a","b"],"account":"qa","accounts":[{"id":"qa","label":"Test account"}],"model_efforts":{
             "a":["low","high","future"], "b":[]
         }}"#,
         )

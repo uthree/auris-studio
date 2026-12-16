@@ -312,6 +312,12 @@ the listening tool are unavailable on this route. For a first test, open a
 disposable sketch, enable manual approvals, ask for one note and verify both
 denial and Undo before using an existing song.
 
+Opening the agent or AI Workshop restores the selected ChatGPT account in
+the background. The model picker waits for the current account's catalog
+and keeps its search text across refreshes. If the account is signed out,
+open **ChatGPT account** to sign in. The picker uses the provider's display
+name while requests still use the model identifier.
+
 Use **Reasoning effort** or `/effort` to set the model's reasoning level.
 **Auto** leaves this choice to the model. The picker uses the levels in the
 selected catalog entry when available. Without that information, the picker

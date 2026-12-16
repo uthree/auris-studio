@@ -4,6 +4,7 @@ use model_search::ModelOption;
 
 #[derive(Default)]
 pub(super) struct Picker {
+    awaiting_catalog: bool,
     pending: Option<mpsc::Receiver<Result<String, String>>>,
     models: Vec<ModelOption>,
     pub(super) query: String,
@@ -12,27 +13,14 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub(super) fn fetch(&mut self, agent: &AgentPanel) {
+    pub(super) fn fetch(&mut self, agent: &mut AgentPanel, refresh: bool) {
         let settings = &agent.settings;
         let credential = match settings.provider {
             Provider::ChatGpt => {
-                match Connection::chatgpt("status") {
-                    Ok(session) if session.status == "ready" => {
-                        self.models = session
-                            .models
-                            .iter()
-                            .cloned()
-                            .map(|name| ModelOption {
-                                display_name: session.model_labels.get(&name).cloned(),
-                                efforts: session.efforts_for(&name),
-                                name,
-                                ..Default::default()
-                            })
-                            .collect();
-                        self.matches = model_search::matches(&self.query, &self.models);
-                    }
-                    Ok(_) => self.error = Some(Key::ChatGptRequired.get(ui_language()).into()),
-                    Err(error) => self.error = Some(error),
+                self.awaiting_catalog = true;
+                agent.read_chat_session(if refresh { "refresh" } else { "status" });
+                if let Some(session) = &agent.chat_session {
+                    self.accept_chat_catalog(session);
                 }
                 return;
             }
@@ -47,8 +35,32 @@ impl Picker {
         }
     }
 
+    pub(super) fn accept_chat_catalog(&mut self, session: &connection::ChatSession) {
+        if !self.awaiting_catalog {
+            return;
+        }
+        match session.catalog() {
+            Ok(None) => return,
+            Ok(Some(names)) => {
+                self.models = names
+                    .iter()
+                    .map(|name| ModelOption {
+                        display_name: session.model_labels.get(name).cloned(),
+                        efforts: session.listed_efforts(name),
+                        name: name.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                self.matches = model_search::matches(&self.query, &self.models);
+            }
+            Err("") => self.error = Some(Key::ChatGptRequired.get(ui_language()).into()),
+            Err(message) => self.error = Some(message.to_owned()),
+        }
+        self.awaiting_catalog = false;
+    }
+
     pub(super) fn loading(&self) -> bool {
-        self.pending.is_some()
+        self.awaiting_catalog || self.pending.is_some()
     }
 
     pub(super) fn search(&mut self, query: &str) {
@@ -88,10 +100,11 @@ impl PianoRoll {
             return;
         }
         let mut picker = Picker::default();
+        let refresh = self.agent.models.is_some();
         if let Some(old) = self.agent.models.take() {
             picker.query = old.query;
         }
-        picker.fetch(&self.agent);
+        picker.fetch(&mut self.agent, refresh);
         self.agent.models = Some(picker);
         self.agent.choosing_provider = false;
         self.agent.choosing_mode = false;
@@ -202,12 +215,7 @@ impl PianoRoll {
                         button("model-refresh", Key::AgentModelsFetch.get(lang)).on_click(
                             cx.listener(|view, _, _, cx| {
                                 if !view.agent.models.as_ref().is_some_and(Picker::loading) {
-                                    if view.agent.settings.provider == Provider::ChatGpt {
-                                        view.agent.models = None;
-                                        view.chat_action("refresh", cx);
-                                    } else {
-                                        view.fetch_models(cx);
-                                    }
+                                    view.fetch_models(cx);
                                 }
                             }),
                         ),

@@ -240,6 +240,7 @@ pub(crate) fn workshop_button(cx: &Context<PianoRoll>) -> Stateful<Div> {
 
 impl PianoRoll {
     pub(super) fn open_workshop(&mut self, cx: &mut Context<Self>) {
+        self.restore_chat_catalog(cx);
         self.close_agent_file_preview();
         let state = &mut self.workshop;
         state.open = true;
