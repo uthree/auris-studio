@@ -100,7 +100,7 @@ fn classify_transport(error: http::Error) -> http::Error {
         source = next;
     }
     let reason = match transport_reason(&report) {
-        "transport" => match inner.downcast_ref::<reqwest::Error>() {
+        "unknown" => match inner.downcast_ref::<reqwest::Error>() {
             Some(e) if e.is_timeout() => "timeout",
             Some(e) if e.is_connect() => "connect",
             Some(e) if e.is_body() || e.is_decode() => "response_body",
@@ -110,6 +110,7 @@ fn classify_transport(error: http::Error) -> http::Error {
         },
         known => known,
     };
+    log::warn!("ChatGPT request transport failure: {reason}");
     http::Error::instance(std::io::Error::other(format!("auris_transport={reason}")))
 }
 
@@ -134,15 +135,98 @@ impl http::HttpClientExt for PlanTransport {
         &self,
         req: http::Request<T>,
     ) -> http::Result<http::StreamingResponse> {
+        let mut req = req;
+        req.headers_mut().insert(
+            reqwest::header::ACCEPT,
+            "text/event-stream".parse().unwrap(),
+        );
+        // Foreground Responses have no cancel endpoint. Keep Android's HTTP/1.1
+        // stream on a disposable connection so dropping it signals the peer.
+        if cfg!(target_os = "android") {
+            req.headers_mut()
+                .insert(reqwest::header::CONNECTION, "close".parse().unwrap());
+        }
         let response = self
             .0
             .send_streaming(req)
             .await
             .map_err(classify_transport)?;
-        Ok(response.map(|body| {
+        let mut response = response.map(|body| {
             Box::pin(body.map(|item| item.map_err(classify_transport))) as http::BoxedStream
-        }))
+        });
+        if response.status() == 200 {
+            check_stream(&mut response).await?;
+        }
+        Ok(response)
     }
+}
+
+// Some gateways label SSE as plain bytes. Inspect only a bounded prefix,
+// replaying every byte to Rig. Never log arbitrary headers or body data.
+async fn check_stream(response: &mut http::StreamingResponse) -> http::Result<()> {
+    use reqwest::header::CONTENT_TYPE;
+    let mime = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(str::trim);
+    let kind = match mime {
+        Some(v) if v.eq_ignore_ascii_case("text/event-stream") => "sse",
+        Some(v) if v.eq_ignore_ascii_case("application/json") => "json",
+        Some(v) if v.eq_ignore_ascii_case("text/html") => "html",
+        Some(v) if v.eq_ignore_ascii_case("application/octet-stream") => "binary",
+        Some(v) if v.eq_ignore_ascii_case("text/plain") => "plain",
+        Some(_) => "other",
+        None => "missing",
+    };
+    if kind != "sse" {
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            probe_stream(response.body_mut()),
+        )
+        .await;
+        let accepted = match probe {
+            Ok(result) => result?,
+            Err(_) => false,
+        };
+        log::warn!("ChatGPT HTTP 200 type={kind} recognized_sse={accepted}");
+        if !accepted {
+            return Err(http::Error::instance(std::io::Error::other(
+                "auris_transport=content_type",
+            )));
+        }
+    }
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, "text/event-stream".parse().unwrap());
+    Ok(())
+}
+
+async fn probe_stream(body: &mut http::BoxedStream) -> http::Result<bool> {
+    const LIMIT: usize = 4096;
+    let mut prefix = Vec::new();
+    while let Some(item) = body.next().await {
+        let chunk = item?;
+        let n = chunk.len().min(LIMIT - prefix.len());
+        prefix.extend_from_slice(&chunk[..n]);
+        let start = prefix.trim_ascii_start();
+        let fields: &[&[u8]] = &[b"data:", b"event:", b":"];
+        if fields.iter().any(|f| start.starts_with(f)) {
+            let tail = (n < chunk.len()).then(|| Ok(chunk.slice(n..)));
+            let rest = std::mem::replace(body, Box::pin(futures::stream::empty()));
+            *body = Box::pin(
+                futures::stream::iter([Ok(http::Bytes::from(prefix))])
+                    .chain(futures::stream::iter(tail))
+                    .chain(rest),
+            );
+            return Ok(true);
+        }
+        if prefix.len() == LIMIT || !fields.iter().any(|f| f.starts_with(start)) {
+            break;
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Clone)]
@@ -376,6 +460,7 @@ fn transport_reason(report: &rig_core::error::ErrorReport) -> &'static str {
                 "send",
                 "unknown",
                 "certificate",
+                "content_type",
                 "dns",
                 "refused",
                 "unreachable",
@@ -440,6 +525,12 @@ fn transport_reason(report: &rig_core::error::ErrorReport) -> &'static str {
         ]) {
             return "disconnected";
         }
+        if has(&["stream ended"]) {
+            return "stream_ended";
+        }
+        if has(&["invalid content type was returned"]) {
+            return "content_type";
+        }
         if has(&["error decoding response body", "error reading a body"]) {
             return "response_body";
         }
@@ -501,7 +592,7 @@ pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
         None
     };
     let retryable = rejection.is_none()
-        && transport != Some("certificate")
+        && !matches!(transport, Some("certificate" | "content_type"))
         && !matches!(status, Some(400..=499) if !matches!(status, Some(408 | 409 | 425 | 429)))
         && !matches!(stage, "request" | "url" | "cancelled")
         && !matches!(error, PromptError::MaxTurns { .. });
@@ -737,6 +828,81 @@ mod tests {
                 .via_chatgpt(TOKEN.into())
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn missing_type_preserves_split_fields_and_large_chunks() {
+        let large = format!("ta: {}\n\n", "x".repeat(5000));
+        let chunks = ["da", &large, "data: end"].map(|s| Ok(Bytes::copy_from_slice(s.as_bytes())));
+        let body: http::BoxedStream = Box::pin(futures::stream::iter(chunks));
+        let mut response = Response::new(body);
+        check_stream(&mut response).await.unwrap();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.body_mut().next().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(bytes, format!("da{large}data: end").as_bytes());
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+    }
+
+    #[tokio::test]
+    async fn mislabeled_events_are_consumed_without_reposting() {
+        let mut reply = sse(&[completed(vec![answer("OK")])]);
+        reply.headers_mut().insert(
+            header::CONTENT_TYPE,
+            "application/octet-stream".parse().unwrap(),
+        );
+        let (base, captured) = mock(vec![reply]).await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = builder_at(&options, &base).unwrap().build();
+        assert_eq!(complete_text(&agent, "Hello", TOKEN).await.unwrap(), "OK");
+        let requests = captured.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].headers[header::ACCEPT], "text/event-stream");
+        assert!(requests[0].body.get("background").is_none());
+    }
+
+    #[tokio::test]
+    async fn bad_reply_closes_unfinished_socket_without_waiting_for_eof() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            let size: usize = String::from_utf8(request)
+                .unwrap()
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")?
+                        .parse()
+                        .ok()
+                })
+                .unwrap();
+            socket.read_exact(&mut vec![0; size]).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 99999\r\n\r\n<html>").await.unwrap();
+            let result = socket.read(&mut [0; 1]).await;
+            assert!(
+                matches!(result, Ok(0))
+                    || result.is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset)
+            );
+        });
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = builder_at(&options, &base).unwrap().build();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let error = complete_text(&agent, "Hello", TOKEN).await.unwrap_err();
+            assert!(error.contains("Transport content_type"), "{error}");
+            peer.await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]
@@ -1056,6 +1222,16 @@ mod tests {
     }
 
     #[test]
+    fn unrecognized_request_errors_use_the_reqwest_category() {
+        let error = reqwest::Client::new()
+            .get("://invalid")
+            .build()
+            .unwrap_err();
+        let classified = classify_transport(http::Error::instance(error));
+        assert!(classified.to_string().contains("auris_transport=builder"));
+    }
+
+    #[test]
     fn transport_causes_are_classified_without_exporting_source_text() {
         use rig_core::error::{ErrorKind, ErrorReport};
         for (source, expected) in [
@@ -1065,6 +1241,8 @@ mod tests {
             ("network is unreachable", "unreachable"),
             ("operation timed out", "timeout"),
             ("HTTP/2 stream error", "http2"),
+            ("Stream ended", "stream_ended"),
+            ("Invalid content type was returned", "content_type"),
             ("unexpected internal issue", "unknown"),
         ] {
             let mut report = ErrorReport::new(ErrorKind::Http, TOKEN);
@@ -1079,7 +1257,10 @@ mod tests {
                 "{}",
                 failure.message
             );
-            assert_eq!(failure.retryable, expected != "certificate");
+            assert_eq!(
+                failure.retryable,
+                !matches!(expected, "certificate" | "content_type")
+            );
             assert!(!failure.message.contains(TOKEN));
         }
     }
