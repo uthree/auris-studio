@@ -29,6 +29,7 @@ impl AgentPanel {
             }
         }
         if self.settings.provider == Provider::ChatGpt {
+            self.context_window = next.window_for(&self.settings.profile().model);
             self.model_efforts = next.efforts_for(&self.settings.profile().model);
         }
         if let Some(picker) = &mut self.models {

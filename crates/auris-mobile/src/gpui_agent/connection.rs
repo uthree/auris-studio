@@ -359,6 +359,7 @@ pub(super) struct ChatSession {
     pub(super) accounts: Vec<ChatAccount>,
     pub(super) models: Vec<String>,
     pub(super) model_labels: std::collections::HashMap<String, String>,
+    pub(super) model_windows: std::collections::HashMap<String, u64>,
     pub(super) model_efforts: std::collections::HashMap<String, Vec<String>>,
     pub(super) token: Option<String>,
 }
@@ -389,6 +390,18 @@ impl ChatSession {
             || self
                 .efforts_for(&profile.model)
                 .is_none_or(|levels| levels.contains(&profile.effort))
+    }
+
+    pub(super) fn window_for(&self, model: &str) -> Option<u64> {
+        self.catalog()
+            .ok()
+            .flatten()?
+            .iter()
+            .find(|name| *name == model)?;
+        self.model_windows
+            .get(model)
+            .copied()
+            .filter(|size| *size > 0)
     }
 
     pub(super) fn efforts_for(&self, model: &str) -> Option<Vec<auris_session::ReasoningEffort>> {
@@ -431,6 +444,7 @@ mod tests {
         let mut session: ChatSession = serde_json::from_str(
             r#"{
             "status":"busy", "models":["a"], "model_labels":{"a":"Lead","b":"Stale"},
+            "model_windows":{"a":128000,"b":64000},
             "model_efforts":{"a":["high"],"b":["low"]}
         }"#,
         )
@@ -438,13 +452,17 @@ mod tests {
         assert_eq!(session.catalog(), Ok(None));
         assert_eq!(session.selected_label("a"), None);
         assert_eq!(session.efforts_for("a"), None);
+        assert_eq!(session.window_for("a"), None);
         session.status = "ready".into();
         assert_eq!(session.catalog().unwrap().unwrap(), ["a"]);
         assert_eq!(session.selected_label("a"), Some("Lead"));
         assert!(session.efforts_for("a").is_some());
         assert_eq!(session.selected_label("b"), None);
         assert_eq!(session.efforts_for("b"), None);
+        assert_eq!(session.window_for("a"), Some(128000));
+        assert_eq!(session.window_for("b"), None);
         session.status = "error".into();
+        assert_eq!(session.window_for("a"), None);
         session.message = "Network unavailable".into();
         assert_eq!(session.catalog(), Err("Network unavailable"));
         assert_eq!(session.selected_label("a"), None);

@@ -32,10 +32,11 @@ final class ChatGptAuth {
     private String pendingRevocation = "";
     private JSONArray models = new JSONArray();
     private JSONObject labels = new JSONObject();
+    private JSONObject windows = new JSONObject();
     private JSONObject efforts = new JSONObject();
 
     // The bridge reads only published snapshots. Credentials and disk I/O stay on the worker.
-    private View view = new View("signed_out", "", "", new JSONArray(), new JSONObject(), new JSONObject(), new JSONArray(), null);
+    private View view = new View("signed_out", "", "", new JSONArray(), new JSONObject(), new JSONObject(), new JSONObject(), new JSONArray(), null);
     private boolean loaded;
     private boolean busy;
     private boolean logoutQueued;
@@ -48,18 +49,19 @@ final class ChatGptAuth {
         final String account;
         final JSONArray models;
         final JSONObject labels;
-        final JSONObject efforts;
+        final JSONObject efforts, windows;
         final JSONArray accounts;
         final JSONObject tokens;
 
         View(String status, String message, String account, JSONArray models,
-                JSONObject labels, JSONObject efforts, JSONArray accounts, JSONObject tokens) {
+                JSONObject labels, JSONObject efforts, JSONObject windows, JSONArray accounts, JSONObject tokens) {
             this.status = status;
             this.message = message;
             this.account = account;
             this.models = models;
             this.labels = labels;
             this.efforts = efforts;
+            this.windows = windows;
             this.accounts = accounts;
             this.tokens = tokens;
         }
@@ -67,7 +69,8 @@ final class ChatGptAuth {
         String json(boolean includeToken) {
             try {
                 JSONObject output = new JSONObject().put("status", status).put("message", message)
-                    .put("models", models).put("model_labels", labels).put("model_efforts", efforts).put("account", account)
+                    .put("models", models).put("model_labels", labels).put("model_efforts", efforts)
+                    .put("model_windows", windows).put("account", account)
                     .put("accounts", accounts);
                 if (includeToken && "ready".equals(status) && fresh(tokens, 0)) {
                     output.put("token", ChatGptOAuth.string(tokens, "access_token"));
@@ -124,7 +127,7 @@ final class ChatGptAuth {
             worker.execute(() -> execute(activity, "logout", null));
         }
         if (busy) {
-            return new View("busy", attempt == null ? "" : message(attempt.stage, isJapanese(activity)), view.account, view.models, view.labels, view.efforts, view.accounts, null).json(false);
+            return new View("busy", attempt == null ? "" : message(attempt.stage, isJapanese(activity)), view.account, view.models, view.labels, view.efforts, view.windows, view.accounts, null).json(false);
         }
         boolean lookup = "status".equals(action) || "token".equals(action);
         boolean login = "login".equals(action) || "login_new".equals(action) || action.startsWith("login:");
@@ -149,11 +152,11 @@ final class ChatGptAuth {
                     if (auth != null) ((SketchActivity) activity).signInStatus(null);
                 }
             });
-            return new View("busy", "", view.account, view.models, view.labels, view.efforts, view.accounts, null).json(false);
+            return new View("busy", "", view.account, view.models, view.labels, view.efforts, view.windows, view.accounts, null).json(false);
         }
         if ("ready".equals(view.status) && !fresh(view.tokens, 0)) {
             return new View("error", message("expired", isJapanese(activity)), view.account,
-                view.models, view.labels, view.efforts, view.accounts, null).json(false);
+                view.models, view.labels, view.efforts, view.windows, view.accounts, null).json(false);
         }
         return view.json("token".equals(action));
     }
@@ -328,12 +331,20 @@ final class ChatGptAuth {
         JSONArray slugs = new JSONArray();
         JSONObject display = new JSONObject();
         JSONObject levels = new JSONObject();
+        JSONObject limits = new JSONObject();
         for (int i = 0; i < available.length(); i++) {
             JSONObject model = available.optJSONObject(i);
             if (model == null || !"list".equals(ChatGptOAuth.string(model, "visibility"))) continue;
             String slug = ChatGptOAuth.string(model, "slug");
             if (slug.isEmpty() || display.has(slug)) continue;
             String name = ChatGptOAuth.string(model, "display_name");
+            Object window = model.opt("context_window");
+            if (window instanceof Number) {
+                double size = ((Number) window).doubleValue();
+                if (size > 0 && size <= Integer.MAX_VALUE && size == Math.rint(size)) {
+                    limits.put(slug, (int) size);
+                }
+            }
             // Some catalogs omit reasoning metadata. Keep absence distinct from
             // an explicit empty list, which offers only the model default.
             JSONArray supported = model.optJSONArray("supported_reasoning_levels");
@@ -353,6 +364,7 @@ final class ChatGptAuth {
         models = slugs;
         labels = display;
         efforts = levels;
+        windows = limits;
     }
 
     private String signOut(Context context) throws Exception {
@@ -401,6 +413,7 @@ final class ChatGptAuth {
         models = new JSONArray();
         labels = new JSONObject();
         efforts = new JSONObject();
+        windows = new JSONObject();
     }
 
     private View snapshot(String failure, boolean japanese, boolean priorSessionPreserved) {
@@ -416,16 +429,16 @@ final class ChatGptAuth {
         JSONObject tokens = account == null ? null : account.tokens;
         if (priorSessionPreserved && permitsUsage(tokens) && fresh(tokens, 0) && models.length() != 0) {
             String statusMessage = failure.isEmpty() || "cancelled".equals(failure) ? "" : message(failure, japanese);
-            return new View("ready", statusMessage, active, models, labels, efforts, entries, tokens);
+            return new View("ready", statusMessage, active, models, labels, efforts, windows, entries, tokens);
         }
         if (failure.isEmpty() || "cancelled".equals(failure)) {
-            if (tokens == null) return new View("signed_out", "", active, models, labels, efforts, entries, null);
+            if (tokens == null) return new View("signed_out", "", active, models, labels, efforts, windows, entries, null);
             if (!permitsUsage(tokens)) failure = "permission";
             else if (!fresh(tokens, 0)) failure = "expired";
             else if (models.length() == 0) failure = "models";
-            else return new View("ready", "", active, models, labels, efforts, entries, tokens);
+            else return new View("ready", "", active, models, labels, efforts, windows, entries, tokens);
         }
-        return new View("error", message(failure, japanese), active, models, labels, efforts, entries, tokens);
+        return new View("error", message(failure, japanese), active, models, labels, efforts, windows, entries, tokens);
     }
 
     private static boolean permitsUsage(JSONObject tokens) {

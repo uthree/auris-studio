@@ -47,6 +47,11 @@ impl Picker {
                     .map(|name| ModelOption {
                         display_name: session.model_labels.get(name).cloned(),
                         efforts: session.listed_efforts(name),
+                        context_length: session
+                            .model_windows
+                            .get(name)
+                            .copied()
+                            .filter(|size| *size > 0),
                         name: name.clone(),
                         ..Default::default()
                     })
