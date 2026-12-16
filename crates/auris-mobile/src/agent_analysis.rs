@@ -103,7 +103,7 @@ pub(crate) enum Job {
 pub(crate) enum Output {
     Archived(PreviewReply),
     Library(String),
-    Edit(AgentResult),
+    Edit(Box<AgentResult>),
     Listen(Box<ListeningResult>),
     Inspection { revision: u64, report: Value },
 }
@@ -225,6 +225,7 @@ impl Job {
             Self::Listen(job) => job.run(cancel).map(Box::new).map(Output::Listen),
             Self::Edit(job) => job
                 .run_with_vocal_progress(cancel, progress)
+                .map(Box::new)
                 .map(Output::Edit),
             Self::Inspection(job) => {
                 let report = job.run(cancel)?;
@@ -274,7 +275,10 @@ impl Output {
                     .continue_listening(*result)
                     .map(Reply::Audition)
             }
-            Self::Edit(result @ (AgentResult::Vocal(_) | AgentResult::Normalize(_))) => {
+            Self::Edit(result)
+                if matches!(*result, AgentResult::Vocal(_) | AgentResult::Normalize(_)) =>
+            {
+                let result = *result;
                 if editor.session.is_recording() {
                     return Err("Agent operation interrupted by recording.".into());
                 }
@@ -293,7 +297,7 @@ impl Output {
                 }
             }
             Self::Edit(result) => editor
-                .finish_agent_job(result, lock, cancel)
+                .finish_agent_job(*result, lock, cancel)
                 .map(Reply::Text),
             Self::Inspection { revision, report } => {
                 if cancel.load(Ordering::Relaxed) {
