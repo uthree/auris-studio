@@ -681,10 +681,19 @@ impl PianoRoll {
         operation: impl FnOnce(&mut Editor) -> Result<()>,
         cx: &mut Context<Self>,
     ) {
+        self.edit_with_status(|editor| operation(editor).map(|()| None), cx);
+    }
+
+    pub(super) fn edit_with_status(
+        &mut self,
+        operation: impl FnOnce(&mut Editor) -> Result<Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
         if let Ok(editor) = &mut self.editor {
-            self.message = operation(editor)
-                .err()
-                .map(|error| failure_text(error.as_ref()).into());
+            self.message = match operation(editor) {
+                Ok(status) => status.map(Into::into),
+                Err(error) => Some(failure_text(error.as_ref()).into()),
+            };
             cx.notify();
         }
     }

@@ -1259,12 +1259,17 @@ impl PianoRoll {
                         }
                     } else if let (Some(drag), Some(track)) = (state.clip_drag.take(), track) {
                         let target = range.drag_target(area, drag, position.x);
-                        view.edit(
-                            |editor| match drag.group_revision {
-                                Some(revision) => {
-                                    editor.drop_selection(drag.id, track, target, revision)
-                                }
-                                None => editor.move_clip(drag.id, drag.start, track, target),
+                        view.edit_with_status(
+                            |editor| {
+                                let joins = match drag.group_revision {
+                                    Some(revision) => {
+                                        editor.drop_selection(drag.id, track, target, revision)
+                                    }
+                                    None => editor.move_clip(drag.id, drag.start, track, target),
+                                }?;
+                                Ok((joins > 0).then(|| {
+                                    auris_i18n::messages::crossfaded_landings(ui_language(), joins)
+                                }))
                             },
                             cx,
                         );

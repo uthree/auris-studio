@@ -1522,7 +1522,7 @@ impl Editor {
         origin: Ticks,
         track: TrackId,
         start: Ticks,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let source = self
             .session
             .project()
@@ -1546,7 +1546,7 @@ impl Editor {
             return Err("Drop on a compatible track".into());
         }
         if start == origin && track == source {
-            return Ok(());
+            return Ok(0);
         }
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::MoveClip);
@@ -1564,9 +1564,10 @@ impl Editor {
             self.session.revert_transaction();
             return Err(error.into());
         }
-        self.session.crossfade_landings(&[id]);
+        let joins = self.session.crossfade_landings(&[id]);
         self.finish_timeline_edit(follow);
-        self.select_clip(id)
+        self.select_clip(id)?;
+        Ok(joins)
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -1796,12 +1797,12 @@ impl Editor {
         track: TrackId,
         target: Ticks,
         revision: u64,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if self.session.revision() != revision {
-            return Ok(());
+            return Ok(0);
         }
         let Some(plan) = self.group_drop(grab, track, target) else {
-            return Ok(());
+            return Ok(0);
         };
         let mut lanes = Vec::new();
         let mut origins = Vec::new();
@@ -1820,7 +1821,7 @@ impl Editor {
                 .iter()
                 .all(|&(id, lane)| self.session.project().track_of_clip(id) == Some(lane))
         {
-            return Ok(());
+            return Ok(0);
         }
         let follow = self.follow_timeline_loop();
         self.session.begin_transaction(Edit::MoveClip);
@@ -1833,7 +1834,7 @@ impl Editor {
             return Err(error.into());
         }
         let ids: Vec<_> = origins.iter().map(|&(id, _)| id).collect();
-        self.session.crossfade_landings(&ids);
+        let joins = self.session.crossfade_landings(&ids);
         self.finish_timeline_edit(follow);
         self.select_clip(ids[0])?;
         self.clip_draft = Some(ClipDraft {
@@ -1841,7 +1842,7 @@ impl Editor {
             ids,
             joining: false,
         });
-        Ok(())
+        Ok(joins)
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -5819,6 +5820,49 @@ mod tests {
     }
 
     #[test]
+    fn group_drop_counts_only_new_joins_and_undo_restores_manual_fades() {
+        let (_temp, mut editor, first) = open_editor_with_audio_clip();
+        let beat = Ticks::QUARTER;
+        let track = editor.track();
+        editor.split_clip(first, beat).unwrap();
+        let second = editor.selected_clip.unwrap();
+        editor.split_clip(second, beat * 2).unwrap();
+        let third = editor.selected_clip.unwrap();
+        editor.split_clip(third, beat * 3).unwrap();
+        let fourth = editor.selected_clip.unwrap();
+        for manual in [false, true] {
+            if manual {
+                editor.session.set_clip_fades(first, 0, 1200).unwrap();
+            }
+            editor.select_clip(second).unwrap();
+            editor.begin_clip_selection(second).unwrap();
+            editor.toggle_clip_target(second, fourth).unwrap();
+            let revision = editor.session.revision();
+            let target = Ticks(beat.raw() / 2);
+            let joins = editor
+                .drop_selection(second, track, target, revision)
+                .unwrap();
+            assert_eq!(joins, if manual { 1 } else { 2 });
+            assert_eq!(editor.drag_selection(), &[second, fourth]);
+            let fade =
+                |ed: &Editor, id| ed.session.project().audio_clip(id).unwrap().fade_out_frames;
+            assert_eq!(fade(&editor, first), if manual { 1200 } else { 12000 });
+            assert_eq!(fade(&editor, third), 12000);
+            assert_eq!(
+                editor
+                    .drop_selection(second, track, target, revision)
+                    .unwrap(),
+                0
+            );
+            editor.undo();
+            assert_eq!(editor.session.clip_start(second), Some(beat));
+            assert_eq!(editor.session.clip_start(fourth), Some(beat * 3));
+            assert_eq!(fade(&editor, first), if manual { 1200 } else { 0 });
+            assert_eq!(fade(&editor, third), 0);
+        }
+    }
+
+    #[test]
     fn a_dragged_audio_join_and_its_clip_options_use_session_history() {
         use auris_session::prelude::FadeCurve::{EqualPower, Linear};
 
@@ -5829,7 +5873,8 @@ mod tests {
         let right = editor.selected_clip.unwrap();
         let track = editor.track();
         assert!(editor.crossfade_clip(right).is_err());
-        editor.move_clip(right, cut, track, quarter).unwrap();
+        assert_eq!(editor.move_clip(right, cut, track, quarter).unwrap(), 1);
+        assert_eq!(editor.move_clip(right, quarter, track, quarter).unwrap(), 0);
         let clip = |editor: &Editor, id| editor.session.project().audio_clip(id).unwrap().clone();
         assert_eq!(clip(&editor, left).fade_out_frames, 24_000);
         assert_eq!(clip(&editor, right).fade_in_curve, EqualPower);

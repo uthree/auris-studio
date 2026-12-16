@@ -69,17 +69,13 @@ impl PianoRoll {
                     Key::MenuCrossfade.get(ui_language()),
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    let mut duration = None;
-                    view.edit(
+                    view.edit_with_status(
                         |editor| {
-                            duration = Some(editor.crossfade_clip(id)?);
-                            Ok(())
+                            let seconds = editor.crossfade_clip(id)?;
+                            Ok(Some(messages::crossfaded(ui_language(), seconds)))
                         },
                         cx,
                     );
-                    if let Some(seconds) = duration {
-                        view.message = Some(messages::crossfaded(ui_language(), seconds).into());
-                    }
                 }))
             }))
             .children(
