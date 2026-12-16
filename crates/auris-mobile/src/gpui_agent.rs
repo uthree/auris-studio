@@ -3201,9 +3201,10 @@ impl PianoRoll {
 
     pub(super) fn render_agent(
         &self,
-        queue_height: crate::gpui::Pixels,
+        layout: crate::gpui_roll::ConversationLayout,
         cx: &Context<Self>,
     ) -> impl IntoElement {
+        let queue_height = layout.queue_height;
         if self.agent.midi_pending {
             return div().child(Key::AgentMidiLoading.get(ui_language()));
         }
@@ -4025,7 +4026,30 @@ impl PianoRoll {
                 )
             })
         };
-        let expanded = crate::gpui_android::body_size() > 18.;
+        let expanded = layout.scroll_controls;
+        let stop_controls = || {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .children((!self.agent.stop_requested).then(|| {
+                    button("agent-stop", Key::AgentStop.get(ui_language())).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            if let Ok(editor) = &mut view.editor {
+                                view.agent.stop(editor);
+                            }
+                            view.watch_agent_if_needed(cx);
+                            cx.notify();
+                        },
+                    ))
+                }))
+                .children(
+                    self.agent
+                        .stop_requested
+                        .then(|| Key::AgentInterrupting.get(ui_language())),
+                )
+        };
+
+        let mut conversation = Some(transcript);
         let body = frame
             .when(expanded, |d| d.flex_none().w_full())
             // Keep the decision and Stop buttons above the system gesture area.
@@ -4048,7 +4072,13 @@ impl PianoRoll {
                         .child(Key::AgentBypassWarning.get(ui_language())),
                 )
             })
-            .child(transcript.when(expanded, |list| list.flex_none().h(px(260.))))
+            .when(!layout.side_controls, |body| {
+                body.children(
+                    conversation
+                        .take()
+                        .map(|list| list.when(expanded, |list| list.flex_none().h(px(260.)))),
+                )
+            })
             .children(
                 history
                     .active
@@ -4143,22 +4173,7 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children((!self.agent.stop_requested).then(|| {
-                        button("agent-stop", Key::AgentStop.get(ui_language())).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                if let Ok(editor) = &mut view.editor {
-                                    view.agent.stop(editor);
-                                }
-                                view.watch_agent_if_needed(cx);
-                                cx.notify();
-                            }),
-                        )
-                    }))
-                    .children(
-                        self.agent
-                            .stop_requested
-                            .then(|| Key::AgentInterrupting.get(ui_language())),
-                    )
+                    .when(!expanded, |row| row.child(stop_controls()))
                     .children(attach_files())
                     .children(attach_selection())
             } else if history.dirty && !history.pending() {
@@ -4263,7 +4278,9 @@ impl PianoRoll {
         // A large system font can make the controls taller than the viewport.
         // Keep the composer reachable while the conversation and controls scroll.
         let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(8.));
-        let frame = if expanded {
+        let frame = if let Some(list) = conversation {
+            frame.child(layout.split("agent-side-controls", body, list.min_w_0()))
+        } else if expanded {
             frame.child(
                 div()
                     .id("agent-large-text")
@@ -4275,24 +4292,28 @@ impl PianoRoll {
         } else {
             frame.child(body)
         };
-        frame.when(
-            self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
-            |frame| {
-                frame.child(inline_composer(
-                    matches!(self.agent.input, Some((Input::Prompt, _))),
-                    self.agent.composer_text(),
-                    Key::WorkshopMessage,
-                    self.agent.send_label(),
-                    cx,
-                    |view, cx| view.agent_input(Input::Prompt, cx),
-                    |view, cx| {
-                        view.agent.status = view.agent.submit_composer().err();
-                        view.watch_agent_if_needed(cx);
-                        cx.notify();
-                    },
-                ))
-            },
-        )
+        frame
+            .when(expanded && self.agent.busy, |frame| {
+                frame.child(stop_controls())
+            })
+            .when(
+                self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
+                |frame| {
+                    frame.child(inline_composer(
+                        matches!(self.agent.input, Some((Input::Prompt, _))),
+                        self.agent.composer_text(),
+                        Key::WorkshopMessage,
+                        self.agent.send_label(),
+                        cx,
+                        |view, cx| view.agent_input(Input::Prompt, cx),
+                        |view, cx| {
+                            view.agent.status = view.agent.submit_composer().err();
+                            view.watch_agent_if_needed(cx);
+                            cx.notify();
+                        },
+                    ))
+                },
+            )
     }
 }
 

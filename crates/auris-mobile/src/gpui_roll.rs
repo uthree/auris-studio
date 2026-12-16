@@ -847,6 +847,68 @@ impl PianoRoll {
     }
 }
 
+/// Space available to a conversation after system bars and window padding.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct ConversationLayout {
+    pub(crate) scroll_controls: bool,
+    pub(crate) side_controls: bool,
+    pub(crate) queue_height: crate::gpui::Pixels,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl ConversationLayout {
+    #[cfg(target_os = "android")]
+    pub(crate) fn split(
+        self,
+        id: &'static str,
+        tools: impl IntoElement,
+        conversation: impl IntoElement,
+    ) -> Div {
+        let sidebar = div()
+            .id(id)
+            .w(crate::gpui::relative(0.36))
+            .flex_shrink_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(tools);
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(sidebar)
+            .child(conversation)
+    }
+
+    fn new(
+        width: crate::gpui::Pixels,
+        height: crate::gpui::Pixels,
+        body: crate::gpui::Pixels,
+    ) -> Self {
+        let scroll_controls = height < px(640.) || body > px(18.);
+        Self {
+            scroll_controls,
+            side_controls: scroll_controls && width >= px(640.) && width > height,
+            queue_height: (height - px(616.)).clamp(px(112.), px(202.)),
+        }
+    }
+}
+
+#[test]
+fn conversation_layout_reserves_room_for_the_composer() {
+    let layout = |w, h, font| ConversationLayout::new(px(w), px(h), px(font));
+    let phone = layout(412., 850., 16.);
+    assert!(!phone.scroll_controls && !phone.side_controls);
+    assert_eq!(phone.queue_height, px(202.));
+    let landscape = layout(850., 330., 16.);
+    assert!(landscape.scroll_controls && landscape.side_controls);
+    assert_eq!(landscape.queue_height, px(112.));
+    let split = layout(385., 360., 16.);
+    assert!(split.scroll_controls && !split.side_controls);
+    assert!(layout(412., 850., 24.).scroll_controls);
+}
+
 impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "android")]
@@ -866,10 +928,12 @@ impl Render for PianoRoll {
         };
         #[cfg(not(target_os = "android"))]
         let (top, bottom, left, right) = (px(0.), px(0.), px(0.), px(0.));
-        // Allow one queued message and both action rows to fit on taller phones.
         #[cfg(target_os = "android")]
-        let queue_height =
-            (window.viewport_size().height - top - bottom - px(640.)).clamp(px(112.), px(202.));
+        let layout = ConversationLayout::new(
+            window.viewport_size().width - left - right - px(20.),
+            window.viewport_size().height - top - bottom - px(24.),
+            window.rem_size(),
+        );
         let panel = div()
             .size_full()
             .relative()
@@ -1013,7 +1077,7 @@ impl Render for PianoRoll {
         }));
         #[cfg(target_os = "android")]
         if self.startup_open && self.workshop.open {
-            return panel.child(self.render_workshop(queue_height, cx));
+            return panel.child(self.render_workshop(layout, cx));
         }
         #[cfg(target_os = "android")]
         if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
@@ -1227,9 +1291,9 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Agent {
             if self.workshop.open {
-                return panel.child(self.render_workshop(queue_height, cx));
+                return panel.child(self.render_workshop(layout, cx));
             }
-            return panel.child(self.render_agent(queue_height, cx));
+            return panel.child(self.render_agent(layout, cx));
         }
         #[cfg(target_os = "android")]
         if self.panel == Panel::Analysis {

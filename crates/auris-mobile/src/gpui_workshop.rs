@@ -919,7 +919,7 @@ impl PianoRoll {
 
     pub(super) fn render_workshop(
         &self,
-        queue_height: crate::gpui::Pixels,
+        layout: crate::gpui_roll::ConversationLayout,
         cx: &Context<Self>,
     ) -> Div {
         let state = &self.workshop;
@@ -943,9 +943,7 @@ impl PianoRoll {
             return frame.child(header).child(picker);
         }
         if state.show_connection {
-            return frame
-                .child(header)
-                .child(self.render_agent(queue_height, cx));
+            return frame.child(header).child(self.render_agent(layout, cx));
         }
         if self.startup_open && !state.pending() {
             header = header.child(button("workshop-connection", t(Key::Settings)).on_click(
@@ -2093,10 +2091,30 @@ impl PianoRoll {
             }
             body = body.child(card.child(buttons));
         }
+        let queue = self.workshop_queue_view(layout.queue_height, cx);
+        let frame = if layout.side_controls {
+            let tools = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(header)
+                .children(queue);
+            frame.child(layout.split("workshop-side-controls", tools, body.min_w_0()))
+        } else if layout.scroll_controls {
+            frame
+                .child(
+                    div()
+                        .id("workshop-short-controls")
+                        .max_h(crate::gpui::relative(0.33))
+                        .overflow_y_scroll()
+                        .child(header)
+                        .children(queue),
+                )
+                .child(body)
+        } else {
+            frame.child(header).child(body).children(queue)
+        };
         frame
-            .child(header)
-            .child(body)
-            .children(self.workshop_queue_view(queue_height, cx))
             .when(!pending || state.composer.is_some(), |frame| {
                 frame.child(crate::gpui_agent::inline_composer(
                     state.composer.is_some(),
