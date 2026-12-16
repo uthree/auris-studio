@@ -62,9 +62,16 @@ fn builder_at(options: &Options, base: &str) -> Result<AgentBuilder, String> {
         .filter(|key| !key.is_empty())
         .ok_or("Sign in with ChatGPT to use this connection.")?;
     let provider = OpenAIConfig::new(key).with_base_url(base);
+    // Android streams can be reset by HTTP/2 intermediaries before a response
+    // arrives. Negotiate HTTP/1.1 up front, never replay a generation POST.
+    let mut client = http_client_builder().redirect(reqwest::redirect::Policy::none());
+    if cfg!(target_os = "android") {
+        client = client.http1_only();
+    }
+    let client: rig::http_client::ReqwestClient = client.build().map_err(|e| e.to_string())?.into();
     let model = Model::new(
         PlanResponses(Responses::new(provider, &options.model)),
-        DynHttpClient::new(relay_client()?),
+        DynHttpClient::new(PlanTransport(client)),
     );
     // Rig uses this value to serialize replayed tool calls and encrypted reasoning
     // as self-contained input items.
@@ -73,6 +80,69 @@ fn builder_at(options: &Options, base: &str) -> Result<AgentBuilder, String> {
         params["reasoning"] = json!({"effort": options.effort.as_str()});
     }
     Ok(AgentBuilder::new(model).additional_params(params))
+}
+
+// Rig flattens HTTP errors when forwarding a stream failure. Classify the
+// original transport error before that boundary, including errors mid-body.
+struct PlanTransport(rig::http_client::ReqwestClient);
+
+use rig_core::http_client as http;
+
+fn classify_transport(error: http::Error) -> http::Error {
+    let http::Error::Instance(inner) = &error else {
+        return error;
+    };
+    let mut source: &(dyn std::error::Error + 'static) = inner.as_ref();
+    let mut report = rig_core::error::ErrorReport::new(rig_core::error::ErrorKind::Http, "");
+    loop {
+        report.source_chain.push(source.to_string());
+        let Some(next) = source.source() else { break };
+        source = next;
+    }
+    let reason = match transport_reason(&report) {
+        "transport" => match inner.downcast_ref::<reqwest::Error>() {
+            Some(e) if e.is_timeout() => "timeout",
+            Some(e) if e.is_connect() => "connect",
+            Some(e) if e.is_body() || e.is_decode() => "response_body",
+            Some(e) if e.is_builder() => "builder",
+            Some(e) if e.is_request() => "send",
+            _ => "unknown",
+        },
+        known => known,
+    };
+    http::Error::instance(std::io::Error::other(format!("auris_transport={reason}")))
+}
+
+impl http::HttpClientExt for PlanTransport {
+    fn send<T: Into<http::Bytes> + Send, U: From<http::Bytes> + Send + 'static>(
+        &self,
+        req: http::Request<T>,
+    ) -> impl Future<Output = http::Result<http::Response<http::LazyBody<U>>>> + Send + 'static
+    {
+        self.0.send(req)
+    }
+
+    fn send_multipart<U: From<http::Bytes> + Send + 'static>(
+        &self,
+        req: http::Request<http::MultipartForm>,
+    ) -> impl Future<Output = http::Result<http::Response<http::LazyBody<U>>>> + Send + 'static
+    {
+        self.0.send_multipart(req)
+    }
+
+    async fn send_streaming<T: Into<http::Bytes> + Send>(
+        &self,
+        req: http::Request<T>,
+    ) -> http::Result<http::StreamingResponse> {
+        let response = self
+            .0
+            .send_streaming(req)
+            .await
+            .map_err(classify_transport)?;
+        Ok(response.map(|body| {
+            Box::pin(body.map(|item| item.map_err(classify_transport))) as http::BoxedStream
+        }))
+    }
 }
 
 #[derive(Clone)]
@@ -288,6 +358,102 @@ fn rejection_reason(code: &str) -> Option<&'static str> {
     })
 }
 
+// Error chains can contain URLs, request text and credentials. Inspect them
+// locally and return only fixed labels, even for unknown platform errors.
+fn transport_reason(report: &rig_core::error::ErrorReport) -> &'static str {
+    for cause in report
+        .source_chain
+        .iter()
+        .rev()
+        .chain(std::iter::once(&report.message))
+    {
+        if let Some((_, label)) = cause.rsplit_once("auris_transport=")
+            && let Some(reason) = [
+                "timeout",
+                "connect",
+                "response_body",
+                "builder",
+                "send",
+                "unknown",
+                "certificate",
+                "dns",
+                "refused",
+                "unreachable",
+                "tls",
+                "http2",
+                "disconnected",
+            ]
+            .into_iter()
+            .find(|name| *name == label)
+        {
+            return reason;
+        }
+        let cause = cause.to_ascii_lowercase();
+        let has = |patterns: &[&str]| patterns.iter().any(|pattern| cause.contains(pattern));
+        if has(&[
+            "certificate",
+            "unknownissuer",
+            "invalidcert",
+            "notvalidforname",
+        ]) {
+            return "certificate";
+        }
+        if has(&[
+            "dns",
+            "lookup address",
+            "name resolution",
+            "name or service not known",
+            "no address associated",
+        ]) {
+            return "dns";
+        }
+        if has(&["timed out", "timeout", "deadline has elapsed"]) {
+            return "timeout";
+        }
+        if has(&["connection refused", "os error 10061)", "os error 111)"]) {
+            return "refused";
+        }
+        if has(&[
+            "network is unreachable",
+            "os error 10051)",
+            "os error 101)",
+            "no route to host",
+            "network unreachable",
+        ]) {
+            return "unreachable";
+        }
+        if has(&["tls", "handshake", "ssl error"]) {
+            return "tls";
+        }
+        if has(&["http2", "http/2", "goaway", "stream error"]) {
+            return "http2";
+        }
+        if has(&[
+            "reset by peer",
+            "os error 10054)",
+            "os error 104)",
+            "broken pipe",
+            "connection closed",
+            "unexpected eof",
+            "incomplete message",
+            "before message completed",
+        ]) {
+            return "disconnected";
+        }
+        if has(&["error decoding response body", "error reading a body"]) {
+            return "response_body";
+        }
+        if has(&[
+            "tcp connect",
+            "error trying to connect",
+            "client error (connect)",
+        ]) {
+            return "connect";
+        }
+    }
+    "unknown"
+}
+
 pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
     // Stream hooks can relay only the structured report, without the HTTP body.
     let report = match &error {
@@ -323,11 +489,23 @@ pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
     let rejection = code.and_then(rejection_reason).or_else(|| {
         (code.is_none() && detail["type"] == "invalid_request_error").then_some("request_format")
     });
+    let transport = if stage == "http" && status.is_none() && code.is_none() {
+        match &error {
+            PromptError::Provider(e) => {
+                Some(transport_reason(&rig_core::error::ErrorReport::from(e)))
+            }
+            PromptError::Report(r) => Some(transport_reason(r)),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let retryable = rejection.is_none()
+        && transport != Some("certificate")
         && !matches!(status, Some(400..=499) if !matches!(status, Some(408 | 409 | 425 | 429)))
         && !matches!(stage, "request" | "url" | "cancelled")
         && !matches!(error, PromptError::MaxTurns { .. });
-    let reason = rejection.unwrap_or(match (code, status) {
+    let reason = rejection.or(transport).unwrap_or(match (code, status) {
         (Some("rate_limit_exceeded"), _) | (_, Some(429)) => "rate_limit",
         (
             Some(
@@ -431,6 +609,9 @@ pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
         },
     };
     let mut diagnostic = format!("{message} Stage {stage}.");
+    if let Some(cause) = transport {
+        diagnostic.push_str(&format!(" Transport {cause}."));
+    }
     if let Some(status) = status {
         diagnostic.push_str(&format!(" HTTP {status}."));
     }
@@ -854,6 +1035,53 @@ mod tests {
             TOKEN,
         );
         assert!(msg.contains("Stage response.") && !msg.contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn closed_port_reports_connection_refusal_through_the_stream() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = builder_at(&options, &base).unwrap().build();
+        let message = complete_text(&agent, "private prompt", TOKEN)
+            .await
+            .unwrap_err();
+        assert!(message.contains("Transport refused."), "{message}");
+        assert!(
+            !message.contains(TOKEN)
+                && !message.contains("private prompt")
+                && !message.contains("127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn transport_causes_are_classified_without_exporting_source_text() {
+        use rig_core::error::{ErrorKind, ErrorReport};
+        for (source, expected) in [
+            ("invalid peer certificate: UnknownIssuer", "certificate"),
+            ("dns error", "dns"),
+            ("connection reset by peer", "disconnected"),
+            ("network is unreachable", "unreachable"),
+            ("operation timed out", "timeout"),
+            ("HTTP/2 stream error", "http2"),
+            ("unexpected internal issue", "unknown"),
+        ] {
+            let mut report = ErrorReport::new(ErrorKind::Http, TOKEN);
+            report.source_chain =
+                vec!["client error (Connect)".into(), format!("{source} {TOKEN}")];
+            if expected == "unknown" {
+                report.source_chain.remove(0);
+            }
+            let failure = turn_failure(PromptError::Report(report), TOKEN);
+            assert!(
+                failure.message.contains(&format!("Transport {expected}.")),
+                "{}",
+                failure.message
+            );
+            assert_eq!(failure.retryable, expected != "certificate");
+            assert!(!failure.message.contains(TOKEN));
+        }
     }
 
     #[tokio::test]
