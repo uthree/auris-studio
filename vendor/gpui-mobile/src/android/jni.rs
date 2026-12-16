@@ -693,7 +693,7 @@ pub fn run_event_loop(app: &AndroidApp) {
         if let Some(platform) = platform() {
             if platform.should_quit() {
                 log::info!("run_event_loop: platform requested quit");
-                dispose_all_platform_views();
+                notify_platform_views(ViewLifecycle::Dispose);
                 break;
             }
             platform.tick();
@@ -852,7 +852,7 @@ pub fn run_event_loop(app: &AndroidApp) {
                 }
             }
             // Pause platform views
-            pause_platform_views();
+            notify_platform_views(ViewLifecycle::Pause);
         }
 
         // 6. Resume / foreground
@@ -867,7 +867,7 @@ pub fn run_event_loop(app: &AndroidApp) {
                 }
             }
             // Resume platform views
-            resume_platform_views();
+            notify_platform_views(ViewLifecycle::Resume);
         }
 
         // Track active/focused state.
@@ -1010,49 +1010,29 @@ fn refresh_safe_area(app: &AndroidApp, win: &super::window::AndroidWindow) {
     );
 }
 
-/// Pause all platform views when the app goes to background.
-fn pause_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("pauseAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
-        }
-        Ok(())
-    });
+enum ViewLifecycle {
+    Pause,
+    Resume,
+    Dispose,
 }
 
-/// Resume all platform views when the app returns to foreground.
-fn resume_platform_views() {
+// Apps that use only GPUI do not package the optional Java view helper.
+// A registered factory alone does not imply that a native view exists.
+fn notify_platform_views(event: ViewLifecycle) {
+    if crate::platform_view::PlatformViewRegistry::global().active_view_count() == 0 {
+        return;
+    }
+    let method = match event {
+        ViewLifecycle::Pause => jni::jni_str!("pauseAll"),
+        ViewLifecycle::Resume => jni::jni_str!("resumeAll"),
+        ViewLifecycle::Dispose => jni::jni_str!("disposeAll"),
+    };
     let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("resumeAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
+        let helper_class = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView")?;
+        if let Err(error) = env.call_static_method(&helper_class, method, jni::jni_sig!("()V"), &[])
+        {
             env.exception_clear();
-        }
-        Ok(())
-    });
-}
-
-/// Dispose all platform views during app shutdown.
-fn dispose_all_platform_views() {
-    let _ = with_env(|env| {
-        if let Ok(helper_class) = find_app_class(env, "dev.gpui.mobile.GpuiPlatformView") {
-            let _ = env.call_static_method(
-                &helper_class,
-                jni::jni_str!("disposeAll"),
-                jni::jni_sig!("()V"),
-                &[],
-            );
-            env.exception_clear();
+            log::error!("Platform view lifecycle callback failed: {error}");
         }
         Ok(())
     });
