@@ -264,7 +264,7 @@ impl Default for RollPreferences {
 }
 
 #[cfg(any(target_os = "android", test))]
-const LYRIC_TAP_INTERVAL: Duration = Duration::from_millis(350);
+pub(super) const LYRIC_TAP_INTERVAL: Duration = Duration::from_millis(350);
 
 pub(super) struct GridState {
     layer: ScoreLayer,

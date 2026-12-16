@@ -244,12 +244,8 @@ impl AurisApp {
 
     /// Opens the text sheet for the lyric line in force at `tick`, or a new line there.
     pub(crate) fn prompt_for_lyric_line(&mut self, tick: Ticks) {
-        let current = self
-            .project()
-            .lyrics
-            .text_at(tick)
-            .map(str::to_string)
-            .unwrap_or_default();
+        // Keep the inline editor under the pointer even if the line starts off screen.
+        let (_, current) = crate::ui::caption_ui::edit_point(self.project(), tick);
         let title = self.t(Key::SetLyricLineTitle);
         self.open_prompt(
             Prompt::new(title, PromptTarget::LyricLine(tick), current).inline(InlinePlace::Target),

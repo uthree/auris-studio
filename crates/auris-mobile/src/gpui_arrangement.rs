@@ -31,7 +31,7 @@ use super::{
     spectrogram::{RenderedSpectrum, Spectrograms},
     spectrogram_ui::paint_texture,
 };
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 #[path = "../../auris-gpui/src/ui/caption_ui.rs"]
 mod caption_ui;
 #[cfg(target_os = "android")]
@@ -64,7 +64,9 @@ pub(super) struct ArrangementState {
     #[cfg(target_os = "android")]
     caption_at: Option<Ticks>,
     #[cfg(target_os = "android")]
-    caption_drag: Option<(Ticks, Pixels, u64)>,
+    caption_drag: Option<CaptionDrag>,
+    #[cfg(target_os = "android")]
+    caption_tap: Option<CaptionTap>,
     #[cfg(target_os = "android")]
     pub(super) audio_clip_back: Option<Panel>,
     #[cfg(target_os = "android")]
@@ -249,7 +251,38 @@ impl ClipDraft {
     }
 }
 
-#[derive(Clone, Copy)]
+#[cfg(target_os = "android")]
+struct CaptionDrag {
+    pressed: Ticks,
+    origin: Point<Pixels>,
+    revision: u64,
+    range: Range,
+    moved: bool,
+    preview: Option<(Ticks, Ticks)>,
+}
+
+#[cfg(any(target_os = "android", test))]
+struct CaptionTap {
+    start: Ticks,
+    position: Point<Pixels>,
+    revision: u64,
+    range: Range,
+    time: std::time::Instant,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl CaptionTap {
+    fn follows(&self, first: &Self) -> bool {
+        self.start == first.start
+            && self.range == first.range
+            && self.revision == first.revision
+            && self.time.duration_since(first.time) <= super::note_grid::LYRIC_TAP_INTERVAL
+            && (self.position.x - first.position.x).abs() <= px(20.)
+            && (self.position.y - first.position.y).abs() <= px(20.)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Range {
     start: Ticks,
     end: Ticks,
@@ -313,6 +346,31 @@ fn track_lane_bounds(
 
 impl PianoRoll {
     #[cfg(target_os = "android")]
+    fn edit_caption(&mut self, at: Ticks, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let lang = ui_language();
+        let document = editor.document().to_owned();
+        let revision = editor.session().revision();
+        let (start, initial) = caption_ui::edit_point(editor.project(), at);
+        let initial = initial.to_owned();
+        self.arrangement.caption_tap = None;
+        self.request_editor_text(
+            Key::SetLyricLineTitle.get(lang),
+            &initial,
+            move |editor, text| {
+                if editor.document() != document || editor.session().revision() != revision {
+                    return Err(Key::MobileLyricsChanged.get(lang).into());
+                }
+                editor
+                    .singer_session()
+                    .edit_caption_at(start, text.to_owned());
+                Ok(())
+            },
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "android")]
     fn caption_lane(
         &self,
         editor: &crate::editor::Editor,
@@ -321,7 +379,21 @@ impl PianoRoll {
         cx: &Context<Self>,
     ) -> Div {
         let lang = ui_language();
+        let revision = editor.session().revision();
         let lyrics = &editor.project().lyrics;
+        // Preview a move without writing intermediate positions to the song or undo history.
+        let preview = self
+            .arrangement
+            .caption_drag
+            .as_ref()
+            .filter(|drag| drag.revision == revision && drag.range == range)
+            .and_then(|drag| drag.preview)
+            .map(|(from, to)| {
+                let mut preview = lyrics.clone();
+                preview.move_line(from, to);
+                preview
+            });
+        let lyrics = preview.as_ref().unwrap_or(lyrics);
         let at = self
             .arrangement
             .caption_at
@@ -329,9 +401,6 @@ impl PianoRoll {
             .or_else(|| self.playhead.filter(|&t| t >= range.start && t < range.end))
             .unwrap_or(range.start);
         let current = lyrics.text_at(at);
-        let initial = current.unwrap_or_default().to_owned();
-        let revision = editor.session().revision();
-        let document = editor.document().to_owned();
         let lane = div()
             .id("caption-lane")
             .relative()
@@ -378,25 +447,42 @@ impl PianoRoll {
                 .max(range.start)
                 .min(range.end - Ticks(1));
             match phase {
-                Pointer::Start => view.arrangement.caption_drag = Some((raw, pos.x, revision)),
+                Pointer::Start => {
+                    view.arrangement.caption_drag = Some(CaptionDrag {
+                        pressed: raw,
+                        origin: pos,
+                        revision,
+                        range,
+                        moved: false,
+                        preview: None,
+                    })
+                }
                 Pointer::Cancel => {
                     view.arrangement.caption_drag = None;
+                    view.arrangement.caption_tap = None;
+                    cx.notify();
                     return;
                 }
                 Pointer::Move | Pointer::End => {
-                    let ending = matches!(phase, Pointer::End);
-                    let Some((pressed, x, rev)) = view.arrangement.caption_drag else {
-                        return;
+                    let mut drag = match view.arrangement.caption_drag.take() {
+                        Some(drag) => drag,
+                        None => return,
                     };
-                    if ending {
-                        view.arrangement.caption_drag = None;
-                    }
-                    if editor.session().revision() != rev {
+                    if editor.session().revision() != drag.revision || range != drag.range {
+                        view.arrangement.caption_tap = None;
+                        cx.notify();
                         return;
                     }
+                    let pressed = drag.pressed;
+                    let ending = matches!(phase, Pointer::End);
                     let lines = &editor.project().lyrics;
-                    if (pos.x - x).abs() < px(5.) {
-                        // Finger jitter at release should not select the next line.
+                    drag.moved |= (pos.x - drag.origin.x).abs() >= px(5.)
+                        || (pos.y - drag.origin.y).abs() >= px(8.);
+                    if drag.moved {
+                        view.arrangement.caption_tap = None;
+                    }
+                    if (pos.x - drag.origin.x).abs() < px(5.) {
+                        drag.preview = None;
                         tick = caption_ui::target(editor.project(), pressed, snap)
                             .max(range.start)
                             .min(range.end - Ticks(1));
@@ -407,14 +493,35 @@ impl PianoRoll {
                         tick = caption_ui::destination(raw, pressed - from, snap)
                             .max(range.start)
                             .min(range.end - Ticks(1));
-                        if ending && tick != from {
-                            view.edit(
-                                |editor| {
-                                    editor.singer_session().move_lyric_line(from, tick);
-                                    Ok(())
-                                },
-                                cx,
-                            );
+                        drag.preview = (tick != from).then_some((from, tick));
+                    }
+                    if !ending {
+                        view.arrangement.caption_drag = Some(drag);
+                    } else if let Some((from, to)) = drag.preview {
+                        view.edit(
+                            |editor| {
+                                editor.singer_session().move_lyric_line(from, to);
+                                Ok(())
+                            },
+                            cx,
+                        );
+                    } else if !drag.moved {
+                        let tap = CaptionTap {
+                            start: caption_ui::edit_point(editor.project(), tick).0,
+                            position: pos,
+                            revision,
+                            range,
+                            time: std::time::Instant::now(),
+                        };
+                        if view
+                            .arrangement
+                            .caption_tap
+                            .take()
+                            .is_some_and(|last| tap.follows(&last))
+                        {
+                            view.edit_caption(tick, cx);
+                        } else {
+                            view.arrangement.caption_tap = Some(tap);
                         }
                     }
                 }
@@ -453,21 +560,7 @@ impl PianoRoll {
                             .get(lang),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            let document = document.clone();
-                            view.request_editor_text(
-                                Key::SetLyricLineTitle.get(lang),
-                                &initial,
-                                move |editor, text| {
-                                    if editor.document() != document
-                                        || editor.session().revision() != revision
-                                    {
-                                        return Err(Key::MobileLyricsChanged.get(lang).into());
-                                    }
-                                    editor.singer_session().edit_caption_at(at, text.to_owned());
-                                    Ok(())
-                                },
-                                cx,
-                            )
+                            view.edit_caption(at, cx);
                         })),
                     )
                     .when(current.is_some(), |row| {
@@ -1235,6 +1328,7 @@ impl PianoRoll {
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.arrangement.captions = !view.arrangement.captions;
                         view.arrangement.caption_at = None;
+                        view.arrangement.caption_tap = None;
                         view.arrangement.caption_drag = None;
                         cx.notify();
                     })),
@@ -1845,6 +1939,41 @@ fn paint_punch(
 #[cfg(test)]
 mod grid_tests {
     use super::*;
+
+    #[test]
+    fn caption_double_tap_needs_the_same_line_page_revision_and_nearby_position() {
+        let now = std::time::Instant::now();
+        let first = CaptionTap {
+            start: Ticks(90),
+            revision: 1,
+            position: point(px(40.), px(20.)),
+            time: now,
+            range: Range {
+                start: Ticks::ZERO,
+                end: Ticks(1920),
+                grid: Ticks(120),
+            },
+        };
+        let mut next = CaptionTap {
+            time: now + std::time::Duration::from_millis(160),
+            ..first
+        };
+        assert!(next.follows(&first));
+        next.start = Ticks(120);
+        assert!(!next.follows(&first));
+        next.start = first.start;
+        next.position.x += px(22.);
+        assert!(!next.follows(&first));
+        next.position = first.position;
+        next.revision += 1;
+        assert!(!next.follows(&first));
+        next.revision = first.revision;
+        next.range.start = Ticks(480);
+        assert!(!next.follows(&first));
+        next.range = first.range;
+        next.time = now + std::time::Duration::from_millis(500);
+        assert!(!next.follows(&first));
+    }
 
     #[test]
     fn project_grid_aligns_clip_starts_and_trims_but_not_taps_or_fades() {

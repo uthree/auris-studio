@@ -10,6 +10,15 @@ pub(crate) fn target(project: &Project, tick: Ticks, snap: impl FnOnce(Ticks) ->
     }
 }
 
+/// Resolve any point in an existing line to the same editor. In a gap
+/// the chosen grid point is the start of a new caption.
+pub(crate) fn edit_point(project: &Project, at: Ticks) -> (Ticks, &str) {
+    match (project.lyrics.change_at(at), project.lyrics.text_at(at)) {
+        (Some(start), Some(text)) => (start, text),
+        _ => (at, ""),
+    }
+}
+
 /// Snap the line start, keeping the point grabbed under the pointer.
 pub(crate) fn destination(tick: Ticks, offset: Ticks, snap: impl FnOnce(Ticks) -> Ticks) -> Ticks {
     snap(tick - offset).max_zero()
@@ -26,6 +35,11 @@ mod tests {
         project.lyrics.set_line(Ticks(120), Some("空".into()));
         let grid = |tick: Ticks| tick.snap_nearest(Ticks(120));
         assert_eq!(target(&project, Ticks(35), grid), Ticks::ZERO);
+        assert_eq!(edit_point(&project, Ticks(20)), (Ticks(20), ""));
+        assert_eq!(edit_point(&project, Ticks(119)).0, Ticks(90));
+        assert_eq!(edit_point(&project, Ticks(120)).0, Ticks(120));
+        project.lyrics.set_line(Ticks(240), None);
+        assert_eq!(edit_point(&project, Ticks(360)), (Ticks(360), ""));
         let hit = target(&project, Ticks(115), grid);
         assert_eq!(project.lyrics.text_at(hit), Some("海"));
         assert_eq!(
