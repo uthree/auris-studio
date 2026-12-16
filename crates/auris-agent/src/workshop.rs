@@ -252,6 +252,8 @@ pub struct CompositionProgress {
     /// Latest bounded terminal diagnostic, including parked threads. Never display it
     /// verbatim in notifications. Use only to select a fixed localized message.
     pub last_failure: Option<Arc<str>>,
+    /// Thread that failed, including when it was parked during generation.
+    pub last_failure_thread: Option<Arc<str>>,
 }
 
 /// Full UI snapshot, containing immutable shared audition buffers.
@@ -859,6 +861,7 @@ struct Owner {
 
 #[derive(Default)]
 struct FailureState {
+    thread: Option<Arc<str>>,
     count: u64,
     latest: Option<Arc<str>>,
 }
@@ -1037,6 +1040,7 @@ impl Owner {
             CompositionProgress {
                 failures: failures.count,
                 last_failure: failures.latest.clone(),
+                last_failure_thread: failures.thread.clone(),
                 ..Default::default()
             }
         };
@@ -1147,6 +1151,7 @@ impl Owner {
     fn record_failure(&self, error: &str) {
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         failures.count += 1;
+        failures.thread = Some(Arc::from(self.thread_id()));
         // Never keep an unbounded provider response or match a truncated prefix.
         failures.latest = (error.len() <= 1024).then(|| Arc::from(error));
     }
@@ -4334,6 +4339,7 @@ mod tests {
         assert!(progress.stages.is_empty());
         assert_eq!(progress.failures, 1);
         assert_eq!(progress.last_failure.as_deref(), Some("New failure"));
+        assert_eq!(progress.last_failure_thread.as_deref(), Some("default"));
 
         owner.command(Command::OpenThread("default".into()));
         owner.publish(false);

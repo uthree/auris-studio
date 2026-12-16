@@ -18,6 +18,8 @@ import android.os.Looper;
 public final class GenerationService extends Service {
     private static final String CHANNEL = "auris-generation";
     private static final String FAILURE_CHANNEL = "auris-generation-failure";
+    static final String OPEN_FAILURE = "org.auris.studio.gpui.OPEN_FAILURE";
+    static final String FAILURE_TOKEN = "failure_token";
     static final String OPEN_APPROVAL = "org.auris.studio.gpui.OPEN_APPROVAL";
     private static final String APPROVAL_CHANNEL = "auris-generation-approval";
     private static final int APPROVAL_ID = 1107;
@@ -43,10 +45,16 @@ public final class GenerationService extends Service {
     }
 
     private static PendingIntent openApp(Context context, int id) {
+        return openApp(context, id, 0);
+    }
+
+    private static PendingIntent openApp(Context context, int id, long token) {
         Intent intent = new Intent(context, SketchActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (id == APPROVAL_ID) intent.setAction(OPEN_APPROVAL);
-        return PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE);
+        if (token != 0) intent.setAction(OPEN_FAILURE).putExtra(FAILURE_TOKEN, token);
+        return PendingIntent.getActivity(context, id, intent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
     static void clearApproval(Context context) {
@@ -76,7 +84,7 @@ public final class GenerationService extends Service {
         }
     }
 
-    static void notifyFailure(Context context, boolean workshop, String title, String details, String channel) {
+    static void notifyFailure(Context context, boolean workshop, long token, String title, String details, String channel) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         if (!manager.areNotificationsEnabled()) return;
         manager.createNotificationChannel(new NotificationChannel(
@@ -91,7 +99,7 @@ public final class GenerationService extends Service {
                     .setAutoCancel(true)
                     .setVisibility(Notification.VISIBILITY_PRIVATE)
                     .setCategory(Notification.CATEGORY_ERROR)
-                    .setContentIntent(openApp(context, id))
+                    .setContentIntent(openApp(context, id, token))
                     .build());
         } catch (SecurityException denied) {
             // Permission can change between checking it and posting the notification.

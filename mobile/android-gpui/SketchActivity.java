@@ -58,6 +58,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void loseOutputFocus(long requestId);
     private static native void receiveViewedProject(String uri);
     private static native void showPendingAgentApproval();
+    private static native void showGenerationFailure(long token);
 
     private static final int PICK_DOCUMENT = 42;
     private static final int PICK_PROJECT_FOLDER = 43;
@@ -138,10 +139,10 @@ public final class SketchActivity extends NativeActivity {
         });
     }
 
-    public void notifyGenerationFailure(boolean workshop, String title, String details, String channel) {
+    public void notifyGenerationFailure(boolean workshop, long token, String title, String details, String channel) {
         runOnUiThread(() -> {
             if (generationClosed || isFinishing() || isDestroyed()) return;
-            Runnable post = () -> GenerationService.notifyFailure(this, workshop, title, details, channel);
+            Runnable post = () -> GenerationService.notifyFailure(this, workshop, token, title, details, channel);
             requestGenerationNotifications();
             if (requestingGenerationNotifications) {
                 pendingGenerationFailures[workshop ? 1 : 0] = post;
@@ -280,6 +281,11 @@ public final class SketchActivity extends NativeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         // A cold launch has no live worker. Navigation never approves a tool.
+        if (GenerationService.OPEN_FAILURE.equals(intent.getAction())) {
+            long token = intent.getLongExtra(GenerationService.FAILURE_TOKEN, 0);
+            if (token != 0 && !generationClosed) showGenerationFailure(token);
+            return;
+        }
         if (GenerationService.OPEN_APPROVAL.equals(intent.getAction())) {
             if (approvalDetails != null && !generationClosed) showPendingAgentApproval();
             return;

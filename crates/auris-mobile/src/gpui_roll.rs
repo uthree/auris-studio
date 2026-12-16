@@ -365,6 +365,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     _viewed_project_listener: Task<()>,
     #[cfg(target_os = "android")]
+    _failure_listener: Task<()>,
+    #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
     #[cfg(target_os = "android")]
     audio_export: audio_export::AudioExportState,
@@ -454,6 +456,46 @@ pub(super) struct PianoRoll {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    fn watch_failure_taps(cx: &mut Context<Self>) -> Task<()> {
+        let incoming = crate::gpui_android::failure_taps();
+        cx.spawn(async move |view, cx| {
+            while let Ok(token) = incoming.recv().await {
+                if view
+                    .update(cx, |view, cx| view.reveal_failure(token, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    fn reveal_failure(&mut self, token: i64, cx: &mut Context<Self>) {
+        // Never switch projects, discard an editor or approve a pending operation.
+        if self.document_transfer.is_some()
+            || self.project_browser.open
+            || self.project_browser.about.is_some()
+            || self.clip_processor.is_some()
+            || !matches!(self.recovery.dialog, recovery::RecoveryDialog::Hidden)
+            || self.reference_take.is_some()
+            || self.workshop.open
+        {
+            return;
+        }
+        if self.workshop.take_failure_tap(token) {
+            if self.startup_open {
+                self.open_workshop(cx);
+            } else if self.editor.is_ok() && self.agent.can_open_workshop() {
+                self.show_panel(Panel::Agent, cx);
+                self.open_workshop(cx);
+            }
+        } else if !self.startup_open && self.editor.is_ok() && self.focus_failed_turn(token) {
+            self.show_panel(Panel::Agent, cx);
+        }
+    }
+
     #[cfg(target_os = "android")]
     pub(crate) fn reveal_pending_approval(&mut self, cx: &mut Context<Self>) {
         if self.startup_open
@@ -570,6 +612,8 @@ impl PianoRoll {
             back: back::Navigation::new(window, cx),
             #[cfg(target_os = "android")]
             _viewed_project_listener: Self::watch_viewed_projects(cx),
+            #[cfg(target_os = "android")]
+            _failure_listener: Self::watch_failure_taps(cx),
             #[cfg(target_os = "android")]
             document_transfer: None,
             #[cfg(target_os = "android")]

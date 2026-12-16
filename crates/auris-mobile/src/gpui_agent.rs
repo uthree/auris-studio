@@ -2188,7 +2188,11 @@ impl AgentPanel {
 
     fn fail_turn(&mut self, editor: &mut Editor, error: String) {
         if !self.manual_compact && !self.stop_requested {
-            self.generation.failed(1, Some(&error));
+            self.generation.failed(
+                1,
+                Some(&error),
+                self.history.active.as_ref().map(|c| c.info.id.as_str()),
+            );
         }
         self.queue_paused = true;
         self.history.push(
@@ -3057,6 +3061,34 @@ impl PianoRoll {
             self.watch_agent_if_needed(cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn focus_failed_turn(&mut self, token: i64) -> bool {
+        let agent = &mut self.agent;
+        let Some(active) = &agent.history.active else {
+            return false;
+        };
+        if !agent.generation.take_failure(token, &active.info.id)
+            || agent.busy
+            || agent.input.is_some()
+            || agent.attachment_picker.is_some()
+            || agent.midi.is_some()
+            || agent.midi_pending
+            || agent.file_preview.is_some()
+            || agent.history.preview.is_some()
+            || !active
+                .transcript
+                .messages
+                .last()
+                .is_some_and(|m| matches!(&m.content, ConversationContent::Error { .. }))
+        {
+            return false;
+        }
+        agent.history.browser = false;
+        agent.history.close_menu();
+        agent.expanded_message.clear();
+        agent.show_latest();
+        true
     }
 
     pub(crate) fn focus_agent_approval(&mut self) -> bool {

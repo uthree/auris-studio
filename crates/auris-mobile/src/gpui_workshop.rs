@@ -208,10 +208,27 @@ impl State {
             })
             .err();
     }
+    pub(super) fn take_failure_tap(&mut self, token: i64) -> bool {
+        let Some(snapshot) = &self.snapshot else {
+            return false;
+        };
+        self.generation
+            .take_failure(token, &snapshot.document.thread_id)
+            && !self.pending()
+            && !self.choosing_model
+            && self.transfer.is_none()
+    }
+
     fn send_generation(&mut self, result: Result<Command, String>) -> bool {
         self.send(result);
         if self.error.is_some() {
-            self.generation.failed(1, self.error.as_deref());
+            self.generation.failed(
+                1,
+                self.error.as_deref(),
+                self.snapshot
+                    .as_ref()
+                    .map(|s| s.document.thread_id.as_str()),
+            );
             return false;
         }
         self.generation
@@ -314,6 +331,7 @@ impl PianoRoll {
                                     state.generation.failed(
                                         failures - state.generation_failures,
                                         snapshot.composition.last_failure.as_deref(),
+                                        snapshot.composition.last_failure_thread.as_deref(),
                                     );
                                 }
                                 state.generation_failures = failures;

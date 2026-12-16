@@ -26,9 +26,31 @@ pub(crate) fn take_approval_navigation() -> bool {
     OPEN_APPROVAL.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+// Completed turns no longer have an agent poller. Wake GPUI only on a tap.
+static FAILURE_TAPS: std::sync::LazyLock<(
+    async_channel::Sender<i64>,
+    async_channel::Receiver<i64>,
+)> = std::sync::LazyLock::new(|| async_channel::bounded(4));
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_showGenerationFailure(
+    _env: ::jni::EnvUnowned<'_>,
+    _class: ::jni::objects::JClass<'_>,
+    token: i64,
+) {
+    let _ = FAILURE_TAPS.0.try_send(token);
+}
+
+pub(crate) fn failure_taps() -> async_channel::Receiver<i64> {
+    FAILURE_TAPS.1.clone()
+}
+
 /// One activity can host both an agent conversation and Workshop jobs.
 #[derive(Default)]
-pub(crate) struct Generation<const WORKSHOP: bool>(Option<(String, bool)>);
+pub(crate) struct Generation<const WORKSHOP: bool> {
+    status: Option<(String, bool)>,
+    failure: Option<(i64, String)>,
+}
 
 impl Generation<false> {
     pub(crate) fn update_agent(&mut self, status: Option<(String, bool)>) {
@@ -38,7 +60,7 @@ impl Generation<false> {
 
 impl<const WORKSHOP: bool> Generation<WORKSHOP> {
     pub(crate) fn active(&self) -> bool {
-        self.0.is_some()
+        self.status.is_some()
     }
 
     pub(crate) fn update(&mut self, status: Option<String>) {
@@ -48,7 +70,7 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
     fn publish(&mut self, status: Option<(String, bool)>) {
         use ::jni::objects::{JObject, JValue};
         use auris_i18n::Key;
-        if self.0 == status {
+        if self.status == status {
             return;
         }
         let lang = crate::gpui_roll::ui_language();
@@ -90,12 +112,29 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
             .map_err(|e| e.to_string())
         });
         match result {
-            Ok(()) => self.0 = status,
+            Ok(()) => self.status = status,
             Err(error) => log::warn!("Generation status unavailable: {error}"),
         }
     }
 
-    pub(crate) fn failed(&self, count: u64, error: Option<&str>) {
+    pub(crate) fn take_failure(&mut self, token: i64, current: &str) -> bool {
+        self.failure
+            .take_if(|(id, thread)| *id == token && thread == current)
+            .is_some()
+    }
+
+    pub(crate) fn failed(&mut self, count: u64, error: Option<&str>, thread: Option<&str>) {
+        // The notification carries no thread name, project location or error text.
+        static NEXT: std::sync::LazyLock<std::sync::atomic::AtomicI64> =
+            std::sync::LazyLock::new(|| {
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_micros() as i64;
+                std::sync::atomic::AtomicI64::new(seed.max(1))
+            });
+        let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.failure = thread.map(|id| (token, id.to_owned()));
         use ::jni::objects::JValue;
         use auris_i18n::Key;
 
@@ -115,9 +154,10 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
             env.call_method(
                 &activity,
                 jni_str!("notifyGenerationFailure"),
-                jni_sig!("(ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                jni_sig!("(ZJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
                 &[
                     JValue::Bool(WORKSHOP.into()),
+                    JValue::Long(token),
                     JValue::Object(&title),
                     JValue::Object(&details),
                     JValue::Object(&channel),
