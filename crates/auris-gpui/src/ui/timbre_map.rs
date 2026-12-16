@@ -56,6 +56,14 @@ pub(crate) struct TimbreMapState {
     hovered: Option<usize>,
     /// The sound whose nearest neighbours the list is narrowed to, until the chip is removed.
     similar_to: Option<usize>,
+    /// Acoustic query extracted from a chosen monophonic audio file.
+    pub(crate) audio_query: Option<Arc<auris_session::AudioTimbreQuery>>,
+    /// Cached full-map ranking for `audio_query`, in ascending mismatch order.
+    audio_ranking: Vec<(usize, f64)>,
+    /// Cooperative cancellation flag while decoding and analyzing a query audio file.
+    audio_query_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Monotonic counter invalidating stale background audio-query results.
+    audio_query_generation: u64,
     /// Envelope ranges the list is ranked by.
     pub(crate) envelope: EnvelopeFilter,
     envelope_open: bool,
@@ -113,6 +121,7 @@ impl TimbreMapState {
         self.search = Default::default();
         self.search_focused = false;
         self.similar_to = None;
+        self.clear_audio_query();
         self.envelope = EnvelopeFilter::default();
     }
 
@@ -124,6 +133,20 @@ impl TimbreMapState {
         self.generation = self.generation.wrapping_add(1);
         self.pending_track_colors = None;
         self.cancel_naming();
+        self.cancel_audio_query();
+    }
+
+    pub(crate) fn clear_audio_query(&mut self) {
+        self.cancel_audio_query();
+        self.audio_query = None;
+        self.audio_ranking.clear();
+    }
+
+    fn cancel_audio_query(&mut self) {
+        if let Some(flag) = self.audio_query_cancel.take() {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.audio_query_generation = self.audio_query_generation.wrapping_add(1);
     }
 
     fn cancel_naming(&mut self) {
@@ -581,6 +604,7 @@ impl AurisApp {
         self.timbre_map.cancel();
         self.timbre_map.selected = None;
         self.timbre_map.similar_to = None;
+        self.timbre_map.clear_audio_query();
         self.timbre_map.editing_icon = false;
         self.timbre_map.hovered = None;
         self.timbre_map.error = None;
@@ -799,14 +823,163 @@ impl AurisApp {
         }
     }
 
-    /// The list the finder shows: every sound, or the chosen sound's neighbours, ranked by the
-    /// search field and the envelope ranges when either says something. `None` ranks nothing.
+    /// Opens a file dialog to choose a monophonic instrument recording as a timbre query.
+    fn pick_timbre_audio_query(&mut self, cx: &mut Context<Self>) {
+        let extensions: Vec<String> = auris_session::supported_audio_extensions()
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let language = self.language();
+        cx.spawn(async move |this, cx| {
+            let extension_refs: Vec<&str> = extensions.iter().map(String::as_str).collect();
+            let handle = rfd::AsyncFileDialog::new()
+                .set_title(Key::TimbreAudioDialogTitle.get(language))
+                .add_filter(Key::FilterAudio.get(language), &extension_refs)
+                .pick_file()
+                .await;
+            let Some(handle) = handle else { return };
+            let path = handle.path().to_path_buf();
+            let _ = this.update(cx, |this, cx| {
+                if !this.timbre_map.open {
+                    return;
+                }
+                this.start_timbre_audio_query(path, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Analyzes a local audio file on a background thread and ranks the timbre map against it.
+    pub(crate) fn start_timbre_audio_query(
+        &mut self,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.timbre_map.search_focused = false;
+        self.timbre_map.cancel_audio_query();
+        self.timbre_map.similar_to = None;
+        self.timbre_map.error = None;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel);
+        self.timbre_map.audio_query_cancel = Some(cancel);
+        let generation = self.timbre_map.audio_query_generation;
+        let sample_rate = self.session.sample_rate();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    auris_session::AudioTimbreQuery::from_file(
+                        &path,
+                        Some(sample_rate),
+                        Some(&worker_cancel),
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.timbre_map.audio_query_generation != generation || !this.timbre_map.open {
+                    return;
+                }
+                this.timbre_map.audio_query_cancel = None;
+                match result {
+                    Ok(query) => {
+                        let query = Arc::new(query);
+                        if let Some(map) = &this.timbre_map.map {
+                            match map.nearest_to_audio(&query) {
+                                Ok(ranking) => {
+                                    this.timbre_map.audio_ranking = ranking;
+                                    this.timbre_map.audio_query = Some(query);
+                                    this.timbre_map.error = None;
+                                }
+                                Err(error) => {
+                                    this.timbre_map.error = Some(error.to_string());
+                                }
+                            }
+                        } else {
+                            this.timbre_map.audio_query = Some(query);
+                            this.timbre_map.audio_ranking.clear();
+                        }
+                    }
+                    Err(error) => {
+                        if !error.contains("cancelled") {
+                            this.timbre_map.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Auditions the query audio excerpt directly so it can be compared against candidate sounds.
+    fn preview_timbre_audio_query(&mut self, cx: &mut Context<Self>) {
+        self.timbre_map.preview.stop();
+        if !self.acquire_audio(cx) {
+            return;
+        }
+        let Some(audio) = self
+            .timbre_map
+            .audio_query
+            .as_ref()
+            .and_then(|query| query.preview_audio())
+        else {
+            return;
+        };
+        if self.session.is_recording() {
+            self.timbre_map.error =
+                Some(auris_session::SessionError::RecordingInProgress.to_string());
+            return;
+        }
+        match self.session.play_output_preview(audio) {
+            Ok(status) => {
+                self.timbre_map.preview.status = Some(status);
+                self.timbre_map.preview.pitch = None;
+                self.timbre_map.error = None;
+            }
+            Err(error) => self.timbre_map.error = Some(error.to_string()),
+        }
+    }
+
+    /// The list the finder shows: every sound, the chosen sound's neighbours, or sounds ranked by
+    /// an audio file query, narrowed by the search field and envelope ranges when set. `None`
+    /// ranks nothing.
     ///
     /// The field takes names: every word must occur in the sound's name, as the agent's
     /// `search_instruments` treats its `name`. How a sound sounds is read off the map instead.
     fn timbre_results(&self, map: &TimbreMap) -> (Option<Vec<(usize, f64)>>, String) {
         let query = self.timbre_map.search.trim();
         let envelope = self.timbre_map.envelope.targets();
+        let lowered = query.to_lowercase();
+        let names: Vec<&str> = lowered.split_whitespace().collect();
+        if self.timbre_map.audio_query.is_some() && !self.timbre_map.audio_ranking.is_empty() {
+            let mut results: Vec<(usize, f64)> = self
+                .timbre_map
+                .audio_ranking
+                .iter()
+                .copied()
+                .filter(|(i, _)| *i < map.sounds.len())
+                .filter(|(i, _)| {
+                    let name = map.sounds[*i].name.to_lowercase();
+                    names.iter().all(|word| name.contains(word))
+                })
+                .map(|(i, audio_dist)| {
+                    if envelope.is_empty() {
+                        (i, audio_dist)
+                    } else {
+                        let env_dist = map.envelopes()[i]
+                            .as_ref()
+                            .map_or(1.0, |e| envelope.distance(&e.summary));
+                        let d = audio_dist.powi(2);
+                        (i, 0.7 * env_dist + 0.3 * d / (1.0 + d))
+                    }
+                })
+                .collect();
+            if !envelope.is_empty() {
+                results.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+            }
+            return (Some(results), self.t(Key::TimbreSearchHint).to_owned());
+        }
         let candidates: Vec<usize> = match self.timbre_map.similar_to {
             Some(anchor) if anchor < map.sounds.len() => map
                 .nearest(anchor, 12)
@@ -818,8 +991,6 @@ impl AurisApp {
         if query.is_empty() && envelope.is_empty() {
             return (None, self.t(Key::TimbreSearchHint).to_owned());
         }
-        let lowered = query.to_lowercase();
-        let names: Vec<&str> = lowered.split_whitespace().collect();
         let ranked = map.search_character(&TimbreTargets::default(), &envelope);
         let results = ranked
             .into_iter()
@@ -831,6 +1002,47 @@ impl AurisApp {
             .collect();
         let message = self.t(Key::TimbreSearchHint).to_owned();
         (Some(results), message)
+    }
+
+    /// The button to choose a monophonic instrument audio file as a search query.
+    fn render_audio_query_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        let spacing = self.theme.atelier.spacing;
+        let analyzing = self.timbre_map.audio_query_cancel.is_some();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(spacing.xs)
+            .child(
+                Button::new(
+                    "timbre-audio-query",
+                    self.t(if analyzing {
+                        Key::TimbreAudioAnalyzing
+                    } else {
+                        Key::TimbreAudioSearch
+                    }),
+                )
+                .icon(IconName::Waveform)
+                .size(ControlSize::Small)
+                .disabled(analyzing)
+                .tooltip(self.t(Key::TimbreAudioSearchHint))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pick_timbre_audio_query(cx);
+                    cx.notify();
+                })),
+            );
+        if analyzing {
+            row = row.child(
+                Button::new("timbre-audio-cancel", self.t(Key::Cancel))
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.timbre_map.cancel_audio_query();
+                        cx.notify();
+                    })),
+            );
+        }
+        row.into_any_element()
     }
 
     /// The envelope ranges: a disclosure holding one choice per stage.
@@ -890,6 +1102,53 @@ impl AurisApp {
     fn render_timbre_conditions(&self, map: &TimbreMap, cx: &mut Context<Self>) -> AnyElement {
         let spacing = self.theme.atelier.spacing;
         let mut chips = div().flex().flex_wrap().gap(spacing.xs);
+        if let Some(query) = &self.timbre_map.audio_query {
+            chips = chips.child(
+                Button::new(
+                    "timbre-audio-chip",
+                    format!("{}: {}", self.t(Key::TimbreAudioMatch), query.label),
+                )
+                .icon(IconName::Waveform)
+                .icon_after(IconName::Close)
+                .size(ControlSize::Small)
+                .tooltip(self.t(Key::TimbreRemoveCondition))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.timbre_map.clear_audio_query();
+                    cx.notify();
+                })),
+            );
+            if query.preview_audio().is_some() {
+                chips = chips.child(
+                    Button::icon_only("timbre-audio-play", IconName::Play)
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .tooltip(self.t(Key::TimbreAudioPlay))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preview_timbre_audio_query(cx);
+                            cx.notify();
+                        })),
+                );
+            }
+            let notes_text = self
+                .t(Key::TimbreAudioNotes)
+                .replace("{count}", &query.note_count.to_string());
+            let summary = match query.pitch_range {
+                Some((low, high)) if low == high => {
+                    format!("{notes_text} · {}", envelope::pitch_name(low))
+                }
+                Some((low, high)) => format!(
+                    "{notes_text} · {}–{}",
+                    envelope::pitch_name(low),
+                    envelope::pitch_name(high)
+                ),
+                None => notes_text,
+            };
+            chips = chips.child(
+                Label::new(summary)
+                    .size(TextSize::XSmall)
+                    .color(TextColor::Muted),
+            );
+        }
         if let Some(anchor) = self.timbre_map.similar_to.and_then(|i| map.sounds.get(i)) {
             chips = chips.child(
                 Button::new(
@@ -1074,6 +1333,17 @@ impl AurisApp {
                     for (i, _) in results.iter().take(8) {
                         plot = plot.scatter(vec![positions[*i]], Some(theme.colors.accent));
                         pick_sources.push(vec![*i]);
+                    }
+                }
+                if let Some(query) = &self.timbre_map.audio_query {
+                    let pos = query.axes.position().map(|v| v as f32);
+                    for axis in 0..3 {
+                        let mut a = pos;
+                        let mut b = a;
+                        a[axis] -= extent * 0.045;
+                        b[axis] += extent * 0.045;
+                        plot = plot.curve(vec![a, b], Some(theme.colors.accent));
+                        pick_sources.push(vec![usize::MAX, usize::MAX]);
                     }
                 }
                 // Small three-axis crosses identify the selected source without relying on hue.
@@ -1387,6 +1657,7 @@ impl AurisApp {
                     .min_h_0()
                     .child(SectionHeader::new(self.t(Key::TimbreMapSounds)))
                     .child(search_field)
+                    .child(self.render_audio_query_control(cx))
                     .child(
                         Label::new(search_message)
                             .size(TextSize::XSmall)
@@ -1513,6 +1784,7 @@ impl AurisApp {
                             .disabled(selected.is_none())
                             .full_width()
                             .on_click(cx.listener(|this, _, _, cx| {
+                                this.timbre_map.clear_audio_query();
                                 this.timbre_map.similar_to = this.timbre_map.selected;
                                 cx.notify();
                             })),
@@ -1818,6 +2090,133 @@ mod tests {
         paint(&app, &mut utility);
         app.read_with(&utility, |this, _| {
             assert_eq!(this.timbre_map.similar_to, None);
+            assert_eq!(this.project(), &before);
+        });
+    }
+
+    fn write_test_wav(path: &std::path::Path, rate: u32, samples: &[f32]) {
+        let data_bytes = (samples.len() * 2) as u32;
+        let mut bytes = Vec::with_capacity(44 + data_bytes as usize);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        bytes.extend_from_slice(&1u16.to_le_bytes()); // mono
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_bytes.to_le_bytes());
+        for &s in samples {
+            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[gpui::test]
+    fn audio_file_query_ranks_sounds_auditions_excerpt_and_clears_cleanly(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("melody.wav");
+        let rate = 44_100u32;
+        let mut samples = vec![0.0f32; rate as usize * 2];
+        // Two monophonic notes: A4 (440 Hz) and C5 (523.25 Hz).
+        for (start, len, hz) in [
+            (2_200usize, 26_000usize, 440.0f64),
+            (34_000, 26_000, 523.25),
+        ] {
+            for i in 0..len {
+                let t = i as f64 / f64::from(rate);
+                let env = (t / 0.015).min(1.0) * (1.0 - (i as f64 / len as f64).powi(4));
+                let s = 0.35 * (std::f64::consts::TAU * hz * t).sin()
+                    + 0.15 * (std::f64::consts::TAU * 2.0 * hz * t).sin();
+                samples[start + i] = (s * env) as f32;
+            }
+        }
+        write_test_wav(&wav, rate, &samples);
+
+        let before = app.update(cx, |this, _| {
+            this.timbre_map.map = Some(Arc::new(
+                this.session
+                    .timbre_map_job(&[])
+                    .without_plugins()
+                    .run(&TimbreMapControl::default())
+                    .unwrap(),
+            ));
+            this.timbre_map.open = true;
+            this.project().clone()
+        });
+        paint(&app, cx);
+        let mut utility = map_window(&app, cx);
+        assert!(utility.debug_bounds("timbre-audio-query").is_some());
+
+        app.update(&mut utility, |this, cx| {
+            this.start_timbre_audio_query(wav.clone(), cx);
+        });
+        utility.run_until_parked();
+        paint(&app, &mut utility);
+
+        let top_index = app.read_with(&utility, |this, _| {
+            let query = this
+                .timbre_map
+                .audio_query
+                .as_ref()
+                .expect("audio query completed");
+            assert_eq!(query.label, "melody.wav");
+            assert!(query.note_count >= 1);
+            assert!(this.timbre_map.error.is_none());
+            let map = this.timbre_map.map.as_ref().unwrap();
+            let (results, _) = this.timbre_results(map);
+            let results = results.expect("audio query ranks sounds");
+            assert_eq!(results.len(), map.sounds.len());
+            assert!(results.windows(2).all(|w| w[0].1 <= w[1].1));
+            assert_eq!(this.project(), &before);
+            results[0].0
+        });
+        assert!(utility.debug_bounds("timbre-audio-chip").is_some());
+        assert!(utility.debug_bounds("timbre-audio-play").is_some());
+
+        click("timbre-audio-play", &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert!(this.timbre_map.preview.status.is_some());
+            assert!(this.timbre_map.error.is_none());
+            assert_eq!(this.project(), &before);
+        });
+
+        // Choosing "Find Similar Sounds" replaces the audio query cleanly.
+        click(
+            Box::leak(format!("timbre-all-{top_index}").into_boxed_str()),
+            &mut utility,
+        );
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert_eq!(this.timbre_map.selected, Some(top_index));
+        });
+        click("timbre-find-similar", &mut utility);
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert!(this.timbre_map.audio_query.is_none());
+            assert_eq!(this.timbre_map.similar_to, Some(top_index));
+        });
+
+        // Running the audio query again clears `similar_to`, and clicking its chip removes it.
+        app.update(&mut utility, |this, cx| {
+            this.start_timbre_audio_query(wav, cx);
+        });
+        utility.run_until_parked();
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert!(this.timbre_map.audio_query.is_some());
+            assert_eq!(this.timbre_map.similar_to, None);
+        });
+        click("timbre-audio-chip", &mut utility);
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert!(this.timbre_map.audio_query.is_none());
+            assert!(this.timbre_map.audio_ranking.is_empty());
             assert_eq!(this.project(), &before);
         });
     }
