@@ -29,7 +29,7 @@ use super::voice_finder::{
     self, KeyboardControls, RangeControls, RangeFits, VoiceFinderAction, VoiceFinderButton,
     VoiceFinderButtonKind, VoiceFinderControls, VoiceFinderRow, VoiceFinderText, VoiceRows,
     initial_manual_range, rank_by_range, step_range, voice_group_name, voice_range_fits,
-    voice_rows, voice_targets,
+    voice_targets,
 };
 
 struct DesktopVoiceFinderControls<'a> {
@@ -147,6 +147,7 @@ pub(crate) struct VoiceMapState {
     hovered: Option<usize>,
     /// The voice whose nearest neighbours the list is narrowed to, until the chip is removed.
     similar_to: Option<usize>,
+    group: Option<usize>,
     /// One choice per axis: 0 any, 1 low, 2 middle, 3 high.
     targets: [usize; 3],
     /// Where the melody comes from: 0 none, 1 the singer track's notes, 2 [`Self::manual`].
@@ -237,6 +238,7 @@ impl AurisApp {
         self.voice_map.cancel();
         self.voice_map.selected = None;
         self.voice_map.similar_to = None;
+        self.voice_map.group = None;
         self.voice_map.hovered = None;
         self.voice_map.error = None;
         self.voice_map.preview.pitch = None;
@@ -416,6 +418,7 @@ impl AurisApp {
             }
             VoiceFinderAction::MeasureRanges => self.measure_voice_ranges(cx),
             VoiceFinderAction::CancelRangeScan => self.voice_map.cancel_range_scan(),
+            VoiceFinderAction::ClearGroup => self.voice_map.group = None,
             VoiceFinderAction::ClearSimilar => self.voice_map.similar_to = None,
             VoiceFinderAction::Select(index) => self.select_voice(index, cx),
             VoiceFinderAction::Preview(pitch) => self.preview_voice_note(pitch, cx),
@@ -564,6 +567,7 @@ impl AurisApp {
             .max_h(gpui::rems(6.))
             .overflow_y_scroll();
         for summary in map.cluster_summaries() {
+            let group = summary.id;
             let names: Vec<&str> = summary
                 .members
                 .iter()
@@ -573,6 +577,14 @@ impl AurisApp {
             legend = legend.child(
                 div()
                     .id(SharedString::from(format!("voice-group-{}", summary.id)))
+                    .debug_selector(move || format!("voice-group-{group}"))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.voice_map.group =
+                            (this.voice_map.group != Some(group)).then_some(group);
+                        this.voice_map.similar_to = None;
+                        cx.notify();
+                    }))
                     .flex()
                     .items_center()
                     .gap(spacing.xs)
@@ -741,6 +753,12 @@ impl AurisApp {
             .child(voice_finder::render_range(
                 &controls, language, &range, spacing.xs,
             ))
+            .children(voice_finder::render_group_chip(
+                &controls,
+                language,
+                map,
+                self.voice_map.group,
+            ))
             .child(div().flex().flex_wrap().gap(spacing.xs).children(
                 voice_finder::render_similarity_chip(&controls, language, map, similar_to),
             ))
@@ -822,6 +840,7 @@ impl AurisApp {
                     .disabled(point.is_none())
                     .full_width()
                     .on_click(cx.listener(|this, _, _, cx| {
+                        this.voice_map.group = None;
                         this.voice_map.similar_to = this.voice_map.selected;
                         cx.notify();
                     })),
@@ -854,7 +873,12 @@ impl AurisApp {
                 content = content.child(EmptyState::new(IconName::Mic, self.t(Key::VoiceMapEmpty)));
             } else {
                 let targets = voice_targets(self.voice_map.targets);
-                let mut rows = voice_rows(map, self.voice_map.similar_to, &targets);
+                let mut rows = voice_finder::scoped_rows(
+                    map,
+                    self.voice_map.similar_to,
+                    self.voice_map.group,
+                    &targets,
+                );
                 let span = self.voice_range_span();
                 let fits = span.map(|span| voice_range_fits(&self.session, map, span));
                 if let Some(fits) = &fits {

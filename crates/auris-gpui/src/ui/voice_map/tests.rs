@@ -1,6 +1,6 @@
 use super::*;
 use crate::harness::{click, open, paint};
-use crate::ui::voice_finder::{RANGE_LIMITS, axis_percent, target_value};
+use crate::ui::voice_finder::{RANGE_LIMITS, axis_percent, target_value, voice_rows};
 use auris_session::voice_ranges::RangeFit;
 use auris_session::voice_timbres::VoiceTargets;
 use auris_session::voice_timbres::{ALGORITHM, StoredDescriptors, VoicePoint, VoiceTimbreEntry};
@@ -188,6 +188,28 @@ fn browsing_edits_nothing_and_using_a_voice_is_one_undo(cx: &mut TestAppContext)
         );
     });
     let mut utility = map_window(&app, cx);
+    let group = app.read_with(&utility, |this, _| {
+        this.voice_map.map.as_ref().unwrap().clusters()[1]
+    });
+    let selector = ["voice-group-0", "voice-group-1", "voice-group-2"][group];
+    click(selector, &mut utility);
+    paint(&app, &mut utility);
+    app.read_with(&utility, |this, _| {
+        assert_eq!(this.voice_map.group, Some(group));
+        let map = this.voice_map.map.as_ref().unwrap();
+        let targets = voice_targets([3, 0, 0]);
+        let rows = voice_finder::scoped_rows(map, None, Some(group), &targets);
+        let expected: Vec<_> = voice_rows(map, None, &targets)
+            .into_iter()
+            .filter(|(i, _)| map.clusters()[*i] == group)
+            .collect();
+        assert_eq!(rows, expected);
+        assert!(rows.iter().any(|(i, _)| *i == 1));
+        assert_eq!(this.project(), &before);
+    });
+    click(selector, &mut utility);
+    paint(&app, &mut utility);
+    app.read_with(&utility, |this, _| assert!(this.voice_map.group.is_none()));
     // Choosing from the list, narrowing and asking for neighbours change nothing in the song.
     click("voice-all-1", &mut utility);
     paint(&app, &mut utility);

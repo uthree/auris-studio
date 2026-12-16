@@ -17,6 +17,7 @@ pub(super) struct Finder {
     report: Option<RangeScanReport>,
     selected: Option<usize>,
     similar: Option<usize>,
+    group: Option<usize>,
     targets: [usize; 3],
     source: usize,
     manual: (u8, u8),
@@ -101,6 +102,7 @@ impl PianoRoll {
             report: None,
             selected: None,
             similar: None,
+            group: None,
             targets: [0; 3],
             source: 0,
             manual: (0, 0),
@@ -477,6 +479,7 @@ impl PianoRoll {
                     c.cancel();
                 }
             }
+            ClearGroup => f.group = None,
             ClearSimilar => f.similar = None,
             Select(i) => self.select_mapped_voice(i, cx),
             Preview(p) => self.audition_mapped_voice(p, cx),
@@ -552,7 +555,7 @@ impl PianoRoll {
             } else {
                 let track_span = session.singer_melody_span(track);
                 let targets = voice_targets(f.targets);
-                let mut rows = voice_rows(map, f.similar, &targets);
+                let mut rows = scoped_rows(map, f.similar, f.group, &targets);
                 let fits = range_span(f.source, track_span, f.manual)
                     .map(|span| voice_range_fits(session, map, span));
                 if let Some(fits) = &fits {
@@ -591,6 +594,7 @@ impl PianoRoll {
                                 .child(button("vf-similar", t(Key::VoiceFindSimilar)).on_click(
                                     cx.listener(|v, _, _, cx| {
                                         if let Some(f) = v.finder() {
+                                            f.group = None;
                                             f.similar = f.selected;
                                         }
                                         cx.notify();
@@ -621,7 +625,11 @@ impl PianoRoll {
                     ))
                     .child(c.text(t(Key::VoiceMapGeometry).to_owned(),VoiceFinderText::Caption))
                     .child(div().flex().flex_wrap().flex_shrink_0().gap(gap).children(map.cluster_summaries().iter().map(|group| {
-                        div().flex().items_center().gap(px(5.)).child(div().size(px(10.)).rounded_full().bg(rgb(crate::gpui_roll::timbre_track_colour::default_cluster_color(group.id).0)))
+                        let id=group.id;
+                        button(("vf-group",id),"").min_h(px(44.)).gap(px(5.)).when(f.group==Some(id),|b|b.bg(rgb(0x41659a)))
+ .on_click(cx.listener(move |v,_,_,cx|{
+ if let Some(f)=v.finder(){f.group=(f.group!=Some(id)).then_some(id);f.similar=None;cx.notify();}
+ })).child(div().size(px(10.)).rounded_full().bg(rgb(crate::gpui_roll::timbre_track_colour::default_cluster_color(group.id).0)))
                         .child(c.text(format!("{} · {}",voice_group_name(lang,map,group.id),group.size),VoiceFinderText::Caption))
                     })))
                     .child(section(render_targets(&c, lang, f.targets, gap)))
@@ -639,6 +647,7 @@ impl PianoRoll {
                         },
                         gap,
                     )))
+                    .children(render_group_chip(&c,lang,map,f.group))
                     .children(render_similarity_chip(&c, lang, map, f.similar))
                     .child(t(Key::VoiceMapVoices))
                     .children(render_rows(

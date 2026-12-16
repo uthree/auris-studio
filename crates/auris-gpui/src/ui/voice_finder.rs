@@ -277,6 +277,8 @@ pub(crate) enum VoiceFinderAction {
     CancelRangeScan,
     /// Clear the similarity filter.
     ClearSimilar,
+    /// List all groups again.
+    ClearGroup,
     /// Select and audition a voice by map index.
     Select(usize),
     /// Sing a MIDI pitch with the selected speaker.
@@ -701,6 +703,40 @@ pub(crate) fn voice_list_id(similar_to: Option<usize>) -> &'static str {
     } else {
         "voice-all"
     }
+}
+
+/// Group browsing and nearest-neighbour search are alternative list scopes.
+/// Keep the original indices for audition, colour, and range ranking.
+pub(crate) fn scoped_rows(
+    map: &VoiceMap,
+    similar: Option<usize>,
+    group: Option<usize>,
+    targets: &VoiceTargets,
+) -> Vec<(usize, Option<f64>)> {
+    let mut rows = voice_rows(map, similar.filter(|_| group.is_none()), targets);
+    if let Some(group) = group {
+        rows.retain(|(index, _)| map.clusters().get(*index) == Some(&group));
+    }
+    rows
+}
+
+/// Show which legend entry is limiting the results.
+pub(crate) fn render_group_chip(
+    controls: &impl VoiceFinderControls,
+    language: Language,
+    map: &VoiceMap,
+    group: Option<usize>,
+) -> Option<AnyElement> {
+    Some(controls.button(
+        button(
+            "voice-group-chip",
+            voice_group_name(language, map, group?),
+            VoiceFinderButtonKind::Chip,
+            true,
+            Some(Key::TimbreRemoveCondition.get(language)),
+        ),
+        VoiceFinderAction::ClearGroup,
+    ))
 }
 
 /// The removable similarity filter, when an anchor is set.
