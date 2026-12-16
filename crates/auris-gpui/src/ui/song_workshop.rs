@@ -24,7 +24,9 @@ fn title_of(label: &str) -> String {
     label.trim_end_matches(['…', '.']).to_owned()
 }
 
-use super::workshop_ui::{timing_duration, tool_counts, tool_details, tool_summary};
+use super::workshop_ui::{
+    production_breakdown, tool_counts, tool_details, tool_elapsed, tool_summary,
+};
 
 #[path = "song_workshop/chat_input.rs"]
 mod input;
@@ -1703,12 +1705,6 @@ impl AurisApp {
         let audition = s.audition(index);
         let running = snapshot.progress.contains_key(&id);
         let selected = snapshot.document.selected == Some(id);
-        let production = candidate.production;
-        let now = std::time::Instant::now();
-        let live_timing = snapshot.live_timings.get(&id);
-        let timing = live_timing.map_or(production.timing, |live| {
-            live.breakdown(production.timing, now)
-        });
         use super::workshop_ui::{CandidateBadge, candidate_badges};
         let badges = candidate_badges(
             snapshot,
@@ -1853,32 +1849,19 @@ impl AurisApp {
                     ),
             );
         }
-        if timing.elapsed_us > 0 {
-            let parts = [
-                (Key::WorkshopModelTime, timing.model_wait_us),
-                (Key::WorkshopToolsTime, timing.tool_us),
-                (Key::WorkshopHostTime, timing.other_us()),
-            ];
+        if let Some(row) =
+            production_breakdown(snapshot, candidate, self.language(), spacing.sm, |part| {
+                Label::new(part)
+                    .size(TextSize::Small)
+                    .color(TextColor::Muted)
+            })
+        {
             card = card.child(
-                div()
-                    .id(("song-timing", index))
+                row.id(("song-timing", index))
                     .debug_selector(move || format!("song-timing-{index}"))
-                    .flex()
-                    .flex_wrap()
-                    .gap(spacing.sm)
                     .tooltip(super::tooltip::text_tip(
                         self.t(Key::WorkshopTimingTip).to_owned(),
-                    ))
-                    .children(parts.map(|(key, duration)| {
-                        let share = duration as f64 * 100.0 / timing.elapsed_us as f64;
-                        Label::new(
-                            self.t(key)
-                                .replace("{time}", &timing_duration(duration))
-                                .replace("{percent}", &format!("{share:.0}")),
-                        )
-                        .size(TextSize::Small)
-                        .color(TextColor::Muted)
-                    })),
+                    )),
             );
         }
         if !candidate.tools.is_empty() {
@@ -1911,52 +1894,50 @@ impl AurisApp {
                     .when(total.failed > 0, |row| row.text_color(theme.danger)),
                 );
             if opened {
-                let details = tool_details(
-                    snapshot,
-                    self.language(),
-                    candidate,
-                    spacing.xs,
-                    Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
-                        .size(TextSize::Small),
-                    |name, usage, duration| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(spacing.sm)
-                            .min_w_0()
-                            .child(super::icons::icon(
-                                super::icons::tool_icon(name),
-                                theme.atelier.typography.size_sm,
-                                if usage.running() > 0 {
-                                    colors.accent
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(theme.atelier.typography.size_sm)
-                                    .child(div().child(name.to_owned()))
-                                    .child(
-                                        div().text_color(theme.text_muted).child(tool_counts(
-                                            self.t(Key::WorkshopToolCounts),
-                                            usage,
-                                        )),
-                                    )
-                                    .when(duration > 0, |row| {
-                                        row.child(
-                                            div().text_color(theme.text_muted).child(
-                                                self.t(Key::WorkshopToolElapsed)
-                                                    .replace("{time}", &timing_duration(duration)),
-                                            ),
-                                        )
-                                    }),
-                            )
-                    },
-                )
-                .debug_selector(move || format!("song-tools-body-{index}"));
+                let details =
+                    tool_details(
+                        snapshot,
+                        self.language(),
+                        candidate,
+                        spacing.xs,
+                        Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
+                            .size(TextSize::Small),
+                        |name, usage, duration| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(spacing.sm)
+                                .min_w_0()
+                                .child(super::icons::icon(
+                                    super::icons::tool_icon(name),
+                                    theme.atelier.typography.size_sm,
+                                    if usage.running() > 0 {
+                                        colors.accent
+                                    } else {
+                                        theme.text_muted
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(theme.atelier.typography.size_sm)
+                                        .child(div().child(name.to_owned()))
+                                        .child(div().text_color(theme.text_muted).child(
+                                            tool_counts(self.t(Key::WorkshopToolCounts), usage),
+                                        ))
+                                        .when_some(
+                                            tool_elapsed(self.language(), duration),
+                                            |row, time| {
+                                                row.child(
+                                                    div().text_color(theme.text_muted).child(time),
+                                                )
+                                            },
+                                        ),
+                                )
+                        },
+                    )
+                    .debug_selector(move || format!("song-tools-body-{index}"));
                 tools = tools.child(details);
             }
             card = card.child(tools);

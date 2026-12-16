@@ -128,6 +128,7 @@ pub(super) struct State {
     saving: bool,
     opening: Option<Task<()>>,
     copied: Option<(String, u64, CandidateField, Task<()>)>,
+    timing_help: Option<(String, u64)>,
     expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
     show_memory: bool,
@@ -1661,6 +1662,39 @@ impl PianoRoll {
                     true,
                 ));
             }
+            if let Some(row) = super::workshop_ui::production_breakdown(
+                s,
+                candidate,
+                ui_language(),
+                px(6.),
+                |part| div().text_sm().text_color(rgb(0xb7c7dd)).child(part),
+            ) {
+                let key = (doc.thread_id.clone(), id);
+                let expanded = state.timing_help.as_ref() == Some(&key);
+                card = card
+                    .child(
+                        row.id(("song-timing", id as usize))
+                            .items_center()
+                            .min_h(px(44.))
+                            .child(div().text_color(rgb(0xa7d8ff)).child(if expanded {
+                                "−"
+                            } else {
+                                "?"
+                            }))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.workshop.timing_help = (!expanded).then(|| key.clone());
+                                cx.notify();
+                            })),
+                    )
+                    .when(expanded, |card| {
+                        card.child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(0xb7c7dd))
+                                .child(t(Key::WorkshopTimingTip)),
+                        )
+                    });
+            }
             if !candidate.tools.is_empty() {
                 use super::workshop_ui::{tool_counts, tool_details, tool_summary};
                 let key = (doc.thread_id.clone(), id);
@@ -1691,11 +1725,14 @@ impl PianoRoll {
                             px(5.),
                             tool_counts(template, &total),
                             |name, usage, elapsed| {
-                                let time = super::workshop_ui::timing_duration(elapsed);
+                                let time = super::workshop_ui::tool_elapsed(ui_language(), elapsed);
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .child(format!("{name} / {time}"))
+                                    .child(name.to_owned())
+                                    .when_some(time, |row, label| {
+                                        row.child(div().text_color(rgb(0xb7c7dd)).child(label))
+                                    })
                                     .child(
                                         div()
                                             .text_color(rgb(0xb7c7dd))

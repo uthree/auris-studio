@@ -257,13 +257,61 @@ fn clock(seconds: f64) -> String {
 }
 
 /// A short elapsed time for the tool details and production breakdown.
-pub(super) fn timing_duration(microseconds: u64) -> String {
+fn timing_duration(microseconds: u64) -> String {
     let seconds = microseconds as f64 / 1_000_000.0;
     if seconds < 10.0 {
         format!("{seconds:.1}s")
     } else {
         clock(seconds)
     }
+}
+
+/// Per-tool totals can overlap, unlike the wall-clock production breakdown.
+pub(super) fn tool_elapsed(language: auris_i18n::Language, duration: u64) -> Option<String> {
+    (duration > 0).then(|| {
+        Key::WorkshopToolElapsed
+            .get(language)
+            .replace("{time}", &timing_duration(duration))
+    })
+}
+
+fn timing_labels(
+    timing: auris_session::workshop::ProductionTiming,
+    language: auris_i18n::Language,
+) -> Option<[String; 3]> {
+    if timing.elapsed_us == 0 {
+        return None;
+    }
+    Some(
+        [
+            (Key::WorkshopModelTime, timing.model_wait_us),
+            (Key::WorkshopToolsTime, timing.tool_us),
+            (Key::WorkshopHostTime, timing.other_us()),
+        ]
+        .map(|(key, duration)| {
+            let share = duration as f64 * 100.0 / timing.elapsed_us as f64;
+            key.get(language)
+                .replace("{time}", &timing_duration(duration))
+                .replace("{percent}", &format!("{share:.0}"))
+        }),
+    )
+}
+
+/// Wrap the live and saved production times in the same order on both surfaces.
+pub(super) fn production_breakdown<E: IntoElement>(
+    snapshot: &Snapshot,
+    candidate: &Candidate,
+    language: auris_i18n::Language,
+    gap: gpui::Pixels,
+    label: impl Fn(String) -> E,
+) -> Option<Div> {
+    let recorded = candidate.production.timing;
+    let timing = snapshot
+        .live_timings
+        .get(&candidate.id)
+        .map_or(recorded, |live| live.breakdown(recorded, Instant::now()));
+    let parts = timing_labels(timing, language)?;
+    Some(div().flex().flex_wrap().gap(gap).children(parts.map(label)))
 }
 
 /// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
@@ -674,6 +722,36 @@ mod tests {
         assert!(near_end(800., -737.));
         assert!(!near_end(800., -736.));
         assert!(!near_end(800., 0.));
+    }
+
+    #[test]
+    fn timing_labels_skip_missing_measurements_and_separate_call_totals() {
+        use auris_i18n::Language;
+        use auris_session::workshop::ProductionTiming;
+        for lang in [Language::Japanese, Language::English] {
+            assert!(timing_labels(ProductionTiming::default(), lang).is_none());
+            assert!(tool_elapsed(lang, 0).is_none());
+            let parts = timing_labels(
+                ProductionTiming {
+                    elapsed_us: 80_000_000,
+                    model_wait_us: 60_000_000,
+                    tool_us: 16_000_000,
+                },
+                lang,
+            )
+            .unwrap();
+            for (part, (time, share)) in
+                parts
+                    .iter()
+                    .zip([("1:00", "75%"), ("0:16", "20%"), ("4.0s", "5%")])
+            {
+                assert!(
+                    part.contains(time) && part.contains(share) && !part.contains('{'),
+                    "{part}"
+                );
+            }
+            assert!(tool_elapsed(lang, 23_000_000).unwrap().contains("0:23"));
+        }
     }
 
     #[test]
