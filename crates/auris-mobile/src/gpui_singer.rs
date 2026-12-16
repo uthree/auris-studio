@@ -1889,10 +1889,20 @@ impl PianoRoll {
             title.push('\n');
             title.push_str(written.trim());
         }
-        self.request_text_with_mode(
-            &title,
-            initial,
-            multiline,
+        let request = if matches!(prompt.field, LyricField::Note) {
+            let first = prompt.notes[0];
+            let has_next = self.editor.as_ref().is_ok_and(|editor| {
+                editor
+                    .session()
+                    .next_sung_note(first.clip, first.index)
+                    .is_some()
+            });
+            crate::gpui_text_input::request_lyric(&title, initial, has_next)
+        } else {
+            crate::gpui_text_input::request_text(&title, initial, multiline)
+        };
+        self.await_text(
+            request,
             move |view, text, cx| {
                 let Ok(editor) = &mut view.editor else { return };
                 if !editor.singer_prompt_matches(&prompt.document, prompt.revision, &prompt.notes) {

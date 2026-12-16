@@ -54,16 +54,22 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+enum Entry {
+    Text,
+    Secret,
+    Lyric { has_next: bool },
+}
+
 pub(super) fn request_text(
     title: &str,
     value: &str,
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, value, multiline, false, None)
+    request(title, value, multiline, Entry::Text, None)
 }
 
 pub(super) fn request_secret(title: &str) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, "", false, true, None)
+    request(title, "", false, Entry::Secret, None)
 }
 
 // Keep only the latest IME edit. Final values still travel through PENDING.
@@ -97,7 +103,7 @@ pub(super) fn focus_search(
     current: &str,
     close: &str,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, false, false, Some((close, "[]")))
+    request(hint, current, false, Entry::Text, Some((close, "[]")))
 }
 
 pub(super) fn focus_composer(
@@ -106,14 +112,22 @@ pub(super) fn focus_composer(
     action: &str,
     commands: &str,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, true, false, Some((action, commands)))
+    request(hint, current, true, Entry::Text, Some((action, commands)))
+}
+
+pub(super) fn request_lyric(
+    title: &str,
+    value: &str,
+    has_next: bool,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(title, value, false, Entry::Lyric { has_next }, None)
 }
 
 fn request(
     title: &str,
     value: &str,
     multiline: bool,
-    secret: bool,
+    entry: Entry,
     composer_action: Option<(&str, &str)>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let (sender, receiver) = mpsc::channel();
@@ -157,12 +171,14 @@ fn request(
             env.call_method(
                 &activity,
                 jni_str!("requestTextInput"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZ)V"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZZZ)V"),
                 &[
                     JValue::Object(&title),
                     JValue::Object(&value),
                     JValue::Bool(multiline),
-                    JValue::Bool(secret),
+                    JValue::Bool(matches!(entry, Entry::Secret)),
+                    JValue::Bool(matches!(entry, Entry::Lyric { .. })),
+                    JValue::Bool(matches!(entry, Entry::Lyric { has_next: true })),
                 ],
             )?;
             Ok(())

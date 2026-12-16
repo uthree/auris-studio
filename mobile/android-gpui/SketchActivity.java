@@ -19,6 +19,7 @@ import android.provider.DocumentsContract.Document;
 import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.widget.Button;
@@ -1174,11 +1175,72 @@ public final class SketchActivity extends NativeActivity {
         return dialog;
     }
 
-    public void requestTextInput(String title, String current, boolean multiline, boolean secret) {
+    // Keep one IME connection across notes. Replacing the window for every
+    // syllable can leave Android showing a non-interactive keyboard snapshot.
+    private EditText advancingLyric;
+
+    private void bindLyric(AlertDialog target, EditText input, String current, boolean hasNext) {
+        advancingLyric = null;
+        input.setText(current);
+        input.selectAll();
+        input.setImeOptions(hasNext ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                                     : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setEnabled(true);
+        ok.setOnClickListener(v -> {
+            if (target != textDialog || !ok.isEnabled()) return;
+            ok.setEnabled(false);
+            String value = input.getText().toString();
+            if (hasNext) {
+                advancingLyric = input;
+                // A rejected or stale edit may not yield another lyric request.
+                input.postDelayed(() -> {
+                    if (advancingLyric == input && target == textDialog && !ok.isEnabled()) {
+                        advancingLyric = null;
+                        textDialog = null;
+                        target.dismiss();
+                    }
+                }, 1500);
+            } else {
+                textDialog = null;
+                target.dismiss();
+            }
+            finishTextInput(true, value);
+        });
+        input.setOnEditorActionListener((v, action, event) -> {
+            if (event != null) {
+                int key = event.getKeyCode();
+                if (key != KeyEvent.KEYCODE_ENTER && key != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+                if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return true;
+            } else if (action != android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                    && action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                return false;
+            }
+            if (ok.isEnabled()) ok.performClick();
+            return true;
+        });
+        if (input.hasWindowFocus()) {
+            getSystemService(android.view.inputmethod.InputMethodManager.class).restartInput(input);
+        }
+    }
+
+    public void requestTextInput(String title, String current, boolean multiline, boolean secret,
+                                 boolean lyric, boolean hasNext) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
                 return;
+            }
+            if (advancingLyric != null && textDialog != null) {
+                if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
+                    textDialog.setTitle(title);
+                    bindLyric(textDialog, advancingLyric, current, hasNext);
+                    return;
+                }
+                AlertDialog previous = textDialog;
+                advancingLyric = null;
+                textDialog = null;
+                previous.dismiss();
             }
             EditText input = new EditText(this);
             int variant = multiline
@@ -1189,6 +1251,10 @@ public final class SketchActivity extends NativeActivity {
                 input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
             }
             input.setInputType(InputType.TYPE_CLASS_TEXT | variant);
+            if (lyric) {
+                input.setSingleLine(true);
+                input.setSelectAllOnFocus(true);
+            }
             input.setText(current);
             input.setSelection(input.length());
             if (multiline) {
@@ -1214,7 +1280,9 @@ public final class SketchActivity extends NativeActivity {
             textDialog.setOnDismissListener(dialog -> {
                 if (textDialog == dialog) {
                     textDialog = null;
-                    finishTextInput(false, "");
+                    boolean pending = advancingLyric == null;
+                    advancingLyric = null;
+                    if (pending) finishTextInput(false, "");
                 }
             });
             input.requestFocus();
@@ -1223,6 +1291,7 @@ public final class SketchActivity extends NativeActivity {
             }
             textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             textDialog.show();
+            if (lyric) bindLyric(textDialog, input, current, hasNext);
         });
     }
 

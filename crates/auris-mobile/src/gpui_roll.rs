@@ -727,7 +727,21 @@ impl PianoRoll {
         commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
-        let receiver = match crate::gpui_text_input::request_text(title, initial, multiline) {
+        self.await_text(
+            crate::gpui_text_input::request_text(title, initial, multiline),
+            commit,
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    fn await_text(
+        &mut self,
+        request: std::result::Result<std::sync::mpsc::Receiver<Option<String>>, String>,
+        commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = match request {
             Ok(receiver) => receiver,
             Err(error) => {
                 self.message = Some(error.into());
