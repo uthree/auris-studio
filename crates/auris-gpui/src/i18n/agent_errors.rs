@@ -3,6 +3,9 @@ use auris_i18n::{Key, Language, messages};
 
 /// Localize stable worker diagnostics at display time, including restored candidates.
 pub(crate) fn agent_error_text(error: &str, language: Language, workshop: bool) -> String {
+    if let Some(key) = messages::agent_interruption(error) {
+        return key.get(language).to_owned();
+    }
     let limit = auris_agent::tool_calls::limit_from_error(error)
         .or_else(|| (workshop && error == "Candidate exceeded its tool budget").then_some(160));
     limit.map_or_else(
@@ -58,6 +61,34 @@ fn chatgpt_message(error: &str, language: Language) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_turns_keep_the_reason_when_reopened_in_another_language() {
+        for (raw, key) in [
+            ("The agent disconnected", Key::AgentWorkerDisconnected),
+            ("The agent is disconnected", Key::AgentWorkerDisconnected),
+            (
+                "The document changed during the agent operation; retry it",
+                Key::AgentDocumentChanged,
+            ),
+            (
+                "Agent operation interrupted by recording.",
+                Key::AgentRecordingInterrupted,
+            ),
+            (
+                "Agent operation interrupted",
+                Key::AgentConversationInterrupted,
+            ),
+        ] {
+            for workshop in [true, false] {
+                for lang in [Language::Japanese, Language::English] {
+                    assert_eq!(agent_error_text(raw, lang, workshop), key.get(lang));
+                    let quoted = format!("Provider said {raw}");
+                    assert_eq!(agent_error_text(&quoted, lang, workshop), quoted);
+                }
+            }
+        }
+    }
 
     #[test]
     fn connection_guidance_changes_language_without_losing_the_diagnostic() {

@@ -215,6 +215,11 @@ pub(super) fn tool_details(
     } else {
         detail
     };
+    let result = if failed {
+        auris_i18n::messages::agent_interruption(result).map_or(result, |key| key.get(language))
+    } else {
+        result
+    };
     let mut fields = [
         (Key::AgentToolArguments, args),
         (Key::AgentToolResult, result),
@@ -500,6 +505,12 @@ mod tests {
             tool_title("production_record", r#"{"operation":{"kind":"private"}}"#),
             "production_record"
         );
+        let raw = "Agent operation interrupted by recording.";
+        let shown = tool_details(raw, raw, false, raw, lang).unwrap();
+        assert!(shown.contains(Key::AgentRecordingInterrupted.get(lang)));
+        assert_eq!(shown.matches(raw).count(), 1);
+        let success = tool_details("", raw, true, "done", lang).unwrap();
+        assert!(success.ends_with(raw));
         let reason = "Invalid input\noperation.entry.key is required";
         for (line, detail) in [("failed", reason), (reason, " ")] {
             let failure = tool_details("large payload", detail, false, line, lang).unwrap();

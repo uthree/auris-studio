@@ -299,7 +299,11 @@ impl AurisApp {
                 } else if *ok {
                     (line.clone(), ToolState::Succeeded)
                 } else {
-                    (line.clone(), ToolState::Failed)
+                    (
+                        auris_i18n::messages::agent_interruption(line)
+                            .map_or_else(|| line.clone(), |key| key.get(language).to_owned()),
+                        ToolState::Failed,
+                    )
                 };
                 let title = super::agent_transcript::tool_title(name, args);
                 let (title, summary) = if *ok && !line.is_empty() {
