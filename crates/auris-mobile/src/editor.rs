@@ -5597,6 +5597,16 @@ mod tests {
             editor.session.project().audio_clip(clip).unwrap().start,
             Ticks(960)
         );
+        editor.save().unwrap();
+        let reopened = Editor::open_document(&editor.document, SessionOptions::headless()).unwrap();
+        assert!(reopened.missing_assets.is_empty());
+        let project = reopened.session.project();
+        let source = project.audio_clip(clip).unwrap().source;
+        let metadata = &project.audio_sources[&source].provenance;
+        assert_eq!(metadata["source_url"], url);
+        assert_eq!(metadata["license"], "Test fixture");
+        assert_eq!(metadata["attribution"], "QA");
+        assert_eq!(metadata["sha256"], preview["sha256"].as_str().unwrap());
         editor.undo();
         assert_eq!(editor.session.project().tracks.len(), count);
         assert!(editor.session.project().audio_clip(clip).is_none());

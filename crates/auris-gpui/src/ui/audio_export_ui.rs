@@ -184,22 +184,29 @@ pub(crate) fn depth_key(depth: WavBitDepth) -> Key {
 
 // Each stem is rendered in isolation, regardless of the listening solo switches.
 // Mix, cycle and section renders use the graph's routing-aware solo resolution.
-fn credit_tracks(
+// Archives (None) also include muted and non-solo tracks.
+fn export_tracks(
     project: &Project,
-    target: AudioExportTarget,
+    target: Option<AudioExportTarget>,
 ) -> impl Iterator<Item = &auris_session::prelude::Track> {
-    let solo = (target != AudioExportTarget::Stems && project.has_solo())
+    let solo = (target.is_some_and(|t| t != AudioExportTarget::Stems) && project.has_solo())
         .then(|| project.solo_resolution());
     project
         .tracks
         .iter()
         .enumerate()
         .filter_map(move |(index, track)| {
-            (track.kind.is_singer()
-                && !track.mixer.mute
-                && solo.as_ref().is_none_or(|heard| heard[index]))
+            (target.is_none()
+                || !track.mixer.mute && solo.as_ref().is_none_or(|heard| heard[index]))
             .then_some(track)
         })
+}
+
+fn credit_tracks(
+    project: &Project,
+    target: AudioExportTarget,
+) -> impl Iterator<Item = &auris_session::prelude::Track> {
+    export_tracks(project, Some(target)).filter(|track| track.kind.is_singer())
 }
 
 /// A reviewable draft, since the selected voice may have changed since the last take.
@@ -211,7 +218,7 @@ pub(crate) fn voice_credits<E: IntoElement>(
     copy: impl Fn(&'static str, Key, String) -> E,
 ) -> Option<Div> {
     let project = session.project();
-    let mut draft = credit_draft(credit_tracks(project, target))?;
+    let mut draft = CreditDraft::collect(project, Some(target))?;
     if target == AudioExportTarget::Stems
         && let Some(format) = format
     {
@@ -320,18 +327,90 @@ fn take_review(project: &Project, target: AudioExportTarget, lang: Language) -> 
     review
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct AudioCredit {
+    name: String,
+    page: String,
+    author: String,
+    license: String,
+}
+
+impl AudioCredit {
+    fn text(&self, language: Language) -> String {
+        let mut parts = vec![self.name.as_str()];
+        if !self.author.is_empty() {
+            parts.push(&self.author);
+        }
+        parts.push(if self.license.is_empty() {
+            Key::AgentAudioNoLicense.get(language)
+        } else {
+            &self.license
+        });
+        if !self.page.is_empty() {
+            parts.push(&self.page);
+        }
+        parts.join(" · ")
+    }
+}
+
 /// Credit information captured alongside the project snapshot being exported.
+#[derive(Default)]
 pub(crate) struct CreditDraft {
+    audio: std::collections::BTreeSet<AudioCredit>,
     lines: Vec<String>,
     unknown: Vec<String>,
     by_track: Vec<(String, Option<String>)>,
 }
 
 impl CreditDraft {
+    fn collect(project: &Project, target: Option<AudioExportTarget>) -> Option<Self> {
+        let tracks = || export_tracks(project, target);
+        let mut draft = credit_draft(tracks()).unwrap_or_default();
+        let mut seen = std::collections::BTreeSet::new();
+        for clip in tracks()
+            .filter_map(|track| track.kind.as_audio())
+            .flat_map(|audio| &audio.clips)
+        {
+            if target == Some(AudioExportTarget::Cycle)
+                && let Some((start, end)) = project.loop_region
+                && (clip.start >= end
+                    || clip.start + project.audio_clip_sounding_ticks(clip) <= start)
+            {
+                continue;
+            }
+            if !seen.insert(clip.source) {
+                continue;
+            }
+            let Some(source) = project.audio_sources.get(&clip.source) else {
+                continue;
+            };
+            let metadata = &source.provenance;
+            let Some(url) = metadata.get("source_url") else {
+                continue;
+            };
+            let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let field = |key: &str| metadata.get(key).map_or_else(String::new, |s| clean(s));
+            // Never copy signed download queries into public credits.
+            let page = metadata
+                .get("source_page")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(url);
+            let page = page.split(['?', '#']).next().unwrap_or_default();
+            draft.audio.insert(AudioCredit {
+                name: clean(&source.name),
+                page: clean(page),
+                author: field("attribution"),
+                license: field("license"),
+            });
+        }
+        (!draft.lines.is_empty() || !draft.unknown.is_empty() || !draft.audio.is_empty())
+            .then_some(draft)
+    }
+
     /// A project archive includes saved takes even on muted or non-solo tracks.
     #[cfg(any(test, target_os = "android"))]
     pub(crate) fn archive(project: &Project) -> Option<Self> {
-        let mut draft = credit_draft(&project.tracks)?;
+        let mut draft = Self::collect(project, None)?;
         for (index, track) in project.tracks.iter().enumerate() {
             draft.record_track(track, format!("{} · {}", index + 1, track.name));
         }
@@ -382,7 +461,9 @@ impl CreditDraft {
             .gap_1()
             .flex_shrink_0()
             .text_sm()
-            .child(help.get(language));
+            .when(!lines.is_empty() || !unknown.is_empty(), |panel| {
+                panel.child(help.get(language))
+            });
         if !unknown.is_empty() {
             panel = panel.child(format!(
                 "{}: {}",
@@ -405,6 +486,18 @@ impl CreditDraft {
                 Key::ExportTrackCredits,
                 text,
             ));
+        }
+        if !self.audio.is_empty() {
+            let text = self
+                .audio
+                .iter()
+                .map(|item| item.text(language))
+                .collect::<Vec<_>>()
+                .join("\n");
+            panel = panel
+                .child(Key::ExportAudioCreditHelp.get(language))
+                .child(div().text_xs().child(text.clone()))
+                .child(copy("copy-audio-credits", Key::ExportAudioCredits, text));
         }
         panel
     }
@@ -436,7 +529,7 @@ fn credit_draft<'a>(
     (!lines.is_empty() || !unknown.is_empty()).then_some(CreditDraft {
         lines,
         unknown,
-        by_track: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -577,6 +670,67 @@ mod tests {
         assert!(review[1].contains("Outro") && !review[1].contains("Intro"));
         project.tracks[0].mixer.mute = true;
         assert!(super::take_review(&project, AudioExportTarget::Sections, lang).is_empty());
+    }
+
+    #[test]
+    fn imported_audio_credits_deduplicate_and_respect_export_scope() {
+        use auris_session::prelude::Ticks;
+        let mut project = Project::new("Credits", 48000.0);
+        let track = project.add_audio_track("Rain");
+        let source = project.add_audio_source(
+            "Rain",
+            serde_json::from_value(serde_json::json!({"inside":"Audio/rain.wav"})).unwrap(),
+            48000,
+            48000.0,
+            1,
+        );
+        project.add_audio_clip(track, source, Ticks::ZERO).unwrap();
+        project
+            .add_audio_clip(track, source, Ticks::QUARTER)
+            .unwrap();
+        assert!(super::CreditDraft::archive(&project).is_none());
+        project
+            .audio_sources
+            .get_mut(&source)
+            .unwrap()
+            .provenance
+            .extend([
+                (
+                    "source_url".into(),
+                    "https://example.org/file?secret".into(),
+                ),
+                (
+                    "source_page".into(),
+                    "https://example.org/page#fragment".into(),
+                ),
+                ("attribution".into(), "Test\nAuthor".into()),
+                ("license".into(), "CC0".into()),
+            ]);
+        let export = |p: &Project, target| super::CreditDraft::collect(p, Some(target));
+        let draft = export(&project, AudioExportTarget::Mix).unwrap();
+        assert_eq!(draft.audio.len(), 1);
+        assert_eq!(
+            draft.audio.first().unwrap().text(super::Language::English),
+            "Rain · Test Author · CC0 · https://example.org/page"
+        );
+        project.loop_region = Some((Ticks::QUARTER * 8, Ticks::QUARTER * 9));
+        assert!(export(&project, AudioExportTarget::Cycle).is_none());
+        project.loop_region = Some((Ticks::ZERO, Ticks::QUARTER));
+        assert!(export(&project, AudioExportTarget::Cycle).is_some());
+        project.add_audio_track("Other");
+        project.tracks[1].mixer.solo = true;
+        assert!(export(&project, AudioExportTarget::Mix).is_none());
+        assert!(export(&project, AudioExportTarget::Stems).is_some());
+        project.tracks[0].mixer.mute = true;
+        assert!(export(&project, AudioExportTarget::Stems).is_none());
+        let meta = &mut project.audio_sources.get_mut(&source).unwrap().provenance;
+        meta.remove("license");
+        meta.remove("source_page");
+        let draft = super::CreditDraft::archive(&project).unwrap();
+        let ja = super::Language::Japanese;
+        let text = draft.audio.first().unwrap().text(ja);
+        assert!(text.contains(super::Key::AgentAudioNoLicense.get(ja)));
+        assert!(text.ends_with("https://example.org/file"));
     }
 
     #[test]
