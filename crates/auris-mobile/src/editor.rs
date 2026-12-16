@@ -5534,6 +5534,75 @@ mod tests {
     }
 
     #[test]
+    fn remote_audio_preview_hash_guards_import_and_undo() {
+        use serde_json::{Value, json};
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::atomic::AtomicBool,
+        };
+        let (root, mut editor, _) = open_editor_with_samples(vec![1234; 48000]);
+        let wav = std::fs::read(root.path().join("Tone.wav")).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/tone.wav", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for attempt in 0..3 {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                    .unwrap();
+                let mut headers = BufReader::new(&socket).lines();
+                assert!(
+                    headers
+                        .next()
+                        .unwrap()
+                        .unwrap()
+                        .starts_with("GET /tone.wav ")
+                );
+                for line in headers {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let mut bytes = wav.clone();
+                if attempt == 1 {
+                    *bytes.last_mut().unwrap() ^= 1;
+                }
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();
+                socket.write_all(&bytes).unwrap();
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let run = |editor: &mut Editor, op: Value| -> std::result::Result<Value, String> {
+            let cmd = auris_toolbox::live_agent::command("audio_assets", &json!({"operation":op}))
+                .unwrap()
+                .unwrap();
+            let job = editor.begin_agent_job(cmd)?.run(&cancel)?;
+            let result = editor.finish_agent_job(job, None, &cancel)?;
+            Ok(serde_json::from_str(&result).unwrap())
+        };
+        let count = editor.session.project().tracks.len();
+        let preview = run(&mut editor, json!({"kind":"preview_url","url":url})).unwrap();
+        assert_eq!(preview["sha256"].as_str().unwrap().len(), 64);
+        assert_eq!(editor.session.project().tracks.len(), count);
+        let import = json!({"kind":"import_url","url":url,"at_tick":960,"name":"Test tone",
+            "license":"Test fixture","attribution":"QA","expected_sha256":preview["sha256"]});
+        assert!(run(&mut editor, import.clone()).is_err());
+        assert_eq!(editor.session.project().tracks.len(), count);
+        let result = run(&mut editor, import).unwrap();
+        server.join().unwrap();
+        assert_eq!(editor.session.project().tracks.len(), count + 1);
+        let clip = ClipId(result["clip"].as_u64().unwrap());
+        assert_eq!(
+            editor.session.project().audio_clip(clip).unwrap().start,
+            Ticks(960)
+        );
+        editor.undo();
+        assert_eq!(editor.session.project().tracks.len(), count);
+        assert!(editor.session.project().audio_clip(clip).is_none());
+    }
+
+    #[test]
     fn agent_audio_assets_processes_only_project_clips_and_undo_restores_source() {
         use serde_json::{Value, json};
         use std::sync::atomic::AtomicBool;
@@ -5553,11 +5622,33 @@ mod tests {
         for op in [
             json!({"kind":"search","root":"../private","query":""}),
             json!({"kind":"search","root":"/sdcard","query":""}),
+        ] {
+            assert!(
+                matches!(editor.begin_agent_job(command(op)),Err(reason) if reason == crate::agent_modes::WORKSPACE_ONLY)
+            );
+        }
+        // Cancel before any network I/O. All four requests use the shared session worker.
+        let stopped = AtomicBool::new(true);
+        for op in [
+            json!({"kind":"search_online","query":"rain"}),
+            json!({"kind":"inspect_page","url":"https://example.invalid/page"}),
             json!({"kind":"preview_url","url":"https://example.invalid/a.wav"}),
             json!({"kind":"import_url","url":"https://example.invalid/a.wav","at_tick":0,"name":"a"}),
         ] {
             assert!(
-                matches!(editor.begin_agent_job(command(op)),Err(reason) if reason == crate::agent_modes::WORKSPACE_ONLY)
+                editor
+                    .begin_agent_job(command(op))
+                    .unwrap()
+                    .run(&stopped)
+                    .is_err()
+            );
+        }
+        assert_eq!(samples(&editor), original);
+        for url in ["file:///a.wav", "https://user@example.invalid/a.wav"] {
+            assert!(
+                editor
+                    .begin_agent_job(command(json!({"kind":"preview_url","url":url})))
+                    .is_err()
             );
         }
         let cancel = AtomicBool::new(false);

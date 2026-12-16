@@ -605,7 +605,9 @@ impl Approval {
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::AudioAssets { operation } => (
-                if matches!(
+                if agent_modes::remote_audio(&command) {
+                    "accessing online audio"
+                } else if matches!(
                     operation,
                     auris_session::session::audio_assets::Operation::Search { .. }
                 ) {
@@ -615,8 +617,7 @@ impl Approval {
                 } else {
                     "inspecting an audio clip"
                 },
-                agent_approval::edit_details(editor.session(), &command, ui_language())
-                    .unwrap_or_default(),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::SoundDesign { .. } => (
                 "measuring audio",
@@ -1931,6 +1932,9 @@ impl AgentPanel {
                     &json!(id),
                     "The project or permission policy changed. Request fresh approval.",
                 );
+            }
+            if answer == Answer::Always && agent_modes::remote_audio(&pending.command) {
+                return Err(Key::AgentAudioOnce.get(ui_language()).to_owned());
             }
             if answer == Answer::Always {
                 let saved = self
@@ -3893,7 +3897,8 @@ impl PianoRoll {
                 .when(
                     approval.details
                         && self.agent.path.is_some()
-                        && !agent_modes::trace_start(&approval.operation),
+                        && !agent_modes::trace_start(&approval.operation)
+                        && !agent_modes::remote_audio(&approval.command),
                     |card| card.child(div().flex().child(respond(Answer::Always))),
                 )
         });

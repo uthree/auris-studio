@@ -216,6 +216,10 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.export_timeline" => Some(Key::AgentWorkspaceTimeline),
         "edit_project.verify_render" => Some(Key::AgentWorkspaceVerify),
         "edit_project.audio_assets" => match kind {
+            Some("search_online") => Some(Key::AgentAudioOnline),
+            Some("inspect_page") => Some(Key::AgentAudioPage),
+            Some("preview_url") => Some(Key::AgentAudioPreviewUrl),
+            Some("import_url") => Some(Key::AgentAudioImportUrl),
             Some("search") => Some(Key::AgentAudioFileSearch),
             Some("inspect") => Some(Key::AgentSoundMeasure),
             Some("process") => Some(Key::ClipProcessTitle),
@@ -1191,7 +1195,48 @@ pub(crate) fn edit_details(
                     return Some(details.join(" · "));
                 }
                 Operation::Inspect { clip } | Operation::Process { clip, .. } => clip,
-                _ => return None,
+                Operation::SearchOnline {
+                    query,
+                    limit,
+                    offset,
+                } => {
+                    return Some(format!(
+                        "Wikimedia Commons · {query:?}\n{}",
+                        t(Key::AgentAudioResults)
+                            .replace("{first}", &offset.saturating_add(1).to_string())
+                            .replace("{count}", &limit.unwrap_or(5).to_string())
+                    ));
+                }
+                Operation::InspectPage { url } | Operation::PreviewUrl { url } => {
+                    return Some(format!("{url:?}"));
+                }
+                Operation::ImportUrl {
+                    url,
+                    name,
+                    at_tick,
+                    source_page,
+                    attribution,
+                    license,
+                    expected_sha256,
+                } => {
+                    let mut lines = vec![format!("{url:?}"), format!("{name:?} · tick {at_tick}")];
+                    for (key, value) in [
+                        (Key::AgentAudioSourcePage, source_page),
+                        (Key::AgentAudioCredit, attribution),
+                        (Key::AgentAudioLicense, license),
+                    ] {
+                        if let Some(value) = value.filter(|s| !s.trim().is_empty()) {
+                            lines.push(format!("{} · {value:?}", t(key)));
+                        } else if key == Key::AgentAudioLicense {
+                            lines.push(t(Key::AgentAudioNoLicense).to_owned());
+                        }
+                    }
+                    lines.push(expected_sha256.map_or_else(
+                        || t(Key::AgentAudioNoHash).to_owned(),
+                        |hash| format!("SHA-256 · {hash:?}"),
+                    ));
+                    return Some(lines.join("\n"));
+                }
             };
             let mut lines = vec![format!("{} #{clip}", t(Key::InspectorClip))];
             for (field, key) in [
@@ -2048,6 +2093,38 @@ mod tests {
                     "{line}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn online_audio_approval_shows_destination_and_missing_provenance() {
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let lang = auris_i18n::Language::Japanese;
+        let card = |op| {
+            edit_details(
+                &session,
+                &json!({"action":"audio_assets","operation":op}),
+                lang,
+            )
+            .unwrap()
+        };
+        let url = "https://example.invalid/sound.wav?item=3";
+        for kind in ["inspect_page", "preview_url"] {
+            assert!(card(json!({"kind":kind,"url":url})).contains(url));
+        }
+        let search = card(json!({"kind":"search_online","query":"rain","offset":10}));
+        assert!(search.contains("rain") && search.contains("11") && search.contains("5"));
+        let mut op = json!({"kind":"import_url","url":url,"name":"Rain","at_tick":960});
+        let unverified = card(op.clone());
+        assert!(unverified.contains(Key::AgentAudioNoLicense.get(lang)));
+        assert!(unverified.contains(Key::AgentAudioNoHash.get(lang)));
+        op["expected_sha256"] = json!("a".repeat(64));
+        op["license"] = json!("CC0");
+        op["attribution"] = json!("Author");
+        let verified = card(op);
+        for value in [url, "Rain", "960", "CC0", "Author", "SHA-256"] {
+            assert!(verified.contains(value));
         }
     }
 

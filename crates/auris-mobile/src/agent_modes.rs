@@ -160,7 +160,10 @@ pub(crate) fn workspace_allowed(command: &auris_session::live_agent::Command) ->
                 Operation::Search { root, .. } => root
                     .as_deref()
                     .is_none_or(|folder| auris_session::workspace_relative(folder).is_some()),
-                _ => false,
+                Operation::SearchOnline { .. }
+                | Operation::InspectPage { .. }
+                | Operation::PreviewUrl { .. }
+                | Operation::ImportUrl { .. } => true,
             }
         }
         Command::Workspace { folder } => folder
@@ -218,6 +221,15 @@ pub(crate) fn trace_start(operation: &Operation) -> bool {
     operation.name == "edit_project.execution_trace" && operation.confirm
 }
 
+/// A shared audio_assets rule cannot distinguish local inspection from a download.
+pub(crate) fn remote_audio(command: &serde_json::Value) -> bool {
+    command["action"] == "audio_assets"
+        && matches!(
+            command["operation"]["kind"].as_str(),
+            Some("search_online" | "inspect_page" | "preview_url" | "import_url")
+        )
+}
+
 /// Keep Android's per-operation prompts unless an explicit grant or bypass applies.
 /// Denials, including read-only restrictions, always take precedence.
 /// A batch permission must not override an explicit denial for a constituent edit.
@@ -227,6 +239,12 @@ pub(crate) fn command_decision(
     confirm: bool,
     command: &serde_json::Value,
 ) -> Decision {
+    if remote_audio(command) {
+        return match policy.decide(operation) {
+            denied @ Decision::Deny(_) => denied,
+            _ => Decision::Ask,
+        };
+    }
     let mut parts = Vec::new();
     match operation.name.as_str() {
         "edit_project.search_instruments_batch" => {
@@ -350,7 +368,7 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "When listen is available and the user wants you to hear their mix, request only the relevant bars. Use compare_to for the same bars after editing. Never claim to hear audio you did not receive. ",
         "For external note drafts use import_transcription with inline transcription or multitrack only. File path access is unavailable. Preview first and apply only on request with the matching revision and preview_digest. Never claim to have transcribed audio from an imported draft. ",
         "For files use workspace to list this project's files. On Android use only workspace-relative paths, also for every sample, timeline audio and analysis manifest. Never use absolute paths or URLs. Render and export to new names. Use verify_render for a WAV. ",
-        "On Android audio_assets supports search by filename in the project workspace only (omit root or use a workspace-relative folder, use recursive=true for nested folders). Use the returned path with import_audio. For project clips use inspect or process. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No external folders or downloads. ",
+        "On Android audio_assets supports search by filename in the project workspace only (omit root or use a workspace-relative folder, use recursive=true for nested folders). Use the returned path with import_audio. For project clips use inspect or process. Inspect first and use its revision as expected_revision to crop, reverse, pitch, stretch, fade or normalize. No external local folders. For online audio use search_online, inspect_page, preview_url and import_url. Each requires separate user confirmation. Preview first and supply expected_sha256, source_page, attribution and license when importing. Never infer permission to reuse a recording from search results. ",
         "Use sound_design to measure raw audio clips or project workspace files, inspect cut or loop seams and compare dry instrument settings. Preview does not apply edits. Use its revision with set_instrument_params only when asked to apply the change. ",
         "Use preview with range {start_bar,bars} for user playback up to 120 seconds. Use source_material to pin a score before editing and restore selected clips with a fresh revision. For another song supplied by the user, list sources, read its outline and use fit or place with its source ID. ",
         "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use mix_balance for per-track balance and spectral masking over short ranges or to compare two sections. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
@@ -744,6 +762,37 @@ mod tests {
         assert!(matches!(decision(&policy, &write, true), Decision::Deny(_)));
         policy.set_rule(&read.name, Some(false)).unwrap();
         assert!(matches!(decision(&policy, &read, true), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn remote_audio_needs_fresh_consent_even_with_a_local_audio_grant() {
+        for op in [
+            json!({"kind":"search_online","query":"rain"}),
+            json!({"kind":"inspect_page","url":"https://example.invalid/page"}),
+            json!({"kind":"preview_url","url":"https://example.invalid/a.wav"}),
+            json!({"kind":"import_url","url":"https://example.invalid/a.wav","at_tick":0,"name":"a"}),
+        ] {
+            let cmd = json!({"action":"audio_assets","operation":op});
+            let operation = Operation::parse("edit_project", &json!({"command":cmd})).unwrap();
+            assert!(operation.confirm);
+            let mut policy = Policy {
+                mode: Mode::Bypass,
+                ..Default::default()
+            };
+            policy.allow.extend(["*".into(), operation.name.clone()]);
+            assert_eq!(
+                command_decision(&policy, &operation, true, &cmd),
+                Decision::Ask
+            );
+            policy.deny.push(operation.name.clone());
+            assert!(matches!(
+                command_decision(&policy, &operation, true, &cmd),
+                Decision::Deny(_)
+            ));
+        }
+        assert!(!remote_audio(
+            &json!({"action":"audio_assets","operation":{"kind":"search"}})
+        ));
     }
 
     #[test]
