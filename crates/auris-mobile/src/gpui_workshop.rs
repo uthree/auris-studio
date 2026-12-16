@@ -43,6 +43,7 @@ struct Picking {
 
 #[derive(Default)]
 struct References {
+    songs: Option<(String, Vec<crate::projects::ProjectEntry>)>,
     picking: Option<Picking>,
     copying: Option<Task<()>>,
     approved: crate::workshop_files::Approvals,
@@ -322,6 +323,7 @@ impl PianoRoll {
                                 if state.snapshot.as_ref().is_some_and(|previous| {
                                     previous.document.thread_id != snapshot.document.thread_id
                                 }) {
+                                    state.references.songs = None;
                                     state.help = None;
                                     state.preparing = None;
                                     state.listening = None;
@@ -747,6 +749,9 @@ impl PianoRoll {
     }
 
     pub(super) fn back_from_workshop(&mut self) {
+        if self.workshop.references.songs.take().is_some() {
+            return;
+        }
         if self.workshop.choosing_model {
             self.agent.close_workshop_models();
             self.workshop.choosing_model = false;
@@ -1040,6 +1045,42 @@ impl PianoRoll {
         }
         let doc = &s.document;
         let pending = state.pending();
+        if let Some((thread, entries)) = &state.references.songs
+            && thread == &doc.thread_id
+        {
+            return frame
+                .child(header)
+                .child(t(Key::WorkshopAttachProjectHint))
+                .child(
+                    div()
+                        .id("workshop-songs")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .gap(px(6.))
+                        .when(entries.is_empty(), |list| {
+                            list.child(t(Key::MobileNoProjects))
+                        })
+                        .children(entries.iter().enumerate().map(|(idx, entry)| {
+                            button(("workshop-song", idx), "")
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_ellipsis()
+                                        .child(entry.name().to_owned()),
+                                )
+                                .flex_shrink_0()
+                                .min_h(px(44.))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.attach_workshop_song(idx);
+                                    cx.notify();
+                                }))
+                        })),
+                );
+        }
         if !pending {
             header = header.child(button("workshop-new", t(Key::WorkshopNewThread)).on_click(
                 cx.listener(|v, _, _, cx| {
@@ -1063,6 +1104,14 @@ impl PianoRoll {
                 ));
             }
             {
+                header = header.child(
+                    button("workshop-attach-song", t(Key::WorkshopAttachProject)).on_click(
+                        cx.listener(|v, _, _, cx| {
+                            v.choose_workshop_song();
+                            cx.notify();
+                        }),
+                    ),
+                );
                 header = header.child(button("workshop-attach", t(Key::AttachFiles)).on_click(
                     cx.listener(|view, _, _, cx| {
                         view.workshop.error = view.pick_workshop_reference().err();
@@ -1544,6 +1593,10 @@ impl PianoRoll {
                     })),
                 );
             }
+            body = body.children(
+                super::workshop_ui::message_inputs(doc, index, ui_language())
+                    .map(|(_, label)| div().flex_shrink_0().child(label)),
+            );
         }
         for (round, candidate) in doc
             .rounds
@@ -2138,6 +2191,52 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn choose_workshop_song(&mut self) {
+        if self.workshop.pending() {
+            return;
+        }
+        let Some(snapshot) = &self.workshop.snapshot else {
+            return;
+        };
+        let thread = snapshot.document.thread_id.clone();
+        match self
+            .project_library()
+            .and_then(|library| library.entries(false))
+        {
+            Ok(entries) => {
+                self.workshop.references.songs = Some((thread, entries));
+                self.workshop.error = None;
+            }
+            Err(error) => self.workshop.error = Some(error.to_string()),
+        }
+    }
+    fn attach_workshop_song(&mut self, index: usize) {
+        let state = &mut self.workshop;
+        let Some((thread, entries)) = state.references.songs.take() else {
+            return;
+        };
+        let Some(entry) = entries.get(index) else {
+            return;
+        };
+        let Some(doc) = state.snapshot.as_ref().map(|s| &s.document) else {
+            return;
+        };
+        if state.pending() || doc.thread_id != thread {
+            return;
+        }
+        let mut files = doc.draft_attachments.clone();
+        let path = entry.workshop_document().to_owned();
+        if !files.contains(&path) {
+            if files.len() >= auris_agent::ATTACHMENT_COUNT_LIMIT {
+                state.error = Some(t(Key::AgentAttachmentLimit).into());
+                return;
+            }
+            files.push(path);
+        }
+        state.references.approved.allow_project(&thread, entry);
+        state.send(Ok(Command::ThreadDraft(thread, doc.draft.clone(), files)));
+    }
+
     fn pick_workshop_reference(&mut self) -> Result<(), String> {
         if self.workshop.pending() {
             return Ok(());
@@ -2478,7 +2577,18 @@ impl PianoRoll {
             .flex_col()
             .flex_shrink_0()
             .gap(px(4.))
-            .child(t(Key::AgentAttachmentSendHint))
+            .when(
+                doc.draft_attachments
+                    .iter()
+                    .any(|file| !auris_agent::workshop::is_project_file(file)),
+                |panel| panel.child(t(Key::AgentAttachmentSendHint)),
+            )
+            .when(
+                doc.draft_attachments
+                    .iter()
+                    .any(|file| auris_agent::workshop::is_project_file(file)),
+                |panel| panel.child(t(Key::WorkshopAttachProjectHint)),
+            )
             .children(self.agent.attachment_audio_hint(&doc.draft_attachments));
         for (index, path) in doc.draft_attachments.iter().enumerate() {
             let thread = doc.thread_id.clone();
@@ -2492,6 +2602,11 @@ impl PianoRoll {
                 .when(!busy, |b| {
                     b.on_click(cx.listener(move |view, _, _, cx| {
                         view.stop_workshop_audio();
+                        if auris_agent::workshop::is_project_file(&file) {
+                            view.choose_workshop_song();
+                            cx.notify();
+                            return;
+                        }
                         if reattach {
                             view.workshop.references.approved.allow(&thread, &file);
                         }

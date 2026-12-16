@@ -822,3 +822,22 @@ mod tests {
         }
     }
 }
+
+/// Show captured songs beside the message that supplied them.
+pub(super) fn message_inputs(
+    doc: &auris_session::workshop::Document,
+    message: usize,
+    language: auris_i18n::Language,
+) -> impl Iterator<Item = (u64, String)> + '_ {
+    doc.inputs
+        .iter()
+        .filter(move |input| input.message == message)
+        .map(move |input| {
+            (
+                input.id,
+                Key::WorkshopInputProject
+                    .get(language)
+                    .replace("{title}", &input.title),
+            )
+        })
+}

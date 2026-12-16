@@ -1231,14 +1231,17 @@ impl AurisApp {
                     message.user,
                     message.text.clone(),
                 );
-                let entry =
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(spacing.xs)
-                        .child(entry)
-                        .children(message.attachments.iter().enumerate().map(
-                            |(file_index, path)| {
+                let entry = div()
+                    .flex()
+                    .flex_col()
+                    .gap(spacing.xs)
+                    .child(entry)
+                    .children(
+                        message
+                            .attachments
+                            .iter()
+                            .enumerate()
+                            .map(|(file_index, path)| {
                                 let preview = self.inline_attachment(
                                     path,
                                     format!("song-inline-attachment-{i}-{file_index}"),
@@ -1273,33 +1276,28 @@ impl AurisApp {
                                         ),
                                     )
                                     .child(preview)
-                            },
-                        ))
-                        // A project attached for a medley or mashup is kept by the
-                        // conversation rather than as a file reference, so it shows by title.
-                        .children(
-                            snapshot
-                                .document
-                                .inputs
-                                .iter()
-                                .filter(|input| input.message == i)
-                                .map(|input| {
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .when(message.user, |column| column.items_end())
-                                        .child(atelier::agent::ContextChip::new(
-                                            gpui::ElementId::Name(
-                                                format!("song-input-{}", input.id).into(),
-                                            ),
-                                            IconName::Folder,
-                                            self.t(Key::WorkshopInputProject)
-                                                .replace("{title}", &input.title),
-                                        ))
-                                }),
-                        )
-                        .into_any_element();
+                            }),
+                    )
+                    // A project attached for a medley or mashup is kept by the
+                    // conversation rather than as a file reference, so it shows by title.
+                    .children(
+                        super::workshop_ui::message_inputs(&snapshot.document, i, self.language())
+                            .map(|(input_id, label)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .when(message.user, |column| column.items_end())
+                                    .child(atelier::agent::ContextChip::new(
+                                        gpui::ElementId::Name(
+                                            format!("song-input-{input_id}").into(),
+                                        ),
+                                        IconName::Folder,
+                                        label,
+                                    ))
+                            }),
+                    )
+                    .into_any_element();
                 // The person's own words are already in an opaque bubble.
                 transcript = transcript.child(if message.user {
                     entry

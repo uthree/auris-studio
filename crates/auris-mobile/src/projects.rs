@@ -37,6 +37,10 @@ impl ProjectEntry {
         &self.id
     }
 
+    pub(super) fn workshop_document(&self) -> &std::path::Path {
+        &self.document
+    }
+
     pub(super) fn name(&self) -> &str {
         self.document
             .file_stem()
