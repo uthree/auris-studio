@@ -115,6 +115,32 @@ pub(super) fn focus_composer(
     request(hint, current, true, Entry::Text, Some((action, commands)))
 }
 
+// A follow-up dialog takes PENDING synchronously before the edit callback
+// returns. Only release the held native window when the walk actually stops.
+pub(super) struct LyricAdvance;
+
+impl Drop for LyricAdvance {
+    fn drop(&mut self) {
+        if PENDING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+        {
+            return;
+        }
+        if mobile_jni::with_env(|env| {
+            let activity = mobile_jni::activity(env)?;
+            env.call_method(&activity, jni_str!("endLyricAdvance"), jni_sig!("()V"), &[])
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        })
+        .is_err()
+        {
+            log::warn!("Could not close the Android lyric editor");
+        }
+    }
+}
+
 pub(super) fn request_lyric(
     title: &str,
     value: &str,

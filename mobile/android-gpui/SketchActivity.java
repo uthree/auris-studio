@@ -1179,6 +1179,19 @@ public final class SketchActivity extends NativeActivity {
     // syllable can leave Android showing a non-interactive keyboard snapshot.
     private EditText advancingLyric;
 
+    // Called only when Rust finished accepting a lyric without a follow-up
+    // request (for example, when the project changed during editing).
+    public void endLyricAdvance() {
+        runOnUiThread(() -> {
+            if (advancingLyric != null && textDialog != null) {
+                AlertDialog previous = textDialog;
+                advancingLyric = null;
+                textDialog = null;
+                previous.dismiss();
+            }
+        });
+    }
+
     private void bindLyric(AlertDialog target, EditText input, String current, boolean hasNext) {
         advancingLyric = null;
         input.setText(current);
@@ -1193,28 +1206,38 @@ public final class SketchActivity extends NativeActivity {
             String value = input.getText().toString();
             if (hasNext) {
                 advancingLyric = input;
-                // A rejected or stale edit may not yield another lyric request.
-                input.postDelayed(() -> {
-                    if (advancingLyric == input && target == textDialog && !ok.isEnabled()) {
-                        advancingLyric = null;
-                        textDialog = null;
-                        target.dismiss();
-                    }
-                }, 1500);
             } else {
                 textDialog = null;
                 target.dismiss();
             }
             finishTextInput(true, value);
         });
+        // Some keyboards pass Enter through while a candidate is still
+        // composing. Consume the complete press even if the span clears on key-up.
+        boolean[] composingPress = {false};
         input.setOnEditorActionListener((v, action, event) -> {
+            boolean composing = android.view.inputmethod.BaseInputConnection
+                .getComposingSpanStart(input.getText()) >= 0;
             if (event != null) {
                 int key = event.getKeyCode();
                 if (key != KeyEvent.KEYCODE_ENTER && key != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    composingPress[0] = composing;
+                }
                 if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return true;
+                if (composingPress[0]) {
+                    composingPress[0] = false;
+                    composing = true;
+                }
             } else if (action != android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
                     && action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
                 return false;
+            }
+            // Predictive keyboards can keep an ordinary word marked as
+            // composing even after an explicit Next or Done action.
+            if (event != null && composing) {
+                input.clearComposingText();
+                return true;
             }
             if (ok.isEnabled()) ok.performClick();
             return true;

@@ -1904,6 +1904,8 @@ impl PianoRoll {
         self.await_text(
             request,
             move |view, text, cx| {
+                let _advance = matches!(prompt.field, LyricField::Note)
+                    .then(|| crate::gpui_text_input::LyricAdvance);
                 let Ok(editor) = &mut view.editor else { return };
                 if !editor.singer_prompt_matches(&prompt.document, prompt.revision, &prompt.notes) {
                     view.message = Some(Key::MobileLyricsChanged.get(ui_language()).into());
