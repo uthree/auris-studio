@@ -1,5 +1,11 @@
 # Auris Studio on Android
 
+For the current GPUI app, start with [Android setup on Windows](android-setup.md).
+The first section below describes the earlier sketch app. For the full editor,
+see [GPUI Mobile experiment](#gpui-mobile-experiment).
+
+## Sketch app
+
 The Android editor opens a local sketch with the built-in piano. Tap a cell
 to place or remove a sixteenth note, and use the beat buttons to switch
 between the two halves of a bar. **+ Bar** appends a bar, up to 32, and
