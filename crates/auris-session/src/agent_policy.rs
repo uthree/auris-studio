@@ -368,6 +368,15 @@ impl Operation {
                         | crate::live_agent::Command::ExportTimeline { .. }
                         | crate::live_agent::Command::VerifyRender { .. }
                 ) && !parsed.uses_only_workspace())
+                || (matches!(
+                    &parsed,
+                    crate::live_agent::Command::SearchInstruments { request, .. } if request.audio.is_some()
+                ) && !parsed.uses_only_workspace())
+                || (matches!(
+                    &parsed,
+                    crate::live_agent::Command::SearchInstrumentsBatch { requests, .. }
+                        if requests.iter().any(|request| request.audio.is_some())
+                ) && !parsed.uses_only_workspace())
                 // Silencing a check is the user's call: the agent proposes it, the user confirms.
                 || matches!(
                     parsed,
@@ -1190,5 +1199,47 @@ mod tests {
             .set_rule("instrument_diagnostics", Some(false))
             .unwrap();
         assert!(matches!(policy.decide(&operation), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn search_instruments_audio_requires_confirmation_only_outside_workspace() {
+        let parse = |command| {
+            Operation::parse("edit_project", &serde_json::json!({"command": command})).unwrap()
+        };
+        let search = |audio: Option<&str>| {
+            let mut request = serde_json::json!({"limit": 5});
+            if let Some(path) = audio {
+                request["audio"] = serde_json::json!(path);
+            }
+            parse(serde_json::json!({"action": "search_instruments", "request": request}))
+        };
+        let edit = Policy {
+            mode: Mode::Edit,
+            ..Policy::default()
+        };
+        assert_eq!(edit.decide(&search(None)), Decision::Allow);
+        assert_eq!(
+            edit.decide(&search(Some("samples/flute.wav"))),
+            Decision::Allow
+        );
+        assert_eq!(edit.decide(&search(Some("/tmp/flute.wav"))), Decision::Ask);
+        assert_eq!(edit.decide(&search(Some("../flute.wav"))), Decision::Ask);
+
+        let batch_inside = parse(serde_json::json!({
+            "action": "search_instruments_batch",
+            "requests": [
+                {"name": "piano"},
+                {"audio": "samples/flute.wav"}
+            ]
+        }));
+        let batch_outside = parse(serde_json::json!({
+            "action": "search_instruments_batch",
+            "requests": [
+                {"audio": "samples/flute.wav"},
+                {"audio": "/tmp/outside.wav"}
+            ]
+        }));
+        assert_eq!(edit.decide(&batch_inside), Decision::Allow);
+        assert_eq!(edit.decide(&batch_outside), Decision::Ask);
     }
 }

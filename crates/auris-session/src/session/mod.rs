@@ -33,6 +33,8 @@ pub mod accompaniment;
 mod accompany;
 mod agent_history;
 pub mod audio_assets;
+pub(crate) mod audio_query;
+pub use audio_query::{AudioTimbreQuery, MAX_QUERY_SECONDS};
 mod composition_inspection;
 mod song_candidates;
 pub use song_candidates::{
