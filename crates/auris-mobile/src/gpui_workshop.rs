@@ -208,6 +208,17 @@ impl State {
             })
             .err();
     }
+    pub(super) fn has_live_generation(&self) -> bool {
+        self.generation.active()
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|s| !s.working.is_empty())
+            && self.transfer.is_none()
+            && !self.choosing_model
+            && !self.pending()
+    }
+
     pub(super) fn take_failure_tap(&mut self, token: i64) -> bool {
         let Some(snapshot) = &self.snapshot else {
             return false;

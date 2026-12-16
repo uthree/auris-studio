@@ -365,7 +365,7 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     _viewed_project_listener: Task<()>,
     #[cfg(target_os = "android")]
-    _failure_listener: Task<()>,
+    _generation_listener: Task<()>,
     #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
     #[cfg(target_os = "android")]
@@ -457,12 +457,12 @@ pub(super) struct PianoRoll {
 
 impl PianoRoll {
     #[cfg(target_os = "android")]
-    fn watch_failure_taps(cx: &mut Context<Self>) -> Task<()> {
-        let incoming = crate::gpui_android::failure_taps();
+    fn watch_generation_taps(cx: &mut Context<Self>) -> Task<()> {
+        let incoming = crate::gpui_android::generation_taps();
         cx.spawn(async move |view, cx| {
-            while let Ok(token) = incoming.recv().await {
+            while let Ok(tap) = incoming.recv().await {
                 if view
-                    .update(cx, |view, cx| view.reveal_failure(token, cx))
+                    .update(cx, |view, cx| view.reveal_generation(tap, cx))
                     .is_err()
                 {
                     break;
@@ -472,7 +472,11 @@ impl PianoRoll {
     }
 
     #[cfg(target_os = "android")]
-    fn reveal_failure(&mut self, token: i64, cx: &mut Context<Self>) {
+    fn reveal_generation(
+        &mut self,
+        tap: crate::gpui_android::GenerationTap,
+        cx: &mut Context<Self>,
+    ) {
         // Never switch projects, discard an editor or approve a pending operation.
         if self.document_transfer.is_some()
             || self.project_browser.open
@@ -484,14 +488,21 @@ impl PianoRoll {
         {
             return;
         }
-        if self.workshop.take_failure_tap(token) {
+        use crate::gpui_android::GenerationTap;
+        // Follow the order in the combined notification. Never switch threads
+        // for parked jobs: Workshop marks the working threads in its sidebar.
+        let workshop = match tap {
+            GenerationTap::Progress => !self.agent.busy && self.workshop.has_live_generation(),
+            GenerationTap::Failure(token) => self.workshop.take_failure_tap(token),
+        };
+        if workshop {
             if self.startup_open {
                 self.open_workshop(cx);
             } else if self.editor.is_ok() && self.agent.can_open_workshop() {
                 self.show_panel(Panel::Agent, cx);
                 self.open_workshop(cx);
             }
-        } else if !self.startup_open && self.editor.is_ok() && self.focus_failed_turn(token) {
+        } else if !self.startup_open && self.editor.is_ok() && self.focus_notified_turn(tap) {
             self.show_panel(Panel::Agent, cx);
         }
     }
@@ -613,7 +624,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             _viewed_project_listener: Self::watch_viewed_projects(cx),
             #[cfg(target_os = "android")]
-            _failure_listener: Self::watch_failure_taps(cx),
+            _generation_listener: Self::watch_generation_taps(cx),
             #[cfg(target_os = "android")]
             document_transfer: None,
             #[cfg(target_os = "android")]

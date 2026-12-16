@@ -3063,24 +3063,30 @@ impl PianoRoll {
         cx.notify();
     }
 
-    pub(super) fn focus_failed_turn(&mut self, token: i64) -> bool {
+    pub(super) fn focus_notified_turn(&mut self, tap: crate::gpui_android::GenerationTap) -> bool {
+        use crate::gpui_android::GenerationTap;
         let agent = &mut self.agent;
         let Some(active) = &agent.history.active else {
             return false;
         };
-        if !agent.generation.take_failure(token, &active.info.id)
-            || agent.busy
+        let matches_turn =
+            match tap {
+                GenerationTap::Progress => agent.busy && agent.generation.active(),
+                GenerationTap::Failure(token) => {
+                    agent.generation.take_failure(token, &active.info.id)
+                        && !agent.busy
+                        && active.transcript.messages.last().is_some_and(|m| {
+                            matches!(&m.content, ConversationContent::Error { .. })
+                        })
+                }
+            };
+        if !matches_turn
             || agent.input.is_some()
             || agent.attachment_picker.is_some()
             || agent.midi.is_some()
             || agent.midi_pending
             || agent.file_preview.is_some()
             || agent.history.preview.is_some()
-            || !active
-                .transcript
-                .messages
-                .last()
-                .is_some_and(|m| matches!(&m.content, ConversationContent::Error { .. }))
         {
             return false;
         }

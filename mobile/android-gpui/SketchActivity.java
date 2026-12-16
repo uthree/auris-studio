@@ -58,6 +58,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void loseOutputFocus(long requestId);
     private static native void receiveViewedProject(String uri);
     private static native void showPendingAgentApproval();
+    private static native void showGenerationProgress();
     private static native void showGenerationFailure(long token);
 
     private static final int PICK_DOCUMENT = 42;
@@ -281,6 +282,13 @@ public final class SketchActivity extends NativeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         // A cold launch has no live worker. Navigation never approves a tool.
+        if (GenerationService.OPEN_PROGRESS.equals(intent.getAction())) {
+            if (!generationClosed && signInStatus == null
+                    && (agentGeneration != null || workshopGeneration != null)) {
+                showGenerationProgress();
+            }
+            return;
+        }
         if (GenerationService.OPEN_FAILURE.equals(intent.getAction())) {
             long token = intent.getLongExtra(GenerationService.FAILURE_TOKEN, 0);
             if (token != 0 && !generationClosed) showGenerationFailure(token);

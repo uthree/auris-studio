@@ -26,10 +26,24 @@ pub(crate) fn take_approval_navigation() -> bool {
     OPEN_APPROVAL.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum GenerationTap {
+    Progress,
+    Failure(i64),
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_showGenerationProgress(
+    _env: ::jni::EnvUnowned<'_>,
+    _class: ::jni::objects::JClass<'_>,
+) {
+    let _ = GENERATION_TAPS.0.try_send(GenerationTap::Progress);
+}
+
 // Completed turns no longer have an agent poller. Wake GPUI only on a tap.
-static FAILURE_TAPS: std::sync::LazyLock<(
-    async_channel::Sender<i64>,
-    async_channel::Receiver<i64>,
+static GENERATION_TAPS: std::sync::LazyLock<(
+    async_channel::Sender<GenerationTap>,
+    async_channel::Receiver<GenerationTap>,
 )> = std::sync::LazyLock::new(|| async_channel::bounded(4));
 
 #[unsafe(no_mangle)]
@@ -38,11 +52,11 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_showGenerationFailu
     _class: ::jni::objects::JClass<'_>,
     token: i64,
 ) {
-    let _ = FAILURE_TAPS.0.try_send(token);
+    let _ = GENERATION_TAPS.0.try_send(GenerationTap::Failure(token));
 }
 
-pub(crate) fn failure_taps() -> async_channel::Receiver<i64> {
-    FAILURE_TAPS.1.clone()
+pub(crate) fn generation_taps() -> async_channel::Receiver<GenerationTap> {
+    GENERATION_TAPS.1.clone()
 }
 
 /// One activity can host both an agent conversation and Workshop jobs.

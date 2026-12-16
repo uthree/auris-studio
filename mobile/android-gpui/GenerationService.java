@@ -18,6 +18,7 @@ import android.os.Looper;
 public final class GenerationService extends Service {
     private static final String CHANNEL = "auris-generation";
     private static final String FAILURE_CHANNEL = "auris-generation-failure";
+    static final String OPEN_PROGRESS = "org.auris.studio.gpui.OPEN_PROGRESS";
     static final String OPEN_FAILURE = "org.auris.studio.gpui.OPEN_FAILURE";
     static final String FAILURE_TOKEN = "failure_token";
     static final String OPEN_APPROVAL = "org.auris.studio.gpui.OPEN_APPROVAL";
@@ -51,6 +52,7 @@ public final class GenerationService extends Service {
     private static PendingIntent openApp(Context context, int id, long token) {
         Intent intent = new Intent(context, SketchActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (id == ID) intent.setAction(OPEN_PROGRESS);
         if (id == APPROVAL_ID) intent.setAction(OPEN_APPROVAL);
         if (token != 0) intent.setAction(OPEN_FAILURE).putExtra(FAILURE_TOKEN, token);
         return PendingIntent.getActivity(context, id, intent,
