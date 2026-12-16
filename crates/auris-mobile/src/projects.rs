@@ -64,6 +64,7 @@ impl ProjectEntry {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct ProjectLibrary {
     root: PathBuf,
     options: SessionOptions,
@@ -218,12 +219,24 @@ impl ProjectLibrary {
         self.root.join("Recovery")
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    // As on desktop, prepare the snapshot against the live session. Its registry,
+    // revision, path and dirty state are checked again when the job completes.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn prepare_recovery(
         &self,
         snapshot: &auris_session::RecoverySnapshot,
-    ) -> Result<(auris_session::Session, auris_session::RecoveryJob, String)> {
+        current: Option<&Editor>,
+    ) -> Result<(Option<auris_session::Session>, auris_session::RecoveryJob)> {
+        if let Some(editor) = current {
+            return Ok((None, editor.session().begin_recover_autosave(snapshot)?));
+        }
         let session = auris_session::Session::new(self.options.clone())?;
+        let job = session.begin_recover_autosave(snapshot)?;
+        Ok((Some(session), job))
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn recovery_name(&self, snapshot: &auris_session::RecoverySnapshot) -> String {
         let name = snapshot
             .source_document()
             .and_then(Path::file_stem)
@@ -234,8 +247,7 @@ impl ProjectLibrary {
         let proposed = self
             .available_name(name, None)
             .map_or_else(|_| format!("{name} (Recovered)"), str::to_owned);
-        let job = session.begin_recover_autosave(snapshot)?;
-        Ok((session, job, format!("{proposed}.auris")))
+        format!("{proposed}.auris")
     }
 
     /// An empty marker is an intentional return to the chooser, including after deleting the
@@ -624,6 +636,60 @@ fn project_name(name: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_reuses_a_clean_session_and_rejects_intervening_edits() {
+        use auris_session::Session;
+        use std::sync::atomic::AtomicBool;
+        let root = tempfile::tempdir().unwrap();
+        let registry = root.path().join("Recovery");
+        let mut options = SessionOptions::headless();
+        options.autosave = true;
+        options.recovery_directory = Some(registry.clone());
+        let library = ProjectLibrary::new(root.path().to_owned(), options.clone());
+        let mut source = Session::new(options).unwrap();
+        source.add_default_instrument_track("Restored").unwrap();
+        assert!(source.close_for_recovery().unwrap());
+        let snapshot = Session::recovery_snapshots_at(&registry)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.document().starts_with(&registry))
+            .unwrap();
+        let mut current = Ok(library.create("Existing").unwrap());
+        let saved = current.as_ref().unwrap().document().to_owned();
+        let original = fs::read(&saved).unwrap();
+        let read = |editor: Option<&Editor>| {
+            let (fresh, job) = library.prepare_recovery(&snapshot, editor).unwrap();
+            let result = job.run(&AtomicBool::new(false)).unwrap().unwrap();
+            (fresh, result)
+        };
+        let (fresh, result) = read(None);
+        assert!(fresh.is_some());
+        let name = library.recovery_name(&snapshot);
+        assert!(Editor::adopt_recovery(&mut current, fresh, result, name.clone()).is_err());
+        let (fresh, result) = read(current.as_ref().ok());
+        assert!(fresh.is_none());
+        current.as_mut().unwrap().add_track(false).unwrap();
+        assert!(Editor::adopt_recovery(&mut current, fresh, result, name.clone()).is_err());
+        assert!(current.as_ref().unwrap().session().is_dirty());
+        assert_eq!(current.as_ref().unwrap().document(), saved);
+        assert_eq!(fs::read(&saved).unwrap(), original);
+        assert!(
+            library
+                .prepare_recovery(&snapshot, current.as_ref().ok())
+                .is_err()
+        );
+        current.as_mut().unwrap().save().unwrap();
+        let saved_bytes = fs::read(&saved).unwrap();
+        let (fresh, result) = read(current.as_ref().ok());
+        let (editor, cleanup) = Editor::adopt_recovery(&mut current, fresh, result, name).unwrap();
+        assert_eq!(editor.session().project().tracks[0].name, "Restored");
+        assert!(editor.session().path().is_none());
+        assert!(editor.session().is_dirty());
+        assert_eq!(fs::read(&saved).unwrap(), saved_bytes);
+        cleanup.run().unwrap();
+        assert!(!snapshot.document().exists());
+    }
 
     #[test]
     fn workshop_reloads_the_editor_libraries_without_enabling_audio() {

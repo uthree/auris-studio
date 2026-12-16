@@ -222,19 +222,28 @@ impl PianoRoll {
             return;
         };
         self.report_project_operation(cx, |view, cx| {
+            let start = std::time::Instant::now();
             view.prepare_project_switch()?;
-            let (session, job, proposed_name) = view.project_library()?.prepare_recovery(&snapshot)?;
+            let library = view.project_library()?.clone();
+            let (fresh, job) = library.prepare_recovery(&snapshot, view.editor.as_ref().ok())?;
+            log::info!("Recovery preparation: {} ms, reused_session={}", start.elapsed().as_millis(), fresh.is_none());
             let executor = cx.background_executor().clone();
-            view.document_transfer = Some("Recovering project…");
+            view.document_transfer = Some(Key::Recover.get(ui_language()));
             cx.spawn(async move |view, cx| {
-                let recovered = executor.spawn(async move {
-                    job.run(&AtomicBool::new(false)).map_err(|error| error.to_string())
+                let source = snapshot.clone();
+                let (proposed_name, recovered) = executor.spawn(async move {
+                    let started = std::time::Instant::now();
+                    let name = library.recovery_name(&source);
+                    let result = job.run(&AtomicBool::new(false)).map_err(|error| error.to_string());
+                    log::info!("Recovery background read: {} ms", started.elapsed().as_millis());
+                    (name, result)
                 }).await;
                 let cleanup = view.update(cx, |view, cx| {
+                    let started = std::time::Instant::now();
                     view.document_transfer = None;
                     let result: Result<_> = (|| {
                         let recovered = recovered?.ok_or("Project recovery was cancelled")?;
-                        Editor::adopt_recovery(session, recovered, proposed_name)
+                        Editor::adopt_recovery(&mut view.editor, fresh, recovered, proposed_name)
                     })();
                     match result {
                         Ok((editor, cleanup)) => {
@@ -244,6 +253,7 @@ impl PianoRoll {
                             view.replace_project(Ok(editor));
                             view.close_projects(cx);
                             view.message=Some(message.into());
+                            log::info!("Recovery adoption: {} ms", started.elapsed().as_millis());
                             Some(cleanup)
                         }
                         Err(error) => {
@@ -270,7 +280,7 @@ impl PianoRoll {
             return;
         };
         let executor = cx.background_executor().clone();
-        self.document_transfer = Some("Discarding recovery…");
+        self.document_transfer = Some(Key::DiscardRecovery.get(ui_language()));
         self.message = None;
         cx.notify();
         cx.spawn(async move |view, cx| {

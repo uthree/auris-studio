@@ -318,15 +318,26 @@ impl Editor {
         Ok(editor)
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn adopt_recovery(
-        mut session: Session,
+        current: &mut Result<Self>,
+        mut fresh: Option<Session>,
         recovery: auris_session::RecoveryResult,
         proposed_name: String,
     ) -> Result<(Self, auris_session::RecoveryCleanupJob)> {
-        let (missing_assets, cleanup) = session
-            .continue_recover_autosave(recovery)
-            .ok_or("The project changed during recovery")?;
+        let stale = "The project changed during recovery";
+        let session = match (&mut fresh, current.as_mut()) {
+            (Some(session), Err(_)) => session,
+            (None, Ok(editor)) => &mut editor.session,
+            _ => return Err(stale.into()),
+        };
+        let (missing_assets, cleanup) = session.continue_recover_autosave(recovery).ok_or(stale)?;
+        // Only take ownership after successful adoption. Rebuild all editor state
+        // so no selection, diagnostics or draft survives from the previous song.
+        let session = match fresh {
+            Some(session) => session,
+            None => std::mem::replace(current, Err("No project is open".into()))?.session,
+        };
         let selected = session
             .project()
             .tracks
