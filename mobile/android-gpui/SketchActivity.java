@@ -21,7 +21,11 @@ import android.text.InputType;
 import android.util.Log;
 import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
+import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
 import android.widget.FrameLayout;
 import java.io.IOException;
 import java.io.File;
@@ -1093,6 +1097,74 @@ public final class SketchActivity extends NativeActivity {
         });
     }
 
+    // With a landscape keyboard the stock title and button panels can leave
+    // the custom view zero pixels. Measure again when the IME or rotation changes.
+    private AlertDialog multilineDialog(String title, EditText input) {
+        float density = getResources().getDisplayMetrics().density;
+        int gap = Math.round(8 * density);
+        TextView description = new TextView(this);
+        description.setText(title);
+        input.setId(android.view.View.generateViewId());
+        description.setLabelFor(input.getId());
+        description.setTextSize(16);
+        description.setPadding(gap, gap, gap, gap);
+        ScrollView help = new ScrollView(this);
+        help.addView(description);
+        help.setVerticalScrollBarEnabled(true);
+        help.setScrollbarFadingEnabled(false);
+        input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        input.setMaxLines(8);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(android.view.Gravity.END);
+        Button cancel = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        cancel.setText(android.R.string.cancel);
+        Button accept = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        accept.setText(android.R.string.ok);
+        actions.addView(cancel);
+        actions.addView(accept);
+        LinearLayout panel = new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int height = MeasureSpec.getSize(heightSpec);
+                boolean compact = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
+                    && height < 240 * density && MeasureSpec.getSize(widthSpec) >= 400 * density;
+                setOrientation(compact ? HORIZONTAL : VERTICAL);
+                setGravity(android.view.Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams label = (LinearLayout.LayoutParams) help.getLayoutParams();
+                LinearLayout.LayoutParams field = (LinearLayout.LayoutParams) input.getLayoutParams();
+                label.width = compact ? 0 : LayoutParams.MATCH_PARENT;
+                label.weight = compact ? 2 : 0;
+                label.height = LayoutParams.WRAP_CONTENT;
+                if (!compact && height > 0) {
+                    help.measure(widthSpec, MeasureSpec.makeMeasureSpec(height / 3, MeasureSpec.AT_MOST));
+                    label.height = help.getMeasuredHeight();
+                }
+                field.width = compact ? 0 : LayoutParams.MATCH_PARENT;
+                // Let long drafts shrink and scroll before pushing the actions off screen.
+                field.weight = compact ? 3 : 1;
+                LinearLayout.LayoutParams buttons = (LinearLayout.LayoutParams) actions.getLayoutParams();
+                buttons.width = compact ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT;
+                field.height = LayoutParams.WRAP_CONTENT;
+                int lines = compact ? 3 : 8;
+                if (input.getMaxLines() != lines) input.setMaxLines(lines);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        panel.setPadding(gap, 0, gap, 0);
+        panel.addView(help);
+        panel.addView(input);
+        panel.addView(actions, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(panel).create();
+        cancel.setOnClickListener(v -> dialog.cancel());
+        accept.setOnClickListener(v -> {
+            textDialog = null;
+            dialog.dismiss();
+            finishTextInput(true, input.getText().toString());
+        });
+        return dialog;
+    }
+
     public void requestTextInput(String title, String current, boolean multiline, boolean secret) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
@@ -1110,22 +1182,26 @@ public final class SketchActivity extends NativeActivity {
             input.setInputType(InputType.TYPE_CLASS_TEXT | variant);
             input.setText(current);
             input.setSelection(input.length());
-            FrameLayout content = new FrameLayout(this);
-            int padding = Math.round(20 * getResources().getDisplayMetrics().density);
-            content.setPadding(padding, 0, padding, 0);
-            content.addView(input);
-            // Keep a validation explanation in the scrollable message area.
-            int detail = title.indexOf('\n');
-            textDialog = new AlertDialog.Builder(this)
-                .setTitle(detail < 0 ? title : title.substring(0, detail))
-                .setMessage(detail < 0 ? null : title.substring(detail + 1))
-                .setView(content)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(android.R.string.ok, (d, which) -> {
-                    textDialog = null;
-                    finishTextInput(true, input.getText().toString());
-                })
-                .create();
+            if (multiline) {
+                textDialog = multilineDialog(title, input);
+            } else {
+                FrameLayout content = new FrameLayout(this);
+                int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+                content.setPadding(padding, 0, padding, 0);
+                content.addView(input);
+                // Keep a validation explanation in the scrollable message area.
+                int detail = title.indexOf('\n');
+                textDialog = new AlertDialog.Builder(this)
+                    .setTitle(detail < 0 ? title : title.substring(0, detail))
+                    .setMessage(detail < 0 ? null : title.substring(detail + 1))
+                    .setView(content)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (d, which) -> {
+                        textDialog = null;
+                        finishTextInput(true, input.getText().toString());
+                    })
+                    .create();
+            }
             textDialog.setOnDismissListener(dialog -> {
                 if (textDialog == dialog) {
                     textDialog = null;
