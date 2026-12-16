@@ -24,6 +24,9 @@ fn chatgpt_message(error: &str, language: Language) -> Option<String> {
             .and_then(|s| s.split_once('.'))
             .map(|(reason, _)| reason)
         {
+            Some("content_type") => Key::ChatGptFailureContentType,
+            Some("connect" | "unreachable") => Key::ChatGptFailureConnect,
+            Some("send") => Key::ChatGptFailureSend,
             Some("dns") => Key::ChatGptFailureDns,
             Some("certificate") => Key::ChatGptFailureCertificate,
             Some("tls") => Key::ChatGptFailureTls,
@@ -51,6 +54,20 @@ fn chatgpt_message(error: &str, language: Language) -> Option<String> {
             Key::ChatGptFailureTruncated,
             Key::ChatGptFailurePrepare,
             Key::ChatGptFailureDecode,
+            Key::ChatGptFailureQuota,
+            Key::ChatGptFailureCredential,
+            Key::ChatGptFailureRoute,
+            Key::ChatGptFailureGrant,
+            Key::ChatGptFailureEligibility,
+            Key::ChatGptFailureCapability,
+            Key::ChatGptFailureIncomplete,
+            Key::ChatGptFailureNotFound,
+            Key::ChatGptFailureTooLarge,
+            Key::ChatGptFailureUnknownTool,
+            Key::ChatGptFailureTool,
+            Key::ChatGptFailureCancelled,
+            Key::ChatGptFailureProvider,
+            Key::ChatGptFailureTurn,
         ]
         .into_iter()
         .find(|key| key.get(Language::English) == message)?
@@ -107,6 +124,53 @@ mod tests {
             agent_error_text(&unrelated, Language::Japanese, false),
             unrelated
         );
+    }
+
+    #[test]
+    fn transport_and_tool_failures_keep_their_diagnostics_in_both_views() {
+        for (message, fields, key) in [
+            (
+                Key::ChatGptFailureNetwork,
+                "Stage http. Transport content_type.",
+                Key::ChatGptFailureContentType,
+            ),
+            (
+                Key::ChatGptFailureNetwork,
+                "Stage http. Transport unreachable.",
+                Key::ChatGptFailureConnect,
+            ),
+            (
+                Key::ChatGptFailureNetwork,
+                "Stage http. Transport send.",
+                Key::ChatGptFailureSend,
+            ),
+            (
+                Key::ChatGptFailureNetwork,
+                "Stage http. Transport unknown.",
+                Key::ChatGptFailureNetwork,
+            ),
+            (
+                Key::ChatGptFailureTool,
+                "Stage tool.",
+                Key::ChatGptFailureTool,
+            ),
+            (
+                Key::ChatGptFailureTooLarge,
+                "Stage http. HTTP 413.",
+                Key::ChatGptFailureTooLarge,
+            ),
+        ] {
+            let raw = format!("{} {fields}", message.get(Language::English));
+            for workshop in [true, false] {
+                let shown = agent_error_text(&raw, Language::Japanese, workshop);
+                assert_eq!(shown, format!("{}\n{fields}", key.get(Language::Japanese)));
+                let quoted = format!("Provider said {raw}");
+                assert_eq!(
+                    agent_error_text(&quoted, Language::Japanese, workshop),
+                    quoted
+                );
+            }
+        }
     }
 
     #[test]
