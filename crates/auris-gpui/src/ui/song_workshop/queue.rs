@@ -51,7 +51,7 @@ impl SongWorkshop {
 
     /// Hand the next message of each idle conversation the user has left to that conversation.
     /// `true` when any went.
-    pub(super) fn dispatch_parked_queues(&mut self) -> bool {
+    pub(super) fn dispatch_parked_queues(&mut self, language: auris_i18n::Language) -> bool {
         let Some(snapshot) = &self.snapshot else {
             return false;
         };
@@ -73,6 +73,18 @@ impl SongWorkshop {
             let Some(message) = queue.queued.pop_front() else {
                 continue;
             };
+            if crate::ui::attachment_feedback::workshop(
+                &self.preferences,
+                &message.attachments,
+                language,
+            )
+            .is_err()
+            {
+                // Preserve the parked message until its owner chooses a compatible destination.
+                queue.queued.push_front(message);
+                queue.paused = true;
+                continue;
+            }
             if runtime.send(Command::SendTo(
                 thread.clone(),
                 message.text.clone(),
@@ -120,6 +132,14 @@ impl AurisApp {
             s.references.attachment_error = Some(Key::AgentQueueReattach.get(language).into());
             return false;
         }
+        if let Err(error) = crate::ui::attachment_feedback::workshop(
+            &s.preferences,
+            &s.references.attachments,
+            language,
+        ) {
+            s.references.attachment_error = Some(error);
+            return false;
+        }
         let message = QueuedBrief {
             text: text.to_owned(),
             attachments: std::mem::take(&mut s.references.attachments),
@@ -151,6 +171,16 @@ impl AurisApp {
         let Some(message) = s.queued.pop_front() else {
             return false;
         };
+        if let Err(error) = crate::ui::attachment_feedback::workshop(
+            &s.preferences,
+            &message.attachments,
+            self.language,
+        ) {
+            s.queued.push_front(message);
+            s.queue_paused = true;
+            s.references.attachment_error = Some(error);
+            return true;
+        }
         if !s.send(Command::Send(
             message.text.clone(),
             Box::new(s.preferences.clone()),

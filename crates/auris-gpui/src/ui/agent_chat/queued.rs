@@ -155,9 +155,10 @@ impl AurisApp {
         {
             return false;
         }
-        if let Err(error) = auris_agent::validate_attachments(
+        if let Err(error) = crate::ui::attachment_feedback::validate(
             &self.settings.agent,
             &self.agent_chat.references.attachments,
+            self.language(),
         ) {
             self.agent_chat.references.attachment_error = Some(error);
             return false;
@@ -211,9 +212,11 @@ impl AurisApp {
             cx.notify();
             return;
         }
-        if let Err(error) =
-            auris_agent::validate_attachments(&self.settings.agent, &message.attachments)
-        {
+        if let Err(error) = crate::ui::attachment_feedback::validate(
+            &self.settings.agent,
+            &message.attachments,
+            self.language(),
+        ) {
             self.agent_chat.references.attachment_error = Some(error);
             self.agent_chat.queue_paused = true;
             cx.notify();

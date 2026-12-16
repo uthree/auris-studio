@@ -22,6 +22,7 @@ mod agent_vocal_progress;
 pub mod analyser;
 pub mod arrangement;
 mod arrangement_paint;
+pub(crate) mod attachment_feedback;
 pub(crate) mod attachment_preview;
 mod audio_clip_ui;
 pub(crate) mod audio_export_ui;

@@ -600,6 +600,15 @@ impl AurisApp {
             cx.notify();
             return;
         }
+        if let Err(error) = super::attachment_feedback::workshop(
+            &s.preferences,
+            &s.references.attachments,
+            self.language,
+        ) {
+            s.references.attachment_error = Some(error);
+            cx.notify();
+            return;
+        }
         if !s.send(Command::Send(
             s.brief.content().to_owned(),
             Box::new(s.preferences.clone()),
@@ -909,7 +918,7 @@ impl AurisApp {
             cx.notify();
         }
         if let Some(s) = &mut self.song_workshop
-            && s.dispatch_parked_queues()
+            && s.dispatch_parked_queues(self.language)
         {
             cx.notify();
         }
@@ -2884,6 +2893,44 @@ mod tests {
         crate::harness::paint(&app, cx);
         crate::harness::click("song-choices-1-send", cx);
         assert_eq!(sent_text(&commands).as_deref(), Some("- Bright\n- Dark"));
+    }
+
+    #[gpui::test]
+    fn unsupported_audio_stays_in_the_workshop_draft_and_queue(cx: &mut gpui::TestAppContext) {
+        let (app, cx) = crate::harness::open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.show_project_chooser(window, cx);
+                this.open_song_workshop(window, cx);
+            })
+        });
+        make_ready(&app, cx);
+        app.update(cx, |this, _| {
+            let error = Key::AgentAttachmentAudioUnsupported.get(this.language);
+            let s = this.song_workshop.as_mut().unwrap();
+            s.preferences.model = "test".into();
+            s.preferences.provider = "ollama".into();
+            s.brief = TextField::new("Use this take");
+            s.references.attachments = vec!["take.wav".into()];
+            s.references.attached_here.insert("take.wav".into());
+            assert!(!this.enqueue_workshop_brief(false));
+            let s = this.song_workshop.as_mut().unwrap();
+            assert_eq!(s.references.attachment_error.as_deref(), Some(error));
+            assert_eq!(s.brief.content(), "Use this take");
+            assert_eq!(s.references.attachments.len(), 1);
+            assert!(s.queued.is_empty());
+            s.preferences.provider = "openai".into();
+            assert!(this.enqueue_workshop_brief(false));
+            let s = this.song_workshop.as_mut().unwrap();
+            s.preferences.provider = "ollama".into();
+            s.snapshot = Some(conversation_snapshot(&[], false));
+            assert!(this.dispatch_queued_workshop_brief());
+            let s = this.song_workshop.as_ref().unwrap();
+            assert_eq!(s.references.attachment_error.as_deref(), Some(error));
+            assert!(s.queue_paused);
+            assert_eq!(s.queued[0].text, "Use this take");
+            assert_eq!(s.queued[0].attachments.len(), 1);
+        });
     }
 
     #[gpui::test]

@@ -2387,26 +2387,12 @@ impl AurisApp {
             }
             return;
         }
-        if let Err(error) = auris_agent::validate_attachments(
+        if let Err(error) = super::attachment_feedback::validate(
             &self.settings.agent,
             &self.agent_chat.references.attachments,
+            self.language(),
         ) {
-            self.agent_chat.references.attachment_error = Some(
-                if self.settings.agent.backend == "antigravity"
-                    && self.agent_chat.references.attachments.iter().any(|path| {
-                        auris_agent::attachment_kind(path)
-                            == Some(auris_agent::AttachmentKind::Image)
-                    })
-                {
-                    self.t(Key::AgentAttachmentImageUnsupported).to_owned()
-                } else if self.agent_chat.references.attachments.iter().any(|path| {
-                    auris_agent::attachment_kind(path) == Some(auris_agent::AttachmentKind::Audio)
-                }) {
-                    self.t(Key::AgentAttachmentAudioUnsupported).to_owned()
-                } else {
-                    error
-                },
-            );
+            self.agent_chat.references.attachment_error = Some(error);
             return;
         }
         self.agent_chat.references.attachment_error = None;

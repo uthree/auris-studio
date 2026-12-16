@@ -2339,6 +2339,7 @@ impl PianoRoll {
                 .check(&store, thread, files)
                 .map_err(|file| attachment_label(file, true, t(Key::AgentReattachReference)))?;
         }
+        crate::attachment_feedback::workshop(&prefs, files, ui_language())?;
         Ok((prefs, files.to_vec()))
     }
 
@@ -2351,7 +2352,8 @@ impl PianoRoll {
             .flex_col()
             .flex_shrink_0()
             .gap(px(4.))
-            .child(t(Key::AgentAttachmentSendHint));
+            .child(t(Key::AgentAttachmentSendHint))
+            .children(self.agent.attachment_audio_hint(&doc.draft_attachments));
         for (index, path) in doc.draft_attachments.iter().enumerate() {
             let thread = doc.thread_id.clone();
             let file = path.clone();

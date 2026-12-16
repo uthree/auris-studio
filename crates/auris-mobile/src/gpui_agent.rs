@@ -1691,13 +1691,19 @@ impl AgentPanel {
     }
 
     fn validate_attachments(&self, paths: &[PathBuf]) -> Result<(), String> {
-        auris_agent::validate_attachments(
-            &AgentPreferences {
-                provider: self.settings.provider.dialect().into(),
-                ..Default::default()
-            },
+        crate::attachment_feedback::validate(&self.preferences(), paths, ui_language())
+    }
+
+    pub(crate) fn attachment_audio_hint<'a>(
+        &self,
+        paths: impl IntoIterator<Item = &'a PathBuf>,
+    ) -> Option<&'static str> {
+        crate::attachment_feedback::audio_hint(
+            &self.preferences(),
             paths,
+            self.settings.provider == Provider::Relay,
         )
+        .map(|key| key.get(ui_language()))
     }
 
     pub(super) fn can_name_timbre_clusters(&self) -> bool {

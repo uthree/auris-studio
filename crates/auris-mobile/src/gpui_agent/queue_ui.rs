@@ -206,6 +206,7 @@ impl PianoRoll {
                         .get(ui_language())
                         .replace("{count}", &attachments.to_string())
                 }))
+                .children(self.agent.attachment_audio_hint(&message.attachments))
                 .children(references)
                 .children(enabled.then_some(actions))
         });

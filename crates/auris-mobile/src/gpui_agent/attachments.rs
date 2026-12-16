@@ -17,7 +17,7 @@ use crate::{
 };
 
 use super::attachment_preview::Source;
-use super::{AgentPanel, Location, Operation, PianoRoll, Provider, button};
+use super::{AgentPanel, Location, Operation, PianoRoll, button};
 
 #[derive(Clone)]
 pub(super) struct StagedAttachment {
@@ -267,19 +267,8 @@ impl PianoRoll {
                 .gap(px(4.))
                 .child(Key::AgentAttachmentSendHint.get(ui_language()))
                 .children(
-                    files
-                        .iter()
-                        .any(|file| {
-                            auris_agent::attachment_kind(&file.path) == Some(AttachmentKind::Audio)
-                        })
-                        .then(|| {
-                            let hint = if self.agent.settings.provider == Provider::Relay {
-                                Key::AgentAttachmentAudioRelayHint
-                            } else {
-                                Key::AgentAttachmentAudioUnsupported
-                            };
-                            hint.get(ui_language())
-                        }),
+                    self.agent
+                        .attachment_audio_hint(files.iter().map(|file| &file.path)),
                 )
                 .child(
                     div()

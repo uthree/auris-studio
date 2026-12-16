@@ -121,7 +121,14 @@ impl AurisApp {
             && !s.brief.content().trim().is_empty()
             && (s.preferences.is_configured() || s.brief.content().trim().starts_with('/'));
         let model_error = s.model_error.clone();
-        let attachment_error = s.references.attachment_error.clone();
+        let attachment_error = s.references.attachment_error.clone().or_else(|| {
+            crate::ui::attachment_feedback::audio_hint(
+                &s.preferences,
+                &s.references.attachments,
+                false,
+            )
+            .map(|key| key.get(self.language()).to_owned())
+        });
         let attachments = s.references.attachments.clone();
         let attached_here = s.references.attached_here.clone();
         let command_feedback = s.command_feedback.clone();
