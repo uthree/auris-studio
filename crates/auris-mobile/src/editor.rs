@@ -1078,7 +1078,7 @@ impl Editor {
         clip: ClipId,
         hits: &std::collections::BTreeSet<(u8, Ticks)>,
         step: Ticks,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         if self.roll_clip() != Some(clip) || !self.is_drum() {
             return Err("Select a drum clip".into());
         }
@@ -1088,7 +1088,7 @@ impl Editor {
             self.roll_notes().map(|n| (n.pitch, n.start)).collect();
         let pending: Vec<_> = hits.difference(&existing).copied().collect();
         if pending.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         if step <= Ticks::ZERO
             || pending.iter().any(|(pitch, start)| {
@@ -1110,7 +1110,7 @@ impl Editor {
             }
         }
         self.session.end_transaction();
-        Ok(())
+        Ok(true)
     }
 
     /// Commit a finished pointer gesture once, rejecting a stale preview.

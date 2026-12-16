@@ -975,6 +975,7 @@ ActualBufferUnknown = "適用されたバッファサイズ: 取得できませ�
 MobileBluetoothOutput = "Bluetooth出力では音が遅れて聞こえることがあります。モニターには有線接続を使い、出力先を変えたら再計測してください。"
 MobileUnknownOutput = "Bluetooth使用時は、有線接続に切り替えるとモニターの遅延を抑えられます。"
 MobileOutputRouteInterrupted = "音声の出力先が変わったため計測を中止しました。"
+MobileNoteHaptics = "ノート配置時に振動"
 MobileCalibrationNote = "スピーカーのクリック音をマイクに聞かせてください。補正はこのセッションで有効です。接続先を変えたら再計測してください。"
 MobileStopForCalibration = "再生・録音・入力モニターを停止してから計測してください。"
 InputLatency = "入力遅延"

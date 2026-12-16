@@ -233,11 +233,14 @@ impl DrumStroke {
         self.last = Some((pitch, current));
     }
 
-    fn commit(self, editor: &mut Editor) -> crate::editor::Result<()> {
+    /// True only if the stroke added at least one new hit.
+    fn commit(self, editor: &mut Editor) -> crate::editor::Result<bool> {
         match self.tool {
             DrumTool::Paint => editor.add_drum_hits(self.clip, &self.hits, self.step),
-            DrumTool::Erase if !self.erased.is_empty() => editor.remove_roll_notes(&self.erased),
-            DrumTool::Erase => Ok(()),
+            DrumTool::Erase if !self.erased.is_empty() => {
+                editor.remove_roll_notes(&self.erased).map(|()| false)
+            }
+            DrumTool::Erase => Ok(false),
         }
     }
 }
@@ -250,6 +253,7 @@ struct RollPreferences {
     relative_note_snap: bool,
     snap_note_lengths: bool,
     hide_sung_pitch: bool,
+    note_haptics: bool,
 }
 
 impl Default for RollPreferences {
@@ -259,6 +263,7 @@ impl Default for RollPreferences {
             relative_note_snap: false,
             snap_note_lengths: true,
             hide_sung_pitch: false,
+            note_haptics: false,
         }
     }
 }
@@ -796,6 +801,22 @@ impl PianoRoll {
                     }),
             ),
         )
+    }
+
+    fn note_placed(&self) {
+        #[cfg(target_os = "android")]
+        if self.grid.preferences.note_haptics {
+            use gpui_mobile::android::jni as mobile_jni;
+            use jni::{jni_sig, jni_str};
+            if let Err(error) = mobile_jni::with_env(|env| {
+                let activity = mobile_jni::activity(env)?;
+                env.call_method(&activity, jni_str!("notePlaced"), jni_sig!("()V"), &[])
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }) {
+                log::warn!("Note feedback unavailable: {error}");
+            }
+        }
     }
 
     fn remember_roll_preferences(&mut self) {
@@ -1471,7 +1492,17 @@ impl PianoRoll {
                             && let Some(stroke) = view.grid.drum_stroke.take()
                             && stroke.clip == clip
                         {
-                            view.edit(|editor| stroke.commit(editor), cx);
+                            let mut added = false;
+                            view.edit(
+                                |editor| {
+                                    added = stroke.commit(editor)?;
+                                    Ok(())
+                                },
+                                cx,
+                            );
+                            if added {
+                                view.note_placed();
+                            }
                         }
                     }
                     cx.notify();
@@ -1724,6 +1755,7 @@ impl PianoRoll {
                                 cx,
                             );
                             if created {
+                                view.note_placed();
                                 view.audition_pitch(pitch, AUDITION_VELOCITY, cx);
                             }
                         } else if !drag.moved() {
@@ -2130,6 +2162,21 @@ impl PianoRoll {
                                     cx.notify();
                                 })),
                         )
+                        .when(cfg!(target_os = "android"), |row| {
+                            row.child(
+                                button("note-haptics", Key::MobileNoteHaptics.get(ui_language()))
+                                    .min_h(px(44.))
+                                    .when(self.grid.preferences.note_haptics, |b| {
+                                        b.bg(rgb(0x26635f))
+                                    })
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.grid.preferences.note_haptics =
+                                            !view.grid.preferences.note_haptics;
+                                        view.remember_roll_preferences();
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             button("close-grid", Key::Close.get(ui_language()))
                                 .on_click(toggle(RollMenu::Grid)),
@@ -3347,7 +3394,11 @@ mod run_tests {
             grid.preferences.snap_note_lengths,
             desktop.snap_note_lengths
         );
+        assert!(!grid.preferences.note_haptics);
+        let old: RollPreferences = serde_json::from_str(r#"{"relative_note_snap":true}"#).unwrap();
+        assert!(old.relative_note_snap && !old.note_haptics);
         let expected = RollPreferences {
+            note_haptics: true,
             piano_roll_grid: PianoRollGrid::SixteenthTriplet,
             relative_note_snap: true,
             snap_note_lengths: false,
@@ -3365,7 +3416,7 @@ mod run_tests {
         assert_eq!(GridState::load(&path).preferences, expected);
         let data = std::fs::read(&path).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 4);
+        assert_eq!(json.as_object().unwrap().len(), 5);
         let desktop: auris_session::Settings = serde_json::from_slice(&data).unwrap();
         assert_eq!(desktop.piano_roll_grid, expected.piano_roll_grid);
         assert!(desktop.relative_note_snap && !desktop.snap_note_lengths);
@@ -3562,8 +3613,8 @@ mod run_tests {
         }
         assert_eq!(stroke.hits.len(), 6);
         assert!(editor.roll_notes().next().is_none());
-        stroke.clone().commit(&mut editor).unwrap();
-        stroke.commit(&mut editor).unwrap();
+        assert!(stroke.clone().commit(&mut editor).unwrap());
+        assert!(!stroke.commit(&mut editor).unwrap());
         let notes = editor.roll_notes().collect::<Vec<_>>();
         assert_eq!(notes.len(), 6);
         let mut erase =
@@ -3571,7 +3622,7 @@ mod run_tests {
         for pos in [at(720, 0), at(240, 0)] {
             erase.sample(grid, pos, editor.length(), &notes);
         }
-        erase.commit(&mut editor).unwrap();
+        assert!(!erase.commit(&mut editor).unwrap());
         assert_eq!(editor.roll_notes().count(), 1);
         assert_eq!(editor.roll_notes().next().unwrap().pitch, pitches[1]);
         editor.undo();

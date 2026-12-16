@@ -364,6 +364,16 @@ public final class SketchActivity extends NativeActivity {
         return detail == null ? message : message + ": " + detail;
     }
 
+    // Respect the system touch feedback preference and ignore a queued tap after pause.
+    public void notePlaced() {
+        runOnUiThread(() -> {
+            if (resumed && !isFinishing() && hasWindowFocus()) {
+                getWindow().getDecorView().performHapticFeedback(
+                    android.view.HapticFeedbackConstants.CLOCK_TICK);
+            }
+        });
+    }
+
     private static AudioAttributes musicAttributes() {
         return new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
