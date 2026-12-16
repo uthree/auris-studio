@@ -265,6 +265,14 @@ impl AurisApp {
                 Some(self.t(Key::AgentQueueReattach).into());
             return;
         }
+        if let Err(error) = crate::ui::attachment_feedback::validate(
+            &self.settings.agent,
+            &message.attachments,
+            self.language(),
+        ) {
+            self.agent_chat.references.attachment_error = Some(error);
+            return;
+        }
         if let Some(message) = self.agent_chat.queued.remove(index) {
             self.agent_chat.queued.push_front(message);
         }

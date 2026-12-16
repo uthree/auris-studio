@@ -60,6 +60,10 @@ impl PianoRoll {
             let selection = crate::queued_selection::Context::read(message).window;
             let mut actions = div().flex().flex_wrap().gap(px(4.));
             if enabled
+                && self
+                    .agent
+                    .validate_attachments(&message.attachments)
+                    .is_ok()
                 && message
                     .attachments
                     .iter()
@@ -159,7 +163,8 @@ impl PianoRoll {
                     revision: active.transcript.revision,
                     index,
                 };
-                if can_reattach {
+                let remove = target.clone();
+                let reattach = can_reattach.then(|| {
                     button(
                         (
                             "agent-queued-reattach",
@@ -186,9 +191,30 @@ impl PianoRoll {
                         }
                     }))
                     .into_any_element()
-                } else {
-                    div().text_ellipsis().child(name).into_any_element()
-                }
+                });
+                super::queued_file_row(
+                    index,
+                    slot,
+                    path,
+                    reattach,
+                    enabled
+                        && crate::queued_selection::can_detach(
+                            &message.text,
+                            message.attachments.len(),
+                        ),
+                    cx,
+                    move |view, cx| {
+                        if remove.matches(view) {
+                            view.agent_queue_operation(
+                                Operation::DetachFile {
+                                    index: remove.index,
+                                    slot,
+                                },
+                                cx,
+                            );
+                        }
+                    },
+                )
             });
             let attachments = message.attachments.len();
             let preview = message.text.lines().next().unwrap_or_default();

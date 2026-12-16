@@ -42,6 +42,20 @@ pub(super) fn edit(item: &mut QueuedMessage, text: String) {
     }
 }
 
+/// A file-only request must keep a reference until the user supplies text.
+pub(super) fn can_detach(text: &str, count: usize) -> bool {
+    count > 1 || (count == 1 && !text.trim().is_empty())
+}
+
+/// Drop one reference, leaving captured data intact for other messages.
+pub(super) fn detach(text: &str, files: &mut Vec<std::path::PathBuf>, slot: usize) -> bool {
+    if slot >= files.len() || !can_detach(text, files.len()) {
+        return false;
+    }
+    files.remove(slot);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +81,30 @@ mod tests {
         assert!(restored.selection_context.is_empty());
         assert_eq!(restored.attachments, item.attachments);
         assert_eq!(restored.text, "Shorten these notes");
+    }
+
+    #[test]
+    fn queued_reference_removal_preserves_metadata_and_never_empties_a_request() {
+        let mut item = QueuedMessage {
+            text: "  ".into(),
+            attachments: vec!["keep.mid".into(), "voice.wav".into(), "keep.mid".into()],
+            selection_context: json!({"window":{"selected_clip_id":8},"choice_question":"Which?"})
+                .to_string(),
+        };
+        let context = item.selection_context.clone();
+        assert!(detach(&item.text, &mut item.attachments, 1));
+        assert_eq!(item.attachments[0], item.attachments[1]);
+        assert!(!detach(&item.text, &mut item.attachments, 2));
+        assert!(detach(&item.text, &mut item.attachments, 0));
+        assert!(!detach(&item.text, &mut item.attachments, 0));
+        let mut restored: QueuedMessage =
+            serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        assert_eq!(restored.selection_context, context);
+        assert_eq!(restored.attachments, [std::path::PathBuf::from("keep.mid")]);
+        restored.text = "Use the selection".into();
+        assert!(detach(&restored.text, &mut restored.attachments, 0));
+        assert!(restored.attachments.is_empty());
+        assert!(!detach(&restored.text, &mut restored.attachments, 0));
     }
 
     #[test]

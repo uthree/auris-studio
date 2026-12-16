@@ -45,6 +45,41 @@ pub(super) fn file_name(path: &Path) -> String {
         .to_owned()
 }
 
+/// Shared file row for the agent and Workshop queues. The caller owns the
+/// conversation and revision checks, including when the queue advances.
+pub(crate) fn queued_file_row(
+    index: usize,
+    slot: usize,
+    path: &Path,
+    reattach: Option<crate::gpui::AnyElement>,
+    removable: bool,
+    cx: &Context<PianoRoll>,
+    remove: impl Fn(&mut PianoRoll, &mut Context<PianoRoll>) + 'static,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_shrink_0()
+        .child(div().flex_1().min_w_0().child(reattach.unwrap_or_else(|| {
+            div()
+                .whitespace_normal()
+                .child(file_name(path))
+                .into_any_element()
+        })))
+        .children(removable.then(|| {
+            button(
+                (
+                    "queued-file-remove",
+                    index * auris_agent::ATTACHMENT_COUNT_LIMIT + slot,
+                ),
+                Key::MenuRemove.get(ui_language()),
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(move |view, _, _, cx| remove(view, cx)))
+        }))
+}
+
 pub(crate) fn pick_reference()
 -> Result<(Arc<tempfile::TempDir>, mpsc::Receiver<PickResult>), String> {
     let directory = Arc::new(tempfile::tempdir().map_err(|error| error.to_string())?);

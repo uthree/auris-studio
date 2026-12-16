@@ -204,6 +204,18 @@ impl AurisApp {
         let Some(s) = &mut self.song_workshop else {
             return;
         };
+        // An unsendable replacement must not interrupt the current generation.
+        let Some(message) = s.queued.get(index) else {
+            return;
+        };
+        if let Err(error) = crate::ui::attachment_feedback::workshop(
+            &s.preferences,
+            &message.attachments,
+            self.language,
+        ) {
+            s.references.attachment_error = Some(error);
+            return;
+        }
         if !QueuedBrief::prioritize(&mut s.queued, index) {
             return;
         }

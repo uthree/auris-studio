@@ -90,7 +90,7 @@ mod agent_transcript;
 pub(crate) mod attachment_preview;
 mod attachments;
 mod melody;
-pub(crate) use attachments::pick_reference;
+pub(crate) use attachments::{pick_reference, queued_file_row};
 mod chatgpt;
 mod connection;
 mod conversation_ui;

@@ -2923,6 +2923,13 @@ mod tests {
             assert!(this.enqueue_workshop_brief(false));
             let s = this.song_workshop.as_mut().unwrap();
             s.preferences.provider = "ollama".into();
+            s.queue_paused = true;
+            s.snapshot = Some(conversation_snapshot(&[], true));
+            this.prioritize_workshop_brief(0);
+            let s = this.song_workshop.as_mut().unwrap();
+            assert!(s.queue_paused);
+            assert_eq!(s.references.attachment_error.take().as_deref(), Some(error));
+            s.queue_paused = false;
             s.snapshot = Some(conversation_snapshot(&[], false));
             assert!(this.dispatch_queued_workshop_brief());
             let s = this.song_workshop.as_ref().unwrap();

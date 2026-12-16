@@ -78,6 +78,10 @@ pub(super) enum Operation {
         slot: usize,
         file: StagedAttachment,
     },
+    DetachFile {
+        index: usize,
+        slot: usize,
+    },
     RemoveQueued(usize),
     PrioritizeQueued(usize),
     DispatchQueued,
@@ -489,6 +493,18 @@ fn run(
                     return Err("Restore the conversation before sending messages".into());
                 }
                 update = enqueue(&mut active, submission, &store, &mut newly_authorized)?;
+                store.save(&id, &active.transcript)?
+            }
+            Operation::DetachFile { index, slot } => {
+                let item = active
+                    .transcript
+                    .queued
+                    .get_mut(index)
+                    .ok_or("That message is no longer queued")?;
+                if !crate::queued_selection::detach(&item.text, &mut item.attachments, slot) {
+                    return Err("That queued reference cannot be removed".into());
+                }
+                update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
             Operation::Reattach { index, slot, file } => {

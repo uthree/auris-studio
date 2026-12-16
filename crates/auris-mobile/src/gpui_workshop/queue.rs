@@ -39,6 +39,7 @@ enum Action {
     First(usize),
     Edit(usize),
     Remove(usize),
+    DetachFile(usize, usize),
 }
 
 impl PianoRoll {
@@ -160,7 +161,7 @@ impl PianoRoll {
         action: Action,
         cx: &mut Context<Self>,
     ) {
-        let state = &mut self.workshop;
+        let state = &self.workshop;
         if !state.open || state.pending() || state.transfer.is_some() {
             return;
         }
@@ -168,12 +169,28 @@ impl PianoRoll {
         if s.document.thread_id != thread {
             return;
         }
-        let Some(q) = state.queues.get_mut(thread) else {
+        let Some(q) = state.queues.get(thread) else {
             return;
         };
         if q.receipt.is_some() || q.revision != revision {
             return;
         }
+        if let Action::First(index) = action {
+            let Some(item) = q.items.get(index) else {
+                return;
+            };
+            if let Err(error) = self.check_workshop_files(thread, &item.attachments) {
+                self.workshop.error = Some(error);
+                cx.notify();
+                return;
+            }
+        }
+        let busy = s.planning || !s.progress.is_empty();
+        let draft_empty = s.document.draft.is_empty() && s.document.draft_attachments.is_empty();
+        let state = &mut self.workshop;
+        let Some(q) = state.queues.get_mut(thread) else {
+            return;
+        };
         q.revision += 1;
         match action {
             Action::Pause if !q.paused => q.paused = true,
@@ -185,16 +202,21 @@ impl PianoRoll {
                 q.paused = false;
                 if let Action::First(index) = action
                     && QueuedBrief::prioritize(&mut q.items, index)
-                    && (s.planning || !s.progress.is_empty())
+                    && busy
                 {
                     state.send(Ok(Command::Stop(None)));
+                }
+            }
+            Action::DetachFile(index, slot) => {
+                if let Some(item) = q.items.get_mut(index) {
+                    crate::queued_selection::detach(&item.text, &mut item.attachments, slot);
                 }
             }
             Action::Remove(index) => {
                 q.items.remove(index);
             }
             Action::Edit(index) => {
-                if !s.document.draft.is_empty() || !s.document.draft_attachments.is_empty() {
+                if !draft_empty {
                     return;
                 }
                 let Some(item) = q.items.get(index).cloned() else {
@@ -283,6 +305,30 @@ impl PianoRoll {
                         .children((!item.attachments.is_empty()).then(|| {
                             t(Key::AgentQueuedAttachments)
                                 .replace("{count}", &item.attachments.len().to_string())
+                        }))
+                        .children(self.agent.attachment_audio_hint(&item.attachments))
+                        .children(item.attachments.iter().enumerate().map(|(slot, path)| {
+                            let thread = doc.thread_id.clone();
+                            crate::gpui_agent::queued_file_row(
+                                i,
+                                slot,
+                                path,
+                                None,
+                                enabled
+                                    && crate::queued_selection::can_detach(
+                                        &item.text,
+                                        item.attachments.len(),
+                                    ),
+                                cx,
+                                move |view, cx| {
+                                    view.workshop_queue_action(
+                                        &thread,
+                                        revision,
+                                        Action::DetachFile(i, slot),
+                                        cx,
+                                    )
+                                },
+                            )
                         }))
                         .children(enabled.then(|| {
                             div()
