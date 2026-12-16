@@ -758,6 +758,33 @@ impl PianoRoll {
                             .children(key.map(|key| key.get(ui_language()))),
                     )
                     .child(copy),
+            )
+            .when_some(
+                match &message.content {
+                    ConversationContent::Error { text } => {
+                        crate::agent_errors::chatgpt_report(text)
+                    }
+                    _ => None,
+                },
+                |entry, report| {
+                    entry.child(
+                        button(
+                            ("agent-copy-diagnostic", id as usize),
+                            Key::ChatGptCopyDiagnostic.get(ui_language()),
+                        )
+                        .min_h(px(44.))
+                        .h_auto()
+                        .block()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.agent.status =
+                                Some(match crate::gpui_android::copy_private_text(&report) {
+                                    Ok(()) => Key::CopiedToClipboard.get(ui_language()).into(),
+                                    Err(error) => error,
+                                });
+                            cx.notify();
+                        })),
+                    )
+                },
             );
         let entry = if let ConversationContent::Tool {
             name,

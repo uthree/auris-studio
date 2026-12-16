@@ -90,7 +90,102 @@ fn chatgpt_diagnostic(error: &str) -> Option<(Key, &str)> {
         .into_iter()
         .find(|key| key.get(Language::English) == message)?
     };
+    let key = if matches!(
+        key,
+        Key::ChatGptFailureFormat | Key::ChatGptFailureParameter
+    ) {
+        rejection_hint(fields).map_or(key, |(_, hint)| hint)
+    } else {
+        key
+    };
     Some((key, fields))
+}
+
+// A hint is a category inferred by the worker, never a raw provider message.
+fn rejection_hint(fields: &str) -> Option<(&str, Key)> {
+    let (_, suffix) = fields.split_once(". HTTP ")?;
+    let (status, suffix) = suffix.split_once(". Hint ")?;
+    if !matches!(status, "400" | "422") {
+        return None;
+    }
+    let (hint, _) = suffix.split_once('.')?;
+    let key = match hint {
+        "missing_tool_output"
+        | "unmatched_tool_output"
+        | "call_id"
+        | "tool_output"
+        | "tool_call" => Key::ChatGptHintTool,
+        "item_order" | "duplicate_item" | "input_item" => Key::ChatGptHintHistory,
+        "encrypted_reasoning" => Key::ChatGptHintEncrypted,
+        "reasoning" => Key::ChatGptHintReasoning,
+        "context_limit" => Key::ChatGptFailureLong,
+        "size_limit" => Key::ChatGptFailureTooLarge,
+        "tool_schema" => Key::ChatGptFailureSchema,
+        "unsupported" | "missing_field" => Key::ChatGptFailureParameter,
+        _ => return None,
+    };
+    Some((hint, key))
+}
+
+/// Rebuild a short device report from known categories only. Do not include
+/// provider identifiers, tool parameters, free text or any part of the request.
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn chatgpt_report(error: &str) -> Option<String> {
+    let (_, fields) = chatgpt_diagnostic(error)?;
+    let (stage, tail) = fields.split_once('.')?;
+    if !matches!(
+        stage,
+        "http"
+            | "timeout"
+            | "request"
+            | "url"
+            | "response"
+            | "json"
+            | "unknown_tool"
+            | "tool"
+            | "cancelled"
+            | "provider"
+            | "provider_response"
+            | "memory"
+            | "agent"
+    ) {
+        return None;
+    }
+    let mut report = format!("ChatGPT stage={stage}");
+    if let Some((cause, _)) = tail
+        .strip_prefix(" Transport ")
+        .and_then(|s| s.split_once('.'))
+        && matches!(
+            cause,
+            "content_type"
+                | "connect"
+                | "unreachable"
+                | "send"
+                | "dns"
+                | "certificate"
+                | "tls"
+                | "refused"
+                | "disconnected"
+                | "http2"
+                | "timeout"
+                | "response_body"
+                | "builder"
+                | "unknown"
+        )
+    {
+        report.push_str(&format!(" transport={cause}"));
+    }
+    if let Some((status, _)) = tail.strip_prefix(" HTTP ").and_then(|s| s.split_once('.'))
+        && status.len() == 3
+        && status.bytes().all(|b| b.is_ascii_digit())
+        && matches!(status.as_bytes()[0], b'1'..=b'5')
+    {
+        report.push_str(&format!(" http={status}"));
+        if let Some((hint, _)) = rejection_hint(fields) {
+            report.push_str(&format!(" hint={hint}"));
+        }
+    }
+    Some(report)
 }
 
 fn chatgpt_message(error: &str, language: Language) -> Option<String> {
@@ -127,6 +222,52 @@ pub(crate) fn notification_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chatgpt_reports_exclude_ids_and_unknown_fields_and_localize_rejections() {
+        let en = Language::English;
+        let ja = Language::Japanese;
+        let fail = Key::ChatGptFailureFormat.get(en);
+        for (hint, key) in [
+            ("missing_tool_output", Key::ChatGptHintTool),
+            ("duplicate_item", Key::ChatGptHintHistory),
+            ("encrypted_reasoning", Key::ChatGptHintEncrypted),
+            ("reasoning", Key::ChatGptHintReasoning),
+            ("context_limit", Key::ChatGptFailureLong),
+            ("size_limit", Key::ChatGptFailureTooLarge),
+            ("tool_schema", Key::ChatGptFailureSchema),
+        ] {
+            let error = format!(
+                "{fail} Stage http. HTTP 400. Hint {hint}. Parameter secret. Request ID private."
+            );
+            assert_eq!(
+                chatgpt_report(&error).unwrap(),
+                format!("ChatGPT stage=http http=400 hint={hint}")
+            );
+            for workshop in [true, false] {
+                assert!(agent_error_text(&error, ja, workshop).starts_with(key.get(ja)));
+                assert_eq!(
+                    notification_failure(1, Some(&error), ja, workshop),
+                    key.get(ja)
+                );
+            }
+        }
+        let network = Key::ChatGptFailureNetwork.get(en);
+        for (fields, report) in [
+            ("http. Transport dns. token", "http transport=dns"),
+            ("http. Transport arbitrary. Code hidden.", "http"),
+            ("http. HTTP 422. Hint secret.", "http http=422"),
+            ("http. HTTP 401. Hint reasoning.", "http http=401"),
+            ("http. HTTP 400secret.", "http"),
+        ] {
+            assert_eq!(
+                chatgpt_report(&format!("{network} Stage {fields}")).unwrap(),
+                format!("ChatGPT stage={report}")
+            );
+        }
+        assert!(chatgpt_report(&format!("{network} Stage secret.")).is_none());
+        assert!(chatgpt_report("user text Stage http.").is_none());
+    }
 
     #[test]
     fn plan_errors_are_localized_without_repeating_model_output() {
