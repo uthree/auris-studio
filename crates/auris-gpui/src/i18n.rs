@@ -12,15 +12,8 @@ use auris_session::{PluginFormat, VoicevoxEngineError};
 
 use crate::app::AurisApp;
 
-/// Localize stable worker diagnostics at display time, including restored candidates.
-pub(crate) fn agent_error_text(error: &str, language: Language, workshop: bool) -> String {
-    let limit = auris_agent::tool_calls::limit_from_error(error)
-        .or_else(|| (workshop && error == "Candidate exceeded its tool budget").then_some(160));
-    limit.map_or_else(
-        || error.to_owned(),
-        |limit| messages::agent_tool_call_limit(language, limit, workshop),
-    )
-}
+mod agent_errors;
+pub(crate) use agent_errors::agent_error_text;
 
 impl AurisApp {
     /// The language the interface is currently in.

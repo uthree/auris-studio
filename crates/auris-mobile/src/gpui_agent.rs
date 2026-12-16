@@ -1122,6 +1122,12 @@ pub(super) enum BackTarget {
 }
 
 impl AgentPanel {
+    fn status_text(&self) -> Option<String> {
+        self.status
+            .as_deref()
+            .map(|text| crate::agent_errors::agent_error_text(text, ui_language(), false))
+    }
+
     pub(super) fn back_target(&self) -> Option<BackTarget> {
         use BackTarget::*;
         // Match render_agent's precedence. A melody draft has its own explicit
@@ -3540,7 +3546,7 @@ impl PianoRoll {
                         cx.notify();
                     })),
                 )
-                .children(self.agent.status.clone())
+                .children(self.agent.status_text())
                 .child(rows);
         }
         let profile = settings.profile();
@@ -3761,7 +3767,7 @@ impl PianoRoll {
                 )
             }));
         if self.startup_open {
-            return frame.children(self.agent.status.clone()).child(setup);
+            return frame.children(self.agent.status_text()).child(setup);
         }
         let awaiting = self.agent.pending.is_some();
         let transcript = div()
@@ -4065,7 +4071,7 @@ impl PianoRoll {
                     .as_ref()
                     .and_then(|job| job.progress.label(ui_language())),
             )
-            .children(self.agent.status.clone())
+            .children(self.agent.status_text())
             .children(
                 self.agent
                     .draft_selection

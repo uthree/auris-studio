@@ -1380,7 +1380,11 @@ impl AurisApp {
         }
         if let Some(error) = &s.error {
             transcript = transcript.child(text_panel(
-                agent_components::error_notice(error.clone()),
+                agent_components::error_notice(crate::i18n::agent_error_text(
+                    error,
+                    self.language(),
+                    true,
+                )),
                 &theme,
             ));
         }

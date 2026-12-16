@@ -1,0 +1,91 @@
+//! Shared presentation of persisted worker errors. Never modify the saved transcript.
+use auris_i18n::{Key, Language, messages};
+
+/// Localize stable worker diagnostics at display time, including restored candidates.
+pub(crate) fn agent_error_text(error: &str, language: Language, workshop: bool) -> String {
+    let limit = auris_agent::tool_calls::limit_from_error(error)
+        .or_else(|| (workshop && error == "Candidate exceeded its tool budget").then_some(160));
+    limit.map_or_else(
+        || chatgpt_message(error, language).unwrap_or_else(|| error.to_owned()),
+        |limit| messages::agent_tool_call_limit(language, limit, workshop),
+    )
+}
+
+// Worker diagnostics use a fixed English sentence followed by technical fields.
+// Match the complete sentence so unrelated errors and quoted user text pass through.
+fn chatgpt_message(error: &str, language: Language) -> Option<String> {
+    let (message, fields) = error.split_once(" Stage ")?;
+    let key = if message == Key::ChatGptFailureNetwork.get(Language::English) {
+        match fields
+            .strip_prefix("http. Transport ")
+            .and_then(|s| s.split_once('.'))
+            .map(|(reason, _)| reason)
+        {
+            Some("dns") => Key::ChatGptFailureDns,
+            Some("certificate") => Key::ChatGptFailureCertificate,
+            Some("tls") => Key::ChatGptFailureTls,
+            Some("refused") => Key::ChatGptFailureRefused,
+            Some("disconnected" | "http2") => Key::ChatGptFailureDisconnected,
+            Some("timeout") => Key::ChatGptFailureTimeout,
+            Some("response_body") => Key::ChatGptFailureDecode,
+            Some("builder") => Key::ChatGptFailurePrepare,
+            _ => Key::ChatGptFailureNetwork,
+        }
+    } else {
+        [
+            Key::ChatGptFailureTimeout,
+            Key::ChatGptFailureInvalidModel,
+            Key::ChatGptFailureParameter,
+            Key::ChatGptFailureLimit,
+            Key::ChatGptFailureDenied,
+            Key::ChatGptFailureSignIn,
+            Key::ChatGptFailureLong,
+            Key::ChatGptFailureRate,
+            Key::ChatGptFailureService,
+            Key::ChatGptFailureUnavailable,
+            Key::ChatGptFailureFormat,
+            Key::ChatGptFailureSchema,
+            Key::ChatGptFailureTruncated,
+            Key::ChatGptFailurePrepare,
+            Key::ChatGptFailureDecode,
+        ]
+        .into_iter()
+        .find(|key| key.get(Language::English) == message)?
+    };
+    Some(format!("{}\nStage {fields}", key.get(language)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_guidance_changes_language_without_losing_the_diagnostic() {
+        let fields = "Stage http. Transport refused.";
+        let raw =
+            format!("The ChatGPT connection failed while sending or receiving data. {fields}");
+        for workshop in [true, false] {
+            for lang in [Language::Japanese, Language::English] {
+                let shown = agent_error_text(&raw, lang, workshop);
+                assert!(shown.starts_with(Key::ChatGptFailureRefused.get(lang)));
+                assert!(shown.ends_with(fields));
+            }
+        }
+        let unrelated = format!("Other failure. {fields}");
+        assert_eq!(
+            agent_error_text(&unrelated, Language::Japanese, false),
+            unrelated
+        );
+    }
+
+    #[test]
+    fn plan_limit_keeps_status_and_does_not_suggest_network_retries() {
+        let fields = "Stage http. HTTP 429. Code subscription_sharing_usage_limit_exceeded.";
+        let raw = format!(
+            "This ChatGPT plan usage limit has been reached. Check Usage in ChatGPT settings. {fields}"
+        );
+        let shown = agent_error_text(&raw, Language::Japanese, true);
+        assert!(shown.starts_with(Key::ChatGptFailureLimit.get(Language::Japanese)));
+        assert!(shown.ends_with(fields));
+    }
+}

@@ -537,7 +537,7 @@ impl PianoRoll {
                     .then_some(actions)
                     .flatten(),
             )
-            .children(self.agent.status.clone())
+            .children(self.agent.status_text())
     }
 
     pub(super) fn render_conversation_preview(&self, preview: &Preview, cx: &Context<Self>) -> Div {
@@ -568,7 +568,7 @@ impl PianoRoll {
         frame
             .child(transcript)
             .children(self.latest_agent_button(&conversation.info.id, true, cx))
-            .children(self.agent.status.clone())
+            .children(self.agent.status_text())
             .children(
                 (self.agent.resume_conversation.is_none()
                     && !self.agent.stop_requested
@@ -676,9 +676,11 @@ impl PianoRoll {
             ConversationContent::Assistant { text } => {
                 (Some(Key::AgentTranscriptAgent), text.clone(), None)
             }
-            ConversationContent::Error { text } => {
-                (Some(Key::AgentTranscriptError), text.clone(), None)
-            }
+            ConversationContent::Error { text } => (
+                Some(Key::AgentTranscriptError),
+                crate::agent_errors::agent_error_text(text, ui_language(), false),
+                None,
+            ),
             ConversationContent::Status { text } => (None, text.clone(), None),
             ConversationContent::Reasoning { text } => (
                 None,

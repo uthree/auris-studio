@@ -242,7 +242,7 @@ impl PianoRoll {
                 Input::ModelSearch,
                 cx,
             ))
-            .children(self.agent.status.clone())
+            .children(self.agent.status_text())
             .child(list)
     }
 }

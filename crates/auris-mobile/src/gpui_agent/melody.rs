@@ -315,7 +315,7 @@ impl PianoRoll {
             .min_h_0()
             .gap(px(6.))
             .child(body)
-            .children(self.agent.status.clone())
+            .children(self.agent.status_text())
             .child(
                 row()
                     .child(

@@ -917,7 +917,11 @@ impl PianoRoll {
             );
         }
         if let Some(error) = &state.error {
-            header = header.child(div().w_full().child(error.clone()));
+            header = header.child(div().w_full().child(crate::agent_errors::agent_error_text(
+                error,
+                ui_language(),
+                true,
+            )));
         }
         let activity = |key| {
             div()
@@ -975,7 +979,11 @@ impl PianoRoll {
             return frame.child(header).child(body);
         }
         if let Some(error) = &s.error {
-            header = header.child(div().w_full().child(error.clone()));
+            header = header.child(div().w_full().child(crate::agent_errors::agent_error_text(
+                error,
+                ui_language(),
+                true,
+            )));
         }
         if let Some(edit) = &state.correction {
             return frame.child(header).child(
@@ -1607,7 +1615,11 @@ impl PianoRoll {
             if let Some(label) = candidate_activity(s, id, |key| t(key)) {
                 card = card.child(div().text_color(rgb(0xa7d8ff)).child(label.to_owned()));
             } else if let Some(error) = &candidate.error {
-                card = card.child(error.clone());
+                card = card.child(crate::agent_errors::agent_error_text(
+                    error,
+                    ui_language(),
+                    true,
+                ));
             }
             if !candidate.tools.is_empty() {
                 use super::workshop_ui::{tool_counts, tool_details, tool_summary};

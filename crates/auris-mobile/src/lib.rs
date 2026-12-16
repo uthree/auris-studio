@@ -61,6 +61,9 @@ mod workshop_files;
 mod android;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/i18n/agent_errors.rs"]
+mod agent_errors;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_agent;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
