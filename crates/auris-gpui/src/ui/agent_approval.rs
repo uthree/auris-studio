@@ -1420,6 +1420,134 @@ pub(crate) fn vocal_details(
 ) -> Option<String> {
     use auris_session::prelude::TrackId;
     let action = command["action"].as_str()?;
+    if matches!(
+        action,
+        "search_voices"
+            | "measure_voice_range"
+            | "inspect_singer"
+            | "analyze_lyrics"
+            | "lyric_accent"
+            | "lyric_rhythm"
+    ) {
+        use auris_session::{live_agent::Command, prelude::midi_name};
+        let singer = |track| {
+            let name = session
+                .project()
+                .track(TrackId(track))
+                .map(|track| vocal_excerpt(&track.name))
+                .unwrap_or_default();
+            format!("{} #{track} · {name}", t(Key::TrackKindSinger))
+        };
+        let mut lines = Vec::new();
+        match serde_json::from_value::<Command>(command.clone()).ok()? {
+            Command::SearchVoices {
+                name,
+                targets,
+                like,
+                melody,
+                limit,
+                refresh,
+            } => {
+                lines.push(format!(
+                    "{} · {}",
+                    t(Key::VoiceMap),
+                    t(Key::AgentVoiceLimit).replace("{count}", &limit.unwrap_or(8).to_string())
+                ));
+                if refresh {
+                    lines.push(t(Key::AgentVoiceRemeasure).to_owned());
+                }
+                if let Some(name) = name {
+                    lines.push(vocal_excerpt(&name));
+                }
+                if let Some(span) = melody {
+                    lines.push(
+                        t(Key::AgentVoiceMelody)
+                            .replace("{low}", &midi_name(span.low.into()))
+                            .replace("{high}", &midi_name(span.high.into())),
+                    );
+                }
+                if let Some(targets) = targets {
+                    for (key, value) in [
+                        (Key::VoiceAxisBrightness, targets.brightness),
+                        (Key::VoiceAxisBreathiness, targets.breathiness),
+                        (Key::VoiceAxisDepth, targets.depth),
+                    ] {
+                        if let Some(value) = value {
+                            lines.push(format!("{} · {value}", t(key)));
+                        }
+                    }
+                }
+                if let Some(reference) = like {
+                    lines.push(format!(
+                        "{} · {:?} · {:?}",
+                        t(Key::VoiceMapNearest),
+                        reference.voice,
+                        reference.speaker
+                    ));
+                }
+            }
+            Command::MeasureVoiceRange { voice, speakers } => {
+                lines.push(format!("{} · {voice:?}", t(Key::AgentVoiceMeasure)));
+                match speakers {
+                    None => lines.push(t(Key::AgentVoiceAllSpeakers).to_owned()),
+                    Some(names) => {
+                        lines.push(format!("{} · {}", t(Key::SingerSpeakerLabel), names.len()));
+                        lines.extend(names.iter().map(|name| vocal_excerpt(name)));
+                    }
+                }
+            }
+            Command::InspectSinger {
+                track,
+                offset,
+                section_offset,
+            } => {
+                lines.push(singer(track));
+                lines.push(
+                    t(Key::AgentSingerOffsets)
+                        .replace("{speaker}", &offset.saturating_add(1).to_string())
+                        .replace("{section}", &section_offset.saturating_add(1).to_string()),
+                );
+            }
+            Command::AnalyzeLyrics {
+                text,
+                readings,
+                fit,
+            } => {
+                lines.push(format!(
+                    "{} · {}",
+                    t(Key::HistoryLyrics),
+                    vocal_excerpt(&text)
+                ));
+                for item in readings {
+                    lines.push(format!(
+                        "{} #{} · {}",
+                        t(Key::AgentVocalReading),
+                        item.phrase,
+                        vocal_excerpt(&item.kana)
+                    ));
+                }
+                for item in fit {
+                    lines.push(format!(
+                        "{} #{} · {}",
+                        t(Key::AgentTranscriptionNotes),
+                        item.phrase,
+                        item.notes
+                    ));
+                }
+            }
+            Command::LyricAccent { track, accents } => {
+                lines.push(format!("{} · {}", t(Key::AgentLyricAccent), singer(track)));
+                for item in accents {
+                    lines.push(format!("#{} · {}", item.line, vocal_excerpt(&item.accent)));
+                }
+            }
+            Command::LyricRhythm { track } => {
+                lines.push(format!("{} · {}", t(Key::AgentLyricRhythm), singer(track)))
+            }
+            _ => return None,
+        }
+        return Some(lines.join("\n"));
+    }
     if action == "edit_lyrics" {
         use auris_session::live_agent::lyric_annotation::Operation as Caption;
         let operation: Caption = serde_json::from_value(command["operation"].clone()).ok()?;
@@ -1790,6 +1918,62 @@ mod tests {
         for text in ["Keys", "a.wav", "b.wav", "48"] {
             assert!(samples.contains(text));
         }
+    }
+
+    #[test]
+    fn voice_search_cards_distinguish_rescans_ranges_and_speaker_scope() {
+        use auris_i18n::Language::{English, Japanese};
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        for lang in [English, Japanese] {
+            let card = |cmd| edit_details(&session, &cmd, lang).unwrap();
+            let plain = card(json!({"action":"search_voices"}));
+            assert!(plain.contains('8') && !plain.contains(Key::AgentVoiceRemeasure.get(lang)));
+            let search = card(
+                json!({"action":"search_voices","name":"Solo","refresh":true,"limit":4,
+                "like":{"voice":"ref.vvm","speaker":"Soft"},"targets":{"brightness":0.75,"breathiness":0.25,"depth":0.0},
+                "melody":{"low":60,"high":72}}),
+            );
+            for expected in [
+                "Solo",
+                "Soft",
+                "ref.vvm",
+                "0.75",
+                "0.25",
+                Key::VoiceAxisDepth.get(lang),
+                Key::AgentVoiceRemeasure.get(lang),
+            ] {
+                assert!(search.contains(expected), "{search}");
+            }
+            assert!(search.contains(&auris_session::prelude::midi_name(72)));
+            let all = card(json!({"action":"measure_voice_range","voice":"a.vvm"}));
+            let one = card(
+                json!({"action":"measure_voice_range","voice":"a.vvm","speakers":["Whisper"]}),
+            );
+            assert!(all.contains(Key::AgentVoiceAllSpeakers.get(lang)));
+            assert!(one.contains("Whisper") && !one.contains(Key::AgentVoiceAllSpeakers.get(lang)));
+        }
+    }
+
+    #[test]
+    fn lyric_cards_show_readings_separately_from_words_and_keep_the_singer() {
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead");
+        let card = |cmd| edit_details(&session, &cmd, auris_i18n::Language::Japanese).unwrap();
+        let text = card(
+            json!({"action":"analyze_lyrics","text":"空","readings":[{"phrase":1,"kana":"そら"}],"fit":[{"phrase":1,"notes":2}]}),
+        );
+        assert!(text.contains("空") && text.contains("そら") && text.contains('2'));
+        let accent = card(
+            json!({"action":"lyric_accent","track":track.0,"accents":[{"line":3,"accent":"そ＼ら"}]}),
+        );
+        assert!(accent.contains("Lead") && accent.contains("#3") && accent.contains("そ＼ら"));
+        assert!(card(json!({"action":"lyric_rhythm","track":track.0})).contains("Lead"));
+        let page = card(
+            json!({"action":"inspect_singer","track":track.0,"offset":128,"section_offset":16}),
+        );
+        assert!(page.contains("129") && page.contains("17"));
     }
 
     #[test]

@@ -648,11 +648,7 @@ impl Approval {
             ),
             Command::SearchVoices { .. } | Command::MeasureVoiceRange { .. } => (
                 "measuring installed singing voices",
-                format!(
-                    "{}\n{}",
-                    Key::VoiceMap.get(ui_language()),
-                    serde_json::to_string_pretty(&command).ok()?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::ListVoices { .. } | Command::SetSingerVoice { .. } | Command::Sing { .. } => (
                 match &parsed {
@@ -664,13 +660,9 @@ impl Approval {
                     key.get(ui_language())
                 })?,
             ),
-            Command::InspectSinger { track, .. } => (
+            Command::InspectSinger { .. } => (
                 "inspecting a singer",
-                format!(
-                    "{} · {}",
-                    Key::TrackKindSinger.get(ui_language()),
-                    track_name(*track)
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::DiagnoseSong { .. } | Command::RepairLyrics { .. } => (
                 match &parsed {
@@ -682,25 +674,17 @@ impl Approval {
                     key.get(ui_language())
                 })?,
             ),
-            Command::AnalyzeLyrics { text, .. } => (
+            Command::AnalyzeLyrics { .. } => (
                 "analyzing lyrics",
-                format!(
-                    "{} · {}",
-                    Key::HistoryLyrics.get(ui_language()),
-                    approval_value(text)
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::LyricAccent { track, .. }
-                if editor.session().japanese_dictionary().is_some() =>
-            {
-                (
-                    "checking lyric accents",
-                    format!("lyric_accent · {}", track_name(*track)),
-                )
-            }
-            Command::LyricRhythm { track } => (
+            Command::LyricAccent { .. } if editor.session().japanese_dictionary().is_some() => (
+                "checking lyric accents",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
+            Command::LyricRhythm { .. } => (
                 "checking lyric rhythm",
-                format!("lyric_rhythm · {}", track_name(*track)),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::WriteLyrics { .. } => (
                 "writing lyrics and captions",
