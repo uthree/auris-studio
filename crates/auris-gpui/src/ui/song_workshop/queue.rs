@@ -18,6 +18,24 @@ pub(crate) struct ParkedQueue {
 }
 
 impl SongWorkshop {
+    pub(crate) fn check_draft_songs(
+        &self,
+        extra: Option<&std::path::PathBuf>,
+        lang: auris_i18n::Language,
+    ) -> Result<(), String> {
+        crate::ui::attachment_feedback::song_capacity(
+            self.snapshot
+                .as_ref()
+                .map_or(0, |s| s.document.inputs.len()),
+            self.queued
+                .iter()
+                .chain(self.in_flight.iter())
+                .flat_map(|brief| &brief.attachments),
+            self.references.attachments.iter().chain(extra),
+            lang,
+        )
+    }
+
     /// Keep the queue of the conversation just left, `left`, and take up the one of `opened`.
     pub(super) fn swap_queue(&mut self, left: String, opened: &str) {
         // A message in flight went to the conversation that was left, ahead of the switch.
@@ -130,6 +148,10 @@ impl AurisApp {
             .all(|path| s.references.attached_here.contains(path))
         {
             s.references.attachment_error = Some(Key::AgentQueueReattach.get(language).into());
+            return false;
+        }
+        if let Err(error) = s.check_draft_songs(None, language) {
+            s.references.attachment_error = Some(error);
             return false;
         }
         if let Err(error) = crate::ui::attachment_feedback::workshop(

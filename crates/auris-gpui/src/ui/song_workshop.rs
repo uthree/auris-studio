@@ -602,6 +602,11 @@ impl AurisApp {
             cx.notify();
             return;
         }
+        if let Err(error) = s.check_draft_songs(None, self.language) {
+            s.references.attachment_error = Some(error);
+            cx.notify();
+            return;
+        }
         if let Err(error) = super::attachment_feedback::workshop(
             &s.preferences,
             &s.references.attachments,
@@ -2872,6 +2877,51 @@ mod tests {
         crate::harness::paint(&app, cx);
         crate::harness::click("song-choices-1-send", cx);
         assert_eq!(sent_text(&commands).as_deref(), Some("- Bright\n- Dark"));
+    }
+
+    #[gpui::test]
+    fn workshop_queue_reserves_song_slots_before_the_next_file_picker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx) = crate::harness::open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.show_project_chooser(window, cx);
+                this.open_song_workshop(window, cx);
+            })
+        });
+        make_ready(&app, cx);
+        app.update(cx, |this, cx| {
+            let limit = auris_agent::workshop::MAX_CONVERSATION_INPUTS;
+            let s = this.song_workshop.as_mut().unwrap();
+            s.preferences.model = "test".into();
+            s.preferences.provider = "ollama".into();
+            for n in 0..limit {
+                s.queued.push_back(queue::QueuedBrief {
+                    text: "Mix".into(),
+                    attachments: vec![format!("song{n}.auris").into()],
+                });
+            }
+            s.brief = TextField::new("Add another");
+            let song = std::path::PathBuf::from("another.auris");
+            this.attach_music_files(std::slice::from_ref(&song), cx);
+            let s = this.song_workshop.as_mut().unwrap();
+            assert!(s.references.attachments.is_empty());
+            assert!(
+                s.references
+                    .attachment_error
+                    .as_ref()
+                    .unwrap()
+                    .contains(&limit.to_string())
+            );
+            assert_eq!(s.brief.content(), "Add another");
+            s.queued.pop_back();
+            this.attach_music_files(std::slice::from_ref(&song), cx);
+            assert!(this.enqueue_workshop_brief(false));
+            let s = this.song_workshop.as_ref().unwrap();
+            assert_eq!(s.queued.len(), limit);
+            assert_eq!(s.queued.back().unwrap().attachments, [song]);
+        });
     }
 
     #[gpui::test]

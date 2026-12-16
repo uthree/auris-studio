@@ -2260,6 +2260,10 @@ impl PianoRoll {
                 state.error = Some(t(Key::AgentAttachmentLimit).into());
                 return;
             }
+            if let Err(error) = state.check_draft_songs(doc, Some(&path)) {
+                state.error = Some(error);
+                return;
+            }
             files.push(path);
         }
         state.references.approved.allow_project(&thread, entry);
@@ -2576,6 +2580,7 @@ impl PianoRoll {
             .as_ref()
             .ok_or(t(Key::WorkshopThreadUnavailable))?
             .document;
+        self.workshop.check_draft_songs(doc, None)?;
         self.check_workshop_files(thread, &doc.draft_attachments)
     }
 

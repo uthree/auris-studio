@@ -33,6 +33,37 @@ pub(crate) fn validate(
     Ok(())
 }
 
+/// Reserve song slots for earlier queued briefs. Ordinary files have a separate limit.
+pub(crate) fn song_capacity<'a>(
+    captured: usize,
+    waiting: impl IntoIterator<Item = &'a PathBuf>,
+    draft: impl IntoIterator<Item = &'a PathBuf>,
+    lang: Language,
+) -> Result<(), String> {
+    use auris_agent::workshop::{MAX_CONVERSATION_INPUTS, is_project_file};
+    let requested = draft
+        .into_iter()
+        .filter(|file| is_project_file(file))
+        .count();
+    if requested == 0 {
+        return Ok(());
+    }
+    let reserved = waiting
+        .into_iter()
+        .filter(|file| is_project_file(file))
+        .count();
+    if requested
+        > MAX_CONVERSATION_INPUTS
+            .saturating_sub(captured)
+            .saturating_sub(reserved)
+    {
+        return Err(Key::WorkshopSongLimit
+            .get(lang)
+            .replace("{limit}", &MAX_CONVERSATION_INPUTS.to_string()));
+    }
+    Ok(())
+}
+
 /// Workshop projects are opened locally, outside the model attachment pipeline.
 pub(crate) fn workshop(
     prefs: &AgentPreferences,
@@ -68,6 +99,20 @@ pub(crate) fn audio_hint<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workshop_song_capacity_counts_only_projects_and_keeps_text_available() {
+        let max = auris_agent::workshop::MAX_CONVERSATION_INPUTS;
+        let queue = [PathBuf::from("one.AURIS"), PathBuf::from("lyrics.txt")];
+        let draft = [PathBuf::from("two.auris"), PathBuf::from("beat.mid")];
+        for lang in [Language::English, Language::Japanese] {
+            assert!(song_capacity(max - 2, &queue, &draft, lang).is_ok());
+            let error = song_capacity(max - 1, &queue, &draft, lang).unwrap_err();
+            assert!(error.contains(&max.to_string()) && !error.contains('{'));
+            assert!(song_capacity(max, &queue, &draft[1..], lang).is_ok());
+            assert!(song_capacity(max, &queue, [], lang).is_ok());
+            assert!(song_capacity(max - 1, [], &draft, lang).is_ok());
+        }
+    }
 
     #[test]
     fn attachment_feedback_tracks_the_destination_and_keeps_projects_local() {

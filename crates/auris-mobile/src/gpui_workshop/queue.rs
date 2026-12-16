@@ -13,6 +13,23 @@ pub(super) struct Queue {
 }
 
 impl State {
+    pub(super) fn check_draft_songs(
+        &self,
+        doc: &Document,
+        extra: Option<&PathBuf>,
+    ) -> Result<(), String> {
+        crate::attachment_feedback::song_capacity(
+            doc.inputs.len(),
+            self.queues
+                .get(&doc.thread_id)
+                .into_iter()
+                .flat_map(|q| q.items.iter())
+                .flat_map(|brief| &brief.attachments),
+            doc.draft_attachments.iter().chain(extra),
+            ui_language(),
+        )
+    }
+
     pub(super) fn should_queue(&self) -> bool {
         self.snapshot.as_ref().is_some_and(|s| {
             s.planning
