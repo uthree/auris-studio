@@ -17,6 +17,67 @@ pub enum OrnamentHandle {
     Vibrato,
 }
 
+/// A menu action records the intended state, independent of its translated label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OrnamentAction {
+    Scoop(bool),
+    Fall(bool),
+    Vibrato(bool),
+    Reset,
+}
+
+impl OrnamentAction {
+    pub(super) fn label(self) -> auris_i18n::Key {
+        use auris_i18n::Key;
+        match self {
+            Self::Scoop(true) => Key::MenuAddScoop,
+            Self::Scoop(false) => Key::MenuRemoveScoop,
+            Self::Fall(true) => Key::MenuAddFall,
+            Self::Fall(false) => Key::MenuRemoveFall,
+            Self::Vibrato(true) => Key::MenuAddVibrato,
+            Self::Vibrato(false) => Key::MenuRemoveVibrato,
+            Self::Reset => Key::MenuResetOrnaments,
+        }
+    }
+}
+
+/// A single ornament already has its own remove action.
+pub(super) fn ornament_actions(note: &Note) -> impl Iterator<Item = OrnamentAction> {
+    use OrnamentAction::*;
+    let present = [
+        note.scoop.is_some(),
+        note.fall.is_some(),
+        note.vibrato.is_some(),
+    ];
+    [Scoop(!present[0]), Fall(!present[1]), Vibrato(!present[2])]
+        .into_iter()
+        .chain((present.into_iter().filter(|on| *on).count() >= 2).then_some(Reset))
+}
+
+#[test]
+fn ornament_menu_tracks_all_eight_note_states() {
+    use OrnamentAction::*;
+    for mask in 0u8..8 {
+        let mut note = Note::new(60, Ticks::ZERO, Ticks::QUARTER);
+        note.scoop = (mask & 1 != 0).then(Default::default);
+        note.fall = (mask & 2 != 0).then(Default::default);
+        note.vibrato = (mask & 4 != 0).then(Default::default);
+        let actions: Vec<_> = ornament_actions(&note).collect();
+        assert_eq!(
+            actions[..3],
+            [
+                Scoop(mask & 1 == 0),
+                Fall(mask & 2 == 0),
+                Vibrato(mask & 4 == 0)
+            ]
+        );
+        assert_eq!(
+            actions.get(3).copied(),
+            (mask.count_ones() >= 2).then_some(Reset)
+        );
+    }
+}
+
 /// The pitch contour a singer track's frames describe, as drawable runs.
 ///
 /// One run per voiced span — silence is a gap in the line, not a dive to nowhere — each

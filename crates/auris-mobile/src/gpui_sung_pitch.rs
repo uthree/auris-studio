@@ -270,7 +270,7 @@ impl Boundary {
         if editor.session().revision() != self.revision
             || editor.roll_notes().nth(note.index) != Some(note)
         {
-            return Err("The singer clip changed".into());
+            return Err(Key::SingerClipChanged.get(ui_language()).into());
         }
         let duration = self.duration(
             &editor.session().project().tempo_map,
@@ -306,7 +306,7 @@ impl HandleDrag {
     }
     pub(super) fn commit(self, editor: &mut Editor, grid: Grid<'_>) -> Result<()> {
         if editor.roll_clip() != Some(self.clip) || editor.session().revision() != self.revision {
-            return Err("The singer clip changed".into());
+            return Err(Key::SingerClipChanged.get(ui_language()).into());
         }
         let note = editor
             .session()
@@ -349,33 +349,15 @@ pub(super) fn ornament_buttons(
     let revision = editor.session().revision();
     let clip = selected.clip;
     let index = selected.index;
-    for (id, key) in [
-        (
-            "scoop",
-            if note.scoop.is_some() {
-                Key::MenuRemoveScoop
-            } else {
-                Key::MenuAddScoop
-            },
-        ),
-        (
-            "fall",
-            if note.fall.is_some() {
-                Key::MenuRemoveFall
-            } else {
-                Key::MenuAddFall
-            },
-        ),
-        (
-            "vibrato",
-            if note.vibrato.is_some() {
-                Key::MenuRemoveVibrato
-            } else {
-                Key::MenuAddVibrato
-            },
-        ),
-        ("reset-ornaments", Key::MenuResetOrnaments),
-    ] {
+    use roll_singing::OrnamentAction;
+    for action in roll_singing::ornament_actions(note) {
+        let id = match action {
+            OrnamentAction::Scoop(_) => "scoop",
+            OrnamentAction::Fall(_) => "fall",
+            OrnamentAction::Vibrato(_) => "vibrato",
+            OrnamentAction::Reset => "reset-ornaments",
+        };
+        let key = action.label();
         row = row.child(button(id, key.get(ui_language())).on_click(cx.listener(
             move |view, _, _, cx| {
                 view.edit(
@@ -383,27 +365,20 @@ pub(super) fn ornament_buttons(
                         if editor.roll_clip() != Some(clip)
                             || editor.session().revision() != revision
                         {
-                            return Err("The singer clip changed".into());
+                            return Err(Key::SingerClipChanged.get(ui_language()).into());
                         }
                         let session = editor.singer_session();
-                        match key {
-                            Key::MenuAddScoop | Key::MenuRemoveScoop => session.set_note_scoop(
-                                clip,
-                                index,
-                                (key == Key::MenuAddScoop).then(Default::default),
-                            )?,
-                            Key::MenuAddFall | Key::MenuRemoveFall => session.set_note_fall(
-                                clip,
-                                index,
-                                (key == Key::MenuAddFall).then(Default::default),
-                            )?,
-                            Key::MenuAddVibrato | Key::MenuRemoveVibrato => session
-                                .set_note_vibrato(
-                                    clip,
-                                    index,
-                                    (key == Key::MenuAddVibrato).then(Default::default),
-                                )?,
-                            _ => session.clear_note_ornaments(clip, index)?,
+                        match action {
+                            OrnamentAction::Scoop(on) => {
+                                session.set_note_scoop(clip, index, on.then(Default::default))?
+                            }
+                            OrnamentAction::Fall(on) => {
+                                session.set_note_fall(clip, index, on.then(Default::default))?
+                            }
+                            OrnamentAction::Vibrato(on) => {
+                                session.set_note_vibrato(clip, index, on.then(Default::default))?
+                            }
+                            OrnamentAction::Reset => session.clear_note_ornaments(clip, index)?,
                         }
                         Ok(())
                     },
