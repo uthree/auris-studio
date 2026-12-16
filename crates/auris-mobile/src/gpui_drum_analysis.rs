@@ -260,14 +260,16 @@ impl PianoRoll {
                 .child(entry.name.clone())
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::gpui::rems(12. / 16.))
                         .text_color(rgb(0xa5b5cd))
                         .child(status.get(ui_language())),
                 )
                 .children(match outcome {
-                    Some(Outcome::Failed(detail)) => {
-                        Some(div().text_size(px(12.)).child(detail.clone()))
-                    }
+                    Some(Outcome::Failed(detail)) => Some(
+                        div()
+                            .text_size(crate::gpui::rems(12. / 16.))
+                            .child(detail.clone()),
+                    ),
                     _ => None,
                 })
                 .child(
@@ -309,7 +311,7 @@ impl PianoRoll {
                         .flex()
                         .flex_col()
                         .flex_shrink_0()
-                        .text_size(px(12.))
+                        .text_size(crate::gpui::rems(12. / 16.))
                         .text_color(rgb(0xa5b5cd))
                         .child(role.get(ui_language()))
                         .child(detail)

@@ -328,7 +328,7 @@ struct Touch<'a, 'b>(&'a Context<'b, PianoRoll>);
 impl VoiceFinderControls for Touch<'_, '_> {
     fn text(&self, text: String, style: VoiceFinderText) -> AnyElement {
         div()
-            .text_size(px(13.))
+            .text_size(crate::gpui::rems(13. / 16.))
             .when(matches!(style, VoiceFinderText::Danger), |d| {
                 d.text_color(rgb(0xff9988))
             })

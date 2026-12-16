@@ -92,7 +92,7 @@ impl PianoRoll {
                 .child(self.transcript_copy_button(&id, preview, None, cx))
                 .child(
                     button("agent-select-text", Key::AgentSelectText.get(ui_language()))
-                        .text_size(px(13.))
+                        .text_size(crate::gpui::rems(13. / 16.))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             let Some(current) = view.transcript_for_action(&id, preview) else {
                                 return;
@@ -152,7 +152,7 @@ impl PianoRoll {
         );
         button(button_id, label.get(ui_language()))
             .flex_shrink_0()
-            .text_size(px(13.))
+            .text_size(crate::gpui::rems(13. / 16.))
             .on_click(cx.listener(move |view, _, _, cx| {
                 let Some(current) = view.transcript_for_action(&id, preview) else {
                     return;
@@ -980,7 +980,7 @@ impl PianoRoll {
             )
             .children(card.multiple.then(|| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::gpui::rems(12. / 16.))
                     .child(Key::ChoicesMultiple.get(ui_language()))
             }));
         for (index, option) in card.options.iter().enumerate() {
@@ -1018,12 +1018,9 @@ impl PianoRoll {
                         .flex_col()
                         .gap(px(3.))
                         .child(option.label.clone())
-                        .children(
-                            option
-                                .detail
-                                .clone()
-                                .map(|detail| div().text_size(px(12.)).child(detail)),
-                        ),
+                        .children(option.detail.clone().map(|detail| {
+                            div().text_size(crate::gpui::rems(12. / 16.)).child(detail)
+                        })),
                 );
             let choose = choose.clone();
             view = view.child(if ready {

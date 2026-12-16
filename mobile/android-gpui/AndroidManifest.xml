@@ -15,7 +15,7 @@
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:enableOnBackInvokedCallback="true"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|density|uiMode">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|density|uiMode|fontScale">
             <meta-data android:name="android.app.lib_name" android:value="auris_mobile" />
             <!-- Return only. The authorization code stays on the validated loopback socket. -->
             <intent-filter>

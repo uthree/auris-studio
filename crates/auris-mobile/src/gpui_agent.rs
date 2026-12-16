@@ -4025,7 +4025,9 @@ impl PianoRoll {
                 )
             })
         };
-        frame
+        let expanded = crate::gpui_android::body_size() > 18.;
+        let body = frame
+            .when(expanded, |d| d.flex_none().w_full())
             // Keep the decision and Stop buttons above the system gesture area.
             // Connection settings cannot be changed during an active request.
             .when(!awaiting && !self.agent_preview_open(), |frame| {
@@ -4035,7 +4037,7 @@ impl PianoRoll {
                 div()
                     .min_w_0()
                     .text_ellipsis()
-                    .text_size(px(12.))
+                    .text_size(crate::gpui::rems(12. / 16.))
                     .child(profile.server.clone())
             }))
             .when(agent_approval::mode_warns(settings.policy.mode), |frame| {
@@ -4046,7 +4048,7 @@ impl PianoRoll {
                         .child(Key::AgentBypassWarning.get(ui_language())),
                 )
             })
-            .child(transcript)
+            .child(transcript.when(expanded, |list| list.flex_none().h(px(260.))))
             .children(
                 history
                     .active
@@ -4257,25 +4259,40 @@ impl PianoRoll {
                     )
                     .children(attach_files())
                     .children(attach_selection())
-            })
-            .when(
-                self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
-                |frame| {
-                    frame.child(inline_composer(
-                        matches!(self.agent.input, Some((Input::Prompt, _))),
-                        self.agent.composer_text(),
-                        Key::WorkshopMessage,
-                        self.agent.send_label(),
-                        cx,
-                        |view, cx| view.agent_input(Input::Prompt, cx),
-                        |view, cx| {
-                            view.agent.status = view.agent.submit_composer().err();
-                            view.watch_agent_if_needed(cx);
-                            cx.notify();
-                        },
-                    ))
-                },
+            });
+        // A large system font can make the controls taller than the viewport.
+        // Keep the composer reachable while the conversation and controls scroll.
+        let frame = div().flex().flex_col().flex_1().min_h_0().gap(px(8.));
+        let frame = if expanded {
+            frame.child(
+                div()
+                    .id("agent-large-text")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(body),
             )
+        } else {
+            frame.child(body)
+        };
+        frame.when(
+            self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
+            |frame| {
+                frame.child(inline_composer(
+                    matches!(self.agent.input, Some((Input::Prompt, _))),
+                    self.agent.composer_text(),
+                    Key::WorkshopMessage,
+                    self.agent.send_label(),
+                    cx,
+                    |view, cx| view.agent_input(Input::Prompt, cx),
+                    |view, cx| {
+                        view.agent.status = view.agent.submit_composer().err();
+                        view.watch_agent_if_needed(cx);
+                        cx.notify();
+                    },
+                ))
+            },
+        )
     }
 }
 

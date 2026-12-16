@@ -1176,10 +1176,10 @@ impl PianoRoll {
             body = body.child(
                 super::workshop_ui::greeting(
                     px(5.),
-                    |key| div().text_size(px(18.)).child(t(key)),
+                    |key| div().text_size(crate::gpui::rems(18. / 16.)).child(t(key)),
                     |key| {
                         div()
-                            .text_size(px(13.))
+                            .text_size(crate::gpui::rems(13. / 16.))
                             .text_color(rgb(0xc1ccdf))
                             .child(t(key))
                     },

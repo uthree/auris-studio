@@ -367,6 +367,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     _generation_listener: Task<()>,
     #[cfg(target_os = "android")]
+    _text_listener: Task<()>,
+    #[cfg(target_os = "android")]
     document_transfer: Option<&'static str>,
     #[cfg(target_os = "android")]
     audio_export: audio_export::AudioExportState,
@@ -627,6 +629,17 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             _generation_listener: Self::watch_generation_taps(cx),
             #[cfg(target_os = "android")]
+            _text_listener: {
+                let changes = crate::gpui_android::text_changes();
+                cx.spawn(async move |view, cx| {
+                    while changes.recv().await.is_ok() {
+                        if view.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+            },
+            #[cfg(target_os = "android")]
             document_transfer: None,
             #[cfg(target_os = "android")]
             audio_export: audio_export::AudioExportState::new(projects.as_ref()),
@@ -836,6 +849,8 @@ impl PianoRoll {
 
 impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "android")]
+        window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();
         }
@@ -1100,6 +1115,7 @@ impl Render for PianoRoll {
             .items_center()
             .justify_between()
             .h(px(44.))
+            .min_h(crate::gpui::rems(1.9))
             .child(title)
             .child(
                 div()
@@ -1189,6 +1205,7 @@ impl Render for PianoRoll {
                         .flex()
                         .flex_none()
                         .h(px(46.))
+                        .min_h(crate::gpui::rems(1.9))
                         .overflow_x_scroll()
                         .child(strip.flex_none()),
                 )
@@ -1361,6 +1378,7 @@ fn button_frame(id: impl Into<ElementId>) -> Stateful<Div> {
         .id(id)
         .px(px(12.))
         .h(px(36.))
+        .min_h(crate::gpui::rems(1.65))
         .flex()
         .items_center()
         .rounded_full()

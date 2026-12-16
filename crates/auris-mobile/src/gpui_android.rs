@@ -457,3 +457,31 @@ fn bundled_vst3_files(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
     plugins.sort_unstable();
     Ok(plugins)
 }
+
+// Keep the latest size even when Android publishes it before GPUI opens a window.
+static BODY_SIZE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(16.0f32.to_bits());
+static TEXT_CHANGES: std::sync::LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
+    std::sync::LazyLock::new(|| async_channel::bounded(1));
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextSize(
+    _env: ::jni::EnvUnowned<'_>,
+    _class: ::jni::objects::JClass<'_>,
+    size: f32,
+) {
+    if size.is_finite()
+        && size > 0.
+        && BODY_SIZE.swap(size.to_bits(), std::sync::atomic::Ordering::Relaxed) != size.to_bits()
+    {
+        let _ = TEXT_CHANGES.0.try_send(());
+    }
+}
+
+pub(crate) fn body_size() -> f32 {
+    f32::from_bits(BODY_SIZE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub(crate) fn text_changes() -> async_channel::Receiver<()> {
+    TEXT_CHANGES.1.clone()
+}

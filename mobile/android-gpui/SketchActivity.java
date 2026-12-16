@@ -51,6 +51,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static native void previewSearch(String value);
+    private static native void updateTextSize(float logicalPixels);
     private static native void composerHeight(int heightDp);
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
@@ -204,9 +205,23 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    // Convert a 16sp body size to GPUI logical pixels using Android's current font curve.
+    private void publishTextSize() {
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        updateTextSize(android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        publishTextSize();
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        publishTextSize();
         resumed = true;
         refreshGeneration();
         updateScreenPolicy();
@@ -221,6 +236,7 @@ public final class SketchActivity extends NativeActivity {
 
     @Override
     protected void onCreate(Bundle savedState) {
+        publishTextSize();
         super.onCreate(savedState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         if (savedState == null) {
