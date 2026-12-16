@@ -311,6 +311,18 @@ impl SingerPanel {
                 )
             })
             .child(Key::SingerVoiceLabel.get(lang));
+        let status_row = |status: &singer_labels::TakeStatus| {
+            status
+                .row(
+                    lang,
+                    gpui::rgb(0xb7c7dd).into(),
+                    gpui::rgb(0xffbf66).into(),
+                    None,
+                )
+                .w_full()
+                .flex_shrink_0()
+                .text_sm()
+        };
         if let Some(work) = &self.work {
             let cancelled = work.cancelled.load(Ordering::Relaxed);
             let progress = work.progress.load(Ordering::Relaxed);
@@ -333,7 +345,7 @@ impl SingerPanel {
                 .map_or_else(|| format!("#{}", work.track.0), |track| track.name.clone());
             return content
                 .child(active)
-                .child(status)
+                .child(status_row(&singer_labels::TakeStatus::Rendering(status)))
                 .children((!cancelled).then(|| {
                     button("cancel-singer", Key::Cancel.get(ui_language())).on_click(cx.listener(
                         |view, _, _, cx| {
@@ -457,7 +469,7 @@ impl SingerPanel {
             }));
         let Some(info) = info else {
             return content
-                .child(Key::SingerNoVoice.get(ui_language()))
+                .child(status_row(&singer_labels::TakeStatus::NoVoice))
                 .child(frames);
         };
 
@@ -538,7 +550,16 @@ impl SingerPanel {
                         }),
                 );
         }
-        let failure = self.failures.get(&track);
+        let queued = self
+            .timer
+            .as_ref()
+            .is_some_and(|(id, rev, _)| *id == track && *rev == revision)
+            && badge != SingerTakeState::Current;
+        let failure = self.failures.get(&track).filter(|_| !queued);
+        let status =
+            singer_labels::TakeStatus::idle(queued, failure.map(|f| f.message.clone()), || {
+                Some(badge)
+            });
         let is_voicevox = info.backend == BackendKind::Voicevox;
         content
             .children(singer_labels::phoneme_hint(&info.capabilities).map(|hint| {
@@ -563,20 +584,7 @@ impl SingerPanel {
                 )
                 .on_click(cx.listener(move |view, _, _, cx| view.open_voicevox_setup(track, cx)))
             }))
-            .child(
-                if self
-                    .timer
-                    .as_ref()
-                    .is_some_and(|(id, rev, _)| *id == track && *rev == revision)
-                    && badge != SingerTakeState::Current
-                {
-                    Key::SingerQueued
-                } else {
-                    singer_labels::take_key(badge)
-                }
-                .get(lang),
-            )
-            .children(failure.map(|failure| div().text_sm().child(failure.message.clone())))
+            .child(status_row(&status))
             .children(failure.and_then(|f| f.note).map(|(clip, index)| {
                 button("reveal-singer-lyric", Key::SingerRevealLyric.get(lang))
                     .h_auto()
@@ -602,24 +610,15 @@ impl SingerPanel {
                         v.show_panel(super::Panel::Roll, cx);
                     }))
             }))
-            .child(
-                button(
-                    "sing",
-                    if failure.is_some() {
-                        Key::SingerRetry
-                    } else {
-                        Key::CmdSing
-                    }
-                    .get(lang),
-                )
-                .on_click(cx.listener(move |view, _, _, cx| {
+            .children(status.action().map(|action| {
+                button("sing", action.get(lang)).on_click(cx.listener(move |view, _, _, cx| {
                     if is_voicevox {
                         view.confirm_voicevox(track, cx);
                     } else {
                         view.run_singer_action(track, Action::Sing(None), cx);
                     }
-                })),
-            )
+                }))
+            }))
             .child(
                 button(
                     "auto-sing",

@@ -132,51 +132,36 @@ impl AurisApp {
             .is_some_and(|job| job.track == track);
         let queued = self.sung_retry.contains(&track);
         let failure = self.singer_failure(track).map(str::to_string);
-        let state = if rendering {
-            self.t(Key::TakeRendering).to_string()
-        } else if queued {
-            self.t(Key::SingerQueued).to_string()
-        } else if let Some(failure) = &failure {
-            failure.clone()
-        } else if info.is_none() {
-            self.t(Key::SingerNoVoice).to_string()
+        let status = if rendering {
+            labels::TakeStatus::Rendering(self.t(Key::TakeRendering).to_string())
         } else {
-            let state = self.singer_take_badge(track);
-            self.t(labels::take_key(state)).to_string()
+            labels::TakeStatus::idle(queued, failure, || {
+                info.as_ref().map(|_| self.singer_take_badge(track))
+            })
         };
         rows.push(
-            div()
+            status
+                .row(
+                    self.language(),
+                    theme.text_muted,
+                    theme.danger,
+                    rendering.then(|| {
+                        crate::ui::widgets::activity_indicator("singer-activity", theme.accent_text)
+                    }),
+                )
                 .debug_selector(|| "singer-status".into())
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_xs()
-                .text_color(if failure.is_some() && !rendering {
-                    theme.danger
-                } else {
-                    theme.text_muted
-                })
-                .when(rendering, |row| {
-                    row.child(crate::ui::widgets::activity_indicator(
-                        "singer-activity",
-                        theme.accent_text,
-                    ))
-                })
-                .child(div().flex_1().min_w_0().child(state))
                 .into_any_element(),
         );
         if let Some(row) = labels::take_voice_row(self.project(), track, self.language()) {
             rows.push(row.text_color(theme.text_muted).into_any_element());
         }
-        if info.is_some() && !rendering && !queued {
+        if info.is_some()
+            && let Some(action) = status.action()
+        {
             rows.push(
                 button(
                     "singer-retry",
-                    self.t(if failure.is_some() {
-                        Key::SingerRetry
-                    } else {
-                        Key::CmdSing
-                    }),
+                    self.t(action),
                     ButtonStyle::Normal,
                     false,
                     theme.accent,

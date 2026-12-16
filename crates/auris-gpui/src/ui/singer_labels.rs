@@ -43,6 +43,67 @@ pub(crate) fn take_key(state: SingerTakeState) -> Key {
     }
 }
 
+/// Only the current synthesis state should be visible and actionable.
+pub(crate) enum TakeStatus {
+    Rendering(String),
+    Queued,
+    Failed(String),
+    NoVoice,
+    Ready(SingerTakeState),
+}
+
+impl TakeStatus {
+    pub(crate) fn idle(
+        queued: bool,
+        failure: Option<String>,
+        take: impl FnOnce() -> Option<SingerTakeState>,
+    ) -> Self {
+        if queued {
+            Self::Queued
+        } else if let Some(message) = failure {
+            Self::Failed(message)
+        } else {
+            take().map_or(Self::NoVoice, Self::Ready)
+        }
+    }
+
+    pub(crate) fn action(&self) -> Option<Key> {
+        match self {
+            Self::Ready(_) => Some(Key::CmdSing),
+            Self::Failed(_) => Some(Key::SingerRetry),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn row(
+        &self,
+        lang: auris_i18n::Language,
+        muted: gpui::Hsla,
+        danger: gpui::Hsla,
+        indicator: Option<gpui::AnyElement>,
+    ) -> gpui::Div {
+        use gpui::prelude::*;
+        let text = match self {
+            Self::Rendering(message) | Self::Failed(message) => message.clone(),
+            Self::Queued => Key::SingerQueued.get(lang).to_owned(),
+            Self::NoVoice => Key::SingerNoVoice.get(lang).to_owned(),
+            Self::Ready(state) => take_key(*state).get(lang).to_owned(),
+        };
+        gpui::div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_xs()
+            .text_color(if matches!(self, Self::Failed(_)) {
+                danger
+            } else {
+                muted
+            })
+            .children(indicator)
+            .child(gpui::div().flex_1().min_w_0().child(text))
+    }
+}
+
 pub(crate) fn phoneme_hint(capabilities: &auris_session::VoiceCapabilities) -> Option<Key> {
     (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
         .then_some(Key::VoicevoxPhonemesHint)
@@ -71,6 +132,19 @@ pub(crate) fn select_variant(manifest: &mut LeapSingerManifest, variant: LeapSin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_and_running_takes_cannot_start_a_second_render() {
+        let queued = TakeStatus::idle(true, Some("old failure".into()), || unreachable!());
+        assert!(matches!(queued, TakeStatus::Queued));
+        assert!(queued.action().is_none());
+        assert!(TakeStatus::Rendering("50%".into()).action().is_none());
+        assert!(TakeStatus::idle(false, None, || None).action().is_none());
+        let failed = TakeStatus::idle(false, Some("bad lyric".into()), || unreachable!());
+        assert!(matches!(failed.action(), Some(Key::SingerRetry)));
+        let ready = TakeStatus::idle(false, None, || Some(SingerTakeState::Behind));
+        assert!(matches!(ready.action(), Some(Key::CmdSing)));
+    }
 
     #[test]
     fn rendering_supersedes_a_stale_take() {
