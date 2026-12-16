@@ -1060,6 +1060,10 @@ public final class SketchActivity extends NativeActivity {
                 input.setMinLines(2);
                 input.setMaxLines(4);
             }
+            input.setImeOptions(input.getImeOptions()
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            input.setVerticalScrollBarEnabled(!search);
             input.setTextSize(16);
             input.setHint(hint);
             input.setTextColor(0xffe0e8f5);
@@ -1075,8 +1079,45 @@ public final class SketchActivity extends NativeActivity {
             background.setColor(0xff26635f);
             background.setCornerRadius(24 * density);
             send.setBackground(background);
-            row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, Math.round(48 * density)));
-            android.widget.LinearLayout panel = new android.widget.LinearLayout(this);
+            send.setSingleLine(true);
+            send.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            send.setMinHeight(Math.round(48 * density));
+            row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, -2));
+            android.widget.LinearLayout panel = new android.widget.LinearLayout(this) {
+                @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                    int width = MeasureSpec.getSize(widthSpec);
+                    int height = MeasureSpec.getSize(heightSpec);
+                    // Measure the space above the keyboard again after rotation or IME changes.
+                    boolean shortWindow = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
+                            && height < Math.max(220 * density, 6 * input.getLineHeight());
+                    boolean beside = shortWindow && width >= 480 * density;
+                    setOrientation(beside ? HORIZONTAL : VERTICAL);
+                    setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+                    int available = height;
+                    for (int i = 0; i < getChildCount(); i++) {
+                        android.view.View child = getChildAt(i);
+                        LayoutParams params = (LayoutParams)child.getLayoutParams();
+                        params.width = beside ? (child == row ? 0 : width * 2 / 5) : -1;
+                        params.weight = beside && child == row ? 1 : 0;
+                        params.height = -2;
+                        if (shortWindow && !beside && child != row && child.getVisibility() != GONE) {
+                            params.height = Math.min(height / 3, Math.round(56 * density));
+                            available -= params.height;
+                        }
+                    }
+                    int limit = Math.round(width * (beside ? 0.24f : 0.4f));
+                    if (send.getMaxWidth() != limit) send.setMaxWidth(limit);
+                    if (!search) {
+                        int lines = shortWindow ? Math.max(1, Math.min(4, (available - 2 * pad
+                                - input.getCompoundPaddingTop() - input.getCompoundPaddingBottom())
+                                / Math.max(1, input.getLineHeight()))) : 4;
+                        int minimum = shortWindow ? 1 : 2;
+                        if (input.getMinLines() != minimum) input.setMinLines(minimum);
+                        if (input.getMaxLines() != lines) input.setMaxLines(lines);
+                    }
+                    super.onMeasure(widthSpec, heightSpec);
+                }
+            };
             panel.setOrientation(android.widget.LinearLayout.VERTICAL);
             android.widget.HorizontalScrollView suggestions = new android.widget.HorizontalScrollView(this);
             android.widget.LinearLayout options = new android.widget.LinearLayout(this);
