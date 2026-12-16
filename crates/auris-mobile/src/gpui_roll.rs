@@ -954,9 +954,9 @@ impl Render for PianoRoll {
                 || self.project_browser.about.is_some()
                 || self.editor.is_err())
         {
-            return panel
-                .children(self.message.clone())
-                .child(self.render_projects(cx));
+            return panel.children(self.message.clone()).child(
+                self.render_projects(window.viewport_size().width - left - right >= px(700.), cx),
+            );
         }
         let Ok(_editor) = &self.editor else {
             return panel.children(self.editor.as_ref().err().map(ToString::to_string));

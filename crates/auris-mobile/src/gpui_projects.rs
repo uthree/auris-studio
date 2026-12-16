@@ -299,7 +299,7 @@ impl PianoRoll {
             })
     }
 
-    pub(super) fn render_projects(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_projects(&self, wide: bool, cx: &Context<Self>) -> Div {
         if let Some(entries) = &self.project_browser.recent {
             return self.render_recent(entries, cx);
         }
@@ -323,12 +323,13 @@ impl PianoRoll {
                 .on_click(cx.listener(|view, _, _, cx| view.close_projects(cx))),
             );
         }
+        let mut actions = div().flex().gap(px(6.)).flex_wrap().items_center();
         if open.is_some() {
-            heading = heading.child(
+            actions = actions.child(
                 button("project-workspace", Key::MobileWorkspace.get(ui_language()))
                     .on_click(cx.listener(|v, _, _, cx| v.open_workspace(String::new(), cx))),
             );
-            heading = heading.child(button("project-history", Panel::History.label()).on_click(
+            actions = actions.child(button("project-history", Panel::History.label()).on_click(
                 cx.listener(|view, _, _, cx| {
                     view.close_projects(cx);
                     view.show_panel(Panel::History, cx);
@@ -351,31 +352,27 @@ impl PianoRoll {
             view.message = None;
             cx.notify();
         }));
-        let content = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap(px(8.))
-            .child(
-                heading
-                    .child(div().flex_1().child(if deleted {
-                        auris_i18n::Key::MobileRecentlyDeleted.get(ui_language())
-                    } else {
-                        auris_i18n::Key::MobileProjects.get(ui_language())
-                    }))
-                    .when(!deleted, |header| {
-                        header.child(
-                            button("project-recent", Key::CmdOpenRecent.get(ui_language()))
-                                .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
-                        )
-                    })
-                    .child(page)
-                    .child(
-                        button("project-about", Key::CmdAbout.get(ui_language()))
-                            .on_click(cx.listener(|view, _, _, cx| view.show_about(cx))),
-                    ),
-            );
+        let heading = heading
+            .flex_shrink_0()
+            .child(div().flex_1().child(if deleted {
+                auris_i18n::Key::MobileRecentlyDeleted.get(ui_language())
+            } else {
+                auris_i18n::Key::MobileProjects.get(ui_language())
+            }));
+        let content = div().flex().flex_col().flex_shrink_0().gap(px(8.)).child(
+            actions
+                .when(!deleted, |header| {
+                    header.child(
+                        button("project-recent", Key::CmdOpenRecent.get(ui_language()))
+                            .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
+                    )
+                })
+                .child(page)
+                .child(
+                    button("project-about", Key::CmdAbout.get(ui_language()))
+                        .on_click(cx.listener(|view, _, _, cx| view.show_about(cx))),
+                ),
+        );
         let content = content.when(!deleted, |content| {
             content
                 .child(
@@ -584,21 +581,43 @@ impl PianoRoll {
                     }),
             )
         });
+        // Keep navigation visible even when the actions alone exceed the viewport.
+        let layout = |list: Div| {
+            let body = div().flex().flex_1().min_h_0().gap(px(8.));
+            let scroll = |id: &'static str| {
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .overflow_y_scroll()
+            };
+            let body = if wide {
+                body.child(scroll("project-actions").child(content))
+                    .child(scroll("project-list").child(list))
+            } else {
+                body.child(scroll("project-browser").child(content).child(list))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(8.))
+                .child(heading)
+                .child(body)
+        };
         let Some(library) = &self.projects else {
-            return content;
+            return layout(div());
         };
         let entries = match library.entries(deleted) {
             Ok(entries) => entries,
-            Err(error) => return content.child(error.to_string()),
+            Err(error) => return layout(div().child(error.to_string())),
         };
-        let list = div()
-            .id("project-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .gap(px(6.));
+        let list = div().flex().flex_col().flex_shrink_0().gap(px(6.));
         let list = list.when_some(
             open.filter(|editor| !deleted && !editor.missing_assets().is_empty()),
             |list, editor| {
@@ -648,13 +667,13 @@ impl PianoRoll {
             }))
         });
         if entries.is_empty() {
-            return content.child(list.child(if deleted {
+            return layout(list.child(if deleted {
                 auris_i18n::Key::MobileNoDeletedProjects.get(ui_language())
             } else {
                 auris_i18n::Key::MobileNoProjects.get(ui_language())
             }));
         }
-        content.child(list.children(entries.iter().map(|entry| {
+        layout(list.children(entries.iter().map(|entry| {
             self.project_row(entry, open.is_some_and(|editor| entry.is_open(editor)), cx)
         })))
     }
