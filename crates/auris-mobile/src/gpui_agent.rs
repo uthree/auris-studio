@@ -59,7 +59,7 @@ use auris_i18n::Key;
 use auris_session::{
     AgentPreferences, SfxDesign,
     conversations::ConversationContent,
-    live_agent::{Command, TrackKind},
+    live_agent::Command,
     prelude::{TrackId, midi_name},
 };
 use serde_json::{Value, json};
@@ -444,48 +444,17 @@ impl Approval {
                 "editing multiple project items",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::AddTrack { name, kind } => (
+            Command::AddTrack { .. } => (
                 "adding a track",
-                format!(
-                    "+ {} · “{name}”",
-                    match kind {
-                        TrackKind::Instrument => Key::TrackKindInstrument,
-                        TrackKind::Drum => Key::TrackKindDrum,
-                        TrackKind::Singer => Key::TrackKindSinger,
-                        TrackKind::Audio => Key::TrackKindAudio,
-                        TrackKind::Bus => Key::TrackKindBus,
-                    }
-                    .get(ui_language())
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::RemoveTrack { track } => {
-                let id = TrackId(*track);
-                editor.project().track(id)?;
-                let layers = editor
-                    .project()
-                    .tracks
-                    .iter()
-                    .filter(|t| editor.session().layer_source(t.id) == Some(id))
-                    .count();
-                let mut summary = format!(
-                    "{} · {}",
-                    crate::gpui_roll::track_edits::TrackEdit::Delete
-                        .label()
-                        .get(ui_language()),
-                    track_name(*track)
-                );
-                if layers > 0 {
-                    summary.push('\n');
-                    summary.push_str(&auris_i18n::messages::agent_detached_layers(
-                        ui_language(),
-                        layers,
-                    ));
-                }
-                ("removing a track", summary)
-            }
-            Command::RenameTrack { track, name } => (
+            Command::RemoveTrack { .. } => (
+                "removing a track",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
+            Command::RenameTrack { .. } => (
                 "renaming a track",
-                format!("{} → “{name}”", track_name(*track)),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::ReportStatus { status } => ("reporting progress", approval_value(status)),
             Command::SearchInstrumentsBatch { .. } => (
@@ -518,23 +487,10 @@ impl Approval {
                     format!("{} → {}", track_name(*track), name),
                 )
             }
-            Command::AddClip {
-                track,
-                name,
-                start_bar,
-                bars,
-                pickup_beats,
-            } => {
-                let pickup = pickup_beats
-                    .map_or_else(String::new, |beats| format!(" with a {beats}-beat pickup"));
-                (
-                    "adding a MIDI clip",
-                    format!(
-                        "Add “{name}” to {} at bar {start_bar} for {bars} bar(s){pickup}.",
-                        track_name(*track),
-                    ),
-                )
-            }
+            Command::AddClip { .. } => (
+                "adding a MIDI clip",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::InspectInstrument { track, .. } => {
                 ("reading instrument parameters", track_name(*track))
             }

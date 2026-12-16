@@ -557,6 +557,22 @@ fn sample_changes(
     changes.join(" · ")
 }
 
+fn added_track(item: &serde_json::Value, language: auris_i18n::Language) -> Option<String> {
+    let kind = match item["kind"].as_str()? {
+        "instrument" => Key::TrackKindInstrument,
+        "drum" => Key::TrackKindDrum,
+        "singer" => Key::TrackKindSinger,
+        "audio" => Key::TrackKindAudio,
+        "bus" => Key::TrackKindBus,
+        _ => return None,
+    };
+    Some(format!(
+        "+ {} · {}",
+        kind.get(language),
+        vocal_excerpt(item["name"].as_str()?)
+    ))
+}
+
 /// Summarize every target in the same order as the atomic session command.
 fn batch_details(
     session: &auris_session::Session,
@@ -596,15 +612,7 @@ fn batch_details(
                 vocal_details(session, &single, t)?
             }
             "tracks" => {
-                let kind = match item["kind"].as_str()? {
-                    "instrument" => Key::TrackKindInstrument,
-                    "drum" => Key::TrackKindDrum,
-                    "singer" => Key::TrackKindSinger,
-                    "audio" => Key::TrackKindAudio,
-                    "bus" => Key::TrackKindBus,
-                    _ => return None,
-                };
-                let mut text = format!("+ {} · {}", t(kind), vocal_excerpt(item["name"].as_str()?));
+                let mut text = added_track(item, language)?;
                 if let Some(sound) = item["sound_id"].as_str() {
                     text.push_str(&format!(" · {}", vocal_excerpt(sound)));
                 }
@@ -957,6 +965,61 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "add_track" => added_track(command, language),
+        action @ ("remove_track" | "rename_track" | "add_clip") => {
+            let id = auris_session::prelude::TrackId(command["track"].as_u64()?);
+            let track = session.project().track(id)?;
+            let target = format!(
+                "{} #{} · {}",
+                t(Key::Track),
+                id.0,
+                vocal_excerpt(&track.name)
+            );
+            match action {
+                "remove_track" => {
+                    let mut text = format!("{} · {target}", t(Key::CmdDeleteTrack));
+                    let layers = session
+                        .project()
+                        .tracks
+                        .iter()
+                        .filter(|other| session.layer_source(other.id) == Some(id))
+                        .map(|other| format!("#{} {}", other.id.0, vocal_excerpt(&other.name)))
+                        .collect::<Vec<_>>();
+                    if !layers.is_empty() {
+                        text.push('\n');
+                        text.push_str(&auris_i18n::messages::agent_detached_layers(
+                            language,
+                            layers.len(),
+                        ));
+                        text.push_str(&format!("\n{}", layers.join(", ")));
+                    }
+                    Some(text)
+                }
+                "rename_track" => Some(format!(
+                    "{target} → {}",
+                    vocal_excerpt(command["name"].as_str()?)
+                )),
+                _ => {
+                    let span = approval_bars(
+                        command["start_bar"].as_u64()?,
+                        command["bars"].as_u64()?,
+                        language,
+                    )?;
+                    let mut text = format!(
+                        "{target}\n+ MIDI · {} · {span}",
+                        vocal_excerpt(command["name"].as_str()?)
+                    );
+                    if !command["pickup_beats"].is_null() {
+                        let beats = command["pickup_beats"].as_f64()?;
+                        text.push_str(" · ");
+                        text.push_str(
+                            &t(Key::AgentClipPickup).replace("{beats}", &beats.to_string()),
+                        );
+                    }
+                    Some(text)
+                }
+            }
+        }
         "edit_notes" => note_edit_summary(session, command["edits"].as_array()?, language),
         "setup_tracks" | "set_harmony" | "generate_phrases" | "edit_clips"
         | "write_lyrics_batch" => batch_details(session, command, language),
@@ -1727,6 +1790,43 @@ mod tests {
         for text in ["Keys", "a.wav", "b.wav", "48"] {
             assert!(samples.contains(text));
         }
+    }
+
+    #[test]
+    fn track_cards_show_stable_targets_pickups_and_detached_layers() {
+        use auris_i18n::Language::{English, Japanese};
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("Lead").unwrap();
+        let layer = session.add_default_layer_track(track, "Octave").unwrap();
+        let card = |cmd, lang| edit_details(&session, &cmd, lang).unwrap();
+        let add = json!({"action":"add_track","kind":"singer","name":"Solo"});
+        assert!(card(add, Japanese).contains(Key::TrackKindSinger.get(Japanese)));
+        let rename = card(
+            json!({"action":"rename_track","track":track.0,"name":"Pad"}),
+            English,
+        );
+        assert!(rename.contains("Lead") && rename.contains("Pad"));
+        let mut clip = json!({"action":"add_clip","track":track.0,"name":"Hook","start_bar":3,"bars":4,"pickup_beats":0.5});
+        let text = card(clip.clone(), English);
+        assert!(
+            text.contains("Lead")
+                && text.contains("Hook")
+                && text.contains("bars 3–6")
+                && text.contains("0.5")
+        );
+        assert!(card(clip.clone(), Japanese).contains("0.5"));
+        clip["pickup_beats"] = serde_json::Value::Null;
+        assert!(!card(clip.clone(), English).contains("pickup"));
+        clip["bars"] = json!(0);
+        assert!(edit_details(&session, &clip, English).is_none());
+        let remove = card(json!({"action":"remove_track","track":track.0}), Japanese);
+        assert!(
+            remove.contains("Lead")
+                && remove.contains("Octave")
+                && remove.contains(&format!("#{}", layer.0))
+        );
+        assert_eq!(session.layer_source(layer), Some(track));
     }
 
     #[test]
