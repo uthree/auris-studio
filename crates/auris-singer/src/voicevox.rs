@@ -530,15 +530,59 @@ fn response_error(endpoint: &str, status: u16, reader: impl Read) -> SingError {
     SingError::Inference(format!("VOICEVOX {endpoint}: HTTP {status}: {detail}"))
 }
 
-fn request_error(endpoint: &str, error: ureq::Error) -> SingError {
-    let reason = error.to_string();
+fn request_error(endpoint: &str, error: reqwest::Error) -> SingError {
+    let reason = error.without_url().to_string();
     SingError::Inference(format!(
         "VOICEVOX {endpoint}: Check that VOICEVOX Engine is running, then try again. {reason}"
     ))
 }
 
+async fn read_response(
+    request: reqwest::RequestBuilder,
+    endpoint: &str,
+    limit: usize,
+    resource: &'static str,
+) -> Result<Vec<u8>, SingError> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|e| request_error(endpoint, e))?;
+    let status = response.status();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| request_error(endpoint, e))?
+    {
+        if !status.is_success() {
+            bytes.extend_from_slice(&chunk[..chunk.len().min(8192 - bytes.len())]);
+            if bytes.len() == 8192 {
+                break;
+            }
+            continue;
+        }
+        let size = bytes.len().saturating_add(chunk.len());
+        if size > limit {
+            return Err(SingError::TooLarge {
+                resource,
+                observed: Some(size),
+                limit,
+            });
+        }
+        bytes
+            .try_reserve(chunk.len())
+            .map_err(|_| SingError::Allocation { resource })?;
+        bytes.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        return Err(response_error(endpoint, status.as_u16(), &bytes[..]));
+    }
+    Ok(bytes)
+}
+
 pub(crate) struct VoicevoxBackend {
     agent: ureq::Agent,
+    synthesis_client: std::sync::OnceLock<reqwest::Client>,
     config: VoicevoxConfig,
     info: VoiceInfo,
     path: PathBuf,
@@ -773,6 +817,7 @@ impl VoicevoxBackend {
         };
         Ok(Self {
             agent,
+            synthesis_client: Default::default(),
             config,
             info,
             path: path.to_path_buf(),
@@ -782,28 +827,102 @@ impl VoicevoxBackend {
         })
     }
 
-    fn post_json(&self, endpoint: &str, style: u32, body: Value) -> Result<Value, SingError> {
+    // A singer can run on a GUI worker or inside an agent runtime. Keep network
+    // futures on one independent I/O worker and poll the caller's cancellation
+    // callback here, without moving the score or callback between threads.
+    fn post_with(
+        &self,
+        endpoint: &'static str,
+        style: u32,
+        body: Value,
+        limit: usize,
+        resource: &'static str,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<u8>, SingError> {
+        use std::sync::{LazyLock, mpsc};
+        use std::time::Duration;
+        static IO: LazyLock<std::io::Result<tokio::runtime::Runtime>> = LazyLock::new(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("voicevox-http")
+                .enable_all()
+                .build()
+        });
+        let io = IO
+            .as_ref()
+            .map_err(|e| SingError::Inference(e.to_string()))?;
+        let client = if let Some(client) = self.synthesis_client.get() {
+            client.clone()
+        } else {
+            let mut builder = reqwest::Client::builder();
+            // NativeActivity does not bundle the JVM platform verifier.
+            #[cfg(target_os = "android")]
+            {
+                builder = builder.tls_certs_only(
+                    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                        .iter()
+                        .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+                );
+            }
+            if self.automatic_access_safe {
+                builder = builder
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none());
+            }
+            let client = builder.build().map_err(|e| request_error(endpoint, e))?;
+            self.synthesis_client.get_or_init(|| client).clone()
+        };
+        let url = format!("{}{endpoint}?speaker={style}", self.config.url);
+        let request = client.post(url).json(&body);
+        drop(body);
+        let (send, receive) = mpsc::channel();
+        let job = io.spawn(async move {
+            let result = read_response(request, endpoint, limit, resource).await;
+            let _ = send.send(result);
+        });
+        loop {
+            match receive.recv_timeout(Duration::from_millis(80)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) if keep_going() => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    job.abort();
+                    return Err(SingError::Cancelled);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(SingError::Inference("VOICEVOX HTTP worker stopped".into()));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn post_json(
+        &self,
+        endpoint: &'static str,
+        style: u32,
+        body: Value,
+    ) -> Result<Value, SingError> {
+        self.post_json_with(endpoint, style, body, &mut || true)
+    }
+
+    fn post_json_with(
+        &self,
+        endpoint: &'static str,
+        style: u32,
+        body: Value,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<Value, SingError> {
         #[cfg(target_os = "android")]
         if crate::is_voicevox_core(&self.config.url) {
             return native::predict(endpoint, style, body);
         }
-        let url = format!("{}{endpoint}?speaker={style}", self.config.url);
-        let response = self
-            .agent
-            .post(&url)
-            .send_json(body)
-            .map_err(|error| request_error(endpoint, error))?;
-        if !response.status().is_success() {
-            return Err(response_error(
-                endpoint,
-                response.status().as_u16(),
-                response.into_body().into_reader(),
-            ));
-        }
-        let bytes = bounded_bytes(
-            response.into_body().into_reader(),
+        let bytes = self.post_with(
+            endpoint,
+            style,
+            body,
             MAX_TEXT_BYTES,
             "VOICEVOX JSON response",
+            keep_going,
         )?;
         serde_json::from_slice(&bytes)
             .map_err(|error| SingError::Inference(format!("VOICEVOX {endpoint}: {error}")))
@@ -814,6 +933,7 @@ impl VoicevoxBackend {
         style: u32,
         query: Value,
         expected_samples: usize,
+        keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>, SingError> {
         let limit = expected_samples
             .checked_mul(std::mem::size_of::<f32>())
@@ -828,23 +948,13 @@ impl VoicevoxBackend {
         if crate::is_voicevox_core(&self.config.url) {
             return native::render(style, query, limit);
         }
-        let url = format!("{}/frame_synthesis?speaker={style}", self.config.url);
-        let response = self
-            .agent
-            .post(&url)
-            .send_json(query)
-            .map_err(|error| request_error("/frame_synthesis", error))?;
-        if !response.status().is_success() {
-            return Err(response_error(
-                "/frame_synthesis",
-                response.status().as_u16(),
-                response.into_body().into_reader(),
-            ));
-        }
-        bounded_bytes(
-            response.into_body().into_reader(),
+        self.post_with(
+            "/frame_synthesis",
+            style,
+            query,
             limit,
             "VOICEVOX WAV response",
+            keep_going,
         )
     }
 
@@ -1046,10 +1156,11 @@ impl CurveGenerator for VoicevoxBackend {
         // connected first, then keep every rest that leaves the consonant enough room.
         let mut connected = padded.clone();
         bridge_rests(&mut connected, |_, _| true)?;
-        let mut query = self.post_json(
+        let mut query = self.post_json_with(
             "/sing_frame_audio_query",
             style.query_style_id,
             json!({ "notes": connected.notes }),
+            keep_going,
         )?;
         let mut curves_changed = preserve_syllables(&mut query)?;
         validate_query_timing(&mut query, expected)?;
@@ -1066,19 +1177,21 @@ impl CurveGenerator for VoicevoxBackend {
             if !keep_going() {
                 return Err(SingError::Cancelled);
             }
-            query["f0"] = self.post_json(
+            query["f0"] = self.post_json_with(
                 "/sing_frame_f0",
                 style.query_style_id,
                 json!({ "score": padded, "frame_audio_query": query }),
+                keep_going,
             )?;
             validate_query_timing(&mut query, expected)?;
             if !keep_going() {
                 return Err(SingError::Cancelled);
             }
-            query["volume"] = self.post_json(
+            query["volume"] = self.post_json_with(
                 "/sing_frame_volume",
                 style.query_style_id,
                 json!({ "score": padded, "frame_audio_query": query }),
+                keep_going,
             )?;
         }
         validate_query_timing(&mut query, expected)?;
@@ -1485,7 +1598,7 @@ impl VoicevoxBackend {
         if !progress(1, 2) {
             return Err(SingError::Cancelled);
         }
-        let wav = self.synthesize(decode_style, query, expected)?;
+        let wav = self.synthesize(decode_style, query, expected, &mut || progress(1, 2))?;
         if !progress(2, 2) {
             return Err(SingError::Cancelled);
         }
@@ -2380,7 +2493,7 @@ mod tests {
             stream.write_all(&vec![0; limit + 1]).unwrap();
         });
         let error = backend
-            .synthesize(2, json!({}), expected_samples)
+            .synthesize(2, json!({}), expected_samples, &mut || true)
             .expect_err("streamed byte after the derived limit must be rejected");
         assert!(matches!(
             error,
@@ -2390,6 +2503,55 @@ mod tests {
             }
         ));
         server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cancelling_stalled_prediction_or_audio_closes_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let path = temp_connection();
+        let config = connection(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            24_000,
+            93.75,
+            json!([{"name":"Style","query_style_id":1,"decode_style_id":2}]),
+        );
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let backend = VoicevoxBackend::load(&path, Acceleration::Cpu, false).unwrap();
+        for audio in [false, true] {
+            let socket = listener.try_clone().unwrap();
+            let (started, ready) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                read_request(&mut stream);
+                if audio {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\nRIFF")
+                        .unwrap();
+                }
+                started.send(()).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                match stream.read(&mut [0; 1]) {
+                    Ok(0) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                    other => panic!("expected a closed request, got {other:?}"),
+                }
+            });
+            let mut proceed = || ready.try_recv().is_err();
+            let error = if audio {
+                backend
+                    .synthesize(2, json!({}), 100, &mut proceed)
+                    .unwrap_err()
+            } else {
+                backend
+                    .post_json_with("/sing_frame_audio_query", 1, json!({}), &mut proceed)
+                    .unwrap_err()
+            };
+            assert!(matches!(error, SingError::Cancelled), "{error}");
+            server.join().unwrap();
+        }
         std::fs::remove_file(path).unwrap();
     }
 
