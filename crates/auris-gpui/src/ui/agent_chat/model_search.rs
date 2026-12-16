@@ -216,6 +216,14 @@ pub(crate) fn matches(query: &str, models: &[ModelOption]) -> Vec<usize> {
     matches.into_iter().map(|(_, _, index)| index).collect()
 }
 
+/// A bare /model opens the picker. Only an argument can select a ranked result.
+pub(crate) fn command_match(query: &str, models: &[ModelOption]) -> Option<usize> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    matches(query, models).into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +241,18 @@ mod tests {
             ..Default::default()
         })
         .collect()
+    }
+
+    #[test]
+    fn model_command_requires_an_argument_and_a_ranked_result() {
+        let list = models();
+        for query in ["", "  ", "???", "nonexistent-model"] {
+            assert_eq!(command_match(query, &list), None);
+        }
+        assert_eq!(command_match("gemma4:26b", &list), Some(2));
+        assert_eq!(command_match("lfm3-auido", &list), Some(1));
+        assert_eq!(command_match("lfm3", &list), Some(0));
+        assert_eq!(command_match("lfm3", &[]), None);
     }
 
     #[test]

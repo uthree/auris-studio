@@ -1414,7 +1414,7 @@ impl AgentPanel {
                     self.history.request(Operation::Compact)?;
                     self.queue_paused = true;
                 }
-                "/model" => self.search_models(arg),
+                "/model" => self.start_model_command(arg),
                 _ => return Err(Key::AgentSlashUnknown.get(ui_language()).into()),
             }
         }
@@ -1764,7 +1764,7 @@ impl AgentPanel {
             return Err(Key::AgentSlashBusy.get(ui_language()).into());
         }
         if name == "/model" {
-            self.search_models(arg);
+            self.start_model_command(arg);
         } else {
             self.change_effort(arg)?;
             return Ok(Some(self.workshop_profile_label()));
@@ -1802,14 +1802,6 @@ impl AgentPanel {
             Key::AgentEffort.get(ui_language()),
             reasoning_options::effort_key(profile.effort).get(ui_language())
         )
-    }
-
-    fn search_models(&mut self, query: &str) {
-        self.status = None;
-        let mut picker = model_picker::Picker::default();
-        picker.search(query);
-        picker.fetch(self, false);
-        self.models = Some(picker);
     }
 
     fn effort_choices(&self) -> Vec<auris_session::ReasoningEffort> {
@@ -3106,6 +3098,7 @@ impl PianoRoll {
                         if view.agent.chat_waiting() {
                             view.agent.read_chat_session("status");
                         }
+                        view.agent.finish_model_command();
                         cx.notify();
                         if view
                             .agent

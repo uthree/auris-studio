@@ -538,8 +538,8 @@ impl AurisApp {
                 } else if value.is_empty() {
                     self.accept_workshop_completion("/model ");
                     return true;
-                } else if let Some(&index) =
-                    crate::ui::agent_chat::model_search::matches(value, &s.models).first()
+                } else if let Some(index) =
+                    crate::ui::agent_chat::model_search::command_match(value, &s.models)
                 {
                     self.choose_workshop_model(index);
                     Ok(None)

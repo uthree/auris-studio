@@ -4,6 +4,8 @@ use model_search::ModelOption;
 
 #[derive(Default)]
 pub(super) struct Picker {
+    // Only an explicit command can select once discovery finishes.
+    command_connection: Option<Connection>,
     awaiting_catalog: bool,
     pending: Option<mpsc::Receiver<Result<String, String>>>,
     models: Vec<ModelOption>,
@@ -69,6 +71,7 @@ impl Picker {
     }
 
     pub(super) fn search(&mut self, query: &str) {
+        self.command_connection = None;
         self.query = query.to_owned();
         self.matches = model_search::matches(query, &self.models);
     }
@@ -95,6 +98,70 @@ impl Picker {
                 self.matches = model_search::matches(&self.query, &self.models);
             }
             Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+impl AgentPanel {
+    pub(super) fn start_model_command(&mut self, query: &str) {
+        self.status = None;
+        let mut picker = Picker::default();
+        picker.search(query);
+        if !query.trim().is_empty() {
+            picker.command_connection = Some(self.settings.clone());
+        }
+        picker.fetch(self, false);
+        self.models = Some(picker);
+    }
+
+    pub(super) fn finish_model_command(&mut self) {
+        let Some(picker) = &mut self.models else {
+            return;
+        };
+        if picker.loading() {
+            return;
+        }
+        let Some(original) = picker.command_connection.take() else {
+            return;
+        };
+        if original != self.settings || picker.error.is_some() {
+            return;
+        }
+        let Some(index) = model_search::command_match(&picker.query, &picker.models) else {
+            return;
+        };
+        let name = picker.models[index].name.clone();
+        self.choose_listed_model(index, &name);
+    }
+
+    fn choose_listed_model(&mut self, index: usize, name: &str) {
+        if !self.can_switch_conversation() {
+            return;
+        }
+        let Some(model) = self
+            .models
+            .as_ref()
+            .and_then(|picker| picker.models.get(index))
+            .filter(|model| model.name == name)
+        else {
+            return;
+        };
+        let mut prefs = self.preferences();
+        model.apply_to(&mut prefs);
+        let window = model.context_length;
+        // A listing cannot switch the endpoint bound to the Android credential.
+        let levels = model.efforts.clone();
+        let mut settings = self.settings.clone();
+        settings.profile_mut().model = prefs.model;
+        settings.profile_mut().effort = prefs.effort;
+        match self.save_connection(settings) {
+            Ok(()) => {
+                self.context_window = window;
+                self.model_efforts = levels;
+                self.models = None;
+                self.status = None;
+            }
+            Err(error) => self.status = Some(error),
         }
     }
 }
@@ -164,35 +231,7 @@ impl PianoRoll {
                     .flex_shrink_0()
                     .when(active, |b| b.bg(rgb(0x26635f)))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        if !view.agent.can_switch_conversation() {
-                            return;
-                        }
-                        let Some(model) = view
-                            .agent
-                            .models
-                            .as_ref()
-                            .and_then(|picker| picker.models.get(index))
-                            .filter(|model| model.name == name)
-                        else {
-                            return;
-                        };
-                        let mut prefs = view.agent.preferences();
-                        model.apply_to(&mut prefs);
-                        let window = model.context_length;
-                        // A listing cannot switch the endpoint bound to the Android credential.
-                        let levels = model.efforts.clone();
-                        let mut settings = view.agent.settings.clone();
-                        settings.profile_mut().model = prefs.model;
-                        settings.profile_mut().effort = prefs.effort;
-                        match view.agent.save_connection(settings) {
-                            Ok(()) => {
-                                view.agent.context_window = window;
-                                view.agent.model_efforts = levels;
-                                view.agent.models = None;
-                                view.agent.status = None;
-                            }
-                            Err(error) => view.agent.status = Some(error),
-                        }
+                        view.agent.choose_listed_model(index, &name);
                         cx.notify();
                     })),
             );

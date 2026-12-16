@@ -471,8 +471,9 @@ impl AurisApp {
                         self.accept_agent_completion("/model ");
                         return true;
                     }
-                    let matches = super::model_search::matches(value, &self.agent_chat.models);
-                    if let Some(&index) = matches.first() {
+                    if let Some(index) =
+                        super::model_search::command_match(value, &self.agent_chat.models)
+                    {
                         self.choose_agent_model(index);
                         if self.agent_chat.models_error.is_some() {
                             return true;
