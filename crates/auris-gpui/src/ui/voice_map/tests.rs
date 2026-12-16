@@ -173,6 +173,20 @@ fn browsing_edits_nothing_and_using_a_voice_is_one_undo(cx: &mut TestAppContext)
         (track, this.project().clone())
     });
     paint(&app, cx);
+    app.read_with(cx, |this, _| {
+        let map = this.voice_map.map.as_ref().unwrap();
+        let lang = this.language();
+        let lines = voice_finder::selected_details(&this.session, lang, map, 1);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0], "Test voice");
+        assert!(!lines.join(" ").contains("test.voicevox.json"));
+        assert!(voice_finder::selected_details(&this.session, lang, map, usize::MAX).is_empty());
+        assert!(voice_finder::target_hint(lang, Some("Lead singer")).contains("Lead singer"));
+        assert_eq!(
+            voice_finder::target_hint(lang, None),
+            Key::SingerSelectTrack.get(lang)
+        );
+    });
     let mut utility = map_window(&app, cx);
     // Choosing from the list, narrowing and asking for neighbours change nothing in the song.
     click("voice-all-1", &mut utility);

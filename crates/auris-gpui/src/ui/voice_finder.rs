@@ -584,6 +584,50 @@ pub(crate) struct KeyboardControls {
     pub(crate) singing: bool,
 }
 
+/// Keep the voice bank visible even when two banks expose the same speaker name.
+pub(crate) fn selected_details(
+    session: &Session,
+    language: Language,
+    map: &VoiceMap,
+    index: usize,
+) -> Vec<String> {
+    let Some(point) = map.points().get(index) else {
+        return Vec::new();
+    };
+    let mut lines = vec![point.entry.voice_name.clone()];
+    if let Some(&group) = map.clusters().get(index) {
+        lines.push(voice_group_name(language, map, group));
+    }
+    lines.push(axis_summary(language, point));
+    lines.push(voice_range_text(
+        session,
+        language,
+        &point.entry.voice,
+        &point.entry.speaker,
+    ));
+    lines
+}
+
+/// Use the same captions and ordering on the touch and desktop inspectors.
+pub(crate) fn render_selected_details(
+    controls: &impl VoiceFinderControls,
+    session: &Session,
+    language: Language,
+    map: &VoiceMap,
+    index: usize,
+) -> Vec<AnyElement> {
+    selected_details(session, language, map, index)
+        .into_iter()
+        .map(|text| controls.text(text, VoiceFinderText::Caption))
+        .collect()
+}
+
+/// Name the destination before committing a voice change.
+pub(crate) fn target_hint(language: Language, name: Option<&str>) -> String {
+    name.map(|name| auris_i18n::messages::voice_target(language, name))
+        .unwrap_or_else(|| Key::SingerSelectTrack.get(language).to_owned())
+}
+
 /// The piano and replay controls for the selected speaker.
 pub(crate) fn render_keyboard(
     controls: &impl VoiceFinderControls,

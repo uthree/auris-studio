@@ -559,21 +559,24 @@ impl PianoRoll {
                     rank_by_range(&mut rows, fits);
                 }
                 let section = |el: AnyElement| div().flex_shrink_0().child(el);
-                if let Some(p) = f.selected.and_then(|i| map.points().get(i)) {
+                if let Some(index) = f.selected
+                    && let Some(p) = map.points().get(index)
+                {
                     page = page
                         .child(p.name().to_owned())
-                        .children(
-                            f.selected
-                                .and_then(|i| map.clusters().get(i))
-                                .map(|&group| voice_group_name(lang, map, group)),
+                        .children(render_selected_details(&c, session, lang, map, index))
+                        .child(
+                            c.text(
+                                target_hint(
+                                    lang,
+                                    editor
+                                        .project()
+                                        .track(track)
+                                        .map(|track| track.name.as_str()),
+                                ),
+                                VoiceFinderText::Caption,
+                            ),
                         )
-                        .child(axis_summary(lang, p))
-                        .child(voice_range_text(
-                            session,
-                            lang,
-                            &p.entry.voice,
-                            &p.entry.speaker,
-                        ))
                         .child(
                             div()
                                 .flex()

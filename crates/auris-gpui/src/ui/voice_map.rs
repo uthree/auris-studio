@@ -28,8 +28,8 @@ use super::timbre_map::plot::{TURNS, TimbreView, VIEW_LABELS, plot_data};
 use super::voice_finder::{
     self, KeyboardControls, RangeControls, RangeFits, VoiceFinderAction, VoiceFinderButton,
     VoiceFinderButtonKind, VoiceFinderControls, VoiceFinderRow, VoiceFinderText, VoiceRows,
-    axis_summary, initial_manual_range, rank_by_range, step_range, voice_group_name,
-    voice_range_fits, voice_range_text, voice_rows, voice_targets,
+    initial_manual_range, rank_by_range, step_range, voice_group_name, voice_range_fits,
+    voice_rows, voice_targets,
 };
 
 struct DesktopVoiceFinderControls<'a> {
@@ -780,41 +780,17 @@ impl AurisApp {
                 || self.t(Key::VoiceMapSelect).to_owned(),
                 |p| p.name().to_owned(),
             )));
-        if let Some((index, point)) = shown.zip(point) {
-            inspector = inspector
-                .child(
-                    Label::new(point.entry.voice_name.clone())
-                        .size(TextSize::XSmall)
-                        .color(TextColor::Muted),
-                )
-                .child(
-                    Label::new(voice_group_name(
-                        self.language(),
-                        map,
-                        map.clusters()[index],
-                    ))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Muted),
-                )
-                .child(
-                    Label::new(axis_summary(self.language(), point))
-                        .size(TextSize::XSmall)
-                        .color(TextColor::Muted),
-                )
-                .child(
-                    Label::new(voice_range_text(
-                        &self.session,
-                        self.language(),
-                        &point.entry.voice,
-                        &point.entry.speaker,
-                    ))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Muted),
-                );
+        if let Some(index) = shown {
+            inspector = inspector.children(voice_finder::render_selected_details(
+                &self.voice_finder_controls(cx),
+                &self.session,
+                self.language(),
+                map,
+                index,
+            ));
         }
-        let hint = target
-            .map(|track| auris_i18n::messages::voice_target(self.language(), &track.name))
-            .unwrap_or_else(|| self.t(Key::SingerSelectTrack).to_string());
+        let hint =
+            voice_finder::target_hint(self.language(), target.map(|track| track.name.as_str()));
         inspector
             .child(voice_finder::render_keyboard(
                 &self.voice_finder_controls(cx),
