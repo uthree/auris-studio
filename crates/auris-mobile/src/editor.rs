@@ -3705,6 +3705,11 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn recording_session(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn set_record_device(&mut self, device: Option<String>) -> Result<()> {
         let mut preferences = self.session.audio_preferences().clone();
         preferences.input_device = device;

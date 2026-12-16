@@ -28,6 +28,7 @@ pub(super) struct RecordingState {
 
 #[derive(Clone, Copy)]
 enum MicrophoneUse {
+    Calibrate,
     Melody,
     Record,
     Monitor(TrackId),
@@ -115,6 +116,7 @@ impl PianoRoll {
                 {
                     if granted {
                         let result = match request {
+                            MicrophoneUse::Calibrate => view.measure_input(cx),
                             MicrophoneUse::Melody => {
                                 view.start_reference_take(true, cx);
                                 Ok(())
@@ -123,7 +125,7 @@ impl PianoRoll {
                             MicrophoneUse::Monitor(track) => view.set_monitor(track, true, cx),
                         };
                         if let Err(error) = result {
-                            view.message = Some(error.to_string().into());
+                            view.message = Some(super::failure_text(error.as_ref()).into());
                         }
                     } else {
                         view.message =
@@ -134,6 +136,25 @@ impl PianoRoll {
             });
         })
         .detach();
+    }
+
+    fn measure_input(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        if self.audio.playing || self.monitoring_input() || self.is_recording() {
+            return Err(Key::MobileStopForCalibration.get(ui_language()).into());
+        }
+        self.release_audition();
+        self.stop_reference_audio();
+        self.start_output(|editor| {
+            editor.start_audio()?;
+            if let Err(error) = editor.recording_session().start_input_calibration() {
+                let _ = editor.stop();
+                return Err(error.into());
+            }
+            Ok(())
+        })?;
+        self.audio.set_playing(true);
+        self.ensure_audio_poll(cx);
+        Ok(())
     }
 
     fn toggle_monitor(&mut self, track: TrackId, cx: &mut Context<Self>) {
@@ -221,6 +242,20 @@ pub(super) fn recording_controls(
     cx: &Context<PianoRoll>,
 ) -> Div {
     let panel = div().flex().flex_col().gap(px(8.));
+    let lang = ui_language();
+    if editor.session().calibrating_input() {
+        return panel
+            .child(Key::InputLatency.get(lang))
+            .child(super::recording_ui::input_latency_note(
+                editor.session().audio_preferences(),
+                true,
+                lang,
+            ))
+            .child(
+                button("cancel-input-latency", Key::Cancel.get(lang))
+                    .on_click(cx.listener(|view, _, _, cx| view.stop_transport(cx))),
+            );
+    }
     let channels = editor.input_channels();
     let session = editor.session();
     if let Some(status) = session.recording_status() {
@@ -313,6 +348,49 @@ pub(super) fn recording_controls(
                             view.edit(|editor| editor.set_record_device(device.clone()), cx);
                         }))
                 })),
+        )
+        .child(Key::InputLatency.get(language))
+        .child(Key::MobileCalibrationNote.get(language))
+        .child(super::recording_ui::input_latency_note(
+            session.audio_preferences(),
+            false,
+            language,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(
+                    button(
+                        "measure-input-latency",
+                        Key::MeasureInputLatency.get(language),
+                    )
+                    .when(state.requesting, |b| b.opacity(0.5))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.audio.playing || view.monitoring_input() {
+                            view.message =
+                                Some(Key::MobileStopForCalibration.get(ui_language()).into());
+                            cx.notify();
+                            return;
+                        }
+                        view.request_microphone(MicrophoneUse::Calibrate, cx);
+                    })),
+                )
+                .when(
+                    session.audio_preferences().input_calibration().is_some(),
+                    |row| {
+                        row.child(
+                            button("reset-input-latency", Key::ResetInputLatency.get(language))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    if let Ok(editor) = &mut view.editor {
+                                        editor.recording_session().clear_input_calibration();
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    },
+                ),
         )
         .child(
             button("add-record-track", "+ Audio Track").on_click(cx.listener(|view, _, _, cx| {

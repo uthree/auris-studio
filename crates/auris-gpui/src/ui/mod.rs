@@ -123,7 +123,7 @@ pub(crate) mod voice_policy;
 pub(crate) mod voicevox_form;
 mod workshop_ui;
 pub(crate) use roll_note::AUDITION_VELOCITY;
-mod recording_ui;
+pub(crate) mod recording_ui;
 mod recovery_ui;
 pub mod root;
 pub(crate) mod sample_map;

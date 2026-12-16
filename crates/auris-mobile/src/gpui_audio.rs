@@ -454,6 +454,8 @@ impl PianoRoll {
         self.count_in_beats = 0;
         if let Ok(editor) = &mut self.editor {
             #[cfg(target_os = "android")]
+            editor.recording_session().cancel_input_calibration();
+            #[cfg(target_os = "android")]
             let recorded = editor.stop_recording();
             let stopped = if keep_output {
                 editor.halt_transport();
@@ -508,6 +510,13 @@ impl PianoRoll {
         let Ok(editor) = &mut self.editor else {
             return false;
         };
+        #[cfg(target_os = "android")]
+        if editor.session().calibrating_input()
+            && (self.panel != Panel::Recording || self.project_browser.open)
+        {
+            self.stop_transport(cx);
+            return false;
+        }
         let (position, beats) = match editor.poll_transport() {
             Ok(reading) => reading,
             Err(error) => {
@@ -523,6 +532,14 @@ impl PianoRoll {
                 return false;
             }
         };
+        #[cfg(target_os = "android")]
+        if let Some(result) = editor.recording_session().take_input_calibration() {
+            self.playhead = Some(position);
+            self.audio.set_playing(false);
+            self.count_in_beats = 0;
+            self.message = result.err().map(|error| super::failure_text(&error).into());
+            cx.notify();
+        }
         let mut repaint = self.panel == Panel::Mixer;
         #[cfg(target_os = "android")]
         {

@@ -416,20 +416,7 @@ impl SettingsWindow {
             .read_with(cx, |app, _| app.session.calibrating_input())
             .unwrap_or(false);
         let calibration = audio.input_calibration();
-        let note = if measuring {
-            self.t(Key::MeasuringInputLatency).to_owned()
-        } else {
-            calibration.map_or_else(
-                || self.t(Key::InputLatencyUncalibrated).to_owned(),
-                |found| {
-                    messages::input_latency_measured(
-                        self.language,
-                        found.offset_ms,
-                        found.spread_ms,
-                    )
-                },
-            )
-        };
+        let note = crate::ui::recording_ui::input_latency_note(audio, measuring, self.language);
         let mut buttons = div().flex().gap_2().child(
             Button::new("measure-input-latency", self.t(Key::MeasureInputLatency))
                 .size(ControlSize::Small)

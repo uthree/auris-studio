@@ -52,3 +52,47 @@ pub(super) fn input_choices(
             .map(InputChannels::stereo),
     )
 }
+
+/// Display only the correction for the current device and buffer combination.
+pub(crate) fn input_latency_note(
+    audio: &auris_session::AudioPreferences,
+    measuring: bool,
+    language: Language,
+) -> String {
+    use auris_i18n::Key;
+    if measuring {
+        return Key::MeasuringInputLatency.get(language).to_owned();
+    }
+    audio.input_calibration().map_or_else(
+        || Key::InputLatencyUncalibrated.get(language).to_owned(),
+        |found| messages::input_latency_measured(language, found.offset_ms, found.spread_ms),
+    )
+}
+
+#[test]
+fn input_latency_follows_the_device_and_measurement_state() {
+    use auris_i18n::Key;
+    let mut audio = auris_session::AudioPreferences::default();
+    audio.set_input_calibration(auris_session::InputCalibration {
+        host: audio.host.clone(),
+        input: audio.input_device.clone(),
+        output: audio.device.clone(),
+        block_frames: audio.block_frames,
+        offset_ms: 17.0,
+        spread_ms: 1.0,
+    });
+    let lang = Language::Japanese;
+    assert_eq!(
+        input_latency_note(&audio, false, lang),
+        messages::input_latency_measured(lang, 17.0, 1.0)
+    );
+    assert_eq!(
+        input_latency_note(&audio, true, lang),
+        Key::MeasuringInputLatency.get(lang)
+    );
+    audio.input_device = Some("another microphone".into());
+    assert_eq!(
+        input_latency_note(&audio, false, lang),
+        Key::InputLatencyUncalibrated.get(lang)
+    );
+}
