@@ -990,6 +990,26 @@ impl PianoRoll {
                 .rev()
                 .find(|m| !m.attachments.is_empty())
                 .map_or(0, |m| m.attachments.len());
+            let new_songs = match &request.command {
+                Command::SendTo(_, _, _, files) => files.as_slice(),
+                Command::QueuedTo(_, brief, _, _) => brief.attachments.as_slice(),
+                _ => &[],
+            }
+            .iter()
+            .filter(|file| auris_agent::workshop::is_project_file(file))
+            .filter_map(|file| file.file_stem())
+            .map(|stem| {
+                Key::WorkshopInputProject
+                    .get(ui_language())
+                    .replace("{title}", &stem.to_string_lossy())
+            });
+            let songs = s
+                .document
+                .inputs
+                .iter()
+                .map(|input| super::workshop_ui::input_label(input, ui_language()))
+                .chain(new_songs)
+                .collect::<Vec<_>>();
             let body = div()
                 .id("workshop-confirm")
                 .flex()
@@ -1005,8 +1025,17 @@ impl PianoRoll {
                     ui_language(),
                     count,
                 ))
+                .when(!songs.is_empty(), |body| {
+                    body.child(div().flex_shrink_0().child(t(Key::WorkshopShareSongs)))
+                        .children(
+                            songs
+                                .into_iter()
+                                .map(|label| div().flex_shrink_0().child(label)),
+                        )
+                })
                 .child(
                     row()
+                        .flex_shrink_0()
                         .child(
                             button("cancel-transfer", t(Key::Cancel)).on_click(cx.listener(
                                 |v, _, _, cx| {

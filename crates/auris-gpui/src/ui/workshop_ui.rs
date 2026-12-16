@@ -694,10 +694,72 @@ impl CandidateAction {
     }
 }
 
+/// Show captured songs beside the message that supplied them.
+pub(super) fn message_inputs(
+    doc: &auris_session::workshop::Document,
+    message: usize,
+    language: auris_i18n::Language,
+) -> impl Iterator<Item = (u64, String)> + '_ {
+    doc.inputs
+        .iter()
+        .filter(move |input| input.message == message)
+        .map(move |input| (input.id, input_label(input, language)))
+}
+
+/// Describe the saved copy without exposing paths, lyrics or missing file names.
+pub(super) fn input_label(
+    input: &auris_session::workshop::InputProject,
+    language: auris_i18n::Language,
+) -> String {
+    let mut label = Key::WorkshopInputProject
+        .get(language)
+        .replace("{title}", &input.title);
+    if !input.missing.is_empty() {
+        label.push_str(" · ");
+        label.push_str(
+            &Key::WorkshopMissingInputAssets
+                .get(language)
+                .replace("{count}", &input.missing.len().to_string()),
+        );
+    }
+    label
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn workshop_input_labels_show_only_the_matching_song_and_missing_count() {
+        use auris_i18n::Language;
+        use auris_session::workshop::{Document, InputProject};
+        let mut doc = Document::default();
+        doc.inputs.push(InputProject {
+            id: 12,
+            title: "Moon".into(),
+            origin: "private/song.auris".into(),
+            message: 4,
+            outline: "private lyrics".into(),
+            missing: vec!["private.wav".into(), "strings.sf2".into()],
+        });
+        for language in [Language::English, Language::Japanese] {
+            assert_eq!(message_inputs(&doc, 3, language).count(), 0);
+            let rows = message_inputs(&doc, 4, language).collect::<Vec<_>>();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].0, 12);
+            let label = &rows[0].1;
+            assert_eq!(label, &input_label(&doc.inputs[0], language));
+            assert!(label.contains("Moon") && label.contains('2'));
+            assert!(
+                !label.contains("private") && !label.contains("strings") && !label.contains('{')
+            );
+        }
+        doc.inputs[0].missing.clear();
+        assert_eq!(
+            input_label(&doc.inputs[0], Language::English),
+            "Song to draw from: Moon"
+        );
+    }
     #[test]
     fn failure_labels_distinguish_lookup_missing_and_localized_reasons() {
         use auris_i18n::Language;
@@ -821,23 +883,4 @@ mod tests {
             }
         }
     }
-}
-
-/// Show captured songs beside the message that supplied them.
-pub(super) fn message_inputs(
-    doc: &auris_session::workshop::Document,
-    message: usize,
-    language: auris_i18n::Language,
-) -> impl Iterator<Item = (u64, String)> + '_ {
-    doc.inputs
-        .iter()
-        .filter(move |input| input.message == message)
-        .map(move |input| {
-            (
-                input.id,
-                Key::WorkshopInputProject
-                    .get(language)
-                    .replace("{title}", &input.title),
-            )
-        })
 }
