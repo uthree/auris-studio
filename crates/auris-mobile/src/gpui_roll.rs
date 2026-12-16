@@ -804,7 +804,10 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if let Some(label) = self.document_transfer {
-            return if let Some(progress) = self.render_export_progress(cx) {
+            return if let Some(progress) = self
+                .render_recovery_progress(cx)
+                .or_else(|| self.render_export_progress(cx))
+            {
                 panel.items_center().justify_center().child(progress)
             } else {
                 panel.child(label)

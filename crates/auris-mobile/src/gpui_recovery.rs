@@ -64,6 +64,7 @@ static RELEASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 pub(super) struct Recovery {
     releases: usize,
     snapshots: Vec<RecoverySnapshot>,
+    reading: Option<Arc<AtomicBool>>,
     pub(super) dialog: RecoveryDialog,
 }
 
@@ -96,12 +97,23 @@ impl Recovery {
                     Self {
                         releases,
                         snapshots,
+                        reading: None,
                         dialog,
                     },
                     None,
                 )
             }
             Err(error) => (Self::default(), Some(error.to_string())),
+        }
+    }
+
+    pub(super) fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    pub(super) fn cancel_read(&self) {
+        if let Some(cancelled) = &self.reading {
+            cancelled.store(true, Ordering::Release);
         }
     }
 
@@ -217,7 +229,45 @@ impl PianoRoll {
         })
     }
 
+    pub(super) fn render_recovery_progress(&self, cx: &Context<Self>) -> Option<Div> {
+        let cancelled = self.recovery.reading.as_ref()?;
+        let lang = ui_language();
+        let name = recovery_ui::name(self.recovery.snapshots.first()?, lang);
+        let stopping = cancelled.load(Ordering::Acquire);
+        let request = Arc::clone(cancelled);
+        Some(
+            div()
+                .w_full()
+                .max_w(px(520.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(12.))
+                .p(px(14.))
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .child(messages::recovering(lang, &name)),
+                )
+                .when(stopping, |panel| {
+                    panel.child(Key::ExportCancelling.get(lang))
+                })
+                .when(!stopping, |panel| {
+                    panel.child(button("cancel-recovery", Key::Cancel.get(lang)).on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            request.store(true, Ordering::Release);
+                            cx.notify();
+                        }),
+                    ))
+                }),
+        )
+    }
+
     fn recover_project(&mut self, cx: &mut Context<Self>) {
+        if self.document_transfer.is_some() {
+            return;
+        }
         let Some(snapshot) = self.recovery.snapshots.first().cloned() else {
             return;
         };
@@ -228,21 +278,34 @@ impl PianoRoll {
             let (fresh, job) = library.prepare_recovery(&snapshot, view.editor.as_ref().ok())?;
             log::info!("Recovery preparation: {} ms, reused_session={}", start.elapsed().as_millis(), fresh.is_none());
             let executor = cx.background_executor().clone();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            view.recovery.reading = Some(Arc::clone(&cancelled));
             view.document_transfer = Some(Key::Recover.get(ui_language()));
             cx.spawn(async move |view, cx| {
                 let source = snapshot.clone();
+                let stop = Arc::clone(&cancelled);
                 let (proposed_name, recovered) = executor.spawn(async move {
                     let started = std::time::Instant::now();
                     let name = library.recovery_name(&source);
-                    let result = job.run(&AtomicBool::new(false)).map_err(|error| error.to_string());
+                    let result = job.run(&stop).map_err(|error| error.to_string());
                     log::info!("Recovery background read: {} ms", started.elapsed().as_millis());
                     (name, result)
                 }).await;
                 let cleanup = view.update(cx, |view, cx| {
                     let started = std::time::Instant::now();
+                    if !view.recovery.reading.as_ref().is_some_and(|active| Arc::ptr_eq(active, &cancelled)) {
+                        return None;
+                    }
+                    view.recovery.reading = None;
                     view.document_transfer = None;
+                    // A cancellation can arrive after decoding but before the UI adopts the score.
+                    if cancelled.load(Ordering::Acquire) || matches!(recovered, Ok(None)) {
+                        view.message = Some(Key::BackgroundCommandCancelled.get(ui_language()).into());
+                        cx.notify();
+                        return None;
+                    }
                     let result: Result<_> = (|| {
-                        let recovered = recovered?.ok_or("Project recovery was cancelled")?;
+                        let recovered = recovered?.ok_or(Key::ErrorRecoveryUnavailable.get(ui_language()))?;
                         Editor::adopt_recovery(&mut view.editor, fresh, recovered, proposed_name)
                     })();
                     match result {

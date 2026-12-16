@@ -33,6 +33,7 @@ enum Action {
     Issue,
     Crash,
     Recovery,
+    RecoveryRead,
     Audio,
     Video,
     Processor,
@@ -118,7 +119,7 @@ impl PianoRoll {
             return Some(Action::Take);
         }
         if self.document_transfer.is_some() {
-            return None;
+            return self.recovery.reading().then_some(Action::RecoveryRead);
         }
         if self.issue.is_some() {
             return Some(Action::Issue);
@@ -215,6 +216,7 @@ impl PianoRoll {
                 self.crash = None;
                 self.reviewing_crash = false;
             }
+            Action::RecoveryRead => self.recovery.cancel_read(),
             Action::Recovery => {
                 self.recovery.dialog = RecoveryDialog::Hidden;
                 self.message = None;

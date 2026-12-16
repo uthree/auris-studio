@@ -638,6 +638,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recovery_without_an_open_project_can_cancel_retry_and_stay_unsaved() {
+        use auris_session::Session;
+        use std::sync::atomic::AtomicBool;
+        let root = tempfile::tempdir().unwrap();
+        let registry = root.path().join("Recovery");
+        let mut options = SessionOptions::headless();
+        options.autosave = true;
+        options.recovery_directory = Some(registry.clone());
+        let library = ProjectLibrary::new(root.path().to_owned(), options.clone());
+        let mut source = Session::new(options).unwrap();
+        let original = source
+            .save_as(&root.path().join("Original.auris"))
+            .unwrap()
+            .document;
+        let saved = fs::read(&original).unwrap();
+        source.add_default_instrument_track("Unsaved").unwrap();
+        assert!(source.close_for_recovery().unwrap());
+        library.set_active("").unwrap();
+        let mut current = library.startup();
+        assert!(current.is_err());
+        let snapshot = Session::recovery_snapshots_at(&registry)
+            .unwrap()
+            .into_iter()
+            .find(|entry| entry.document().starts_with(&registry))
+            .unwrap();
+        let copy = fs::read(snapshot.document()).unwrap();
+        for cancel_before_read in [true, false] {
+            let (fresh, job) = library.prepare_recovery(&snapshot, None).unwrap();
+            assert!(fresh.is_some());
+            let result = job.run(&AtomicBool::new(cancel_before_read)).unwrap();
+            assert_eq!(result.is_none(), cancel_before_read);
+            // A late cancellation releases the prepared workspace without committing.
+            drop(result);
+            drop(fresh);
+            assert_eq!(fs::read(snapshot.document()).unwrap(), copy);
+            assert_eq!(fs::read(&original).unwrap(), saved);
+            assert!(library.startup().is_err());
+        }
+        let (fresh, job) = library.prepare_recovery(&snapshot, None).unwrap();
+        let result = job.run(&AtomicBool::new(false)).unwrap().unwrap();
+        let (editor, cleanup) = Editor::adopt_recovery(
+            &mut current,
+            fresh,
+            result,
+            library.recovery_name(&snapshot),
+        )
+        .unwrap();
+        assert!(editor.session().path().is_none());
+        assert!(editor.session().is_dirty());
+        assert_eq!(editor.session().project().tracks[0].name, "Unsaved");
+        cleanup.run().unwrap();
+        assert!(!snapshot.document().exists());
+        assert_eq!(fs::read(&original).unwrap(), saved);
+    }
+
+    #[test]
     fn recovery_reuses_a_clean_session_and_rejects_intervening_edits() {
         use auris_session::Session;
         use std::sync::atomic::AtomicBool;
