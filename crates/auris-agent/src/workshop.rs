@@ -276,6 +276,7 @@ pub struct Snapshot {
     /// Shown only while its stage is the composer's; see [`Snapshot::status_line`].
     pub status: BTreeMap<u64, String>,
     /// Latest failed result per candidate and tool. Local UI only, never model context.
+    /// Absent until inspected. Empty when no local reason was recorded.
     pub tool_failures: BTreeMap<u64, BTreeMap<String, Arc<str>>>,
     /// The director is responding.
     pub planning: bool,
@@ -1605,18 +1606,14 @@ impl Owner {
                     return;
                 };
                 let current = self.snapshot.tool_failures.entry(id).or_default();
-                if candidate
-                    .tools
-                    .iter()
-                    .any(|(name, usage)| usage.failed > 0 && !current.contains_key(name))
-                {
-                    for (name, reason) in composer_log::failures(&self.store.candidate_path(id)) {
-                        if candidate
-                            .tools
-                            .get(&name)
-                            .is_some_and(|usage| usage.failed > 0)
+                if candidate.tools.iter().any(|(name, usage)| {
+                    usage.failed > 0 && current.get(name).is_none_or(|text| text.is_empty())
+                }) {
+                    let mut saved = composer_log::failures(&self.store.candidate_path(id));
+                    for (name, usage) in &candidate.tools {
+                        if usage.failed > 0 && current.get(name).is_none_or(|text| text.is_empty())
                         {
-                            current.entry(name).or_insert(reason);
+                            current.insert(name.clone(), saved.remove(name).unwrap_or_default());
                         }
                     }
                 }
@@ -4249,9 +4246,20 @@ mod tests {
                 .contains("missing basis")
         );
         owner.snapshot.tool_failures.clear();
+        owner.snapshot.document.rounds[0].candidates[0]
+            .tools
+            .insert(
+                "missing_log".into(),
+                auris_session::workshop::ToolUsage {
+                    total: 1,
+                    failed: 1,
+                    ..Default::default()
+                },
+            );
         owner.command(Command::ToolFailures("other".into(), 1));
         assert!(owner.snapshot.tool_failures.is_empty());
         owner.command(Command::ToolFailures(owner.thread_id().to_owned(), 1));
+        assert!(owner.snapshot.tool_failures[&1]["missing_log"].is_empty());
         assert_eq!(
             &*owner.snapshot.tool_failures[&1]["production_record"],
             "missing basis"

@@ -1652,7 +1652,7 @@ impl PianoRoll {
                     card = card.child(
                         tool_details(
                             s,
-                            t(Key::WorkshopLastFailure),
+                            ui_language(),
                             candidate,
                             px(5.),
                             tool_counts(template, &total),

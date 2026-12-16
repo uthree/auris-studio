@@ -277,9 +277,20 @@ pub(super) fn tool_summary<'a>(
     (total, label)
 }
 
+fn failure_label(language: auris_i18n::Language, reason: Option<&str>) -> String {
+    let detail = match reason.map(str::trim) {
+        None => Key::WorkshopCheckingFailure.get(language),
+        Some("") => Key::WorkshopMissingFailure.get(language),
+        Some(text) => {
+            auris_i18n::messages::agent_interruption(text).map_or(text, |key| key.get(language))
+        }
+    };
+    format!("{} · {detail}", Key::WorkshopLastFailure.get(language))
+}
+
 pub(super) fn tool_details<E: IntoElement>(
     snapshot: &Snapshot,
-    failure_label: &'static str,
+    language: auris_i18n::Language,
     candidate: &Candidate,
     gap: gpui::Pixels,
     summary: impl IntoElement,
@@ -295,7 +306,9 @@ pub(super) fn tool_details<E: IntoElement>(
             (name, usage, usage.elapsed_us.saturating_add(pending))
         })
         .collect();
-    tools_by_time.sort_by_key(|(_, _, duration)| std::cmp::Reverse(*duration));
+    // Keep a short failed validation visible above long successful renders.
+    tools_by_time
+        .sort_by_key(|(_, usage, duration)| (usage.failed == 0, std::cmp::Reverse(*duration)));
     div()
         .flex()
         .flex_col()
@@ -306,7 +319,7 @@ pub(super) fn tool_details<E: IntoElement>(
                 .tool_failures
                 .get(&candidate.id)
                 .and_then(|tools| tools.get(name))
-                .filter(|reason| usage.failed > 0 && !reason.is_empty());
+                .map(AsRef::as_ref);
             div()
                 .flex()
                 .flex_col()
@@ -314,11 +327,11 @@ pub(super) fn tool_details<E: IntoElement>(
                 .flex_shrink_0()
                 .gap(gap)
                 .child(row(name, usage, duration))
-                .children(reason.map(|text| {
+                .children((usage.failed > 0).then(|| {
                     div()
                         .min_w_0()
                         .text_sm()
-                        .child(format!("{failure_label} · {text}"))
+                        .child(failure_label(language, reason))
                 }))
         }))
 }
@@ -588,6 +601,23 @@ impl CandidateAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_labels_distinguish_lookup_missing_and_localized_reasons() {
+        use auris_i18n::Language;
+        for lang in [Language::English, Language::Japanese] {
+            assert!(failure_label(lang, None).ends_with(Key::WorkshopCheckingFailure.get(lang)));
+            assert!(
+                failure_label(lang, Some("  ")).ends_with(Key::WorkshopMissingFailure.get(lang))
+            );
+            assert!(
+                failure_label(lang, Some("The agent disconnected"))
+                    .ends_with(Key::AgentWorkerDisconnected.get(lang))
+            );
+            let detail = "Invalid input\noperation.entry.key is required";
+            assert!(failure_label(lang, Some(detail)).ends_with(detail));
+        }
+    }
 
     #[test]
     fn workshop_follow_respects_reading_older_replies() {

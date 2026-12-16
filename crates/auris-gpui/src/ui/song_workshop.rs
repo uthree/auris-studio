@@ -1913,7 +1913,7 @@ impl AurisApp {
             if opened {
                 let details = tool_details(
                     snapshot,
-                    self.t(Key::WorkshopLastFailure),
+                    self.language(),
                     candidate,
                     spacing.xs,
                     Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
@@ -3551,7 +3551,7 @@ mod tests {
                 auris_session::workshop::ToolUsage {
                     total: 3,
                     succeeded: 1,
-                    failed: 1,
+                    failed: 0,
                     interrupted: 0,
                     elapsed_us: 5_000_000,
                 },
@@ -3595,16 +3595,18 @@ mod tests {
                 .as_mut()
                 .unwrap();
             snapshot.progress.clear();
-            snapshot
-                .tool_failures
-                .entry(0)
-                .or_default()
-                .insert("edit_notes".into(), "missing revision".into());
-            snapshot.document.rounds[0].candidates[0]
+            snapshot.tool_failures.entry(0).or_default().insert(
+                "edit_notes".into(),
+                "Invalid input\nmissing revision".into(),
+            );
+            // One of the two pending calls failed while the card was open.
+            // The other was stopped before it returned.
+            let usage = snapshot.document.rounds[0].candidates[0]
                 .tools
                 .get_mut("edit_notes")
-                .unwrap()
-                .interrupt();
+                .unwrap();
+            usage.failed += 1;
+            usage.interrupt();
         });
         crate::harness::paint(&app, cx);
         assert!(cx.debug_bounds("song-candidate-tools-0").is_some());
