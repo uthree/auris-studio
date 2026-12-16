@@ -355,6 +355,14 @@ impl VoiceFinderControls for Touch<'_, '_> {
             .into_any_element()
     }
     fn button(&self, b: VoiceFinderButton, a: VoiceFinderAction) -> AnyElement {
+        if let VoiceFinderButtonKind::Chip = b.kind {
+            return crate::gpui_roll::filter_chip(b.id, b.label)
+                .when(!b.enabled, |chip| chip.opacity(0.45))
+                .when(b.enabled, |chip| {
+                    chip.on_click(self.0.listener(move |v, _, _, cx| v.finder_action(a, cx)))
+                })
+                .into_any_element();
+        }
         let caption = b.tooltip;
         let label = match b.kind {
             VoiceFinderButtonKind::ArrowDown => "-".to_owned(),

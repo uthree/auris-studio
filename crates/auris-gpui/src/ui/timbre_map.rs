@@ -844,34 +844,22 @@ impl AurisApp {
     fn render_timbre_conditions(&self, map: &TimbreMap, cx: &mut Context<Self>) -> AnyElement {
         let spacing = self.theme.atelier.spacing;
         let mut chips = div().flex().flex_wrap().gap(spacing.xs);
-        if let Some(anchor) = self.timbre_map.similar_to.and_then(|i| map.sounds.get(i)) {
+        for (condition, label) in search::conditions(
+            map,
+            self.timbre_map.similar_to,
+            &self.timbre_map.envelope,
+            self.language,
+        ) {
             chips = chips.child(
-                Button::new(
-                    "timbre-similar-chip",
-                    format!("{}: {}", self.t(Key::TimbreMapNearest), anchor.name),
-                )
-                .icon_after(IconName::Close)
-                .size(ControlSize::Small)
-                .tooltip(self.t(Key::TimbreRemoveCondition))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.timbre_map.similar_to = None;
-                    cx.notify();
-                })),
-            );
-        }
-        for (stage, choice) in self.timbre_map.envelope.active() {
-            chips = chips.child(
-                Button::new(
-                    SharedString::from(format!("timbre-envelope-chip-{stage:?}")),
-                    format!("{}: {}", self.t(stage.label()), self.t(choice)),
-                )
-                .icon_after(IconName::Close)
-                .size(ControlSize::Small)
-                .tooltip(self.t(Key::TimbreRemoveCondition))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.timbre_map.envelope.set(stage, 0);
-                    cx.notify();
-                })),
+                Button::new(SharedString::from(condition.id()), label)
+                    .icon_after(IconName::Close)
+                    .size(ControlSize::Small)
+                    .tooltip(self.t(Key::TimbreRemoveCondition))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let state = &mut this.timbre_map;
+                        condition.remove(&mut state.similar_to, &mut state.envelope);
+                        cx.notify();
+                    })),
             );
         }
         chips.into_any_element()

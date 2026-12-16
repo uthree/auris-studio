@@ -388,29 +388,17 @@ impl PianoRoll {
                         cx.notify();
                     })),
             );
-        if let Some(anchor) = state.similar_to.and_then(|index| map.sounds.get(index)) {
-            filter = filter.child(
-                button(
-                    "timbre-similar-chip",
-                    format!("{} · {} ×", t(Key::TimbreMapNearest), anchor.name),
-                )
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.timbre_finder.similar_to = None;
-                    view.timbre_finder.page = 0;
+        for (condition, label) in
+            search::conditions(map, state.similar_to, &state.envelope, ui_language())
+        {
+            filter = filter.child(super::filter_chip(condition.id().into(), label).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    let state = &mut view.timbre_finder;
+                    condition.remove(&mut state.similar_to, &mut state.envelope);
+                    state.page = 0;
                     cx.notify();
-                })),
-            );
-        }
-        for (stage, key) in state.envelope.active() {
-            filter = filter.child(
-                button(
-                    ("timbre-envelope-chip", stage as usize),
-                    format!("{} · {} ×", t(stage.label()), t(key)),
-                )
-                .on_click(
-                    cx.listener(move |view, _, _, cx| view.set_timbre_envelope(stage, 0, cx)),
-                ),
-            );
+                }),
+            ));
         }
         let mut list = div().flex().flex_col().gap(px(6.)).child(filter);
         if open {

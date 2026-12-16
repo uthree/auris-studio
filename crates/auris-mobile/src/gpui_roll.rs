@@ -1285,7 +1285,22 @@ pub(super) fn disclosure_button(
         .child(div().ml(px(5.)).min_w_0().child(label))
 }
 
+/// Keep the dismissal mark visible even when the sound or voice name is long.
+#[cfg(target_os = "android")]
+fn filter_chip(id: SharedString, label: String) -> Stateful<Div> {
+    button_frame(id)
+        .min_h(px(44.))
+        .max_w_full()
+        .gap(px(6.))
+        .child(div().min_w_0().truncate().child(label))
+        .child(div().flex_shrink_0().child("\u{d7}"))
+}
+
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    button_frame(id).child(label.into())
+}
+
+fn button_frame(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .px(px(12.))
@@ -1294,5 +1309,4 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .items_center()
         .rounded_full()
         .bg(rgb(0x354760))
-        .child(label.into())
 }
