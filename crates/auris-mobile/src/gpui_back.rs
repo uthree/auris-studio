@@ -155,6 +155,9 @@ impl PianoRoll {
             }
             return self.project_browser.open.then_some(Action::Projects);
         }
+        if self.project_browser.recent.is_some() {
+            return Some(Action::Projects);
+        }
         if self.editor.is_err() {
             return None;
         }
@@ -225,6 +228,9 @@ impl PianoRoll {
             Action::Video => self.video_export.close_dialog(),
             Action::Processor => self.clip_processor = None,
             Action::About | Action::License => return self.leave_about(cx),
+            Action::Projects if self.project_browser.recent.is_some() => {
+                return self.leave_recent(cx);
+            }
             Action::Projects if self.project_browser.workspace.is_some() => {
                 return self.workspace_back(cx);
             }

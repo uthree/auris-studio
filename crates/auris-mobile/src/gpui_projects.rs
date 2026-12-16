@@ -21,6 +21,8 @@ pub(super) struct ProjectBrowser {
     pub(super) open: bool,
     pub(super) workspace: Option<crate::workspace_files::Folder>,
     deleted: bool,
+    pub(super) recent: Option<Vec<ProjectEntry>>,
+    recent_from_library: bool,
     selected: Option<String>,
     confirm_delete: bool,
     confirm_input: Option<String>,
@@ -211,7 +213,96 @@ impl PianoRoll {
             .child(list)
     }
 
+    pub(super) fn show_recent(&mut self, cx: &mut Context<Self>) {
+        let from_library = self.project_browser.open;
+        self.report_project_operation(cx, |view, cx| {
+            let entries = view.project_library()?.recent_entries()?;
+            if !from_library {
+                view.show_projects(cx);
+            }
+            view.project_browser.recent_from_library = from_library;
+            view.project_browser.recent = Some(entries);
+            Ok(())
+        });
+    }
+
+    pub(super) fn leave_recent(&mut self, cx: &mut Context<Self>) {
+        if self.project_browser.recent_from_library {
+            self.project_browser.recent = None;
+            self.message = None;
+            cx.notify();
+        } else {
+            self.close_projects(cx);
+        }
+    }
+
+    fn render_recent(&self, entries: &[ProjectEntry], cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let list = div()
+            .id("recent-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(6.))
+            .when(entries.is_empty(), |list| {
+                list.child(Key::ChooseRecentEmpty.get(lang))
+            })
+            .children(entries.iter().map(|entry| {
+                let id = entry.id().to_owned();
+                let open = self
+                    .editor
+                    .as_ref()
+                    .is_ok_and(|editor| entry.is_open(editor));
+                let label = if open {
+                    format!("✓ {}", entry.name())
+                } else {
+                    entry.name().to_owned()
+                };
+                button(format!("recent-{id}"), label)
+                    .flex_none()
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_library_entry(&id, cx)))
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        button("recent-back", Key::WorkshopBack.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.leave_recent(cx))),
+                    )
+                    .child(Key::ChooseRecent.get(lang)),
+            )
+            .child(list)
+            .when(!entries.is_empty(), |panel| {
+                panel.child(
+                    button("forget-recent", Key::MenuForgetRecent.get(lang)).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.report_project_operation(cx, |view, _| {
+                                view.project_library()?.forget_recent()?;
+                                view.project_browser.recent = Some(Vec::new());
+                                Ok(())
+                            });
+                        },
+                    )),
+                )
+            })
+    }
+
     pub(super) fn render_projects(&self, cx: &Context<Self>) -> Div {
+        if let Some(entries) = &self.project_browser.recent {
+            return self.render_recent(entries, cx);
+        }
         if let Some(about) = &self.project_browser.about {
             return self.render_about(about, cx);
         }
@@ -273,6 +364,12 @@ impl PianoRoll {
                     } else {
                         auris_i18n::Key::MobileProjects.get(ui_language())
                     }))
+                    .when(!deleted, |header| {
+                        header.child(
+                            button("project-recent", Key::CmdOpenRecent.get(ui_language()))
+                                .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
+                        )
+                    })
                     .child(page)
                     .child(
                         button("project-about", Key::CmdAbout.get(ui_language()))
@@ -684,23 +781,7 @@ impl PianoRoll {
                 auris_i18n::Key::ChooseOpen.get(ui_language()),
             )
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.report_project_operation(cx, |view, cx| {
-                    if !open {
-                        view.prepare_project_switch()?;
-                        let library = view.project_library()?;
-                        let editor = library.open(&open_id)?;
-                        library.set_active(&open_id)?;
-                        view.replace_project(Ok(editor));
-                    }
-                    view.close_projects(cx);
-                    view.message = view
-                        .editor
-                        .as_ref()
-                        .ok()
-                        .and_then(Editor::opening_notice)
-                        .map(Into::into);
-                    Ok(())
-                });
+                view.open_library_entry(&open_id, cx);
             })),
         );
         if attached {
@@ -809,6 +890,32 @@ impl PianoRoll {
         })
         .detach();
         Ok(())
+    }
+
+    fn open_library_entry(&mut self, open_id: &str, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            let entry = view.project_library()?.find(open_id, false)?;
+            if !view
+                .editor
+                .as_ref()
+                .is_ok_and(|editor| entry.is_open(editor))
+            {
+                view.prepare_project_switch()?;
+                let library = view.project_library()?;
+                let editor = library.open(open_id)?;
+                library.set_active(open_id)?;
+                view.replace_project(Ok(editor));
+            }
+            view.startup_open = false;
+            view.close_projects(cx);
+            view.message = view
+                .editor
+                .as_ref()
+                .ok()
+                .and_then(Editor::opening_notice)
+                .map(Into::into);
+            Ok(())
+        });
     }
 
     pub(super) fn close_projects(&mut self, cx: &mut Context<Self>) {

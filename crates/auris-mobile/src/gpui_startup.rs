@@ -90,6 +90,11 @@ impl PianoRoll {
                                 .h(px(44.))
                                 .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                         )
+                        .child(
+                            button("startup-recent", Key::ChooseRecent.get(lang))
+                                .h(px(44.))
+                                .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
+                        )
                         .children(resume)
                         .children(self.message.clone()),
                 ),

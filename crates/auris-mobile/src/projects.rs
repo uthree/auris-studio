@@ -15,6 +15,7 @@ const LEGACY: &str = "Sketch";
 const PROJECTS: &str = "Projects";
 const TRASH: &str = "DeletedProjects";
 const ACTIVE: &str = "ActiveProject";
+const RECENT: &str = "RecentProjects.json";
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 fn is_clap_library(path: &Path) -> bool {
@@ -447,11 +448,68 @@ impl ProjectLibrary {
         Ok(())
     }
 
+    // Use stable slot names, not document names. A rename keeps its position
+    // and a deleted project is invisible until restored. Never open a path
+    // supplied by the history file: only resolve IDs against the live shelf.
+    fn recent_ids(&self) -> Result<Vec<PathBuf>> {
+        match fs::File::open(self.root.join(RECENT)) {
+            Ok(file) => Ok(serde_json::from_reader(file)?),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Seed upgrades from the previous resume marker just once.
+                Ok(fs::read_to_string(self.root.join(ACTIVE))
+                    .ok()
+                    .filter(|id| !id.is_empty())
+                    .map(PathBuf::from)
+                    .into_iter()
+                    .collect())
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) fn recent_entries(&self) -> Result<Vec<ProjectEntry>> {
+        let mut entries = self.entries(false)?;
+        let mut recent = Vec::new();
+        for id in self.recent_ids()? {
+            if let Some(index) = entries.iter().position(|entry| id == Path::new(entry.id())) {
+                recent.push(entries.swap_remove(index));
+                if recent.len() == auris_session::Settings::RECENT {
+                    break;
+                }
+            }
+        }
+        Ok(recent)
+    }
+
+    fn write_recent(&self, ids: &[PathBuf]) -> Result<()> {
+        let mut file = NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(&mut file, ids)?;
+        file.as_file().sync_all()?;
+        file.persist(self.root.join(RECENT))?;
+        Ok(())
+    }
+
+    pub(super) fn forget_recent(&self) -> Result<()> {
+        self.write_recent(&[])
+    }
+
     pub(super) fn set_active(&self, id: &str) -> Result<()> {
+        let mut settings = auris_session::Settings {
+            recent: self.recent_ids().unwrap_or_default(),
+            ..Default::default()
+        };
         let mut marker = NamedTempFile::new_in(&self.root)?;
         marker.write_all(id.as_bytes())?;
         marker.as_file().sync_all()?;
         marker.persist(self.root.join(ACTIVE))?;
+        if !id.is_empty() {
+            settings.remember_recent(Path::new(id));
+        }
+        // A history write failure must not roll back a newly saved project.
+        if self.write_recent(&settings.recent).is_err() {
+            #[cfg(target_os = "android")]
+            log::warn!("Could not update recent projects");
+        }
         Ok(())
     }
 
@@ -516,7 +574,7 @@ impl ProjectLibrary {
         Ok((slot, chosen))
     }
 
-    fn find(&self, id: &str, deleted: bool) -> Result<ProjectEntry> {
+    pub(super) fn find(&self, id: &str, deleted: bool) -> Result<ProjectEntry> {
         self.entries(deleted)?
             .into_iter()
             .find(|entry| entry.id == id)
@@ -636,6 +694,59 @@ fn project_name(name: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_projects_follow_slots_and_forgetting_keeps_the_active_song() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        let first = library.create("First").unwrap();
+        let first_id = library.entries(false).unwrap()[0].id.clone();
+        drop(first);
+        fs::remove_file(root.path().join(RECENT)).unwrap();
+        assert_eq!(library.recent_entries().unwrap()[0].name(), "First");
+        drop(library.create("Second").unwrap());
+        let names = || {
+            library
+                .recent_entries()
+                .unwrap()
+                .into_iter()
+                .map(|e| e.name().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(), ["Second", "First"]);
+        library.set_active(&first_id).unwrap();
+        library.rename(&first_id, "Renamed", None).unwrap();
+        assert_eq!(names(), ["Renamed", "Second"]);
+        library.delete(&first_id).unwrap();
+        library.set_active("").unwrap();
+        assert_eq!(names(), ["Second"]);
+        library.restore(&first_id).unwrap();
+        library.set_active(&first_id).unwrap();
+        library.forget_recent().unwrap();
+        let reopened = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        assert!(reopened.recent_entries().unwrap().is_empty());
+        assert_eq!(reopened.entries(false).unwrap().len(), 2);
+        assert_eq!(
+            reopened.startup().unwrap().document().file_stem().unwrap(),
+            "Renamed"
+        );
+    }
+
+    #[test]
+    fn recent_projects_ignore_unknown_slots_and_recover_from_broken_history() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        drop(library.create("Saved").unwrap());
+        let id = library.entries(false).unwrap()[0].id.clone();
+        library
+            .write_recent(&["../outside".into(), id.clone().into(), id.clone().into()])
+            .unwrap();
+        assert_eq!(library.recent_entries().unwrap().len(), 1);
+        fs::write(root.path().join(RECENT), b"{").unwrap();
+        assert!(library.recent_entries().is_err());
+        library.set_active(&id).unwrap();
+        assert_eq!(library.recent_entries().unwrap()[0].name(), "Saved");
+    }
 
     #[test]
     fn recovery_without_an_open_project_can_cancel_retry_and_stay_unsaved() {
