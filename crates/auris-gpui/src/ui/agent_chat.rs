@@ -4542,11 +4542,12 @@ impl AurisApp {
             )))
             .child(picker)
             .when(self.agent_chat.model_menu && enabled, |row| {
+                let prefs = self.agent_chat.preferences();
                 let names = self
                     .agent_chat
                     .models
                     .iter()
-                    .map(ModelOption::label)
+                    .map(|model| model.picker_label(&prefs))
                     .collect::<Vec<_>>();
                 row.child(self.model_option_rows(&names, &self.theme.clone(), cx))
             })
@@ -5283,6 +5284,10 @@ impl AurisApp {
                 !locked,
                 &theme,
                 cx,
+            ))
+            .children(model_search::cloud_notice(
+                &self.agent_chat.preferences(),
+                self.language(),
             ))
             .child(
                 agent_components::composer_controls("agent-panel-controls", &theme)

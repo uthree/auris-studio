@@ -945,6 +945,7 @@ impl PianoRoll {
         if state.show_connection {
             return frame.child(header).child(self.render_agent(layout, cx));
         }
+        header = header.children(self.agent.cloud_notice());
         if self.startup_open && !state.pending() {
             header = header.child(button("workshop-connection", t(Key::Settings)).on_click(
                 cx.listener(|view, _, _, cx| {

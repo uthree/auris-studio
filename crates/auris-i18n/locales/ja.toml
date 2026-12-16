@@ -2839,6 +2839,7 @@ HistoryHearingMissing = "{{version}} を再生しています。{{n}} 個のフ�
 HistoryHearingSong = "今の曲に戻しました"
 HistoryHearingBanner = "今の曲の代わりに {{version}} を再生しています。編集すると今の曲に戻ります。"
 HistoryHearSong = "今の曲を聴く"
+AgentOllamaCloud = "Ollama Cloud で推論します。リクエストにはクラウド利用枠または購入済みクレジットを使用します。"
 AgentChooseModel = "モデルを選択…"
 AgentModelsFetch = "更新"
 AgentModelsFetching = "モデル一覧を取得中…"

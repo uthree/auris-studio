@@ -2839,6 +2839,7 @@ HistoryHearingMissing = "Hearing {{version}}; {{n}} of its files could not be fo
 HistoryHearingSong = "Hearing the current song"
 HistoryHearingBanner = "Hearing {{version}} instead of the song. Any edit switches back."
 HistoryHearSong = "Hear Current Song"
+AgentOllamaCloud = "Ollama Cloud runs this model remotely. Requests use your cloud allowance or purchased credits."
 AgentChooseModel = "Choose a model…"
 AgentModelsFetch = "Refresh"
 AgentModelsFetching = "Asking the provider for its models…"

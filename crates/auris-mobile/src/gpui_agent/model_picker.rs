@@ -215,8 +215,8 @@ impl PianoRoll {
             let model = &picker.models[index];
             let name = model.name.clone();
             let active = model.matches(&selected);
-            let mut label = model.label();
-            if label != name {
+            let mut label = model.picker_label(&selected);
+            if model.label() != name {
                 label = format!("{label} · {name}");
             }
             if let Some(tokens) = model.context_length {

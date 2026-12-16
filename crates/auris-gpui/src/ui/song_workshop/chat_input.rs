@@ -101,6 +101,8 @@ impl AurisApp {
             return div().into_any_element();
         };
         let theme = self.theme.clone();
+        let cloud_notice =
+            crate::ui::agent_chat::model_search::cloud_notice(&s.preferences, self.language());
         let model = s
             .models
             .iter()
@@ -333,6 +335,7 @@ impl AurisApp {
                     })),
                 )
         }))
+        .children(cloud_notice)
         .child(
             agent_components::composer_controls("workshop-composer-controls", &theme)
                 .child(
@@ -639,7 +642,7 @@ impl AurisApp {
         let mut menu = ContextMenu::new(at, self.t(Key::AgentModelLabel));
         for (index, model) in s.models.iter().enumerate() {
             menu = menu.toggle(
-                model.label(),
+                model.picker_label(&s.preferences),
                 MenuCommand::WorkshopModel(index),
                 model.matches(&s.preferences),
             );

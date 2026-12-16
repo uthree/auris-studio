@@ -1699,6 +1699,10 @@ impl AgentPanel {
         .label()
     }
 
+    pub(crate) fn cloud_notice(&self) -> Option<crate::gpui::Div> {
+        model_search::cloud_notice(&self.preferences(), ui_language())
+    }
+
     pub(crate) fn workshop_profile_label(&self) -> String {
         let profile = self.settings.profile();
         format!(
@@ -3636,6 +3640,7 @@ impl PianoRoll {
                             )
                     })),
             )
+            .children(self.agent.cloud_notice())
             .children((self.agent.choosing_effort && !self.agent.busy).then(|| {
                 let provider = settings.provider;
                 let choices =

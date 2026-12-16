@@ -2,6 +2,49 @@
 
 use auris_session::{AgentPreferences, ReasoningEffort};
 
+#[cfg(target_os = "android")]
+use crate::gpui;
+
+/// Only identify explicit routes. A LAN endpoint can still forward requests to the cloud.
+pub(crate) fn ollama_cloud(backend: &str, provider: &str, endpoint: &str, model: &str) -> bool {
+    let model = model.trim();
+    if !matches!(backend, "" | "rig")
+        || !matches!(provider, "" | "ollama" | "openai")
+        || model.is_empty()
+    {
+        return false;
+    }
+    if matches!(provider, "" | "ollama")
+        && model.rsplit_once(':').is_some_and(|(name, tag)| {
+            !name.is_empty() && (tag == "cloud" || tag.ends_with("-cloud"))
+        })
+    {
+        return true;
+    }
+    url::Url::parse(endpoint.trim()).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("ollama.com")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+    })
+}
+
+/// Explain the execution site before the user sends a brief or a message.
+pub(crate) fn cloud_notice(
+    prefs: &AgentPreferences,
+    language: auris_i18n::Language,
+) -> Option<gpui::Div> {
+    use gpui::prelude::*;
+    ollama_cloud(&prefs.backend, &prefs.provider, &prefs.url, &prefs.model).then(|| {
+        gpui::div()
+            .w_full()
+            .flex_shrink_0()
+            .text_sm()
+            .child(auris_i18n::Key::AgentOllamaCloud.get(language))
+    })
+}
+
 /// One model a provider reported serving.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ModelOption {
@@ -40,6 +83,25 @@ impl ModelOption {
             Some(connection) => format!("{name} ({})", connection.label()),
             None => name,
         }
+    }
+
+    /// Discovery may mix local and remote routes for the same model name.
+    pub(crate) fn picker_label(&self, fallback: &AgentPreferences) -> String {
+        let cloud = if let Some(route) = &self.connection {
+            ollama_cloud(&route.backend, &route.provider, &route.url, &self.name)
+        } else {
+            ollama_cloud(
+                &fallback.backend,
+                &fallback.provider,
+                &fallback.url,
+                &self.name,
+            )
+        };
+        let mut label = self.label();
+        if cloud {
+            label.push_str(" · Ollama Cloud");
+        }
+        label
     }
 
     pub(crate) fn matches(&self, prefs: &AgentPreferences) -> bool {
@@ -227,6 +289,41 @@ pub(crate) fn command_match(query: &str, models: &[ModelOption]) -> Option<usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_cloud_routes_do_not_confuse_other_providers_or_relay_hosts() {
+        for model in ["gemma4:cloud", "gpt-oss:120b-cloud"] {
+            assert!(ollama_cloud(
+                "rig",
+                "ollama",
+                "http://localhost:11434",
+                model
+            ));
+            assert!(!ollama_cloud("codex", "ollama", "", model));
+            assert!(!ollama_cloud(
+                "rig",
+                "openai",
+                "https://relay.example/v1",
+                model
+            ));
+        }
+        assert!(ollama_cloud(
+            "",
+            "openai",
+            "https://OLLAMA.com/v1",
+            "gemma4:31b"
+        ));
+        assert!(!ollama_cloud("rig", "ollama", "", "cloud-model:latest"));
+        assert!(!ollama_cloud("rig", "ollama", "https://ollama.com", ""));
+        for url in [
+            "https://ollama.com.example/v1",
+            "https://ollama.com@relay.example/v1",
+            "https://relay.example/ollama.com",
+            "http://localhost:11434",
+        ] {
+            assert!(!ollama_cloud("rig", "openai", url, "gemma4:31b"));
+        }
+    }
 
     fn models() -> Vec<ModelOption> {
         [
