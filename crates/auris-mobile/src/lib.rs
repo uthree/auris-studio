@@ -78,6 +78,9 @@ mod logbook;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_audio_focus;
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod music_route;
+
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_document_picker;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

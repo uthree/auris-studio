@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.net.Uri;
@@ -363,6 +364,46 @@ public final class SketchActivity extends NativeActivity {
         return detail == null ? message : message + ": " + detail;
     }
 
+    private static AudioAttributes musicAttributes() {
+        return new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build();
+    }
+
+    // The expected media route, not every connected device. No names or addresses cross JNI.
+    // Zero means unknown. The low bit identifies a Bluetooth route.
+    public long musicOutputRoute() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return 0;
+        try {
+            AudioManager audio = getSystemService(AudioManager.class);
+            if (audio == null) return 0;
+            java.util.List<AudioDeviceInfo> devices = audio.getAudioDevicesForAttributes(musicAttributes());
+            if (devices.isEmpty()) return 0;
+            int[] ids = new int[devices.size()];
+            boolean bluetooth = false;
+            int index = 0;
+            for (AudioDeviceInfo device : devices) {
+                ids[index++] = device.getId();
+                switch (device.getType()) {
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                    case AudioDeviceInfo.TYPE_BLE_HEADSET:
+                    case AudioDeviceInfo.TYPE_BLE_SPEAKER:
+                    case AudioDeviceInfo.TYPE_BLE_BROADCAST:
+                    case AudioDeviceInfo.TYPE_HEARING_AID:
+                        bluetooth = true;
+                        break;
+                }
+            }
+            java.util.Arrays.sort(ids);
+            return ((1L + Integer.toUnsignedLong(java.util.Arrays.hashCode(ids))) << 1)
+                | (bluetooth ? 1L : 0L);
+        } catch (RuntimeException unavailable) {
+            return 0;
+        }
+    }
+
     public synchronized boolean acquireOutputFocus(long requestId) {
         if (outputFocusClosed || isFinishing()) {
             return false;
@@ -372,10 +413,7 @@ public final class SketchActivity extends NativeActivity {
             return false;
         }
         AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build())
+            .setAudioAttributes(musicAttributes())
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener(change -> {
                 if (change < 0) {

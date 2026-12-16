@@ -544,6 +544,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             {
                 view.analysis_foreground = window.is_window_active();
+                view.watch_music_route(cx);
                 if !view.analysis_foreground {
                     view.poll_background_check(false, cx);
                 }

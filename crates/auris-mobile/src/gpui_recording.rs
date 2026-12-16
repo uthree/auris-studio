@@ -20,6 +20,8 @@ use super::{
 
 #[derive(Default)]
 pub(super) struct RecordingState {
+    route: crate::music_route::MusicRoute,
+    route_watch: Option<crate::gpui::Task<()>>,
     devices: Vec<AudioDeviceInfo>,
     requesting: bool,
     pub(super) peak: f32,
@@ -35,6 +37,76 @@ enum MicrophoneUse {
 }
 
 impl PianoRoll {
+    pub(super) fn watch_music_route(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.panel, Panel::Recording | Panel::Midi)
+            || !self.analysis_foreground
+            || self.project_browser.open
+        {
+            self.recording.route_watch = None;
+            self.recording.route = Default::default();
+            return;
+        }
+        if self.recording.route_watch.is_some() {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        self.recording.route_watch = Some(cx.spawn(async move |view, cx| {
+            loop {
+                let route = executor
+                    .spawn(async { crate::gpui_audio_focus::music_output_route() })
+                    .await;
+                if view
+                    .update(cx, |view, cx| {
+                        if !matches!(view.panel, Panel::Recording | Panel::Midi)
+                            || view.project_browser.open
+                            || !view.analysis_foreground
+                        {
+                            if let Some(task) = view.recording.route_watch.take() {
+                                task.detach();
+                            }
+                            view.recording.route = Default::default();
+                            return false;
+                        }
+                        let before = view.recording.route.bluetooth;
+                        let changed = view.recording.route.observe(route);
+                        if changed
+                            && view.editor.as_ref().is_ok_and(|e| {
+                                e.session().calibrating_input() || e.session().calibrating_midi()
+                            })
+                        {
+                            view.stop_transport(cx);
+                            view.message =
+                                Some(Key::MobileOutputRouteInterrupted.get(ui_language()).into());
+                        }
+                        if changed || before != view.recording.route.bluetooth {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+                executor.timer(Duration::from_secs(1)).await;
+            }
+        }));
+    }
+
+    pub(super) fn route_warning(&self) -> Option<Div> {
+        let key = match self.recording.route.bluetooth {
+            Some(false) => return None,
+            Some(true) => Key::MobileBluetoothOutput,
+            None => Key::MobileUnknownOutput,
+        };
+        Some(
+            div()
+                .flex_shrink_0()
+                .text_color(rgb(0xffcc85))
+                .child(key.get(ui_language())),
+        )
+    }
+
     pub(super) fn is_recording(&self) -> bool {
         self.editor
             .as_ref()

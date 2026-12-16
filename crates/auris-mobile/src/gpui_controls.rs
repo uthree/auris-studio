@@ -371,6 +371,8 @@ impl PianoRoll {
         self.panel = panel;
         self.message = None;
         #[cfg(target_os = "android")]
+        self.watch_music_route(cx);
+        #[cfg(target_os = "android")]
         if panel == Panel::Agent {
             self.open_agent_history(cx);
         }
@@ -378,6 +380,8 @@ impl PianoRoll {
     }
 
     pub(super) fn controls(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(target_os = "android")]
+        self.watch_music_route(cx);
         #[cfg(target_os = "android")]
         if self.panel == Panel::Sound
             && let Some(finder) = self.render_voice_finder(cx)
@@ -448,6 +452,10 @@ impl PianoRoll {
         } else {
             None
         };
+        #[cfg(target_os = "android")]
+        let content = content.when(matches!(self.panel, Panel::Recording | Panel::Midi), |d| {
+            d.children(self.route_warning())
+        });
         #[cfg(target_os = "android")]
         let record_punch = (self.panel == Panel::Recording && !self.is_recording())
             .then(|| self.punch_controls(cx));

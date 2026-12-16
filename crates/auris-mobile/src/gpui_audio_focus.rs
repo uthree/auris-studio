@@ -79,3 +79,19 @@ impl Drop for OutputFocus {
         });
     }
 }
+
+/// Query Android audio policy off the UI and audio threads.
+pub(super) fn music_output_route() -> i64 {
+    mobile_jni::with_env(|env| {
+        let activity = mobile_jni::activity(env)?;
+        env.call_method(
+            &activity,
+            jni_str!("musicOutputRoute"),
+            jni_sig!("()J"),
+            &[],
+        )
+        .and_then(|value| value.j())
+        .map_err(|error| error.to_string())
+    })
+    .unwrap_or_default()
+}
