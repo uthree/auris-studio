@@ -331,29 +331,6 @@ fn android_main(app: android_activity::AndroidApp) {
         }
     });
     jni::init_platform(&app);
-    let tag = jni::with_env(|env| {
-        let locale = env
-            .call_static_method(
-                jni_str!("java/util/Locale"),
-                jni_str!("getDefault"),
-                jni_sig!("()Ljava/util/Locale;"),
-                &[],
-            )
-            .and_then(|v| v.l())
-            .map_err(|e| e.to_string())?;
-        env.call_method(
-            &locale,
-            jni_str!("toLanguageTag"),
-            jni_sig!("()Ljava/lang/String;"),
-            &[],
-        )
-        .and_then(|value| value.l())
-        .and_then(|value| JString::cast_local(env, value))
-        .and_then(|tag| tag.try_to_string(env))
-        .map_err(|e| e.to_string())
-    })
-    .unwrap_or_default();
-    crate::gpui_roll::initialize_language(&tag);
     let platform = jni::shared_platform().expect("initialized Android platform");
 
     Application::with_platform(platform.into_rc()).run(move |cx| {
@@ -465,15 +442,22 @@ static TEXT_CHANGES: std::sync::LazyLock<(async_channel::Sender<()>, async_chann
     std::sync::LazyLock::new(|| async_channel::bounded(1));
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextSize(
-    _env: ::jni::EnvUnowned<'_>,
-    _class: ::jni::objects::JClass<'_>,
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextConfiguration<'local>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
     size: f32,
+    tag: JString<'local>,
 ) {
-    if size.is_finite()
+    // Java publishes the Activity locale before NativeActivity starts GPUI and on resume.
+    let language_changed = env
+        .with_env(|env| -> ::jni::errors::Result<bool> {
+            Ok(crate::gpui_roll::update_language(&tag.try_to_string(env)?))
+        })
+        .resolve::<::jni::errors::ThrowRuntimeExAndDefault>();
+    let size_changed = size.is_finite()
         && size > 0.
-        && BODY_SIZE.swap(size.to_bits(), std::sync::atomic::Ordering::Relaxed) != size.to_bits()
-    {
+        && BODY_SIZE.swap(size.to_bits(), std::sync::atomic::Ordering::Relaxed) != size.to_bits();
+    if size_changed || language_changed {
         let _ = TEXT_CHANGES.0.try_send(());
     }
 }

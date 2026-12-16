@@ -4,10 +4,10 @@ use auris_i18n::Language;
 static DEVICE_LANGUAGE: std::sync::RwLock<Option<Language>> = std::sync::RwLock::new(None);
 
 #[cfg(target_os = "android")]
-pub(super) fn initialize_language(tag: &str) {
-    // A new Activity can reuse the process after a system locale change.
+pub(super) fn update_language(tag: &str) -> bool {
     let language = Language::from_locale(tag).unwrap_or_default();
-    *DEVICE_LANGUAGE.write().unwrap_or_else(|e| e.into_inner()) = Some(language);
+    let mut current = DEVICE_LANGUAGE.write().unwrap_or_else(|e| e.into_inner());
+    current.replace(language) != Some(language)
 }
 
 pub(crate) fn open_project_first() -> &'static str {
