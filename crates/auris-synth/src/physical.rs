@@ -87,9 +87,9 @@ pub(crate) const TICK: usize = 32;
 
 /// How finely a physical model is simulated.
 ///
-/// Every instrument has two of these controls: one for live playback, where the audio callback's
-/// budget is the limit, and one for offline rendering (export, freeze, bounce), where nothing but
-/// time is. A level is chosen when a note starts and kept for that note, so changing either
+/// Every instrument has one of these controls, and it holds for live playback and offline
+/// rendering (export, freeze, bounce) alike, so what plays as you work is what an export
+/// writes. A level is chosen when a note starts and kept for that note, so changing the
 /// control never disturbs a sounding note and never allocates.
 ///
 /// | Model | Draft | Standard | High |
@@ -111,7 +111,7 @@ pub enum Quality {
     /// The full model.
     #[default]
     Standard,
-    /// More of the physics than a live callback can always afford; the default for rendering.
+    /// More of the physics than a live callback can always afford on a slow machine.
     High,
 }
 
@@ -400,7 +400,7 @@ impl Model {
             Self::Guitar => 0.806,
             Self::ElectricGuitar => 0.733,
             Self::Bass => 0.776,
-            Self::Violin => 1.345,
+            Self::Violin => 1.123,
             Self::Mallet => 0.634,
             Self::Bell => 0.329,
             Self::Clarinet => 2.481,
@@ -1107,10 +1107,7 @@ pub struct Physical {
     level_param: u32,
     width_param: u32,
     quality_param: u32,
-    render_quality_param: u32,
     legato_param: Option<u32>,
-    /// Whether the block being rendered is an offline one, which picks the render quality.
-    offline: bool,
 }
 
 impl std::fmt::Debug for Physical {
@@ -1134,7 +1131,6 @@ impl Physical {
         let level_param = descriptors.len() as u32;
         let width_param = level_param + 1;
         let quality_param = level_param + 2;
-        let render_quality_param = level_param + 3;
         descriptors.push(
             ParamDescriptor::new(level_param, "level", "Level", -60.0, 6.0, -12.0)
                 .with_unit(ParamUnit::Decibels),
@@ -1151,21 +1147,10 @@ impl Physical {
             ParamDescriptor::new(
                 quality_param,
                 "quality",
-                "Live Quality",
+                "Quality",
                 0.0,
                 2.0,
                 Quality::Standard.value(),
-            )
-            .with_choices(Quality::CHOICES),
-        );
-        descriptors.push(
-            ParamDescriptor::new(
-                render_quality_param,
-                "render_quality",
-                "Render Quality",
-                0.0,
-                2.0,
-                Quality::High.value(),
             )
             .with_choices(Quality::CHOICES),
         );
@@ -1194,9 +1179,7 @@ impl Physical {
             level_param,
             width_param,
             quality_param,
-            render_quality_param,
             legato_param,
-            offline: false,
         }
     }
 
@@ -1205,14 +1188,9 @@ impl Physical {
         self.model
     }
 
-    /// The level a note started now is simulated at: the render quality while rendering
-    /// offline, the live quality otherwise.
+    /// The level a note started now is simulated at, live or offline alike.
     pub fn quality(&self) -> Quality {
-        Quality::from_value(self.params.at(if self.offline {
-            self.render_quality_param
-        } else {
-            self.quality_param
-        }))
+        Quality::from_value(self.params.at(self.quality_param))
     }
 
     /// Whether a note played over a held one slurs to it: the instrument's own legato control,
@@ -1608,7 +1586,6 @@ impl Instrument for Physical {
 
     fn process(&mut self, events: &[NoteEvent], out: &mut AudioBuffer, ctx: &ProcessContext) {
         let frames = ctx.block_frames.min(out.frame_count());
-        self.offline = ctx.is_offline;
         render_segments(self, events, out, frames);
         if self.motion.is_watched() {
             self.motion_frames = self.motion_frames.saturating_add(frames);

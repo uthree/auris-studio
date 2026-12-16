@@ -7,6 +7,64 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.28.0 — 2026-12-14
+
+**Playable built-in instruments, a singing voice map, recording-calibrated physical models, and
+medleys and web reading in the AI workshop.** Built-in instrument visualizations become live
+playable displays in both the instrument view and track grid tiles; singing voices can be browsed
+and searched by measured brightness, breathiness, depth and melody range; the full physical suite
+from drums and timpani to winds, mallets, guitars and piano is calibrated against recordings; and
+the AI workshop can assemble medleys and mashups from other Auris projects while live agents read
+public web pages and tune Ollama runtimes cleanly.
+
+### Playable instruments and desktop UI
+
+* **Playable built-in instrument displays**: integrates playable live visualizations across the
+  instrument view and track grid tiles — including a live grand piano driven by physical soundboard
+  motion and partial decay with glissando play and pitch-class voice colouring, acoustic and
+  electric guitars with live string and body motion, and playable views for strings, winds,
+  percussion, voices and synths.
+* **Audio export dialog layout**: sizes the dialog to its settings, caps height to the viewport,
+  and scrolls with keyboard focus while keeping the title and action buttons visible across narrow
+  windows, format switches and Japanese text.
+
+### Singing voice map and synthesis
+
+* **Find Voices (`auris voice-map`, `search_voices`, and Find Voices window)**: probes every
+  installed singer onto fixed brightness, breathiness and depth axes (`voice_timbres.json`),
+  groups similar voices, auditions directly from the scan's middle-C phrase, and ranks or filters
+  speakers against a melody's pitch span with on-demand range scanning.
+* DiffSinger dictionaries now resolve Japanese glide and affricate spellings.
+
+### Physical instruments
+
+* **Piano**: refines damper and bridge-radiation behavior calibrated against MAESTRO performances.
+* **Drum kit**: adds distinct General MIDI articulations calibrated against recorded drum kits.
+* **Timpani**: calibrates single strokes and rolls against VSCO-2 recordings with filtered mallet
+  contact and rebalanced factory `Timpani roll` loudness.
+* **Guitars and bass**: refines plucking and playing articulation against recorded performances.
+* **Mallets and bells**: tunes mallet attacks, decay and factory patch levels, calibrates physical
+  bells against recordings, and improves decay detection for slowly decaying notes.
+* **Woodwinds and brass**: gives each flute and reed its own spectral response and varies brass
+  bell radiation with breath and pitch while keeping tuning independent of output filters.
+
+### AI Workshop, live agent, and Ollama
+
+* **Medleys and mashups from attached Auris projects**: attach `.auris` projects to Song Workshop
+  messages to extract and place exact multi-track excerpts (`source_material` `outline`, `fit`,
+  `place`), adopting library SoundFonts, copying recordings and checking harmonic and tempo fit.
+* **Live web page reading (`read_web_page`)**: lets the live agent read public web pages as
+  paginated Markdown through the host approval gate, with pinned public-DNS resolution and
+  Shift_JIS/EUC-JP decoding.
+* **Ollama runtime settings and lower context pressure**: adds English and Japanese controls for
+  model retention (`keep_alive`), idle timeout, per-candidate attempt budget, and cross-conversation
+  parallel candidate queueing (1–3); compacts repeated tool inspections (with opt-in
+  `full_response`) and delegates rare `operation` schemas to `tool_help` so the default native
+  catalog stays within 32k context.
+* **Composition, vocal phrasing and mix tooling**: adds reversible `gain_ride` automation,
+  `source_material` `pin` for reversible score trials, mix normalization that preserves automated
+  source faders through a dedicated master gain insert, and improved melodic and mix diagnostics.
+
 ## 0.27.0 — 2026-12-12
 
 **Version history on disk, scale-step glissandi, and physical instruments that carry the sounds of

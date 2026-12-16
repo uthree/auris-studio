@@ -110,6 +110,7 @@ fn padded_score(score: &SingerScore, padding: u32) -> Result<SingerScore, SingEr
     bridge_short_rests(&mut score)?;
     validate_score(&score)?;
     let rest = || SingerNote {
+        timing_pinned: false,
         key: None,
         frame_length: padding,
         lyric: String::new(),
@@ -169,6 +170,7 @@ fn split_lyrics(score: &mut SingerScore) -> Result<Vec<usize>, SingError> {
         for ((lyric, _), frame_length) in moras.into_iter().zip(lengths) {
             origins.push(index);
             notes.push(SingerNote {
+                timing_pinned: note.timing_pinned,
                 key: note.key,
                 frame_length,
                 lyric,
@@ -1693,6 +1695,7 @@ mod tests {
             };
             let mut raw = score.clone();
             let boundary = SingerNote {
+                timing_pinned: false,
                 key: None,
                 frame_length: 94,
                 lyric: String::new(),
@@ -1905,11 +1908,13 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: (!opening_rest).then_some(57),
                     frame_length: 1,
                     lyric: if opening_rest { "" } else { "ア" }.into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(69),
                     frame_length: 1,
                     lyric: if opening_rest { "ラ" } else { "ア" }.into(),
@@ -2001,6 +2006,7 @@ mod tests {
         };
         let score = SingerScore {
             notes: vec![SingerNote {
+                timing_pinned: false,
                 key: Some(69),
                 frame_length: 2,
                 lyric: "ア".into(),
@@ -2106,6 +2112,7 @@ mod tests {
         frames.f0_hz[count - 100..].fill(880.0);
         let score = SingerScore {
             notes: vec![SingerNote {
+                timing_pinned: false,
                 key: Some(69),
                 frame_length: count as u32,
                 lyric: "ア".into(),
@@ -2601,6 +2608,7 @@ mod tests {
         };
         let score = SingerScore {
             notes: vec![SingerNote {
+                timing_pinned: false,
                 key: Some(69),
                 frame_length: 4,
                 lyric: "カ".into(),
@@ -2624,6 +2632,7 @@ mod tests {
             notes: events
                 .iter()
                 .map(|(length, lyric)| SingerNote {
+                    timing_pinned: false,
                     key: (!lyric.is_empty()).then_some(60),
                     frame_length: *length,
                     lyric: (*lyric).into(),
@@ -3299,6 +3308,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(index, lyric)| SingerNote {
+                    timing_pinned: false,
                     key: (!lyric.is_empty()).then_some(60 + index as u8),
                     frame_length: 20 + index as u32,
                     lyric: lyric.into(),
@@ -3325,6 +3335,7 @@ mod tests {
                 notes: lyrics
                     .into_iter()
                     .map(|lyric| SingerNote {
+                        timing_pinned: false,
                         key: Some(60),
                         frame_length: 20,
                         lyric: lyric.into(),
@@ -3426,26 +3437,31 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: 1,
                     lyric: String::new(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 46,
                     lyric: "か".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: 5,
                     lyric: String::new(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(62),
                     frame_length: 46,
                     lyric: "え".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: 1,
                     lyric: String::new(),
@@ -3504,6 +3520,7 @@ mod tests {
             energy: vec![0.0; 140],
         };
         let rest = || SingerNote {
+            timing_pinned: false,
             key: None,
             frame_length: 1,
             lyric: String::new(),
@@ -3516,6 +3533,7 @@ mod tests {
             .enumerate()
         {
             score.notes.push(SingerNote {
+                timing_pinned: false,
                 key: Some(pitch),
                 frame_length: 46,
                 lyric: lyric.into(),

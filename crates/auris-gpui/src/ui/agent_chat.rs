@@ -1151,6 +1151,7 @@ pub(crate) struct AgentChat {
     auto_compact_percent: Option<u8>,
     /// Requested Ollama context, independent of the model's architectural maximum.
     pub(crate) context_tokens: u32,
+    pub(crate) ollama: auris_session::settings::OllamaSettings,
     pub(crate) output_tokens: u32,
     max_tool_failures: Option<u8>,
     max_tool_calls: Option<u32>,
@@ -1297,6 +1298,7 @@ impl Default for AgentChat {
             policy: Default::default(),
             auto_compact_percent: None,
             context_tokens: 32768,
+            ollama: Default::default(),
             output_tokens: 4096,
             max_tool_failures: None,
             max_tool_calls: None,
@@ -1468,6 +1470,7 @@ impl AgentChat {
         self.policy = prefs.policy.clone();
         self.auto_compact_percent = prefs.auto_compact_percent;
         self.context_tokens = prefs.context_tokens.unwrap_or(32768);
+        self.ollama = prefs.ollama;
         self.output_tokens = prefs.output_tokens.unwrap_or(4096);
         self.max_tool_failures = prefs.max_tool_failures;
         self.max_tool_calls = prefs.max_tool_calls;
@@ -1542,6 +1545,7 @@ impl AgentChat {
             policy: self.policy.clone(),
             auto_compact_percent: self.auto_compact_percent,
             context_tokens: Some(self.context_tokens),
+            ollama: self.ollama,
             output_tokens: Some(self.output_tokens),
             max_tool_failures: self.max_tool_failures,
             max_tool_calls: self.max_tool_calls,

@@ -2143,6 +2143,7 @@ impl Session {
         let tail = (PREVIEW_TAIL_SECONDS / frames.hop_seconds).ceil() as u32;
         let held = (frames.len() as u32).saturating_sub(tail);
         let mut notes = vec![auris_vocal::SingerNote {
+            timing_pinned: false,
             key: None,
             frame_length: 1,
             lyric: String::new(),
@@ -2151,6 +2152,7 @@ impl Session {
             // The key nearest where the note sounds, as the song's score has it.
             let sounding = self.project.tuning.sounding_pitch(pitch);
             notes.push(auris_vocal::SingerNote {
+                timing_pinned: false,
                 key: Some(sounding.round().clamp(0.0, 127.0) as u8),
                 frame_length: held - 1,
                 lyric: "ア".into(),
@@ -2158,6 +2160,7 @@ impl Session {
         }
         if tail > 0 {
             notes.push(auris_vocal::SingerNote {
+                timing_pinned: false,
                 key: None,
                 frame_length: tail,
                 lyric: String::new(),
@@ -3361,7 +3364,10 @@ pub fn take_fingerprint(
     // backend still articulates those notes separately, so the score is an input of its own.
     eat(&(score.notes.len() as u64).to_le_bytes());
     for note in &score.notes {
-        eat(&[u8::from(note.key.is_some()), note.key.unwrap_or(0)]);
+        // Keep the fingerprint of ordinary notes stable. Pinned timing
+        // can change the performance even for identical host frames.
+        let flags = u8::from(note.key.is_some()) | (u8::from(note.timing_pinned) << 1);
+        eat(&[flags, note.key.unwrap_or(0)]);
         eat(&note.frame_length.to_le_bytes());
         eat(&(note.lyric.len() as u64).to_le_bytes());
         eat(note.lyric.as_bytes());
@@ -4937,6 +4943,12 @@ mod tests {
             take_fingerprint(&frames, &score, &voice, None, 3),
             take_fingerprint(&frames, &score, &voice, None, 3),
             "the same inputs are the same number, today and next year"
+        );
+        let mut pinned = score.clone();
+        pinned.notes[0].timing_pinned = !pinned.notes[0].timing_pinned;
+        assert_ne!(
+            take_fingerprint(&frames, &score, &voice, None, 3),
+            take_fingerprint(&frames, &pinned, &voice, None, 3),
         );
         assert_ne!(
             take_fingerprint(&frames, &score, &voice, None, 3),

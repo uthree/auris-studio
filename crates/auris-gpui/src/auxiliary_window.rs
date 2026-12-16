@@ -672,8 +672,8 @@ mod tests {
                 .session
                 .instrument_descriptors(track)
                 .iter()
-                .find(|descriptor| descriptor.key == "render_quality")
-                .expect("the physical piano has a render quality")
+                .find(|descriptor| descriptor.key == "quality")
+                .expect("the physical piano has a quality")
                 .clone();
             app.open_plugin_window(subject);
             cx.notify();

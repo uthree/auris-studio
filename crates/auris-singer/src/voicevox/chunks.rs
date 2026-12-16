@@ -173,6 +173,7 @@ mod tests {
         for frame_rate in [10.0, 93.75, 100.0, 1000.0] {
             let score = SingerScore {
                 notes: vec![SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 100_000,
                     lyric: "カ".into(),
@@ -200,11 +201,13 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: leading as u32,
                     lyric: String::new(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: sung as u32,
                     lyric: "ア".into(),
@@ -253,21 +256,25 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 900,
                     lyric: "カ".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: 100,
                     lyric: String::new(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 500,
                     lyric: "ア".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 3000,
                     lyric: "ア".into(),
@@ -285,6 +292,7 @@ mod tests {
     fn clipping_a_sustained_note_does_not_repeat_its_consonant() {
         let score = SingerScore {
             notes: vec![SingerNote {
+                timing_pinned: false,
                 key: Some(60),
                 frame_length: 5000,
                 lyric: "カ".into(),
@@ -293,6 +301,7 @@ mod tests {
         assert_eq!(
             slice_score(&score, 1000..2000).notes,
             vec![SingerNote {
+                timing_pinned: false,
                 key: Some(60),
                 frame_length: 1000,
                 lyric: "あ".into()
@@ -305,11 +314,13 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 100,
                     lyric: "コーヒー".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 100,
                     lyric: "ー".into(),
@@ -336,11 +347,13 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 50,
                     lyric: "ア".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(60),
                     frame_length: 50,
                     lyric: "カ".into(),
@@ -362,6 +375,7 @@ mod tests {
     #[test]
     fn phrases_split_only_at_rests_twice_the_margin_and_keep_the_margin() {
         let note = |key: Option<u8>, frame_length: u32| SingerNote {
+            timing_pinned: false,
             key,
             frame_length,
             lyric: if key.is_some() { "ア" } else { "" }.into(),

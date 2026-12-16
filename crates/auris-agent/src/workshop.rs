@@ -843,6 +843,7 @@ struct Owner {
     route: Route,
     prefs: AgentPreferences,
     jobs: BTreeMap<u64, Arc<AtomicBool>>,
+    waiting: std::collections::VecDeque<(Candidate, AgentPreferences)>,
     job_sender: mpsc::Sender<JobEvent>,
     job_receiver: mpsc::Receiver<JobEvent>,
     handles: Vec<std::thread::JoinHandle<()>>,
@@ -975,6 +976,7 @@ impl Owner {
             planned_parent: None,
             selection_followup: false,
             jobs: BTreeMap::new(),
+            waiting: Default::default(),
             job_sender,
             job_receiver,
             handles: Vec::new(),
@@ -1116,6 +1118,7 @@ impl Owner {
             cancel.store(true, Ordering::Release);
         }
         self.jobs.clear();
+        self.waiting.clear();
         self.snapshot.progress.clear();
         self.planner = None;
         for handle in self.handles.drain(..) {
@@ -1164,6 +1167,9 @@ impl Owner {
 
     /// Take in the director's answer and the composers' events for this conversation.
     fn tick(&mut self) {
+        if !self.waiting.is_empty() {
+            self.start_waiting();
+        }
         {
             if let Some(answer) = self.planner.as_mut().and_then(|p| p.poll_text()) {
                 self.planner = None;
@@ -2065,7 +2071,45 @@ impl Owner {
         self.snapshot.threads = self.store.threads()?;
         Ok(())
     }
-    fn launch(&mut self, mut candidate: Candidate) {
+    fn launch(&mut self, candidate: Candidate) {
+        if crate::uses_ollama(&self.prefs) {
+            self.jobs
+                .insert(candidate.id, Arc::new(AtomicBool::new(false)));
+            self.snapshot.progress.insert(candidate.id, "queued".into());
+            self.waiting.push_back((candidate, self.prefs.clone()));
+            self.start_waiting();
+        } else {
+            self.start_candidate(candidate, self.prefs.clone(), None);
+        }
+    }
+
+    fn start_waiting(&mut self) {
+        self.waiting.retain(|(candidate, _)| {
+            if self.jobs[&candidate.id].load(Ordering::Acquire) {
+                let _ = self.job_sender.send(JobEvent::Done(
+                    candidate.id,
+                    Err("Composition stopped".into()),
+                ));
+                return false;
+            }
+            true
+        });
+        while let Some((_, prefs)) = self.waiting.front() {
+            let Some(slot) = OllamaSlot::acquire(prefs.ollama.bounded().parallel) else {
+                break;
+            };
+            let (candidate, prefs) = self.waiting.pop_front().unwrap();
+            self.start_candidate(candidate, prefs, Some(slot));
+            self.publish(false);
+        }
+    }
+
+    fn start_candidate(
+        &mut self,
+        mut candidate: Candidate,
+        prefs: AgentPreferences,
+        slot: Option<OllamaSlot>,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         self.jobs.insert(candidate.id, cancel.clone());
         self.snapshot
@@ -2077,7 +2121,6 @@ impl Owner {
             .live_timings
             .insert(candidate.id, LiveTiming::new(started));
         let settings = self.settings.clone();
-        let prefs = self.prefs.clone();
         let route = self.route.clone();
         let sender = self.job_sender.clone();
         let folder = self.store.candidate_path(candidate.id);
@@ -2109,6 +2152,7 @@ impl Owner {
         match std::thread::Builder::new()
             .name(format!("auris-composer-{id}"))
             .spawn(move || {
+                let _slot = slot;
                 let result = recover_candidate(
                     &candidate,
                     &cancel,
@@ -2144,6 +2188,28 @@ impl Owner {
                 self.failed_composition(e.to_string());
             }
         }
+    }
+}
+
+// Parked conversations share the same local inference capacity. A permit lives
+// on the composer thread, so cancellation and unwinding also release it.
+static OLLAMA_RUNNING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+struct OllamaSlot;
+
+impl OllamaSlot {
+    fn acquire(limit: u32) -> Option<Self> {
+        OLLAMA_RUNNING
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < limit).then_some(count + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for OllamaSlot {
+    fn drop(&mut self) {
+        OLLAMA_RUNNING.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -2778,7 +2844,7 @@ fn compose_guided(
         "assignment",
         json!({"message":base_assignment,"backend":prefs.backend,"model":prefs.model}),
     );
-    let mut deadline = ComposerDeadline::new(Instant::now());
+    let mut deadline = ComposerDeadline::for_preferences(Instant::now(), &prefs);
     let mut denials = 0;
     let mut last_failure = String::new();
     let mut tool_calls = BTreeMap::new();
@@ -2982,7 +3048,18 @@ fn compose_guided(
                     let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
                 }
                 log.note("timed_out", json!(null));
-                return Err("Candidate production timed out".into());
+                let reason = if Instant::now().duration_since(deadline.started) > deadline.limit {
+                    format!(
+                        "Candidate production timed out after {} minutes",
+                        deadline.limit.as_secs() / 60
+                    )
+                } else {
+                    format!(
+                        "Candidate production timed out after {} seconds without progress",
+                        deadline.quiet.as_secs()
+                    )
+                };
+                return Err(reason.into());
             }
             // Capturing is cheap; rendering happens separately while the model keeps composing.
             previews.capture(&mut session);
@@ -3312,6 +3389,8 @@ const SEND_BACKS: usize = 2;
 /// about two million input tokens, while the cut attempt's usage was never reported.
 #[derive(Debug, Clone, Copy)]
 struct ComposerDeadline {
+    quiet: Duration,
+    fixed_limit: bool,
     started: Instant,
     heard: Instant,
     limit: Duration,
@@ -3332,7 +3411,20 @@ impl ComposerDeadline {
             started: now,
             heard: now,
             limit: Self::LIMIT,
+            quiet: Self::QUIET,
+            fixed_limit: false,
         }
+    }
+
+    fn for_preferences(now: Instant, prefs: &AgentPreferences) -> Self {
+        let mut deadline = Self::new(now);
+        if crate::uses_ollama(prefs) {
+            let settings = prefs.ollama.bounded();
+            deadline.quiet = settings.idle_timeout() + Duration::from_secs(30);
+            deadline.limit = Duration::from_secs(u64::from(settings.candidate_minutes) * 60);
+            deadline.fixed_limit = true;
+        }
+        deadline
     }
 
     /// The composer said something.
@@ -3342,11 +3434,13 @@ impl ComposerDeadline {
 
     /// The composer was sent back to its song.
     fn sent_back(&mut self) {
-        self.limit += Self::SEND_BACK;
+        if !self.fixed_limit {
+            self.limit += Self::SEND_BACK;
+        }
     }
 
     fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.heard) > Self::QUIET
+        now.saturating_duration_since(self.heard) > self.quiet
             || now.saturating_duration_since(self.started) > self.limit
     }
 }
@@ -4649,6 +4743,39 @@ mod tests {
             deadline.heard(now);
             assert!(!deadline.expired(now));
         }
+    }
+
+    #[test]
+    fn ollama_limits_apply_to_the_whole_attempt_and_allow_queue_cancellation() {
+        let now = Instant::now();
+        let mut prefs = AgentPreferences::default();
+        prefs.ollama.idle_minutes = 12;
+        prefs.ollama.candidate_minutes = 45;
+        let mut deadline = ComposerDeadline::for_preferences(now, &prefs);
+        assert!(!deadline.expired(now + Duration::from_secs(720)));
+        assert!(deadline.expired(now + Duration::from_secs(751)));
+        deadline.sent_back();
+        deadline.heard(now + Duration::from_secs(2699));
+        assert!(deadline.expired(now + Duration::from_secs(2701)));
+        prefs.provider = "openai".into();
+        assert_eq!(
+            ComposerDeadline::for_preferences(now, &prefs).quiet,
+            ComposerDeadline::QUIET
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let (sender, _) = mpsc::channel();
+        let mut owner = Owner::new(Store::new(dir.path().into()), Settings::default(), sender);
+        let slot = OllamaSlot::acquire(1).unwrap();
+        owner.launch(assignment());
+        assert_eq!(owner.waiting.len(), 1);
+        assert!(owner.snapshot.running_since.is_empty());
+        owner.jobs[&1].store(true, Ordering::Release);
+        owner.tick();
+        assert!(owner.waiting.is_empty());
+        assert!(owner.jobs.is_empty());
+        drop(slot);
+        assert!(OllamaSlot::acquire(1).is_some());
     }
 
     #[test]

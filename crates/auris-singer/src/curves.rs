@@ -123,7 +123,7 @@ fn invalid(reason: &str) -> SingError {
     SingError::Inference(format!("singing curves: {reason}"))
 }
 
-fn validate_input(frames: &SingerFrames, score: &SingerScore) -> Result<(), SingError> {
+pub(super) fn validate_input(frames: &SingerFrames, score: &SingerScore) -> Result<(), SingError> {
     validate_frames(frames)?;
     if !frames.hop_seconds.is_finite() || frames.hop_seconds <= 0.0 {
         return Err(invalid("the frame clock must be positive and finite"));
@@ -335,16 +335,19 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: 1,
                     lyric: String::new(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(69),
                     frame_length: 3,
                     lyric: "カ".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: None,
                     frame_length: 1,
                     lyric: String::new(),
@@ -399,11 +402,13 @@ mod tests {
         let score = SingerScore {
             notes: vec![
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(69),
                     frame_length: 4,
                     lyric: "あ".into(),
                 },
                 SingerNote {
+                    timing_pinned: false,
                     key: Some(69),
                     frame_length: 3,
                     lyric: "か".into(),

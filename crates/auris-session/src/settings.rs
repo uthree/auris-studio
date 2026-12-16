@@ -531,6 +531,48 @@ impl ReasoningEffort {
     }
 }
 
+/// Ollama connection and workshop scheduling preferences, in minutes except for concurrency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OllamaSettings {
+    /// Minutes to retain the model. Negative keeps it loaded, zero unloads immediately.
+    pub keep_alive: i32,
+    /// Maximum time without a streaming event.
+    pub idle_minutes: u32,
+    /// Base production time allowed per candidate attempt.
+    pub candidate_minutes: u32,
+    /// Number of candidates allowed to run concurrently.
+    pub parallel: u32,
+}
+
+impl Default for OllamaSettings {
+    fn default() -> Self {
+        Self {
+            keep_alive: 30,
+            idle_minutes: 20,
+            candidate_minutes: 120,
+            parallel: 1,
+        }
+    }
+}
+
+impl OllamaSettings {
+    /// Apply the supported bounds to hand-edited preferences.
+    pub fn bounded(self) -> Self {
+        Self {
+            keep_alive: self.keep_alive.clamp(-1, 1440),
+            idle_minutes: self.idle_minutes.clamp(1, 1440),
+            candidate_minutes: self.candidate_minutes.clamp(1, 1440),
+            parallel: self.parallel.clamp(1, 3),
+        }
+    }
+
+    /// Idle budget shared by the streaming driver and agent watchdog.
+    pub fn idle_timeout(self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.bounded().idle_minutes) * 60)
+    }
+}
+
 /// How the built-in agent dials a language model.
 ///
 /// A fact about the machine, like a plugin folder: which server answers, and as which model.
@@ -544,6 +586,8 @@ impl ReasoningEffort {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentPreferences {
+    /// Native Ollama requests and candidate workers.
+    pub ollama: OllamaSettings,
     /// Auris tool calls allowed per user request or candidate attempt. Absent uses 1000.
     /// Hand-edited values are clamped to 100 through 10000.
     pub max_tool_calls: Option<u32>,
