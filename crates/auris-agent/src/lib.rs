@@ -24,6 +24,7 @@ pub mod approval_review;
 mod completion;
 pub mod input_suggestion;
 pub mod issue_diagnosis;
+mod json_reply;
 mod reference_preview;
 pub mod song_authoring;
 pub mod song_ideas;

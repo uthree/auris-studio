@@ -1,8 +1,26 @@
 //! Shared presentation of persisted worker errors. Never modify the saved transcript.
 use auris_i18n::{Key, Language, messages};
 
+// Older conversations may include a parser diagnostic after the prefix.
+fn plan_error(error: &str) -> Option<Key> {
+    Some(match error {
+        "Empty director response" => Key::WorkshopPlanEmpty,
+        "Incomplete director response" => Key::WorkshopPlanIncomplete,
+        "Invalid director fields" => Key::WorkshopPlanFields,
+        "Director response is too large" => Key::WorkshopPlanLarge,
+        "Invalid or oversized composition assignments" => Key::WorkshopPlanAssignments,
+        "Invalid director response" => Key::WorkshopPlanFormat,
+        _ if error.starts_with("Invalid director response: ") => Key::WorkshopPlanFormat,
+        _ if error.starts_with("Invalid director choices: ") => Key::WorkshopPlanChoices,
+        _ => return None,
+    })
+}
+
 /// Localize stable worker diagnostics at display time, including restored candidates.
 pub(crate) fn agent_error_text(error: &str, language: Language, workshop: bool) -> String {
+    if workshop && let Some(key) = plan_error(error) {
+        return key.get(language).to_owned();
+    }
     if let Some(key) = messages::agent_interruption(error) {
         return key.get(language).to_owned();
     }
@@ -83,7 +101,12 @@ fn chatgpt_message(error: &str, language: Language) -> Option<String> {
 /// Only static translations may leave the app. Never forward provider text,
 /// tool parameters, diagnostic suffixes or conversation content to Android.
 #[cfg(any(target_os = "android", test))]
-pub(crate) fn notification_failure(count: u64, error: Option<&str>, language: Language) -> String {
+pub(crate) fn notification_failure(
+    count: u64,
+    error: Option<&str>,
+    language: Language,
+    workshop: bool,
+) -> String {
     if count > 1 {
         return Key::MobileGenerationMultipleFailures
             .get(language)
@@ -91,7 +114,9 @@ pub(crate) fn notification_failure(count: u64, error: Option<&str>, language: La
     }
     error
         .and_then(|text| {
-            messages::agent_interruption(text)
+            plan_error(text)
+                .filter(|_| workshop)
+                .or_else(|| messages::agent_interruption(text))
                 .or_else(|| chatgpt_diagnostic(text).map(|(key, _)| key))
         })
         .unwrap_or(Key::MobileGenerationFailureDetails)
@@ -104,6 +129,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn plan_errors_are_localized_without_repeating_model_output() {
+        for (raw, key) in [
+            (
+                "Invalid director response: unknown field secret",
+                Key::WorkshopPlanFormat,
+            ),
+            ("Invalid director response", Key::WorkshopPlanFormat),
+            ("Incomplete director response", Key::WorkshopPlanIncomplete),
+            ("Empty director response", Key::WorkshopPlanEmpty),
+            ("Director response is too large", Key::WorkshopPlanLarge),
+            ("Invalid director fields", Key::WorkshopPlanFields),
+            ("Invalid director choices: secret", Key::WorkshopPlanChoices),
+            (
+                "Invalid or oversized composition assignments",
+                Key::WorkshopPlanAssignments,
+            ),
+        ] {
+            for lang in [Language::English, Language::Japanese] {
+                assert_eq!(agent_error_text(raw, lang, true), key.get(lang));
+                assert_eq!(
+                    notification_failure(1, Some(raw), lang, true),
+                    key.get(lang)
+                );
+                assert_eq!(agent_error_text(raw, lang, false), raw);
+                let quote = format!("Provider said {raw}");
+                assert_eq!(agent_error_text(&quote, lang, true), quote);
+            }
+        }
+    }
+
+    #[test]
     fn notification_never_includes_diagnostics_or_unrecognized_text() {
         let raw = format!(
             "{} Stage http. Transport refused. secret",
@@ -111,20 +167,20 @@ mod tests {
         );
         for lang in [Language::English, Language::Japanese] {
             assert_eq!(
-                notification_failure(1, Some(&raw), lang),
+                notification_failure(1, Some(&raw), lang, false),
                 Key::ChatGptFailureRefused.get(lang)
             );
             assert_eq!(
-                notification_failure(1, Some("The agent disconnected"), lang),
+                notification_failure(1, Some("The agent disconnected"), lang, false),
                 Key::AgentWorkerDisconnected.get(lang)
             );
             for error in [None, Some("secret"), Some("The agent disconnected: secret")] {
                 assert_eq!(
-                    notification_failure(1, error, lang),
+                    notification_failure(1, error, lang, false),
                     Key::MobileGenerationFailureDetails.get(lang)
                 );
             }
-            let multiple = notification_failure(3, Some(&raw), lang);
+            let multiple = notification_failure(3, Some(&raw), lang, false);
             assert!(
                 multiple.contains('3') && !multiple.contains("secret") && !multiple.contains('{')
             );

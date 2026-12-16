@@ -59,13 +59,7 @@ fn parse(text: &str, prefix: &str) -> Result<Option<String>, String> {
     if text.len() > 2048 {
         return Err("Input prediction is too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|text| text.trim().strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
+    let text = crate::json_reply::body(text);
     let prediction: Prediction = serde_json::from_str(text).map_err(|error| error.to_string())?;
     let suffix = prediction.continuation;
     if suffix.chars().any(char::is_control) || suffix.chars().count() > 80 {

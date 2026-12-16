@@ -639,15 +639,16 @@ fn decision(text: &str) -> Result<Decision, String> {
     if text.len() > 100_000 {
         return Err("Director response is too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
-    let value: Decision =
-        serde_json::from_str(text).map_err(|e| format!("Invalid director response: {e}"))?;
+    let text = crate::json_reply::body(text);
+    if text.is_empty() {
+        return Err("Empty director response".into());
+    }
+    // Serde data errors can echo arbitrary fields from the model reply.
+    let value: Decision = serde_json::from_str(text).map_err(|e| match e.classify() {
+        serde_json::error::Category::Eof => "Incomplete director response",
+        serde_json::error::Category::Data => "Invalid director fields",
+        _ => "Invalid director response",
+    })?;
     if value.reply.trim().is_empty()
         || value.reply.chars().count() > 4000
         || value.directions.len() > 3
@@ -6193,6 +6194,24 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("not available"));
     }
+    #[test]
+    fn director_response_errors_distinguish_truncation_and_never_echo_input() {
+        for (reply, expected) in [
+            (" ", "Empty director response"),
+            ("{", "Incomplete director response"),
+            ("QA QA", "Invalid director response"),
+            (r#"{"private-field":"secret"}"#, "Invalid director fields"),
+            (
+                r#"{"reply":"ok","directions":[]} {}"#,
+                "Invalid director response",
+            ),
+        ] {
+            assert_eq!(decision(reply).err().unwrap(), expected);
+        }
+        let fenced = "``` JSON\r\n{\"reply\":\"ok\",\"directions\":[]}\r\n```";
+        assert_eq!(decision(fenced).unwrap().reply, "ok");
+    }
+
     #[test]
     fn clarification_does_not_dispatch_composers() {
         assert!(

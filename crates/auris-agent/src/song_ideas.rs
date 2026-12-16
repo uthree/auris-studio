@@ -145,13 +145,7 @@ fn parse(text: &str) -> Result<[SongIdea; 3], String> {
     if text.len() > 16_384 {
         return Err("Song directions were too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
+    let text = crate::json_reply::body(text);
     let ideas: [SongIdea; 3] =
         serde_json::from_str(text).map_err(|e| format!("Invalid song directions: {e}"))?;
     for idea in &ideas {

@@ -158,7 +158,7 @@ impl<const WORKSHOP: bool> Generation<WORKSHOP> {
         } else {
             Key::MobileAgentGenerationFailed
         };
-        let details = crate::agent_errors::notification_failure(count, error, lang);
+        let details = crate::agent_errors::notification_failure(count, error, lang, WORKSHOP);
         let result = jni::with_env(|env| {
             let activity = jni::activity(env)?;
             let mut string = |value: &str| env.new_string(value).map_err(|e| e.to_string());

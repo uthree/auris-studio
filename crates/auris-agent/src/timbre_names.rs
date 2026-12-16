@@ -114,13 +114,7 @@ fn parse(text: &str, ids: &[usize]) -> Result<Vec<ClusterName>, String> {
     if text.len() > 16_384 {
         return Err("Cluster names are too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.trim().strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
+    let text = crate::json_reply::body(text);
     let mut names: Vec<ClusterName> =
         serde_json::from_str(text).map_err(|e| format!("Invalid cluster names: {e}"))?;
     if names.len() != ids.len() {
