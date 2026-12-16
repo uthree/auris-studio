@@ -115,8 +115,10 @@ fn request(
                 let search = !multiline;
                 if search {
                     let _ = take_search_preview();
-                    mobile_jni::set_live_input_overlay(true);
                 }
+                // Both search and the composer move focus to a native overlay.
+                // Keep the underlying conversation rendering as the window resizes.
+                mobile_jni::set_live_input_overlay(true);
                 let commands = env.new_string(commands)?;
                 let action = env.new_string(action)?;
                 env.call_method(
