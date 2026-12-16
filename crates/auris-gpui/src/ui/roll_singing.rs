@@ -6,6 +6,19 @@ use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
 
 pub(super) type PitchContour = Vec<Vec<(Ticks, f32)>>;
 
+/// Show the number of notes available for a phrase before entering the text.
+pub(super) fn lyric_phrase_title(
+    key: auris_i18n::Key,
+    language: auris_i18n::Language,
+    count: usize,
+) -> String {
+    format!(
+        "{} · {}",
+        key.get(language),
+        auris_i18n::messages::note_count(language, count)
+    )
+}
+
 /// Both piano rolls edit phonemes only on voices that expose editable timing.
 pub(super) fn clip_accepts_phonemes(session: &Session, clip: ClipId) -> bool {
     session

@@ -7186,6 +7186,26 @@ mod tests {
         );
         editor.undo();
         assert_eq!(editor.session.project(), &before);
+
+        editor
+            .write_singer_reading(clip, &[3, 2, 1, 0], "月\n空", "つき\nそら")
+            .unwrap();
+        let project = editor.session.project();
+        assert_eq!(project.lyrics.text_at(Ticks::ZERO), Some("月"));
+        assert_eq!(project.lyrics.text_at(Ticks(960)), Some("空"));
+        assert_eq!(
+            project
+                .midi_clip(clip)
+                .unwrap()
+                .1
+                .notes
+                .iter()
+                .map(|n| n.lyric.as_str())
+                .collect::<Vec<_>>(),
+            ["つ", "き", "そ", "ら"]
+        );
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
     }
 
     #[test]

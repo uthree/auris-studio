@@ -2008,7 +2008,11 @@ impl AurisApp {
 
     /// Opens the sheet that lays a phrase across the selected notes.
     pub(crate) fn open_write_lyrics_prompt(&mut self, clip: ClipId) {
-        let title = self.t(Key::PromptLyrics);
+        let title = super::roll_singing::lyric_phrase_title(
+            Key::PromptLyrics,
+            self.language(),
+            self.selected_notes.len(),
+        );
         self.open_prompt(crate::ui::prompt::Prompt::new(
             title,
             crate::ui::prompt::PromptTarget::Lyrics { clip },

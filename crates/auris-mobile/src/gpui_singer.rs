@@ -1802,9 +1802,14 @@ impl PianoRoll {
         let document = editor.document().to_owned();
         let revision = editor.session().revision();
         let notes = notes.to_vec();
-        self.request_text(
-            Key::MobileWrittenLyrics.get(ui_language()),
+        self.request_text_with_mode(
+            &super::roll_singing::lyric_phrase_title(
+                Key::MobileWrittenLyrics,
+                ui_language(),
+                notes.len(),
+            ),
             "",
+            true,
             move |view, text, cx| {
                 if !text.trim().is_empty() {
                     view.lyric_prompt(
@@ -1865,20 +1870,29 @@ impl PianoRoll {
         error: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let key = match prompt.field {
-            LyricField::Note => Key::MenuEditLyric,
-            LyricField::Line => Key::MenuWriteLyrics,
-            LyricField::Phonemes => Key::MenuEditPhonemes,
-            LyricField::Reading(_) => Key::MobileKanaReading,
+        let (key, multiline) = match prompt.field {
+            LyricField::Note => (Key::PromptLyric, false),
+            LyricField::Line => (Key::PromptLyrics, true),
+            LyricField::Phonemes => (Key::PromptPhonemes, false),
+            LyricField::Reading(_) => (Key::MobileKanaReading, true),
         };
-        let mut title = key.get(ui_language()).to_owned();
+        let mut title = if multiline {
+            super::roll_singing::lyric_phrase_title(key, ui_language(), prompt.notes.len())
+        } else {
+            key.get(ui_language()).to_owned()
+        };
         if let Some(reason) = error {
             title.push('\n');
             title.push_str(&reason);
         }
-        self.request_text(
+        if let LyricField::Reading(written) = &prompt.field {
+            title.push('\n');
+            title.push_str(written.trim());
+        }
+        self.request_text_with_mode(
             &title,
             initial,
+            multiline,
             move |view, text, cx| {
                 let Ok(editor) = &mut view.editor else { return };
                 if !editor.singer_prompt_matches(&prompt.document, prompt.revision, &prompt.notes) {
