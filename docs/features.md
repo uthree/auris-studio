@@ -1597,13 +1597,15 @@ files are copied across on the first run, never over a file already in the new p
 
 ## Export
 
-Render the whole project to WAV (16-bit, 24-bit or 32-bit float), FLAC, MP3 or Ogg Vorbis,
-faster than realtime. The renderer keeps going past the last clip for as long as the effects take to fall
+The export dialog renders the whole project to WAV, FLAC, MP3 or Ogg Vorbis, faster than realtime.
+WAV offers 16-bit PCM, 24-bit PCM and 32-bit float.
+For Ogg Vorbis, choose Q3, Q5 or Q8 to set the variable-bitrate quality, with Q5 as the default.
+The renderer keeps going past the last clip for as long as the effects take to fall
 silent — the tails along a chain add up rather than overlap, because a delay feeding a reverb
 keeps feeding it for the whole of its own decay — so nothing is cut off.
 
-An export can be written at any sample rate; the sources are converted to it first, so a project
-exported at 96 kHz is the same piece rather than the same samples played faster.
+Choose a sample rate supported by the selected format. The renderer converts the sources to
+that rate before exporting, preserving the piece's pitch and duration.
 
 The cycle region exports on its own through *File → Export Cycle…*, or `auris render --loop`
 from the command line. It writes exactly one repetition after warming up the instruments and

@@ -6,7 +6,7 @@
 
 use gpui::{
     App, Axis, ClickEvent, ElementId, Hsla, IntoElement, Modifiers, MouseDownEvent, Pixels,
-    SharedString, Window, canvas, div, point, prelude::*, px, relative,
+    SharedString, Window, div, prelude::*, px, relative,
 };
 
 use crate::theme::{Metrics, Theme};
@@ -519,68 +519,9 @@ pub enum PickerBehavior {
     Toggle(bool),
 }
 
-/// A single-line picker value, ellipsized at its final layout width without measuring the row.
-pub fn bounded_picker_label(value: impl Into<SharedString>) -> gpui::Div {
-    let value = value.into();
-    // Picker values are one line even when an imported title contains line breaks. The
-    // enclosing button's tooltip still carries the original text.
-    let value = if value.contains(['\r', '\n']) {
-        SharedString::from(value.replace(['\r', '\n'], " "))
-    } else {
-        value
-    };
-    div()
-        .w_full()
-        .min_w_0()
-        .h_full()
-        .relative()
-        .overflow_hidden()
-        .child(
-            canvas(
-                move |bounds, window, _| {
-                    shape_picker_label(value.clone(), bounds.size.width, window)
-                },
-                |bounds, (line, line_height), window, cx| {
-                    if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
-                        return;
-                    }
-                    let origin = point(
-                        bounds.left(),
-                        bounds.top() + (bounds.size.height - line_height) / 2.0,
-                    );
-                    let _ = line.paint(origin, line_height, window, cx);
-                },
-            )
-            .absolute()
-            .inset_0(),
-        )
-}
-
-fn shape_picker_label(
-    value: SharedString,
-    width: Pixels,
-    window: &Window,
-) -> (gpui::ShapedLine, Pixels) {
-    let value = super::paint::single_line_text(value);
-    let style = window.text_style();
-    let font_size = style.font_size.to_pixels(window.rem_size());
-    let line_height = style
-        .line_height
-        .to_pixels(font_size.into(), window.rem_size());
-    // GPUI's measured text reuses runs after truncating them. Measuring a Japanese value
-    // first narrowly and then widely can leave a run ending inside a UTF-8 character. Each
-    // canvas layout starts from the complete value and fresh runs instead.
-    let mut runs = vec![style.to_run(value.len())];
-    let shown = window
-        .text_system()
-        .line_wrapper(style.font(), font_size)
-        .truncate_line(value, width.max(px(0.0)), "…", &mut runs);
-    let run = style.to_run(shown.len());
-    let line = window
-        .text_system()
-        .shape_line(shown, font_size, &[run], None);
-    (line, line_height)
-}
+pub(crate) use super::picker_label::bounded_picker_label;
+#[cfg(test)]
+use super::picker_label::shape_picker_label;
 
 /// A labelled row whose value either selects from a menu or acts as a button.
 ///
@@ -915,18 +856,7 @@ where
         .relative()
 }
 
-/// Where a slider's fill grows from.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum SliderFill {
-    /// Fill grows from the left edge, for a value with a natural floor such as a level.
-    FromStart,
-    /// Fill grows outward from the centre, for a value centred on zero such as pan or detune.
-    ///
-    /// A left-anchored bar shows a centred pan as half full, which reads as "half of
-    /// something" rather than "no offset"; growing from the middle shows nothing at all,
-    /// which is what centred means.
-    FromCentre,
-}
+pub use super::param_widget::SliderFill;
 
 /// A keyboard edit emitted by a shared slider, expressed in its normalised 0..1 range.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -1038,10 +968,6 @@ where
 {
     let label: SharedString = label.into();
     let fraction = fraction.clamp(0.0, 1.0);
-    let (fill_start, fill_width) = match origin {
-        SliderFill::FromStart => (0.0, fraction),
-        SliderFill::FromCentre => (fraction.min(0.5), (fraction - 0.5).abs()),
-    };
 
     // The name lives outside the bar. When it sat inside, the fill boundary and the thumb cut
     // straight through the words — "Unison Spread" read as "Unison|Spread" — and the label was
@@ -1074,76 +1000,19 @@ where
                     .child(label),
             )
         })
-        .child(
-            div()
-                .relative()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .items_center()
-                .h_full()
-                .rounded(Metrics::RADIUS_SM)
-                .overflow_hidden()
-                .bg(theme.surface_sunken)
-                .border_1()
-                .border_color(theme.border_subtle)
-                .hover(|this| this.border_color(theme.border))
-                .child(
-                    div()
-                        .absolute()
-                        .left(relative(fill_start))
-                        .top_0()
-                        .bottom_0()
-                        .w(relative(fill_width))
-                        .bg(Theme::translucent(fill, 0.28)),
-                )
-                // A hairline at the centre, so "how far from zero" is readable at a glance.
-                .when(origin == SliderFill::FromCentre, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(relative(0.5))
-                            .w(px(1.0))
-                            .bg(theme.border),
-                    )
-                })
-                // Two ticks rather than a full-height line: the value sits in the middle of
-                // this bar, and a line through it turned "-6.0 dB" into "-6.0|dB". Marking
-                // only the top and bottom edges reads just as precisely and never crosses text.
-                .when(fraction > 0.004, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .h(px(5.0))
-                            .left(relative(fraction))
-                            .w(px(2.0))
-                            .bg(fill),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_0()
-                            .h(px(5.0))
-                            .left(relative(fraction))
-                            .w(px(2.0))
-                            .bg(fill),
-                    )
-                })
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .justify_end()
-                        .w_full()
-                        .px_1p5()
-                        .text_xs()
-                        .text_color(theme.text)
-                        .child(value_text.into()),
-                ),
-        )
+        .child(super::param_widget::slider_face(
+            fraction,
+            origin,
+            value_text.into(),
+            super::param_widget::SliderLook {
+                radius: Metrics::RADIUS_SM,
+                background: theme.surface_sunken,
+                border: theme.border_subtle,
+                edge: theme.border,
+                accent: fill,
+                ink: theme.text,
+            },
+        ))
         .on_mouse_down(gpui::MouseButton::Left, on_drag_start)
         .on_action(move |event: &AdjustSlider, window, cx| {
             if let Some(fraction) =
@@ -1236,59 +1105,46 @@ where
         })
 }
 
-/// What a channel's meter reads: each side's linear peak, and whether to show the two apart.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeterReading {
-    /// Left and right linear peaks.
-    pub peaks: [f32; 2],
-    /// Whether the two sides have been carrying different signals. Mono material panned
-    /// somewhere still comes out of two channels, but it is one signal, and two bars for it
-    /// would say there were two.
-    pub stereo: bool,
+pub use super::meter_widget::MeterReading;
+
+#[derive(gpui::IntoElement)]
+struct ThemedMeter {
+    reading: MeterReading,
+    clipped: bool,
+    axis: Axis,
+    breadth: Pixels,
 }
 
-impl MeterReading {
-    /// The louder side, which is what a single bar shows.
-    pub fn peak(&self) -> f32 {
-        self.peaks[0].max(self.peaks[1])
+impl gpui::RenderOnce for ThemedMeter {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        use atelier::ActiveTheme;
+        let colors = &cx.theme().colors;
+        super::meter_widget::channel_meter(
+            self.reading,
+            self.clipped,
+            self.axis,
+            self.breadth,
+            super::meter_widget::MeterLook {
+                background: colors.sunken,
+                levels: colors.meter,
+                clip: colors.danger,
+            },
+        )
     }
 }
 
-/// A channel's level meter: one bar for mono material, one for each side of stereo material.
-///
-/// The pair shares the single bar's footprint, `breadth` across, left before right —
-/// left-to-right across a vertical meter, top-to-bottom along a horizontal one, the way a console
-/// stacks them. Each bar is Atelier's [`atelier::LevelMeter`] on its dBFS scale, so a hard-panned
-/// signal reads as one side running into the yellow, and the clip light is lit on both.
+/// Draws the mono or stereo meter with the active desktop theme.
 pub fn channel_meter(
     reading: MeterReading,
     clipped: bool,
     axis: Axis,
     breadth: Pixels,
 ) -> impl IntoElement + use<> {
-    const GAP: f32 = 1.0;
-    let bars = if reading.stereo { 2.0 } else { 1.0 };
-    let thickness = ((breadth - px(GAP) * (bars - 1.0)) / bars).max(px(1.0));
-    let bar = |gain: f32| {
-        let meter = atelier::LevelMeter::db(auris_session::prelude::gain_to_db(gain))
-            .clipped(clipped)
-            .thickness(thickness);
-        match axis {
-            Axis::Vertical => meter,
-            Axis::Horizontal => meter.horizontal(),
-        }
-    };
-    let frame = div().flex().size_full().gap(px(GAP));
-    let frame = match axis {
-        Axis::Vertical => frame.flex_row(),
-        Axis::Horizontal => frame.flex_col(),
-    };
-    if reading.stereo {
-        frame
-            .child(bar(reading.peaks[0]))
-            .child(bar(reading.peaks[1]))
-    } else {
-        frame.child(bar(reading.peak()))
+    ThemedMeter {
+        reading,
+        clipped,
+        axis,
+        breadth,
     }
 }
 

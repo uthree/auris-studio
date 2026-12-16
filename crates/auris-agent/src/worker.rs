@@ -395,12 +395,12 @@ impl Bridge {
         &self.0.withheld
     }
 
-    pub(super) fn set_hearing(&self, hearing: bool) {
-        self.0.hearing.store(hearing, Ordering::Relaxed);
-    }
-    /// Whether this worker's model takes audio input and is offered `listen`.
     pub(super) fn hearing(&self) -> bool {
         self.0.hearing.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_hearing(&self, hearing: bool) {
+        self.0.hearing.store(hearing, Ordering::Relaxed);
     }
     /// The audition waiting for delivery, taken: it reaches exactly one request.
     pub(super) fn take_audible(&self) -> Option<Message> {
@@ -416,7 +416,7 @@ impl Bridge {
         &self,
         audition: &auris_session::audio_audition::Audition,
     ) -> Result<String, String> {
-        if !self.0.hearing.load(Ordering::Relaxed) {
+        if !self.hearing() {
             return Err("listen is unavailable: this model has no audio input".into());
         }
         let mut content = Vec::new();
@@ -710,15 +710,17 @@ impl Worker {
         {
             return Err("The conversation snapshot belongs to another project".into());
         }
-        Self::spawn_at(prefs, history_path, fresh, history, None, None)
+        let backend = backends::Backend::from_preferences(&prefs)?;
+        Self::spawn_at(prefs, backend, history_path, fresh, history, None, None)
     }
 
-    /// Start an isolated composer, timestamping its timing events before delivery.
-    pub(super) fn spawn_workshop(
+    /// Start an isolated planner or composer, optionally timestamping its events.
+    pub(super) fn spawn_isolated(
         prefs: auris_session::AgentPreferences,
-        epoch: std::time::Instant,
+        workshop_epoch: Option<std::time::Instant>,
     ) -> Result<Self, String> {
-        Self::spawn_at(prefs, None, true, None, None, Some(epoch))
+        let backend = backends::Backend::from_preferences(&prefs)?;
+        Self::spawn_at(prefs, backend, None, true, None, None, workshop_epoch)
     }
 
     /// Resume exactly the validated memory selected by the host, including an unsaved
@@ -727,9 +729,51 @@ impl Worker {
         prefs: auris_session::AgentPreferences,
         history: HistorySnapshot,
     ) -> Result<Self, String> {
+        let backend = backends::Backend::from_preferences(&prefs)?;
+        Self::spawn_with_backend(prefs, backend, history)
+    }
+
+    pub(crate) fn spawn_isolated_relay(
+        prefs: auris_session::AgentPreferences,
+        credential: Option<String>,
+        workshop_epoch: Option<std::time::Instant>,
+    ) -> Result<Self, String> {
+        let backend = backends::Backend::for_relay(&prefs, credential)?;
+        Self::spawn_at(prefs, backend, None, true, None, None, workshop_epoch)
+    }
+
+    /// Resume a conversation through the selected OpenAI-compatible relay or ChatGPT account.
+    /// The relay credential comes from the host and is confined to that HTTPS endpoint.
+    /// HTTP is accepted on loopback when there is no credential.
+    pub fn spawn_relay_conversation(
+        prefs: auris_session::AgentPreferences,
+        history: HistorySnapshot,
+        credential: Option<String>,
+    ) -> Result<Self, String> {
+        let backend = backends::Backend::for_relay(&prefs, credential)?;
+        Self::spawn_with_backend(prefs, backend, history)
+    }
+
+    /// Resume a conversation using a host-supplied ChatGPT OAuth access token in memory.
+    /// Requests use the public Responses API for the selected account's model.
+    pub fn spawn_chatgpt_conversation(
+        prefs: auris_session::AgentPreferences,
+        history: HistorySnapshot,
+        access_token: String,
+    ) -> Result<Self, String> {
+        let backend = backends::Backend::for_chatgpt(&prefs, access_token)?;
+        Self::spawn_with_backend(prefs, backend, history)
+    }
+
+    fn spawn_with_backend(
+        prefs: auris_session::AgentPreferences,
+        backend: backends::Backend,
+        history: HistorySnapshot,
+    ) -> Result<Self, String> {
         let execution_root = conversation_execution_root(history.path());
         Self::spawn_at(
             prefs,
+            backend,
             Some(history.path().to_path_buf()),
             false,
             Some(history),
@@ -740,13 +784,13 @@ impl Worker {
 
     fn spawn_at(
         prefs: auris_session::AgentPreferences,
+        backend: backends::Backend,
         history_path: Option<PathBuf>,
         fresh: bool,
         history: Option<HistorySnapshot>,
         execution_root: Option<PathBuf>,
         workshop_epoch: Option<std::time::Instant>,
     ) -> Result<Self, String> {
-        let backend = backends::Backend::from_preferences(&prefs)?;
         let (commands, incoming) = async_mpsc::unbounded_channel();
         let (events_out, events) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -866,8 +910,95 @@ impl Worker {
 
     /// Poll one event; the desktop applies live edits on its own session thread.
     pub fn try_recv(&self) -> Result<serde_json::Value, mpsc::TryRecvError> {
-        self.events.try_recv()
+        let event = self.events.try_recv()?;
+        if let Some((tool, category)) = tool_failure_summary(&event) {
+            log::warn!("Agent tool failed: {tool} ({category})");
+        }
+        Ok(event)
     }
+}
+
+// A relay can supply arbitrary tool names and output, including conversation text.
+// Only report names from the local catalog and fixed diagnostic categories.
+fn tool_failure_summary(event: &serde_json::Value) -> Option<(&str, &'static str)> {
+    if event["event"] != "result" || event["ok"] != false {
+        return None;
+    }
+    static NAMES: std::sync::OnceLock<std::collections::HashSet<String>> =
+        std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        crate::host::ToolHost::catalog_for(true)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
+    });
+    let tool = event["tool"]
+        .as_str()
+        .filter(|name| names.contains(*name))
+        .unwrap_or("unknown");
+    let mut detail: String = event["text"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .take(512)
+        .collect();
+    detail.make_ascii_lowercase();
+    // Relays can return a summary without a local parsing event. Only emit
+    // fixed labels, never a substring of a provider's message.
+    if tool == crate::toolbox::live_agent::production_record::NAME {
+        for (marker, category) in [
+            ("call inspect_project before", "inspect_project required"),
+            ("register the foreground first", "set_roles required"),
+            ("production record has 64 entries", "record full"),
+            ("operation.entry.key", "invalid input: entry.key"),
+            ("operation.entry.basis", "invalid input: entry.basis"),
+            ("operation.entry.text", "invalid input: entry.text"),
+            ("operation.entry.source", "invalid input: entry.source"),
+            ("operation.entry.category", "invalid input: entry.category"),
+            ("operation.entry.clips", "invalid input: entry.clips"),
+            ("operation.entry is required", "missing entry"),
+            ("operation.kind must be", "invalid operation kind"),
+            ("arguments.operation is required", "missing operation"),
+            ("set_roles:", "invalid roles"),
+            ("enter_phase:", "invalid phase request"),
+        ] {
+            if detail.contains(marker) {
+                return Some((tool, category));
+            }
+        }
+    }
+    let category = [
+        (
+            "permission",
+            &["denied", "not permitted", "forbidden", "permission"][..],
+        ),
+        ("cancelled", &["cancelled", "canceled"]),
+        (
+            "stale project",
+            &["stale", "revision mismatch", "project changed"],
+        ),
+        ("timeout", &["timeout", "timed out"]),
+        (
+            "invalid input",
+            &[
+                "invalid argument",
+                "arguments must",
+                "missing field",
+                "invalid type",
+                "unknown field",
+            ],
+        ),
+        ("limit", &["tool call limit", "failure limit"]),
+    ]
+    .into_iter()
+    .find_map(|(category, markers)| {
+        markers
+            .iter()
+            .any(|m| detail.contains(m))
+            .then_some(category)
+    })
+    .unwrap_or("other");
+    Some((tool, category))
 }
 
 impl Drop for Worker {
@@ -1026,6 +1157,58 @@ pub fn list_models_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_failure_summary_reports_only_known_production_fields() {
+        for (reason, category) in [
+            (
+                "Invalid arguments for production_record: arguments.operation.entry.basis is required",
+                "invalid input: entry.basis",
+            ),
+            (
+                "put: operation.entry.text exceeds 2048 UTF-8 bytes",
+                "invalid input: entry.text",
+            ),
+            (
+                "Invalid arguments for production_record: arguments.operation.entry.secret is required",
+                "invalid input",
+            ),
+            (
+                "enter_phase: Register the foreground first",
+                "set_roles required",
+            ),
+            (
+                "Call inspect_project before reading or updating production_record",
+                "inspect_project required",
+            ),
+        ] {
+            let event = serde_json::json!({"event":"result","ok":false,"tool":"production_record",
+                "text":format!("{reason} private lyric"),"args":{"secret":"private"}});
+            assert_eq!(
+                tool_failure_summary(&event),
+                Some(("production_record", category))
+            );
+        }
+    }
+
+    #[test]
+    fn tool_failure_summary_excludes_private_data_and_successes() {
+        use serde_json::json;
+        let mut event = json!({"event":"result","ok":false,"tool":"inspect_project",
+            "text":"The user denied this operation. private lyrics", "args":"secret"});
+        assert_eq!(
+            tool_failure_summary(&event),
+            Some(("inspect_project", "permission"))
+        );
+        event["tool"] = json!("private tool name");
+        event["text"] = json!("private lyrics");
+        assert_eq!(tool_failure_summary(&event), Some(("unknown", "other")));
+        event["ok"] = json!(true);
+        assert_eq!(tool_failure_summary(&event), None);
+        event["ok"] = json!(false);
+        event["event"] = json!("call");
+        assert_eq!(tool_failure_summary(&event), None);
+    }
 
     #[test]
     fn a_reset_succeeds_while_another_thread_reads_the_generation() {
@@ -1252,6 +1435,50 @@ mod tests {
             !history.exists(),
             "a cancelled worker's final write resurrected cleared history"
         );
+    }
+
+    #[test]
+    fn manual_compaction_persists_the_summary_and_preserves_recent_turns_on_reopen() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(".auris-conversation.json");
+        let mut memory = memory::Memory::default();
+        for index in 0..5 {
+            memory.push(&format!("Request {index}"), &"Keep the bass. ".repeat(30));
+        }
+        memory.save(&path).unwrap();
+        let snapshot = load_history_background(path.clone(), false)
+            .recv_timeout(HANG_GUARD)
+            .unwrap()
+            .unwrap();
+        let response =
+            crate::tests::completion(r#"{"role":"assistant","content":"Preserve bass."}"#, "stop");
+        let (url, seen) = crate::tests::mock_server(vec![response]);
+        let prefs = auris_session::AgentPreferences {
+            provider: "openai".into(),
+            url,
+            model: "test".into(),
+            ..Default::default()
+        };
+        let worker = Worker::spawn_relay_conversation(prefs, snapshot, None).unwrap();
+        worker.send(r#"{"compact":true}"#).unwrap();
+        loop {
+            let event = worker.events.recv_timeout(HANG_GUARD).unwrap();
+            assert_ne!(event["event"], "error", "{event}");
+            if event["event"] == "compacted" {
+                assert_eq!(event["manual"], true);
+                assert_eq!(event["ok"], true, "{event}");
+                break;
+            }
+        }
+        drop(worker);
+        let restored = load_history_background(path, false)
+            .recv_timeout(HANG_GUARD)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.summary(), Some("Preserve bass."));
+        assert_eq!(restored.turns().len(), 2);
+        assert_eq!(restored.turns()[0].0, "Request 3");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     #[test]
@@ -2050,6 +2277,101 @@ mod tests {
             "string"
         );
         assert!(tool["function"]["parameters"]["properties"]["kind"]["enum"].is_array());
+    }
+
+    #[test]
+    fn voice_selection_stops_at_the_separate_singing_approval() {
+        use auris_session::live_agent::{VocalJob, VocalStep};
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = if cfg!(target_os = "macos") {
+            dir.path().canonicalize().unwrap()
+        } else {
+            dir.path().to_owned()
+        };
+        let path = folder.join("lead.voicevox.json");
+        let styles=(0..10).map(|i|json!({"name":format!("Style {i}"),"query_style_id":6000,"decode_style_id":3000+i})).collect::<Vec<_>>();
+        let engine = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", engine.local_addr().unwrap());
+        std::fs::write(
+            &path,
+            json!({"format_version":1,"name":"Lead","url":endpoint,"styles":styles}).to_string(),
+        )
+        .unwrap();
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let track = session.add_singer_track("Lead").0;
+        let call = |name: &str, args: serde_json::Value| {
+            completion(&json!({"role":"assistant","tool_calls":[{"id":name,"type":"function","function":{"name":name,"arguments":args.to_string()}}]}).to_string(),"tool_calls")
+        };
+        let (url, requests) = mock_server(vec![
+            call("list_voices", json!({"speaker_offset":8})),
+            call(
+                "set_singer_voice",
+                json!({"track":track,"voice":path,"speaker":"Style 9"}),
+            ),
+            call("sing", json!({"track":track,"seed":17})),
+        ]);
+        let mut worker = Worker::spawn(prefs(url), None, false, None).unwrap();
+        worker
+            .send(r#"{"say":"Use Style 9 to sing the lead"}"#)
+            .unwrap();
+        for action in ["list_voices", "set_singer_voice", "sing"] {
+            let permission = until(&worker, "permission");
+            assert_eq!(permission["tool"], "edit_project");
+            let command = &permission["args"]["command"];
+            assert_eq!(command["action"], action);
+            if action == "sing" {
+                assert_eq!(command["track"], track);
+                worker.cancel();
+                assert_eq!(
+                    worker.events.recv_timeout(HANG_GUARD).unwrap()["event"],
+                    "ended"
+                );
+                break;
+            }
+            worker
+                .send(
+                    &json!({"event":"permission_result","id":permission["id"],"ok":true})
+                        .to_string(),
+                )
+                .unwrap();
+            let edit = until(&worker, "edit");
+            assert_eq!(&edit["command"], command);
+            let job = match serde_json::from_value(command.clone()).unwrap() {
+                auris_session::live_agent::Command::ListVoices {
+                    offset,
+                    speaker_offset,
+                } => {
+                    assert_eq!(speaker_offset, 8);
+                    VocalJob::from_catalog(
+                        vec![("Lead".into(), path.clone())],
+                        offset,
+                        speaker_offset,
+                    )
+                }
+                other => session
+                    .begin_agent_vocal(other, Default::default())
+                    .unwrap(),
+            };
+            let result = job.run(&std::sync::atomic::AtomicBool::new(false)).unwrap();
+            let VocalStep::Done(text) = session.continue_agent_vocal(result).unwrap() else {
+                panic!("unexpected synthesis")
+            };
+            assert!(text.contains("Style 9"));
+            worker
+                .send(&json!({"event":"edit_result","ok":true,"text":text}).to_string())
+                .unwrap();
+        }
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[1].contains("Style 9"));
+        assert!(requests.iter().all(|request| !request.contains(&endpoint)));
+        engine.set_nonblocking(true).unwrap();
+        assert_eq!(
+            engine.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     #[test]

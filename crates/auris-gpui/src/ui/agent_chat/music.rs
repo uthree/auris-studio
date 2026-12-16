@@ -53,6 +53,13 @@ impl AurisApp {
                     Some(self.t(Key::AgentAttachmentLimit).into());
                 break;
             }
+            if auris_agent::workshop::is_project_file(path)
+                && let Some(workshop) = &self.song_workshop
+                && let Err(error) = workshop.check_draft_songs(Some(path), self.language)
+            {
+                self.music_references_mut().attachment_error = Some(error);
+                break;
+            }
             self.music_references_mut().attachments.push(path.clone());
             self.music_references_mut()
                 .attached_here

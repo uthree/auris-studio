@@ -43,9 +43,34 @@ pub trait CurveGenerator {
         speaker: u32,
         seed: u64,
     ) -> Result<PreparedCurves<Self::Context>, SingError> {
+        self.prepare_curves_with(frames, score, speaker, seed, &mut || true)
+    }
+
+    /// As [Self::generate_curves], with checkpoints between separate inference requests.
+    /// Single-step predictors can use the default implementation.
+    fn generate_curves_with(
+        &mut self,
+        frames: &SingerFrames,
+        score: &SingerScore,
+        speaker: u32,
+        seed: u64,
+        _keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<CurvePrediction<Self::Context>, SingError> {
+        self.generate_curves(frames, score, speaker, seed)
+    }
+
+    /// Like [Self::prepare_curves], allowing multi-step predictors to stop between requests.
+    fn prepare_curves_with(
+        &mut self,
+        frames: &SingerFrames,
+        score: &SingerScore,
+        speaker: u32,
+        seed: u64,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<PreparedCurves<Self::Context>, SingError> {
         validate_input(frames, score)?;
         let sources = self.curve_sources();
-        self.generate_curves(frames, score, speaker, seed)?
+        self.generate_curves_with(frames, score, speaker, seed, keep_going)?
             .apply_expression(frames, score, sources)
     }
 }

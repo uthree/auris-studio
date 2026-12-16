@@ -416,20 +416,7 @@ impl SettingsWindow {
             .read_with(cx, |app, _| app.session.calibrating_input())
             .unwrap_or(false);
         let calibration = audio.input_calibration();
-        let note = if measuring {
-            self.t(Key::MeasuringInputLatency).to_owned()
-        } else {
-            calibration.map_or_else(
-                || self.t(Key::InputLatencyUncalibrated).to_owned(),
-                |found| {
-                    messages::input_latency_measured(
-                        self.language,
-                        found.offset_ms,
-                        found.spread_ms,
-                    )
-                },
-            )
-        };
+        let note = crate::ui::recording_ui::input_latency_note(audio, measuring, self.language);
         let mut buttons = div().flex().gap_2().child(
             Button::new("measure-input-latency", self.t(Key::MeasureInputLatency))
                 .size(ControlSize::Small)
@@ -819,13 +806,13 @@ impl SettingsWindow {
                     .truncate()
                     // An empty setting is not an empty state: the shipped dictionary stands in,
                     // and the row should say which one is answering.
-                    .child(match &self.japanese_dictionary {
-                        Some(folder) => folder.display().to_string(),
-                        None => match installed_dictionary {
-                            Some(_) => self.t(Key::ValueShippedDictionary).to_string(),
-                            None => self.t(Key::ValueNotSet).to_string(),
-                        },
-                    }),
+                    .child(crate::ui::singer_labels::dictionary_label(
+                        self.japanese_dictionary
+                            .as_ref()
+                            .map(|folder| folder.display().to_string()),
+                        installed_dictionary.is_some(),
+                        self.language,
+                    )),
             )
             .child(
                 Button::new("dictionary-choose", self.t(Key::MenuChoose))
@@ -1346,23 +1333,18 @@ impl SettingsWindow {
         let mut file = FormGroup::new(self.t(Key::Export));
         let any_export = self.matches_section(Section::Export);
         if any_export {
-            let formats = [
-                AudioExportFormat::Wav,
-                AudioExportFormat::Flac,
-                AudioExportFormat::Mp3,
-                AudioExportFormat::Ogg,
-            ]
-            .into_iter()
-            .map(|format| {
-                (
-                    format,
-                    crate::i18n::audio_export_format_key(format)
-                        .get(self.language)
-                        .to_owned(),
-                    String::new(),
-                )
-            })
-            .collect();
+            let formats = crate::ui::audio_export_ui::FORMATS
+                .into_iter()
+                .map(|format| {
+                    (
+                        format,
+                        crate::ui::audio_export_ui::format_key(format)
+                            .get(self.language)
+                            .to_owned(),
+                        String::new(),
+                    )
+                })
+                .collect();
             let format = self.dropdown(
                 "export-format",
                 formats,
@@ -1388,21 +1370,14 @@ impl SettingsWindow {
             );
             file = file.child(FormField::new(self.t(Key::ExportFormat)).child(format));
 
-            if !export.format.is_lossy() {
-                let depth_choices: &[WavBitDepth] = match export.format {
-                    AudioExportFormat::Wav => {
-                        &[WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
-                    }
-                    AudioExportFormat::Flac => &[WavBitDepth::Int16, WavBitDepth::Int24],
-                    AudioExportFormat::Mp3 | AudioExportFormat::Ogg => &[],
-                };
-                let depths = depth_choices
+            if export.format.has_bit_depth() {
+                let depths = crate::ui::audio_export_ui::depths(export.format)
                     .iter()
                     .copied()
                     .map(|depth| {
                         (
                             depth,
-                            crate::i18n::wav_bit_depth_key(depth)
+                            crate::ui::audio_export_ui::depth_key(depth)
                                 .get(self.language)
                                 .to_owned(),
                             String::new(),
@@ -1432,13 +1407,19 @@ impl SettingsWindow {
             } else {
                 &AudioPreferences::RATE_CHOICES
             };
-            export_rates.extend(rate_choices.iter().copied().map(|rate| {
-                (
-                    Some(rate),
-                    messages::rate_single(self.language, f64::from(rate) / 1000.0),
-                    String::new(),
-                )
-            }));
+            export_rates.extend(
+                rate_choices
+                    .iter()
+                    .copied()
+                    .filter(|rate| export.format.supports_sample_rate(*rate))
+                    .map(|rate| {
+                        (
+                            Some(rate),
+                            messages::rate_single(self.language, f64::from(rate) / 1000.0),
+                            String::new(),
+                        )
+                    }),
+            );
             if let Some(rate) = export.sample_rate
                 && export.format.supports_sample_rate(rate)
                 && !rate_choices.contains(&rate)
@@ -1491,6 +1472,28 @@ impl SettingsWindow {
                     cx,
                 );
                 file = file.child(FormField::new(self.t(Key::ExportBitrate)).child(bitrate));
+            } else if export.format == AudioExportFormat::Ogg {
+                use crate::ui::audio_export_ui::{VORBIS_QUALITIES, vorbis_quality_label};
+                let options = VORBIS_QUALITIES
+                    .into_iter()
+                    .map(|quality| (quality, vorbis_quality_label(quality), String::new()))
+                    .collect();
+                let quality = self.dropdown(
+                    "export-vorbis-quality",
+                    options,
+                    &export.vorbis_quality,
+                    |this, vorbis_quality, cx| {
+                        this.apply_export(
+                            ExportPreferences {
+                                vorbis_quality,
+                                ..this.export
+                            },
+                            cx,
+                        );
+                    },
+                    cx,
+                );
+                file = file.child(FormField::new(self.t(Key::ExportVorbisQuality)).child(quality));
             } else {
                 // A yes-or-no that applies at once: a switch beside its label. Where dither
                 // cannot apply (float) it stays off and out of reach rather than lying.

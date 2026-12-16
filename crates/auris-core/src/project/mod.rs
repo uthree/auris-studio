@@ -75,7 +75,7 @@ mod fixtures;
 pub use clip::{
     AudioClip, AudioSource, AudioSourceBank, FadeCurve, JoinRefusal, MAX_STRETCH, MIN_STRETCH,
     MidiClip, Note, UNSTRETCHED, default_loop_end, loop_passes, notes_digest,
-    notes_trimmed_from_front, quantised_stretch, sounding_length, stretch_key,
+    notes_trimmed_from_front, quantised_stretch, released_value, sounding_length, stretch_key,
     validated_loop_pass_count,
 };
 pub use curve::{

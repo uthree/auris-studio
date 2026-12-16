@@ -65,6 +65,66 @@ pub struct ReferenceTrack {
 }
 
 impl MidiReference {
+    /// Render up to thirty seconds of a part starting at the next onset on or after
+    /// the requested tick. Uses an isolated instrument and never opens an audio device.
+    pub fn audition_part(
+        &self,
+        part: usize,
+        from: auris_core::time::Ticks,
+        rate: f64,
+    ) -> Result<auris_core::AudioBuffer, crate::SessionError> {
+        use crate::{Session, SessionError, SessionOptions};
+        use auris_core::time::Ticks;
+        use auris_engine::{OfflineOptions, RenderProgress};
+        let invalid =
+            || SessionError::InvalidNotes("No playable notes in this reference range".into());
+        if !(8000.0..=192000.0).contains(&rate) {
+            return Err(invalid());
+        }
+        let track = self.tracks.get(part).ok_or_else(invalid)?;
+        let first = track
+            .notes
+            .iter()
+            .filter(|n| n.start >= from)
+            .map(|n| n.start)
+            .min()
+            .ok_or_else(invalid)?;
+        let mut session = Session::new(SessionOptions::headless().with_sample_rate(rate))?;
+        session.set_reference_timeline(self, first)?;
+        let tempo = &session.project().tempo_map;
+        let max_frames = (rate * 30.) as u64;
+        let limit = tempo.samples_to_ticks(auris_core::time::Samples(max_frames), rate);
+        let notes: Vec<_> = track
+            .notes
+            .iter()
+            .filter(|n| n.start >= first && n.start - first < limit)
+            .map(|n| {
+                let mut note = n.clone();
+                note.start -= first;
+                note.length = note.length.min(limit - note.start);
+                note
+            })
+            .collect();
+        let length = notes.iter().map(Note::end).max().ok_or_else(invalid)?;
+        // Tick rounding can take the last onset a few samples past the buffer cap.
+        let frames = tempo.ticks_to_samples(length, rate).raw().min(max_frames);
+        let id = if track.channel == 9 {
+            session.add_default_drum_track(&track.name)?
+        } else {
+            session.add_default_instrument_track(&track.name)?
+        };
+        let clip = session.add_midi_clip(id, &track.name, Ticks::ZERO, length)?;
+        session.replace_notes(clip, notes)?;
+        session.render_job().render(
+            &OfflineOptions {
+                end_frames: Some(frames),
+                include_tail: false,
+                ..Default::default()
+            },
+            &mut RenderProgress::default(),
+        )
+    }
+
     /// An empty melody ready for manual entry.
     pub fn new(name: String, tempo_map: TempoMap, signatures: SignatureMap) -> Self {
         Self {
@@ -206,10 +266,110 @@ impl MidiReference {
     }
 }
 
+impl crate::Session {
+    /// Fold additional recording clips into a detached score part, keeping absolute onsets.
+    /// Only use this in a reference session with one clip per part.
+    pub fn fold_reference_take(
+        &mut self,
+        part: auris_core::ClipId,
+        parts: &[auris_core::ClipId],
+    ) -> Result<(), crate::SessionError> {
+        use auris_core::{ClipId, time::Ticks};
+        let Some(track) = self.track_of_clip(part) else {
+            return Ok(());
+        };
+        let Some(base) = self.midi_clip(part).cloned() else {
+            return Ok(());
+        };
+        let strays: Vec<MidiClip> = self
+            .project()
+            .track(track)
+            .and_then(|track| track.kind.note_clips())
+            .map(|clips| {
+                clips
+                    .iter()
+                    .filter(|clip| clip.id != part && !parts.contains(&clip.id))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if strays.is_empty() {
+            return Ok(());
+        }
+        let mut notes = base.notes.clone();
+        let mut end = base.start + base.length;
+        for stray in &strays {
+            let offset = stray.start.raw() - base.start.raw();
+            notes.extend(stray.notes.iter().filter_map(|note| {
+                let start = note.start.raw() + offset;
+                (start >= 0).then(|| {
+                    let mut note = note.clone();
+                    note.start = Ticks(start);
+                    note
+                })
+            }));
+            end = end.max(stray.start + stray.length);
+        }
+        notes.sort_by_key(|note| (note.start, note.pitch));
+        let ids: Vec<ClipId> = strays.iter().map(|clip| clip.id).collect();
+        self.resize_clip(part, end)
+            .and_then(|()| self.replace_notes(part, notes))
+            .and_then(|()| self.remove_clips(&ids))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use auris_core::time::Ticks;
+
+    #[test]
+    fn fold_reference_recording_beyond_the_end_keeps_the_take_offset() {
+        let mut session = crate::Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("melody").unwrap();
+        let beat = Ticks::QUARTER;
+        let base = session
+            .add_midi_clip(track, "part", Ticks::ZERO, beat)
+            .unwrap();
+        let extra = session
+            .add_midi_clip(track, "take", beat * 4, beat * 2)
+            .unwrap();
+        session.add_note(extra, Note::new(64, beat, beat)).unwrap();
+        session.fold_reference_take(base, &[base]).unwrap();
+        let clip = session.midi_clip(base).unwrap();
+        assert_eq!(clip.notes[0].start, beat * 5);
+        assert_eq!(clip.length, beat * 6);
+        assert!(session.midi_clip(extra).is_none());
+    }
+
+    #[test]
+    fn audition_preserves_origin_ramps_gaps_and_page_start() {
+        let beat = Ticks::QUARTER;
+        let mut tempo = TempoMap::constant(120.);
+        tempo.set_point(beat * 3, 60.);
+        tempo.set_ramp(Ticks::ZERO, true);
+        let mut score = MidiReference::new("part".into(), tempo, Default::default());
+        score.source_origin_ticks = beat.0;
+        score.tracks[0].notes = vec![
+            Note::new(60, Ticks::ZERO, beat),
+            Note::new(64, beat * 2, beat),
+        ];
+        let rate = 48000.;
+        let audio = score.audition_part(0, Ticks::ZERO, rate).unwrap();
+        let duration = score.tempo_map.ticks_to_samples(beat * 4, rate).raw()
+            - score.tempo_map.ticks_to_samples(beat, rate).raw();
+        assert!(audio.channel(0).len().abs_diff(duration as usize) <= 1);
+        assert!(audio.channel(0).iter().any(|s| s.abs() > 0.001));
+        let last = score.audition_part(0, beat * 2, rate).unwrap();
+        assert_eq!(last.channel(0).len(), 48000);
+        assert!(score.audition_part(0, beat * 3, rate).is_err());
+        assert!(score.audition_part(1, Ticks::ZERO, rate).is_err());
+        score.tracks[0].channel = 9;
+        score.tracks[0].notes = vec![Note::new(36, Ticks::ZERO, beat * 120)];
+        let kit = score.audition_part(0, Ticks::ZERO, rate).unwrap();
+        assert_eq!(kit.channel(0).len(), 1440000);
+        assert!(kit.channel(0).iter().any(|s| s.abs() > 0.001));
+    }
 
     #[test]
     fn standard_midi_preserves_timing_channels_and_lyric_meta_events() {

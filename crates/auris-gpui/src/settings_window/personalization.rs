@@ -89,7 +89,7 @@ impl SettingsWindow {
             .content()
             .to_owned();
         let chosen = self.personalization.chosen;
-        if context.trim().is_empty() || chosen >= original.alternatives.len() {
+        if !crate::ui::preference_form::valid_choice(&original, &context, chosen) {
             self.personalization.error = Some(self.t(Key::PreferenceInvalid).to_owned());
             cx.notify();
             return;
@@ -317,30 +317,23 @@ impl SettingsWindow {
                     .description(self.t(Key::PreferenceDigestEditHelp))
                     .child(FormField::new(self.t(Key::PreferenceDigest)).child(prompt)),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(self.theme.atelier.spacing.sm)
-                    .child(
-                        Button::new("preference-digest-cancel", self.t(Key::Cancel))
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cancel_preference(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("preference-digest-save", self.t(Key::PreferenceDigestSave))
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_preference(cx);
-                                if this.personalization.busy {
-                                    window.focus(&this.search_focus);
-                                }
-                            })),
+            .child(crate::ui::preference_form::actions(
+                self.theme.atelier.spacing.sm,
+                Button::new("preference-digest-cancel", self.t(Key::Cancel))
+                    .ghost()
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_preference(window, cx)),
                     ),
-            )
+                Button::new("preference-digest-save", self.t(Key::PreferenceDigestSave))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save_preference(cx);
+                        if this.personalization.busy {
+                            window.focus(&this.search_focus);
+                        }
+                    })),
+            ))
             .into_any_element()
     }
 
@@ -352,12 +345,7 @@ impl SettingsWindow {
         busy: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let choices = original
-            .alternatives
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (i, d.title.clone(), d.description.clone()))
-            .collect();
+        let choices = crate::ui::preference_form::alternatives(original);
         let chosen = self.personalization.chosen;
         let dropdown = self.dropdown(
             "preference-chosen",
@@ -381,30 +369,23 @@ impl SettingsWindow {
                     .child(FormField::new(self.t(Key::PreferenceRequest)).child(prompt))
                     .child(FormField::new(self.t(Key::PreferenceChosen)).child(dropdown)),
             )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(self.theme.atelier.spacing.sm)
-                    .child(
-                        Button::new("preference-cancel", self.t(Key::Cancel))
-                            .ghost()
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.cancel_preference(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("preference-save", self.t(Key::PreferenceSave))
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_preference(cx);
-                                if this.personalization.busy {
-                                    window.focus(&this.search_focus);
-                                }
-                            })),
+            .child(crate::ui::preference_form::actions(
+                self.theme.atelier.spacing.sm,
+                Button::new("preference-cancel", self.t(Key::Cancel))
+                    .ghost()
+                    .disabled(busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.cancel_preference(window, cx)),
                     ),
-            )
+                Button::new("preference-save", self.t(Key::PreferenceSave))
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save_preference(cx);
+                        if this.personalization.busy {
+                            window.focus(&this.search_focus);
+                        }
+                    })),
+            ))
             .into_any_element()
     }
 

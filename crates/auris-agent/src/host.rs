@@ -168,9 +168,14 @@ impl ToolHost {
         if !Self::contains(name) {
             return Err(format!("Unknown live tool: {name}"));
         }
+        let report_input = |_: &String| {
+            if let Some(hint) = toolbox::live_agent::rejected_input_hint(name, &args) {
+                log::warn!("Tool input rejected: {hint}");
+            }
+        };
         if name == toolbox::live_agent::production_record::NAME {
-            let request: toolbox::live_agent::production_record::Args =
-                serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+            let request =
+                toolbox::live_agent::production_record::parse(&args).inspect_err(report_input)?;
             permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
             permissions::authorize(Some(&self.bridge), "inspect_project", "{}").await?;
             let inspected = self
@@ -298,7 +303,8 @@ impl ToolHost {
             .await?;
             return self.edit(json!(command)).await;
         }
-        let command = toolbox::live_agent::command(name, &args)?
+        let command = toolbox::live_agent::command(name, &args)
+            .inspect_err(report_input)?
             .ok_or_else(|| format!("Unknown live tool: {name}"))?;
         permissions::authorize(Some(&self.bridge), name, &args.to_string()).await?;
         if let auris_session::live_agent::Command::RepairLyrics { request } = &command {
@@ -475,6 +481,32 @@ mod tests {
                 .unwrap();
         }
         edit(json!({"phase":"arrangement","foreground":[2]})).await;
+    }
+
+    #[tokio::test]
+    async fn reference_catalog_tracks_the_current_models_audio_support() {
+        let (bridge, commands, events) = crate::worker::test_bridge();
+        let host = ToolHost::new(bridge.clone());
+        for hearing in [false, true, false] {
+            bridge.set_hearing(hearing);
+            let owner = async {
+                let request = next_event(&events).await;
+                assert_eq!(request["tool"], "capabilities");
+                commands
+                    .send(
+                        json!({"event":"permission_result","id":request["id"],"ok":true})
+                            .to_string(),
+                    )
+                    .unwrap();
+            };
+            let (reply, ()) = tokio::join!(host.call("capabilities", json!({})), owner);
+            let view: Value =
+                serde_json::from_str(reply.unwrap()["text"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                view["tools"].as_array().unwrap().contains(&json!("listen")),
+                hearing
+            );
+        }
     }
 
     #[tokio::test]

@@ -8,18 +8,21 @@ use atelier::{
 };
 use auris_agent::timbre_names::{ClusterName, TimbreNamer};
 use auris_i18n::Key;
-use auris_session::{
-    SoundIcon, TimbreMap, TimbreMapControl, TimbreSound, TimbreTargets, prelude::*,
-};
+use auris_session::{SoundIcon, TimbreMap, TimbreMapControl, TimbreSound, prelude::*};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 use std::sync::Arc;
 #[path = "timbre_plot.rs"]
 pub(crate) mod plot;
-use plot::{TimbreView, plot_data};
+use plot::{TURNS, TimbreView, VIEW_LABELS, plot_data};
 #[path = "timbre_envelope.rs"]
 mod envelope;
 pub(crate) use envelope::EnvelopeFilter;
 use envelope::Stage;
+#[path = "timbre_labels.rs"]
+mod labels;
+use labels::sound_icon_label;
+#[path = "timbre_search.rs"]
+mod search;
 
 /// A library row's note of the timbre cluster its sound belongs to.
 pub(crate) struct TimbreClusterTag {
@@ -149,25 +152,6 @@ fn pick_source_index(series: &[Vec<usize>], point: Option<PlotPoint>) -> Option<
     series.get(point.series)?.get(point.index).copied()
 }
 
-fn sound_icon_label(icon: SoundIcon) -> Key {
-    match icon {
-        SoundIcon::Sound => Key::SoundIconSound,
-        SoundIcon::Piano => Key::SoundIconPiano,
-        SoundIcon::Organ => Key::SoundIconOrgan,
-        SoundIcon::Guitar => Key::SoundIconGuitar,
-        SoundIcon::Bass => Key::SoundIconBass,
-        SoundIcon::Strings => Key::SoundIconStrings,
-        SoundIcon::Brass => Key::SoundIconBrass,
-        SoundIcon::Wind => Key::SoundIconWind,
-        SoundIcon::Drum => Key::SoundIconDrum,
-        SoundIcon::Bell => Key::SoundIconBell,
-        SoundIcon::Voice => Key::SoundIconVoice,
-        SoundIcon::Synth => Key::SoundIconSynth,
-        SoundIcon::Pad => Key::SoundIconPad,
-        SoundIcon::Pluck => Key::SoundIconPluck,
-    }
-}
-
 impl AurisApp {
     fn render_timbre_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.timbre_map;
@@ -292,21 +276,11 @@ impl AurisApp {
     }
 
     fn timbre_cluster_icon(&self, cluster: usize) -> SoundIcon {
-        self.timbre_map
-            .names
-            .iter()
-            .find(|name| name.id == cluster)
-            .map(|name| name.icon)
-            .or_else(|| {
-                self.timbre_map
-                    .map
-                    .as_ref()?
-                    .cluster_summaries()
-                    .iter()
-                    .find(|summary| summary.id == cluster)
-                    .map(|summary| summary.icon())
-            })
-            .unwrap_or_default()
+        labels::cluster_icon(
+            self.timbre_map.map.as_deref(),
+            &self.timbre_map.names,
+            cluster,
+        )
     }
 
     fn correct_sound_icon_with<E: std::fmt::Display>(
@@ -475,13 +449,10 @@ impl AurisApp {
     }
 
     fn apply_timbre_track_colors(&mut self, map: &TimbreMap, only: Option<TrackId>) -> usize {
-        let colors: Vec<_> = self
-            .session
-            .timbre_track_clusters(map)
-            .into_iter()
-            .filter(|(track, _)| only.is_none_or(|only| only == *track))
-            .map(|(track, cluster)| (track, self.theme.timbre_cluster_track_color(cluster)))
-            .collect();
+        let colors =
+            crate::timbre_track_colour::track_colors(&self.session, map, only, |cluster| {
+                self.theme.timbre_cluster_track_color(cluster)
+            });
         self.session.set_track_colors(&colors).unwrap_or(0)
     }
 
@@ -805,32 +776,15 @@ impl AurisApp {
     /// The field takes names: every word must occur in the sound's name, as the agent's
     /// `search_instruments` treats its `name`. How a sound sounds is read off the map instead.
     fn timbre_results(&self, map: &TimbreMap) -> (Option<Vec<(usize, f64)>>, String) {
-        let query = self.timbre_map.search.trim();
-        let envelope = self.timbre_map.envelope.targets();
-        let candidates: Vec<usize> = match self.timbre_map.similar_to {
-            Some(anchor) if anchor < map.sounds.len() => map
-                .nearest(anchor, 12)
-                .into_iter()
-                .map(|(i, _)| i)
-                .collect(),
-            _ => (0..map.sounds.len()).collect(),
-        };
-        if query.is_empty() && envelope.is_empty() {
-            return (None, self.t(Key::TimbreSearchHint).to_owned());
-        }
-        let lowered = query.to_lowercase();
-        let names: Vec<&str> = lowered.split_whitespace().collect();
-        let ranked = map.search_character(&TimbreTargets::default(), &envelope);
-        let results = ranked
-            .into_iter()
-            .filter(|(i, _)| candidates.contains(i))
-            .filter(|(i, _)| {
-                let name = map.sounds[*i].name.to_lowercase();
-                names.iter().all(|word| name.contains(word))
-            })
-            .collect();
-        let message = self.t(Key::TimbreSearchHint).to_owned();
-        (Some(results), message)
+        (
+            search::ranked_sounds(
+                map,
+                &self.timbre_map.search,
+                &self.timbre_map.envelope.targets(),
+                self.timbre_map.similar_to,
+            ),
+            self.t(Key::TimbreSearchHint).to_owned(),
+        )
     }
 
     /// The envelope ranges: a disclosure holding one choice per stage.
@@ -890,34 +844,22 @@ impl AurisApp {
     fn render_timbre_conditions(&self, map: &TimbreMap, cx: &mut Context<Self>) -> AnyElement {
         let spacing = self.theme.atelier.spacing;
         let mut chips = div().flex().flex_wrap().gap(spacing.xs);
-        if let Some(anchor) = self.timbre_map.similar_to.and_then(|i| map.sounds.get(i)) {
+        for (condition, label) in search::conditions(
+            map,
+            self.timbre_map.similar_to,
+            &self.timbre_map.envelope,
+            self.language,
+        ) {
             chips = chips.child(
-                Button::new(
-                    "timbre-similar-chip",
-                    format!("{}: {}", self.t(Key::TimbreMapNearest), anchor.name),
-                )
-                .icon_after(IconName::Close)
-                .size(ControlSize::Small)
-                .tooltip(self.t(Key::TimbreRemoveCondition))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.timbre_map.similar_to = None;
-                    cx.notify();
-                })),
-            );
-        }
-        for (stage, choice) in self.timbre_map.envelope.active() {
-            chips = chips.child(
-                Button::new(
-                    SharedString::from(format!("timbre-envelope-chip-{stage:?}")),
-                    format!("{}: {}", self.t(stage.label()), self.t(choice)),
-                )
-                .icon_after(IconName::Close)
-                .size(ControlSize::Small)
-                .tooltip(self.t(Key::TimbreRemoveCondition))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.timbre_map.envelope.set(stage, 0);
-                    cx.notify();
-                })),
+                Button::new(SharedString::from(condition.id()), label)
+                    .icon_after(IconName::Close)
+                    .size(ControlSize::Small)
+                    .tooltip(self.t(Key::TimbreRemoveCondition))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let state = &mut this.timbre_map;
+                        condition.remove(&mut state.similar_to, &mut state.envelope);
+                        cx.notify();
+                    })),
             );
         }
         chips.into_any_element()
@@ -1144,13 +1086,7 @@ impl AurisApp {
                 let camera = &self.timbre_map.camera;
                 let views = SegmentedControl::new(
                     "timbre-views",
-                    [
-                        Key::TimbreMapView3d,
-                        Key::TimbreMapViewTop,
-                        Key::TimbreMapViewFront,
-                        Key::TimbreMapViewSide,
-                    ]
-                    .map(|key| Segment::label(self.t(key))),
+                    VIEW_LABELS.map(|key| Segment::label(self.t(key))),
                     camera.preset.unwrap_or(usize::MAX),
                 )
                 .size(ControlSize::Small)
@@ -1161,36 +1097,15 @@ impl AurisApp {
                 // Dragging orbits the map; these are the same turns for a keyboard, and they
                 // stay because a map nobody can turn without a pointer is a map half shown.
                 let mut turns = div().flex().items_center().gap(spacing.xs);
-                for (id, icon, label, azimuth, elevation) in [
-                    (
-                        "timbre-left",
-                        IconName::ChevronLeft,
-                        Key::TimbreMapTurnLeft,
-                        -15.,
-                        0.,
-                    ),
-                    (
-                        "timbre-right",
-                        IconName::ChevronRight,
-                        Key::TimbreMapTurnRight,
-                        15.,
-                        0.,
-                    ),
-                    (
-                        "timbre-up",
-                        IconName::ChevronUp,
-                        Key::TimbreMapTiltUp,
-                        0.,
-                        15.,
-                    ),
-                    (
-                        "timbre-down",
-                        IconName::ChevronDown,
-                        Key::TimbreMapTiltDown,
-                        0.,
-                        -15.,
-                    ),
-                ] {
+                for ((id, icon), (label, azimuth, elevation)) in [
+                    ("timbre-left", IconName::ChevronLeft),
+                    ("timbre-right", IconName::ChevronRight),
+                    ("timbre-up", IconName::ChevronUp),
+                    ("timbre-down", IconName::ChevronDown),
+                ]
+                .into_iter()
+                .zip(TURNS)
+                {
                     turns = turns.child(
                         Button::icon_only(id, icon)
                             .ghost()

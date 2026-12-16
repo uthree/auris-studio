@@ -1,0 +1,1587 @@
+package org.auris.studio.gpui;
+
+import android.Manifest;
+import android.app.AlertDialog;
+import android.app.NativeActivity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.DocumentsContract;
+import android.provider.DocumentsContract.Document;
+import android.provider.OpenableColumns;
+import android.text.InputType;
+import android.util.Log;
+import android.view.KeyEvent;
+import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.FrameLayout;
+import java.io.IOException;
+import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/** Hosts GPUI and connects it to Android services and dialogs. */
+public final class SketchActivity extends NativeActivity {
+    static {
+        System.loadLibrary("auris_mobile");
+    }
+
+    private static native void previewSearch(String value);
+    private static native void updateTextConfiguration(float logicalPixels, String languageTag);
+    private static native void composerHeight(int heightDp);
+    private static native void finishTextInput(boolean accepted, String value);
+    private static native void finishDocumentPick(String location, String name, String error);
+    private static native void finishProjectFolder(String directory, boolean accepted, String error);
+    private static native void finishMicrophonePermission(boolean granted);
+    private static native void loseOutputFocus(long requestId);
+    private static native void receiveViewedProject(String uri);
+    private static native void showPendingAgentApproval();
+    private static native void showGenerationProgress();
+    private static native void showGenerationFailure(long token);
+
+    private static final int PICK_DOCUMENT = 42;
+    private static final int PICK_PROJECT_FOLDER = 43;
+    private static final int MICROPHONE_PERMISSION = 44;
+    private static final int GENERATION_PERMISSION = 6174;
+    private boolean requestingMicrophone;
+    private boolean microphoneGrantedOnFocus;
+    private AlertDialog textDialog;
+    private AlertDialog transcriptDialog;
+    private DocumentRequest documentRequest;
+    private String projectDirectory;
+    private static final int EXPORT_PROJECT = 1;
+    private static final int IMPORT_VOICE = 2;
+    private static final int EXPORT_AUDIO_FOLDER = 3;
+    private static final int IMPORT_DICTIONARY = 4;
+    private int folderMode;
+    private AudioFocusRequest outputFocus;
+    private long outputFocusId;
+    private boolean outputFocusClosed;
+    private boolean transportRunning;
+    private boolean resumed;
+    private String signInStatus;
+    private String agentGeneration;
+
+    // Keep the local callback server runnable while a browser covers the activity.
+    void signInStatus(String status) {
+        runOnUiThread(() -> {
+            if (generationClosed || isDestroyed() || isFinishing()) return;
+            signInStatus = status;
+            if (generationChannel == null) generationChannel = "Auris Studio";
+            refreshGeneration();
+        });
+    }
+    private String workshopGeneration;
+    private String generationChannel;
+    private boolean generationStarted;
+    private boolean generationClosed;
+    private boolean requestingGenerationNotifications;
+    private final Runnable[] pendingGenerationFailures = new Runnable[2];
+
+    private boolean hidden;
+    private String approvalDetails;
+    private String approvalChannel;
+
+    @Override protected void onStart() {
+        super.onStart();
+        hidden = false;
+        GenerationService.clearApproval(this);
+    }
+
+    @Override protected void onStop() {
+        hidden = true;
+        showPendingApproval();
+        super.onStop();
+    }
+
+    private void showPendingApproval() {
+        if (hidden && approvalDetails != null && agentGeneration != null
+                && !generationClosed && !isFinishing() && !isChangingConfigurations()) {
+            GenerationService.notifyApproval(this, agentGeneration, approvalDetails, approvalChannel);
+        }
+    }
+
+    public void setGeneration(boolean workshop, String status, String channel,
+                              String approval, String approvalLabel) {
+        runOnUiThread(() -> {
+            if (generationClosed || isFinishing() || isDestroyed()) return;
+            generationChannel = channel;
+            if (workshop) workshopGeneration = status;
+            else {
+                agentGeneration = status;
+                if (approvalDetails != null && approval == null) GenerationService.clearApproval(this);
+                approvalDetails = approval;
+                approvalChannel = approvalLabel;
+                showPendingApproval();
+            }
+            refreshGeneration();
+        });
+    }
+
+    public void notifyGenerationFailure(boolean workshop, long token, String title, String details, String channel) {
+        runOnUiThread(() -> {
+            if (generationClosed || isFinishing() || isDestroyed()) return;
+            Runnable post = () -> GenerationService.notifyFailure(this, workshop, token, title, details, channel);
+            requestGenerationNotifications();
+            if (requestingGenerationNotifications) {
+                pendingGenerationFailures[workshop ? 1 : 0] = post;
+            } else {
+                post.run();
+            }
+        });
+    }
+
+    private void requestGenerationNotifications() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && resumed && !requestingMicrophone
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("askedGenerationNotifications", false)) {
+            requestingGenerationNotifications = true;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("askedGenerationNotifications", true).apply();
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, GENERATION_PERMISSION);
+        }
+    }
+
+    private void refreshGeneration() {
+        String composition = agentGeneration == null ? workshopGeneration
+            : workshopGeneration == null ? agentGeneration : agentGeneration + "\n" + workshopGeneration;
+        String message = signInStatus != null ? signInStatus : composition;
+        GenerationService.update(message);
+        Intent service = new Intent(this, GenerationService.class);
+        if (message == null) {
+            if (generationStarted) stopService(service);
+            generationStarted = false;
+            return;
+        }
+        if (!generationStarted) {
+            // A queued turn may begin while hidden. Retry on resume if Android disallows a start.
+            try {
+                startForegroundService(service.putExtra("status", message).putExtra("channel", generationChannel));
+                generationStarted = true;
+            } catch (IllegalStateException | SecurityException denied) {
+                Log.w("Auris", "Background generation unavailable", denied);
+            }
+        }
+        if (composition != null) requestGenerationNotifications();
+    }
+
+    // The window belongs to this activity. Ignore callbacks from previous focus requests.
+    public synchronized void setTransportRunning(long requestId, boolean running) {
+        if (outputFocus == null || requestId != outputFocusId || outputFocusClosed) {
+            return;
+        }
+        transportRunning = running;
+        runOnUiThread(this::updateScreenPolicy);
+    }
+
+    private synchronized void updateScreenPolicy() {
+        if (resumed && transportRunning && outputFocus != null && !isFinishing()) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    // Convert a 16sp body size to GPUI logical pixels using Android's current font curve.
+    private void publishTextConfiguration() {
+        android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        updateTextConfiguration(android.util.TypedValue.applyDimension(
+            android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
+            getResources().getConfiguration().getLocales().get(0).toLanguageTag());
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        publishTextConfiguration();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        publishTextConfiguration();
+        resumed = true;
+        refreshGeneration();
+        updateScreenPolicy();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        updateScreenPolicy();
+        super.onPause();
+    }
+
+    @Override
+    protected void onCreate(Bundle savedState) {
+        publishTextConfiguration();
+        super.onCreate(savedState);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        if (savedState == null) {
+            viewProject(getIntent());
+        }
+    }
+
+    public void markdownAction(String value, boolean open, String label, String failure) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!open) {
+                boolean copied = copyPrivateText(value);
+                if (!copied || android.os.Build.VERSION.SDK_INT < 33) {
+                    android.widget.Toast.makeText(this, copied ? label : failure,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+            Uri uri = Uri.parse(value);
+            if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
+                    || uri.getHost() == null || uri.getUserInfo() != null) return;
+            new AlertDialog.Builder(this).setTitle(label).setMessage(value)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(label, (dialog, which) -> {
+                        if (!openWebPage(value)) {
+                            android.widget.Toast.makeText(this, failure,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    }).show();
+        });
+    }
+
+    public boolean openWebPage(String destination) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(destination)));
+            return true;
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+            return false;
+        }
+    }
+
+    public boolean copyPrivateText(String text) {
+        try {
+            ClipData data = ClipData.newPlainText("Auris Studio", text);
+            android.os.PersistableBundle extras = new android.os.PersistableBundle();
+            extras.putBoolean("android.content.extra.IS_SENSITIVE", true);
+            data.getDescription().setExtras(extras);
+            getSystemService(android.content.ClipboardManager.class).setPrimaryClip(data);
+            return true;
+        } catch (RuntimeException error) {
+            return false;
+        }
+    }
+
+    public String bundledPluginDirectory() {
+        return getApplicationInfo().nativeLibraryDir;
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        // A cold launch has no live worker. Navigation never approves a tool.
+        if (GenerationService.OPEN_PROGRESS.equals(intent.getAction())) {
+            if (!generationClosed && signInStatus == null
+                    && (agentGeneration != null || workshopGeneration != null)) {
+                showGenerationProgress();
+            }
+            return;
+        }
+        if (GenerationService.OPEN_FAILURE.equals(intent.getAction())) {
+            long token = intent.getLongExtra(GenerationService.FAILURE_TOKEN, 0);
+            if (token != 0 && !generationClosed) showGenerationFailure(token);
+            return;
+        }
+        if (GenerationService.OPEN_APPROVAL.equals(intent.getAction())) {
+            if (approvalDetails != null && !generationClosed) showPendingAgentApproval();
+            return;
+        }
+        viewProject(intent);
+    }
+
+    private void viewProject(Intent intent) {
+        Uri source = intent.getData();
+        if (Intent.ACTION_VIEW.equals(intent.getAction())
+                && source != null && "content".equals(source.getScheme())) {
+            receiveViewedProject(source.toString());
+        }
+    }
+
+    public String stageViewedProject(String source, String directory) {
+        try {
+            Uri uri = Uri.parse(source);
+            if (!"content".equals(uri.getScheme())) {
+                throw new IOException("Choose a project from an Android document provider");
+            }
+            String type = getContentResolver().getType(uri);
+            String extensions = "application/zip".equals(type) ? "zip,auris" : "auris,zip";
+            copyDocumentImport(uri, new DocumentRequest(directory, extensions, -1));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not open the project", error);
+        }
+    }
+
+    public String packProject(String folder, String destination) {
+        try {
+            ProjectArchive.pack(Paths.get(folder), Paths.get(destination));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not package the project", error);
+        }
+    }
+
+    public String unpackProject(String archive, String folder) {
+        try {
+            ProjectArchive.unpack(Paths.get(archive), Paths.get(folder));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not open the archive", error);
+        }
+    }
+
+    public String showFileShare(String path, String mimeType) {
+        try {
+            File file = new File(path);
+            Uri uri = ShareFiles.uriFor(this, file);
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType(mimeType);
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.setClipData(ClipData.newUri(getContentResolver(), file.getName(), uri));
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(share, null));
+            return "";
+        } catch (IOException | RuntimeException error) {
+            return transferError("Could not open Android sharing", error);
+        }
+    }
+
+    private static String transferError(String message, Exception error) {
+        String detail = error.getMessage();
+        return detail == null ? message : message + ": " + detail;
+    }
+
+    // Respect the system touch feedback preference and ignore a queued tap after pause.
+    public void notePlaced() {
+        runOnUiThread(() -> {
+            if (resumed && !isFinishing() && hasWindowFocus()) {
+                getWindow().getDecorView().performHapticFeedback(
+                    android.view.HapticFeedbackConstants.CLOCK_TICK);
+            }
+        });
+    }
+
+    private static AudioAttributes musicAttributes() {
+        return new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build();
+    }
+
+    // The expected media route, not every connected device. No names or addresses cross JNI.
+    // Zero means unknown. The low bit identifies a Bluetooth route.
+    public long musicOutputRoute() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return 0;
+        try {
+            AudioManager audio = getSystemService(AudioManager.class);
+            if (audio == null) return 0;
+            java.util.List<AudioDeviceInfo> devices = audio.getAudioDevicesForAttributes(musicAttributes());
+            if (devices.isEmpty()) return 0;
+            int[] ids = new int[devices.size()];
+            boolean bluetooth = false;
+            int index = 0;
+            for (AudioDeviceInfo device : devices) {
+                ids[index++] = device.getId();
+                switch (device.getType()) {
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_A2DP:
+                    case AudioDeviceInfo.TYPE_BLUETOOTH_SCO:
+                    case AudioDeviceInfo.TYPE_BLE_HEADSET:
+                    case AudioDeviceInfo.TYPE_BLE_SPEAKER:
+                    case AudioDeviceInfo.TYPE_BLE_BROADCAST:
+                    case AudioDeviceInfo.TYPE_HEARING_AID:
+                        bluetooth = true;
+                        break;
+                }
+            }
+            java.util.Arrays.sort(ids);
+            return ((1L + Integer.toUnsignedLong(java.util.Arrays.hashCode(ids))) << 1)
+                | (bluetooth ? 1L : 0L);
+        } catch (RuntimeException unavailable) {
+            return 0;
+        }
+    }
+
+    public synchronized boolean acquireOutputFocus(long requestId) {
+        if (outputFocusClosed || isFinishing()) {
+            return false;
+        }
+        AudioManager audio = getSystemService(AudioManager.class);
+        if (audio == null) {
+            return false;
+        }
+        AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(musicAttributes())
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(change -> {
+                if (change < 0) {
+                    loseOutputFocus(requestId);
+                }
+            }, new Handler(Looper.getMainLooper()))
+            .build();
+        if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            return false;
+        }
+        outputFocus = request;
+        outputFocusId = requestId;
+        return true;
+    }
+
+    public synchronized void abandonOutputFocus(long requestId) {
+        if (outputFocus != null && outputFocusId == requestId) {
+            AudioManager audio = getSystemService(AudioManager.class);
+            if (audio != null) {
+                audio.abandonAudioFocusRequest(outputFocus);
+            }
+            outputFocus = null;
+            if (transportRunning) {
+                transportRunning = false;
+                runOnUiThread(this::updateScreenPolicy);
+            }
+        }
+    }
+
+    public void requestMicrophonePermission() {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                finishMicrophonePermission(false);
+            } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                finishMicrophonePermission(true);
+            } else {
+                requestingMicrophone = true;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
+                        MICROPHONE_PERMISSION);
+            }
+        });
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int request, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(request, permissions, results);
+        if (request == GENERATION_PERMISSION) {
+            requestingGenerationNotifications = false;
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted) showPendingApproval();
+            for (int i = 0; i < pendingGenerationFailures.length; i++) {
+                Runnable pending = pendingGenerationFailures[i];
+                pendingGenerationFailures[i] = null;
+                if (granted && pending != null && !generationClosed) pending.run();
+            }
+        } else if (request == MICROPHONE_PERMISSION) {
+            requestingMicrophone = false;
+            boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
+            if (granted && !hasWindowFocus()) {
+                microphoneGrantedOnFocus = true;
+            } else {
+                finishMicrophonePermission(granted);
+            }
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused && microphoneGrantedOnFocus) {
+            microphoneGrantedOnFocus = false;
+            finishMicrophonePermission(checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED);
+        }
+    }
+
+    private static final class DocumentRequest {
+        final String location;
+        final String extensions;
+        final long limit;
+        final String largerExtensions;
+        final long largerLimit;
+        int maxFiles = 1;
+
+        DocumentRequest(String location, String extensions, long limit) {
+            this(location, extensions, limit, "", 0);
+        }
+
+        DocumentRequest(String location, String extensions, long limit,
+                        String largerExtensions, long largerLimit) {
+            this.location = location;
+            this.extensions = extensions;
+            this.limit = limit;
+            this.largerExtensions = largerExtensions;
+            this.largerLimit = largerLimit;
+        }
+    }
+
+    public void requestDocumentImport(String directory, String extensions, long limit,
+                                      String largerExtensions, long largerLimit, int maxFiles) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        // Document providers sometimes report valid audio, MIDI and SoundFonts as binary files.
+        intent.setType("*/*");
+        DocumentRequest request = new DocumentRequest(directory, extensions, limit,
+            largerExtensions, largerLimit);
+        request.maxFiles = maxFiles;
+        if (maxFiles > 1) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        requestDocument(intent, request);
+    }
+
+    public void requestDocumentExport(String path, String suggestedName, String mimeType) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.setType(mimeType);
+        intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
+        requestDocument(intent, new DocumentRequest(path, null, -1));
+    }
+
+    private void requestDocument(Intent intent, DocumentRequest request) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                finishDocumentPick(request.location, "", "");
+                return;
+            }
+            if (documentRequest != null || projectDirectory != null) {
+                finishDocumentPick(request.location, "", "A file picker is already open");
+                return;
+            }
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            documentRequest = request;
+            try {
+                startActivityForResult(intent, PICK_DOCUMENT);
+            } catch (RuntimeException error) {
+                documentRequest = null;
+                finishDocumentPick(request.location, "", "Android could not open the file picker");
+            }
+        });
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_PROJECT_FOLDER) {
+            onProjectFolderResult(result, data);
+            return;
+        }
+        if (request != PICK_DOCUMENT || documentRequest == null) {
+            return;
+        }
+        DocumentRequest pending = documentRequest;
+        documentRequest = null;
+        Uri uri = data == null ? null : data.getData();
+        ClipData files = data == null ? null : data.getClipData();
+        if (result == RESULT_OK && pending.maxFiles > 1 && files != null && files.getItemCount() > 0) {
+            new Thread(() -> transferSamples(files, pending), "Auris sample transfer").start();
+            return;
+        }
+        if (result != RESULT_OK || uri == null) {
+            finishDocumentPick(pending.location, "", "");
+            return;
+        }
+        new Thread(() -> transferDocument(uri, pending), "Auris file transfer").start();
+    }
+
+    private void transferSamples(ClipData files, DocumentRequest request) {
+        try {
+            if (files.getItemCount() > request.maxFiles) {
+                throw new IOException("Choose at most " + request.maxFiles + " samples");
+            }
+            // Keep duplicate display names and the selection order without changing root notes.
+            Path batch = Files.createDirectory(Paths.get(request.location, "samples"));
+            for (int i = 0; i < files.getItemCount(); i++) {
+                Uri uri = files.getItemAt(i).getUri();
+                if (uri == null) {
+                    throw new IOException("Missing sample URI");
+                }
+                Path folder = Files.createDirectory(batch.resolve(Integer.toString(i)));
+                copyDocumentImport(uri, new DocumentRequest(folder.toString(), request.extensions, request.limit));
+            }
+            finishDocumentPick(request.location, "samples", "");
+        } catch (IOException | RuntimeException error) {
+            finishDocumentPick(request.location, "", "Could not import samples: " + error.getMessage());
+        }
+    }
+
+    private void transferDocument(Uri uri, DocumentRequest request) {
+        boolean exporting = request.extensions == null;
+        try {
+            String name;
+            if (exporting) {
+                Path file = Paths.get(request.location);
+                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                    if (output == null) {
+                        throw new IOException("The destination could not be opened");
+                    }
+                    Files.copy(file, output);
+                }
+                name = file.getFileName().toString();
+                try {
+                    String actual = documentName(uri);
+                    if (actual != null && !actual.trim().isEmpty()) {
+                        name = actual;
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // The write succeeded even if the provider denies metadata reads.
+                }
+            } else {
+                name = copyDocumentImport(uri, request);
+            }
+            finishDocumentPick(request.location, name, "");
+        } catch (IOException | RuntimeException error) {
+            String detail = error.getMessage();
+            if (exporting) {
+                try {
+                    if (!DocumentsContract.isDocumentUri(this, uri)
+                        || !DocumentsContract.deleteDocument(getContentResolver(), uri)) {
+                        detail += ". Android could not remove the incomplete MIDI file";
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    detail += ". Android could not remove the incomplete MIDI file";
+                }
+            }
+            finishDocumentPick(request.location, "", "Could not " + (exporting ? "export file" : "import file")
+                + ": " + detail);
+        }
+    }
+
+    private String copyDocumentImport(Uri uri, DocumentRequest request) throws IOException {
+        String[] extensions = request.extensions.split(",");
+        String name = extensions[0].equals("sf2") ? "SoundFont.sf2" : "Imported." + extensions[0];
+        try (Cursor cursor = getContentResolver().query(
+            uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null
+        )) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
+                name = cursor.getString(0);
+            }
+        }
+        if (!ShareFiles.validFileName(name)) {
+            throw new IOException("Android returned an invalid file name");
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        boolean supported = false;
+        for (String extension : extensions) {
+            if (lower.endsWith("." + extension)) {
+                supported = true;
+                break;
+            }
+        }
+        long limit = request.limit;
+        if (!supported && !request.largerExtensions.isEmpty()) {
+            for (String extension : request.largerExtensions.split(",")) {
+                if (lower.endsWith("." + extension)) {
+                    supported = true;
+                    limit = request.largerLimit;
+                    break;
+                }
+            }
+        }
+        if (!supported) {
+            String allowed = String.join(", ", extensions);
+            if (!request.largerExtensions.isEmpty()) {
+                allowed += ", " + request.largerExtensions.replace(",", ", ");
+            }
+            throw new IOException(extensions[0].equals("sf2") ? "Choose a SoundFont (.sf2) file"
+                : "Choose a file of one of these types: " + allowed);
+        }
+        Path destination = Paths.get(request.location, name);
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input == null) {
+                throw new IOException("The selected file could not be opened");
+            }
+            try (OutputStream output = Files.newOutputStream(destination,
+                StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                byte[] buffer = new byte[64 * 1024];
+                long copied = 0;
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    copied += count;
+                    if (limit >= 0 && copied > limit) {
+                        throw new IOException("The selected file exceeds "
+                            + (limit / (1024 * 1024)) + " MiB");
+                    }
+                    output.write(buffer, 0, count);
+                }
+            }
+        }
+        return name;
+    }
+
+    public void requestProjectFolder(String directory, int mode) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                finishProjectFolder(directory, false, "");
+                return;
+            }
+            if (projectDirectory != null || documentRequest != null) {
+                finishProjectFolder(directory, false, "A file picker is already open");
+                return;
+            }
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (exportsFolder(mode)) {
+                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            }
+            projectDirectory = directory;
+            folderMode = mode;
+            try {
+                startActivityForResult(intent, PICK_PROJECT_FOLDER);
+            } catch (RuntimeException error) {
+                projectDirectory = null;
+                finishProjectFolder(directory, false, "Android could not open the folder picker");
+            }
+        });
+    }
+
+    private void onProjectFolderResult(int result, Intent data) {
+        if (projectDirectory == null) {
+            return;
+        }
+        String directory = projectDirectory;
+        int mode = folderMode;
+        projectDirectory = null;
+        Uri tree = data == null ? null : data.getData();
+        if (result != RESULT_OK || tree == null) {
+            finishProjectFolder(directory, false, "");
+            return;
+        }
+        new Thread(() -> transferFolder(tree, directory, mode), "Auris folder transfer").start();
+    }
+
+    private static boolean exportsFolder(int mode) {
+        return mode == EXPORT_PROJECT || mode == EXPORT_AUDIO_FOLDER;
+    }
+
+    private void transferFolder(Uri tree, String directory, int mode) {
+        boolean export = exportsFolder(mode);
+        Uri created = null;
+        try {
+            Path folder = Paths.get(directory);
+            String root = DocumentsContract.getTreeDocumentId(tree);
+            if (export) {
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(tree, root);
+                created = DocumentsContract.createDocument(getContentResolver(), parent,
+                    Document.MIME_TYPE_DIR, folder.getFileName().toString());
+                if (created == null) {
+                    throw new IOException("Android could not create the export folder");
+                }
+                copyProjectToTree(folder, created);
+            } else {
+                List<ProjectChild> children = projectChildren(tree, root);
+                if (mode == IMPORT_DICTIONARY) {
+                    copyDictionary(tree, folder, children);
+                    finishProjectFolder(directory, true, "");
+                    return;
+                }
+                long documents = children.stream().filter(child -> !child.directory
+                    && child.name.toLowerCase(Locale.ROOT).endsWith(".auris")).count();
+                if (mode == IMPORT_VOICE) {
+                    String name = documentName(DocumentsContract.buildDocumentUriUsingTree(tree, root));
+                    if (!ShareFiles.validFileName(name)) {
+                        throw new IOException("The voice folder has an invalid name");
+                    }
+                    folder = Files.createDirectory(folder.resolve(name));
+                } else if (documents != 1) {
+                    throw new IOException("Choose the folder containing one .auris file");
+                }
+                Set<String> parents = new HashSet<>();
+                parents.add(root);
+                copyProjectFromTree(tree, folder, children, parents);
+            }
+            finishProjectFolder(directory, true, "");
+        } catch (IOException | RuntimeException error) {
+            String detail = error.getMessage();
+            if (created != null) {
+                try {
+                    if (!DocumentsContract.deleteDocument(getContentResolver(), created)) {
+                        detail += ". Android could not remove the incomplete copy";
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    detail += ". Android could not remove the incomplete copy";
+                }
+            }
+            String operation;
+            if (mode == IMPORT_DICTIONARY) {
+                operation = "import naist-jdic";
+            } else if (mode == EXPORT_AUDIO_FOLDER) {
+                operation = "export audio files";
+            } else if (mode == EXPORT_PROJECT) {
+                operation = "export project";
+            } else if (mode == IMPORT_VOICE) {
+                operation = "import voice";
+            } else {
+                operation = "import project";
+            }
+            finishProjectFolder(directory, false, "Could not " + operation + ": " + detail);
+        }
+    }
+
+    private static final class ProjectChild {
+        final String id;
+        final String name;
+        final boolean directory;
+
+        ProjectChild(String id, String name, boolean directory) {
+            this.id = id;
+            this.name = name;
+            this.directory = directory;
+        }
+    }
+
+    private List<ProjectChild> projectChildren(Uri tree, String parent) throws IOException {
+        Uri listing = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent);
+        List<ProjectChild> files = new ArrayList<>();
+        try (Cursor cursor = getContentResolver().query(listing, new String[] {
+                Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE
+            }, null, null, null)) {
+            if (cursor == null) {
+                throw new IOException("The chosen folder is unavailable");
+            }
+            while (cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                String name = cursor.getString(1);
+                if (id == null || !ShareFiles.validFileName(name)) {
+                    throw new IOException("The folder contains an invalid file name");
+                }
+                files.add(new ProjectChild(id, name, Document.MIME_TYPE_DIR.equals(cursor.getString(2))));
+            }
+        }
+        return files;
+    }
+
+    // Read only the compiled dictionary tables. Never recurse into unrelated folders.
+    private void copyDictionary(Uri tree, Path folder, List<ProjectChild> children) throws IOException {
+        List<String> required = java.util.Arrays.asList("char_def.bin", "dict.da", "dict.vals",
+            "dict.words", "dict.wordsidx", "matrix.mtx", "unk.bin", "metadata.json");
+        long remaining = 256L * 1024 * 1024;
+        byte[] buffer = new byte[64 * 1024];
+        for (ProjectChild child : children) {
+            if (child.directory || !required.contains(child.name)) {
+                continue;
+            }
+            Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child.id);
+            try (InputStream input = getContentResolver().openInputStream(source);
+                 OutputStream output = Files.newOutputStream(folder.resolve(child.name),
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                if (input == null) {
+                    throw new IOException("Cannot read " + child.name);
+                }
+                for (int count; (count = input.read(buffer)) != -1;) {
+                    remaining -= count;
+                    if (remaining < 0) {
+                        throw new IOException("Dictionary exceeds 256 MiB");
+                    }
+                    output.write(buffer, 0, count);
+                }
+            }
+        }
+    }
+
+    private void copyProjectFromTree(Uri tree, Path folder, List<ProjectChild> children,
+        Set<String> parents) throws IOException {
+        for (ProjectChild child : children) {
+            Path target = folder.resolve(child.name);
+            if (child.directory) {
+                if (!parents.add(child.id) || parents.size() > 128) {
+                    throw new IOException("The project folder is nested too deeply or contains a cycle");
+                }
+                Files.createDirectory(target);
+                copyProjectFromTree(tree, target, projectChildren(tree, child.id), parents);
+                parents.remove(child.id);
+            } else {
+                Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child.id);
+                try (InputStream input = getContentResolver().openInputStream(source)) {
+                    if (input == null) {
+                        throw new IOException("Could not read " + child.name);
+                    }
+                    Files.copy(input, target);
+                }
+            }
+        }
+    }
+
+    private String mimeType(String name) {
+        if (name.toLowerCase(Locale.ROOT).endsWith(".auris")) {
+            return "application/x-auris-project";
+        }
+        int dot = name.lastIndexOf('.');
+        String type = dot < 0 ? null : MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
+        return type == null ? "application/octet-stream" : type;
+    }
+
+    private void copyProjectToTree(Path folder, Uri parent) throws IOException {
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(folder)) {
+            for (Path file : files) {
+                String name = file.getFileName().toString();
+                if (name.equals(".auris-write.lock") || Files.isSymbolicLink(file)) {
+                    continue;
+                }
+                boolean directory = Files.isDirectory(file);
+                String mime = directory ? Document.MIME_TYPE_DIR : mimeType(name);
+                Uri target = DocumentsContract.createDocument(getContentResolver(), parent, mime, name);
+                if (target == null || !name.equals(documentName(target))) {
+                    throw new IOException("Android could not preserve the name " + name);
+                }
+                if (directory) {
+                    copyProjectToTree(file, target);
+                } else {
+                    try (OutputStream output = getContentResolver().openOutputStream(target, "w")) {
+                        if (output == null) {
+                            throw new IOException("Could not write " + name);
+                        }
+                        Files.copy(file, output);
+                    }
+                }
+            }
+        }
+    }
+
+    private String documentName(Uri document) throws IOException {
+        try (Cursor cursor = getContentResolver().query(document, new String[] {
+                Document.COLUMN_DISPLAY_NAME
+            }, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getString(0);
+            }
+        }
+        throw new IOException("Android could not read the exported file name");
+    }
+
+    /** Starts ChatGPT account operations and returns the current nonblocking session snapshot. */
+    public String chatGpt(String action) {
+        return ChatGptAuth.run(this, action);
+    }
+
+    public String readAgentCredential(String endpoint) {
+        return AgentCredentials.read(this, endpoint);
+    }
+
+    public void writeAgentCredential(String endpoint, String credential) {
+        AgentCredentials.write(this, endpoint, credential);
+    }
+
+    public void selectTranscript(String value, String title, String close, String failure) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || transcriptDialog != null) return;
+            android.widget.TextView text = new android.widget.TextView(this) {
+                @Override
+                public boolean onTextContextMenuItem(int id) {
+                    if (id != android.R.id.copy) return super.onTextContextMenuItem(id);
+                    int a = getSelectionStart();
+                    int b = getSelectionEnd();
+                    if (a < 0 || b < 0 || a == b) return false;
+                    String selected = getText().subSequence(Math.min(a, b), Math.max(a, b)).toString();
+                    if (!copyPrivateText(selected)) {
+                        android.widget.Toast.makeText(SketchActivity.this, failure,
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    } else {
+                        clearFocus();
+                    }
+                    return true;
+                }
+            };
+            int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+            text.setPadding(padding, padding, padding, padding);
+            text.setTextSize(16);
+            text.setTextIsSelectable(true);
+            text.setText(value);
+            android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+            scroll.addView(text);
+            transcriptDialog = new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setView(scroll)
+                    .setPositiveButton(close, null)
+                    .create();
+            transcriptDialog.setOnDismissListener(dialog -> {
+                if (transcriptDialog == dialog) transcriptDialog = null;
+            });
+            transcriptDialog.show();
+        });
+    }
+
+    // NativeActivity owns the surface input queue. Give the focused composer a
+    // separate input connection so Japanese composition and selection stay native.
+    private android.widget.PopupWindow composer;
+
+    private static native void requestBriefSuggestion(long id, String draft);
+    private static long nextBriefRequest;
+    private java.util.function.BiConsumer<Long, String> briefResult;
+
+    public void showBriefSuggestion(long id, String suffix) {
+        runOnUiThread(() -> {
+            if (briefResult != null) briefResult.accept(id, suffix);
+        });
+    }
+
+    public void focusComposer(String hint, String current, String action, String commands,
+                              boolean search, String suggest, String confirm) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || composer != null) {
+                finishTextInput(false, "");
+                return;
+            }
+            final float density = getResources().getDisplayMetrics().density;
+            final int pad = Math.round(8 * density);
+            android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(pad, pad, pad, pad);
+            row.setBackgroundColor(0xff171b24);
+            EditText input = new EditText(this);
+            input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+            if (search) {
+                input.setSingleLine(true);
+                input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+                input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            } else {
+                input.setMinLines(2);
+                input.setMaxLines(4);
+            }
+            input.setImeOptions(input.getImeOptions()
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+            input.setVerticalScrollBarEnabled(!search);
+            input.setTextSize(16);
+            input.setHint(hint);
+            input.setTextColor(0xffe0e8f5);
+            input.setHintTextColor(0xffa8b5c9);
+            input.setText(current);
+            input.setSelection(input.length());
+            row.addView(input, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
+            android.widget.Button send = new android.widget.Button(this);
+            send.setText(action);
+            send.setAllCaps(false);
+            send.setTextColor(0xffffffff);
+            android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
+            background.setColor(0xff26635f);
+            background.setCornerRadius(24 * density);
+            send.setBackground(background);
+            send.setSingleLine(true);
+            send.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            send.setMinHeight(Math.round(48 * density));
+            row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, -2));
+            android.widget.LinearLayout panel = new android.widget.LinearLayout(this) {
+                @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                    int width = MeasureSpec.getSize(widthSpec);
+                    int height = MeasureSpec.getSize(heightSpec);
+                    // Measure the space above the keyboard again after rotation or IME changes.
+                    boolean shortWindow = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
+                            && height < Math.max(220 * density, 6 * input.getLineHeight());
+                    boolean beside = shortWindow && width >= 480 * density;
+                    setOrientation(beside ? HORIZONTAL : VERTICAL);
+                    setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+                    int available = height;
+                    for (int i = 0; i < getChildCount(); i++) {
+                        android.view.View child = getChildAt(i);
+                        LayoutParams params = (LayoutParams)child.getLayoutParams();
+                        params.width = beside ? (child == row ? 0 : width * 2 / 5) : -1;
+                        params.weight = beside && child == row ? 1 : 0;
+                        params.height = -2;
+                        if (shortWindow && !beside && child != row && child.getVisibility() != GONE) {
+                            params.height = Math.min(height / 3, Math.round(56 * density));
+                            available -= params.height;
+                        }
+                    }
+                    int limit = Math.round(width * (beside ? 0.24f : 0.4f));
+                    if (send.getMaxWidth() != limit) send.setMaxWidth(limit);
+                    if (!search) {
+                        int lines = shortWindow ? Math.max(1, Math.min(4, (available - 2 * pad
+                                - input.getCompoundPaddingTop() - input.getCompoundPaddingBottom())
+                                / Math.max(1, input.getLineHeight()))) : 4;
+                        int minimum = shortWindow ? 1 : 2;
+                        if (input.getMinLines() != minimum) input.setMinLines(minimum);
+                        if (input.getMaxLines() != lines) input.setMaxLines(lines);
+                    }
+                    super.onMeasure(widthSpec, heightSpec);
+                }
+            };
+            panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+            android.widget.HorizontalScrollView suggestions = new android.widget.HorizontalScrollView(this);
+            android.widget.LinearLayout options = new android.widget.LinearLayout(this);
+            suggestions.addView(options);
+            panel.addView(suggestions, -1, -2);
+            panel.addView(row, -1, -2);
+            android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
+            java.util.List<String[]> entries = new java.util.ArrayList<>();
+            try {
+                org.json.JSONArray list = new org.json.JSONArray(commands);
+                for (int i = 0; i < list.length(); i++) {
+                    org.json.JSONArray item = list.getJSONArray(i);
+                    entries.add(new String[]{item.getString(0), item.getString(1)});
+                }
+            } catch (org.json.JSONException invalid) {
+                entries.clear();
+            }
+            android.text.TextWatcher filter = new android.text.TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                private android.widget.TextView choice(int index) {
+                    if (index < options.getChildCount()) {
+                        return (android.widget.TextView)options.getChildAt(index);
+                    }
+                    android.widget.TextView option = new android.widget.TextView(input.getContext());
+
+                    option.setTextColor(0xffe0e8f5);
+                    option.setTextSize(14);
+                    option.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                    option.setMinHeight(Math.round(48 * density));
+                    option.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.8));
+                    option.setPadding(pad, pad, pad, pad);
+                    android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+                    pill.setColor(0xff252e40);
+                    pill.setCornerRadius(14 * density);
+                    option.setBackground(pill);
+                    option.setOnClickListener(v -> {
+                        input.setText((String)v.getTag());
+                        input.setSelection(input.length());
+                    });
+                    android.widget.LinearLayout.LayoutParams layout = new android.widget.LinearLayout.LayoutParams(-2, -2);
+                    layout.setMargins(pad, pad, 0, 0);
+                    options.addView(option, layout);
+                    return option;
+                }
+
+                public void afterTextChanged(android.text.Editable s) {
+                    if (search) {
+                        previewSearch(s.toString());
+                        return;
+                    }
+                    String prefix = s.toString();
+                    int count = 0;
+                    if (prefix.startsWith("/")) {
+                        boolean argument = prefix.contains(" ");
+                        for (String[] entry : entries) {
+                            String fill = entry[0];
+                            String label = fill.trim();
+                            if (argument != label.contains(" ") || !fill.startsWith(prefix)
+                                    || fill.equals(prefix)) continue;
+                            android.widget.TextView option = choice(count++);
+                            option.setTag(fill);
+                            option.setText(label + "\n" + entry[1]);
+                            option.setVisibility(android.view.View.VISIBLE);
+                            // Narrow a long operation list by typing instead of allocating hundreds of views.
+                            if (count == 24) break;
+                        }
+                    }
+                    for (int i = count; i < options.getChildCount(); i++) {
+                        options.getChildAt(i).setVisibility(android.view.View.GONE);
+                    }
+                    suggestions.setVisibility(count > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
+                    suggestions.scrollTo(0, 0);
+                    if (bar.isShowing()) bar.update();
+                }
+            };
+            if (!suggest.isEmpty()) {
+                android.widget.Button assist = new android.widget.Button(this);
+                assist.setAllCaps(false);
+                assist.setMaxLines(3);
+                assist.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                assist.setTextColor(0xffe0e8f5);
+                assist.setMinHeight(Math.round(44 * density));
+                android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
+                pill.setCornerRadius(22 * density);
+                pill.setColor(0xff354760);
+                assist.setBackground(pill);
+                assist.setPadding(pad, pad, pad, pad);
+                panel.addView(assist, 0, new android.widget.LinearLayout.LayoutParams(-1, -2));
+                class Brief implements android.text.TextWatcher {
+                    long request;
+                    String suffix;
+                    boolean atEnd() {
+                        return input.getSelectionStart() == input.length()
+                            && input.getSelectionEnd() == input.length()
+                            && android.view.inputmethod.BaseInputConnection.getComposingSpanStart(input.getText()) < 0;
+                    }
+                    void reset() {
+                        if (request != 0) requestBriefSuggestion(request, "");
+                        request = 0;
+                        suffix = null;
+                        assist.setText(suggest);
+                    }
+                    public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                    public void afterTextChanged(android.text.Editable s) {
+                        reset();
+                        int n = Character.codePointCount(s, 0, s.length());
+                        String trimmed = s.toString().trim();
+                        boolean eligible = n >= 4 && n <= 2048 && !trimmed.isEmpty() && !trimmed.startsWith("/");
+                        assist.setVisibility(eligible ? android.view.View.VISIBLE : android.view.View.GONE);
+                        if (bar.isShowing()) bar.update();
+                    }
+                    void tap() {
+                        if (request != 0) { reset(); return; }
+                        if (!atEnd()) {
+                            android.widget.Toast.makeText(SketchActivity.this, confirm,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        if (suffix != null) {
+                            input.append(suffix);
+                            input.setSelection(input.length());
+                        } else {
+                            request = ++nextBriefRequest;
+                            assist.setText("...  \u00d7");
+                            requestBriefSuggestion(request, input.getText().toString());
+                        }
+                    }
+                    void result(long id, String value) {
+                        if (id != request || composer != bar) return;
+                        request = 0;
+                        if (!atEnd()) { reset(); return; }
+                        suffix = value.isEmpty() ? null : value;
+                        assist.setText(suffix == null ? "\u21bb " + suggest : "+ " + suffix);
+                        bar.update();
+                    }
+                }
+                Brief brief = new Brief();
+                briefResult = brief::result;
+                assist.setOnClickListener(v -> brief.tap());
+                input.addTextChangedListener(brief);
+                brief.afterTextChanged(input.getText());
+            }
+            input.addTextChangedListener(filter);
+            filter.afterTextChanged(input.getText());
+            if (search) {
+                input.setOnEditorActionListener((v, id, event) -> {
+                    if (id != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+                    bar.dismiss();
+                    return true;
+                });
+            }
+            if (!search) {
+                panel.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    if (composer == bar) {
+                        float scale = v.getResources().getDisplayMetrics().density;
+                        composerHeight((int)Math.ceil((b - t) / scale));
+                    }
+                });
+            }
+            composer = bar;
+            bar.setOutsideTouchable(true);
+            bar.setTouchModal(false);
+            bar.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xff171b24));
+            bar.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+            bar.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            boolean[] submitted = {false};
+            send.setOnClickListener(v -> {
+                submitted[0] = true;
+                bar.dismiss();
+            });
+            bar.setOnDismissListener(() -> {
+                composer = null;
+                if (briefResult != null) requestBriefSuggestion(0, "");
+                briefResult = null;
+                finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());
+            });
+            bar.showAtLocation(getWindow().getDecorView(), android.view.Gravity.BOTTOM, 0, 0);
+            input.requestFocus();
+            input.post(() -> {
+                if (bar.isShowing()) getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+        });
+    }
+
+    // With a landscape keyboard the stock title and button panels can leave
+    // the custom view zero pixels. Measure again when the IME or rotation changes.
+    private AlertDialog multilineDialog(String title, EditText input) {
+        float density = getResources().getDisplayMetrics().density;
+        int gap = Math.round(8 * density);
+        TextView description = new TextView(this);
+        description.setText(title);
+        input.setId(android.view.View.generateViewId());
+        description.setLabelFor(input.getId());
+        description.setTextSize(16);
+        description.setPadding(gap, gap, gap, gap);
+        ScrollView help = new ScrollView(this);
+        help.addView(description);
+        help.setVerticalScrollBarEnabled(true);
+        help.setScrollbarFadingEnabled(false);
+        input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        input.setMaxLines(8);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(android.view.Gravity.END);
+        Button cancel = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        cancel.setText(android.R.string.cancel);
+        Button accept = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        accept.setText(android.R.string.ok);
+        actions.addView(cancel);
+        actions.addView(accept);
+        LinearLayout panel = new LinearLayout(this) {
+            @Override
+            protected void onMeasure(int widthSpec, int heightSpec) {
+                int height = MeasureSpec.getSize(heightSpec);
+                boolean compact = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
+                    && height < 240 * density && MeasureSpec.getSize(widthSpec) >= 400 * density;
+                setOrientation(compact ? HORIZONTAL : VERTICAL);
+                setGravity(android.view.Gravity.CENTER_VERTICAL);
+                LinearLayout.LayoutParams label = (LinearLayout.LayoutParams) help.getLayoutParams();
+                LinearLayout.LayoutParams field = (LinearLayout.LayoutParams) input.getLayoutParams();
+                label.width = compact ? 0 : LayoutParams.MATCH_PARENT;
+                label.weight = compact ? 2 : 0;
+                label.height = LayoutParams.WRAP_CONTENT;
+                if (!compact && height > 0) {
+                    help.measure(widthSpec, MeasureSpec.makeMeasureSpec(height / 3, MeasureSpec.AT_MOST));
+                    label.height = help.getMeasuredHeight();
+                }
+                field.width = compact ? 0 : LayoutParams.MATCH_PARENT;
+                // Let long drafts shrink and scroll before pushing the actions off screen.
+                field.weight = compact ? 3 : 1;
+                LinearLayout.LayoutParams buttons = (LinearLayout.LayoutParams) actions.getLayoutParams();
+                buttons.width = compact ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT;
+                field.height = LayoutParams.WRAP_CONTENT;
+                int lines = compact ? 3 : 8;
+                if (input.getMaxLines() != lines) input.setMaxLines(lines);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        panel.setPadding(gap, 0, gap, 0);
+        panel.addView(help);
+        panel.addView(input);
+        panel.addView(actions, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(panel).create();
+        cancel.setOnClickListener(v -> dialog.cancel());
+        accept.setOnClickListener(v -> {
+            textDialog = null;
+            dialog.dismiss();
+            finishTextInput(true, input.getText().toString());
+        });
+        return dialog;
+    }
+
+    // Keep one IME connection across notes. Replacing the window for every
+    // syllable can leave Android showing a non-interactive keyboard snapshot.
+    private EditText advancingLyric;
+
+    // Called only when Rust finished accepting a lyric without a follow-up
+    // request (for example, when the project changed during editing).
+    public void endLyricAdvance() {
+        runOnUiThread(() -> {
+            if (advancingLyric != null && textDialog != null) {
+                AlertDialog previous = textDialog;
+                advancingLyric = null;
+                textDialog = null;
+                previous.dismiss();
+            }
+        });
+    }
+
+    private void bindLyric(AlertDialog target, EditText input, String current, boolean hasNext) {
+        advancingLyric = null;
+        input.setText(current);
+        input.selectAll();
+        input.setImeOptions(hasNext ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                                     : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setEnabled(true);
+        ok.setOnClickListener(v -> {
+            if (target != textDialog || !ok.isEnabled()) return;
+            ok.setEnabled(false);
+            String value = input.getText().toString();
+            if (hasNext) {
+                advancingLyric = input;
+            } else {
+                textDialog = null;
+                target.dismiss();
+            }
+            finishTextInput(true, value);
+        });
+        // Some keyboards pass Enter through while a candidate is still
+        // composing. Consume the complete press even if the span clears on key-up.
+        boolean[] composingPress = {false};
+        input.setOnEditorActionListener((v, action, event) -> {
+            boolean composing = android.view.inputmethod.BaseInputConnection
+                .getComposingSpanStart(input.getText()) >= 0;
+            if (event != null) {
+                int key = event.getKeyCode();
+                if (key != KeyEvent.KEYCODE_ENTER && key != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    composingPress[0] = composing;
+                }
+                if (event.getAction() != KeyEvent.ACTION_UP || event.isCanceled()) return true;
+                if (composingPress[0]) {
+                    composingPress[0] = false;
+                    composing = true;
+                }
+            } else if (action != android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
+                    && action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                return false;
+            }
+            // Predictive keyboards can keep an ordinary word marked as
+            // composing even after an explicit Next or Done action.
+            if (event != null && composing) {
+                input.clearComposingText();
+                return true;
+            }
+            if (ok.isEnabled()) ok.performClick();
+            return true;
+        });
+        if (input.hasWindowFocus()) {
+            getSystemService(android.view.inputmethod.InputMethodManager.class).restartInput(input);
+        }
+    }
+
+    public void requestTextInput(String title, String current, boolean multiline, boolean secret,
+                                 boolean lyric, boolean hasNext) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                finishTextInput(false, "");
+                return;
+            }
+            if (advancingLyric != null && textDialog != null) {
+                if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
+                    textDialog.setTitle(title);
+                    bindLyric(textDialog, advancingLyric, current, hasNext);
+                    return;
+                }
+                AlertDialog previous = textDialog;
+                advancingLyric = null;
+                textDialog = null;
+                previous.dismiss();
+            }
+            EditText input = new EditText(this);
+            int variant = multiline
+                ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            if (secret) {
+                variant |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
+            }
+            input.setInputType(InputType.TYPE_CLASS_TEXT | variant);
+            if (lyric) {
+                input.setSingleLine(true);
+                input.setSelectAllOnFocus(true);
+            }
+            input.setText(current);
+            input.setSelection(input.length());
+            if (multiline) {
+                textDialog = multilineDialog(title, input);
+            } else {
+                FrameLayout content = new FrameLayout(this);
+                int padding = Math.round(20 * getResources().getDisplayMetrics().density);
+                content.setPadding(padding, 0, padding, 0);
+                content.addView(input);
+                // Keep a validation explanation in the scrollable message area.
+                int detail = title.indexOf('\n');
+                textDialog = new AlertDialog.Builder(this)
+                    .setTitle(detail < 0 ? title : title.substring(0, detail))
+                    .setMessage(detail < 0 ? null : title.substring(detail + 1))
+                    .setView(content)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok, (d, which) -> {
+                        textDialog = null;
+                        finishTextInput(true, input.getText().toString());
+                    })
+                    .create();
+            }
+            textDialog.setOnDismissListener(dialog -> {
+                if (textDialog == dialog) {
+                    textDialog = null;
+                    boolean pending = advancingLyric == null;
+                    advancingLyric = null;
+                    if (pending) finishTextInput(false, "");
+                }
+            });
+            input.requestFocus();
+            if (secret) {
+                textDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            }
+            textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            textDialog.show();
+            if (lyric) bindLyric(textDialog, input, current, hasNext);
+        });
+    }
+
+    private long backTarget;
+    private Object backCallback;
+    private static native void commitBack(long token);
+
+    public void setBackTarget(long token) {
+        runOnUiThread(() -> {
+            if (!isDestroyed() && !isFinishing()) updateBackTarget(token);
+        });
+    }
+
+    private void updateBackTarget(long token) {
+        backTarget = token;
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            if (token != 0 && backCallback == null) {
+                android.window.OnBackInvokedCallback callback = () -> commitBack(backTarget);
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+                backCallback = callback;
+            } else if (token == 0 && backCallback != null) {
+                getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(
+                        (android.window.OnBackInvokedCallback) backCallback);
+                backCallback = null;
+            }
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (backTarget != 0) commitBack(backTarget);
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onDestroy() {
+        generationClosed = true;
+        GenerationService.clearApproval(this);
+        signInStatus = agentGeneration = workshopGeneration = null;
+        refreshGeneration();
+        if (composer != null) composer.dismiss();
+        updateBackTarget(0);
+        synchronized (this) {
+            outputFocusClosed = true;
+            abandonOutputFocus(outputFocusId);
+        }
+        if (requestingMicrophone || microphoneGrantedOnFocus) {
+            requestingMicrophone = false;
+            microphoneGrantedOnFocus = false;
+            finishMicrophonePermission(false);
+        }
+        if (documentRequest != null) {
+            finishDocumentPick(documentRequest.location, "", "");
+            documentRequest = null;
+        }
+        if (transcriptDialog != null) {
+            transcriptDialog.dismiss();
+        }
+        if (textDialog != null) {
+            textDialog.dismiss();
+        }
+        if (projectDirectory != null) {
+            finishProjectFolder(projectDirectory, false, "");
+            projectDirectory = null;
+        }
+        super.onDestroy();
+    }
+}

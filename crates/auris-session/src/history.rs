@@ -146,6 +146,10 @@ pub enum Edit {
     MoveClip,
     /// A clip's length changed.
     ResizeClip,
+    /// Time was inserted inside a MIDI clip.
+    InsertClipTime,
+    /// Time was removed from inside a MIDI clip.
+    DeleteClipTime,
     /// A clip was set to repeat, or stopped repeating.
     ///
     /// Its own variant rather than [`Edit::ResizeClip`] because the two edges do different things

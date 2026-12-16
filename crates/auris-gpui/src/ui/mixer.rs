@@ -1,5 +1,6 @@
 //! The mixer: one channel strip per track, plus the master bus.
 
+use super::mixer_graph::output_levels_shown;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 
@@ -11,6 +12,7 @@ use crate::app::AurisApp;
 use crate::theme::Metrics;
 use crate::ui::icons::Icon;
 use crate::ui::inspector::{Insert, insert_element_key, insert_rows};
+use crate::ui::mixer_routing_ui::{destination_name, output_summary};
 use crate::ui::scrollbars::ScrollPanel;
 use crate::ui::widgets::{ButtonStyle, button, channel_meter, icon_label};
 
@@ -140,18 +142,7 @@ impl AurisApp {
         } else {
             Vec::new()
         };
-        let mut destinations: Vec<String> = Vec::new();
-        for output in &outputs {
-            let name = self.destination_name(output.to);
-            if !destinations.contains(&name) {
-                destinations.push(name);
-            }
-        }
-        let destination = if destinations.is_empty() {
-            self.t(Key::MixerNoOutput).to_string()
-        } else {
-            destinations.join(", ")
-        };
+        let destination = output_summary(self.project(), &outputs, self.language());
 
         let effect_rows: Vec<AnyElement> = insert_rows(&effects)
             .into_iter()
@@ -382,18 +373,6 @@ impl AurisApp {
             .into_any_element()
     }
 
-    /// What a destination is called in a strip: the master, or the bus's own name.
-    pub(super) fn destination_name(&self, to: Destination) -> String {
-        match to {
-            Destination::Master => self.t(Key::Master).to_string(),
-            Destination::Bus(bus) => self
-                .project()
-                .track(bus)
-                .map(|bus| bus.name.clone())
-                .unwrap_or_else(|| self.t(Key::Master).to_string()),
-        }
-    }
-
     /// One output: where it goes, and how much of the track goes there.
     ///
     /// The level is a [`ParamTarget`] like a fader, so it drags, takes the wheel, resets on a
@@ -409,7 +388,7 @@ impl AurisApp {
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
         let theme = self.theme.clone();
-        let name = self.destination_name(output.to);
+        let name = destination_name(self.project(), output.to, self.language());
         let Output { to, gain_db, tap } = output;
         div()
             .flex()
@@ -643,20 +622,6 @@ impl AurisApp {
                     ))),
             )
             .into_any_element()
-    }
-}
-
-/// Whether a strip shows a level row for each of its outputs.
-///
-/// Every track has at least one output, and nearly every track has exactly one: to the master or
-/// a bus, at unity after the fader. A level row for that one would repeat the fader beside it on
-/// every strip, so it is drawn only once there is something it could say — a second output, a
-/// level that is not unity, or a copy taken before the fader.
-pub(crate) fn output_levels_shown(outputs: &[Output]) -> bool {
-    match outputs {
-        [] => false,
-        [only] => only.gain_db != 0.0 || only.tap == Tap::PreFader,
-        _ => true,
     }
 }
 

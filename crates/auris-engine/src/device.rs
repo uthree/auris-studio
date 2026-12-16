@@ -710,14 +710,14 @@ fn supports_rate(
 ///
 /// cpal's error callback carries more than deaths. `DeviceChanged` is the default device being
 /// rerouted under a still-running stream — its own documentation says no rebuild is required —
-/// and `RealtimeDenied` is a refused scheduling promotion on a stream that keeps playing.
+/// `RealtimeDenied` is a refused scheduling promotion, and `Xrun` reports a missed buffer.
 /// Treating those as fatal would clear `running` while the audio thread is still consuming the
 /// command queue, and [`AudioDevice::discard_pending`] would then start draining commands out
 /// from under it: two consumers on one queue, every later command landing on either at random.
 pub(crate) fn stream_survives(kind: cpal::ErrorKind) -> bool {
     matches!(
         kind,
-        cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied
+        cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::Xrun
     )
 }
 
@@ -1692,6 +1692,23 @@ mod tests {
         // hands the command queue to `discard_pending` while the callback is still consuming it.
         assert!(stream_survives(cpal::ErrorKind::DeviceChanged));
         assert!(stream_survives(cpal::ErrorKind::RealtimeDenied));
+    }
+
+    #[test]
+    fn a_missed_buffer_keeps_the_stream_running() {
+        let running = AtomicBool::new(true);
+        let notices = AtomicU32::new(0);
+
+        note_stream_error(cpal::ErrorKind::Xrun, &running, &notices);
+
+        assert!(running.load(Ordering::Acquire));
+        assert_eq!(
+            crate::handle::take_stream_notices(&notices),
+            crate::StreamNotices {
+                recoverable: true,
+                fatal: false,
+            }
+        );
     }
 
     #[test]

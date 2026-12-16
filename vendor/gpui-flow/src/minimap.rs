@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 use crate::PixelsExt;
 use gpui::*;
 

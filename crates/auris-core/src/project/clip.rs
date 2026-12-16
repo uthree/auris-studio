@@ -1868,7 +1868,8 @@ pub enum JoinRefusal {
 /// What a curve reads where nothing has been written: what [`MidiClip::sounding_curve_events`]
 /// lets go to at a clip's end. The channel volume rests at full rather than at silence, and
 /// brightness at the middle, where a sound plays as it was recorded.
-pub(super) fn released_value(which: ClipCurve) -> f32 {
+/// The value a clip releases this MIDI curve to when its phrase ends.
+pub fn released_value(which: ClipCurve) -> f32 {
     match which {
         ClipCurve::Controller(7) => 1.0,
         ClipCurve::BRIGHTNESS => 0.5,

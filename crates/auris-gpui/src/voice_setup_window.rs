@@ -3,13 +3,14 @@
 //! It edits small connection/deployment files, never a project. The actual validation, process
 //! launch and file writing live in `auris-session`; this window only gathers and presents values.
 
+use crate::ui::singer_labels;
 use std::path::PathBuf;
 
 use atelier::{Edge, IconName, ListItem, SectionHeader, Sidebar, StatusBar, TextInputEvent};
 use auris_i18n::{Key, Language, messages};
 use auris_session::{
-    DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, LeapSingerVariant, VoicevoxCatalog,
-    VoicevoxEngineError, VoicevoxSetup, VoicevoxStyle, VoicevoxSupervisor, check_leapsinger_setup,
+    DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, VoicevoxCatalog, VoicevoxEngineError,
+    VoicevoxSetup, VoicevoxStyle, VoicevoxSupervisor, check_leapsinger_setup,
     fetch_voicevox_catalog, read_leapsinger_setup, write_diffsinger_config,
     write_leapsinger_manifest, write_voicevox_connection,
 };
@@ -34,6 +35,21 @@ pub enum VoiceSetupTab {
     DiffSinger,
     /// An exported LeapSinger acoustic model and NHVSing vocoder.
     LeapSinger,
+}
+
+use crate::ui::voicevox_form::{self, Field as VoiceField};
+impl From<VoiceField> for Field {
+    fn from(field: VoiceField) -> Self {
+        match field {
+            VoiceField::Name => Self::VoicevoxName,
+            VoiceField::Url => Self::VoicevoxUrl,
+            VoiceField::Style => Self::VoicevoxStyle,
+            VoiceField::Query => Self::VoicevoxQuery,
+            VoiceField::Decode => Self::VoicevoxDecode,
+            VoiceField::SampleRate => Self::VoicevoxSampleRate,
+            VoiceField::FrameRate => Self::VoicevoxFrameRate,
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -152,40 +168,7 @@ impl Default for VoicevoxFields {
     }
 }
 
-struct DiffSingerFields {
-    folder: TextField,
-    phonemes: TextField,
-    acoustic: TextField,
-    vocoder: TextField,
-    sample_rate: TextField,
-    hop: TextField,
-    mel_bins: TextField,
-    mel_base: TextField,
-    continuous: bool,
-    variable_depth: bool,
-    key_shift: bool,
-    speed: bool,
-}
-
-impl Default for DiffSingerFields {
-    fn default() -> Self {
-        let setup = DiffSingerSetup::default();
-        Self {
-            folder: TextField::new(String::new()),
-            phonemes: TextField::new(setup.phonemes),
-            acoustic: TextField::new(setup.acoustic),
-            vocoder: TextField::new(setup.vocoder),
-            sample_rate: TextField::new(setup.sample_rate.to_string()),
-            hop: TextField::new(setup.hop_size.to_string()),
-            mel_bins: TextField::new(setup.num_mel_bins.to_string()),
-            mel_base: TextField::new(setup.mel_base),
-            continuous: setup.use_continuous_acceleration,
-            variable_depth: setup.use_variable_depth,
-            key_shift: setup.use_key_shift_embed,
-            speed: setup.use_speed_embed,
-        }
-    }
-}
+type DiffSingerFields = crate::ui::diffsinger_form::Fields<TextField>;
 
 struct LeapSingerFields {
     setup: LeapSingerSetup,
@@ -217,6 +200,7 @@ pub struct VoiceSetupWindow {
     tab: VoiceSetupTab,
     active: Field,
     voicevox: VoicevoxFields,
+    policy: crate::ui::voice_policy::Policy,
     catalog: Option<VoicevoxCatalog>,
     styles_selected: bool,
     advanced: bool,
@@ -273,13 +257,14 @@ impl VoiceSetupWindow {
                 ),
                 ..VoicevoxFields::default()
             },
+            policy: Default::default(),
             catalog: None,
             styles_selected: false,
             advanced: false,
             checking: false,
             saving: false,
             request_generation: 0,
-            diffsinger: DiffSingerFields::default(),
+            diffsinger: DiffSingerFields::new(DiffSingerSetup::default(), TextField::new),
             leapsinger: LeapSingerSetup::default().into(),
             status: String::new(),
             status_failed: false,
@@ -502,6 +487,10 @@ impl VoiceSetupWindow {
             .when_some(self.catalog.as_ref(), |this, catalog| {
                 this.child(self.render_styles(&catalog.query, true, cx))
                     .child(self.render_styles(&catalog.decode, false, cx))
+                    .children(
+                        self.policy
+                            .render(self.voicevox.url.content().trim(), self.language),
+                    )
             })
             .child(disclosure(
                 "voicevox-advanced",
@@ -520,14 +509,15 @@ impl VoiceSetupWindow {
                 }),
             ))
             .when(self.advanced, |this| {
-                this.children([
-                    self.render_field(Field::VoicevoxStyle, Key::VoiceSetupStyleName, cx),
-                    self.render_field(Field::VoicevoxQuery, Key::VoiceSetupQueryStyle, cx),
-                    self.render_field(Field::VoicevoxDecode, Key::VoiceSetupDecodeStyle, cx),
-                    self.render_field(Field::VoicevoxSampleRate, Key::VoiceSetupSampleRate, cx),
-                    self.render_field(Field::VoicevoxFrameRate, Key::VoiceSetupFrameRate, cx),
-                    self.render_field(Field::VoicevoxEngine, Key::VoiceSetupEngine, cx),
-                ])
+                this.children(
+                    VoiceField::ADVANCED
+                        .map(|field| self.render_field(field.into(), field.label(), cx)),
+                )
+                .child(self.render_field(
+                    Field::VoicevoxEngine,
+                    Key::VoiceSetupEngine,
+                    cx,
+                ))
             })
             .into_any_element()
     }
@@ -544,7 +534,7 @@ impl VoiceSetupWindow {
         } else {
             &self.voicevox.decode
         };
-        let selected = selected.content().trim().parse::<u32>().ok();
+        let selected = selected.content();
         let id = if query {
             "voicevox-query-options"
         } else {
@@ -562,33 +552,63 @@ impl VoiceSetupWindow {
                 }),
                 &theme,
             ))
-            .child(
-                div()
-                    .id(id)
-                    .max_h(px(120.0))
-                    .overflow_y_scroll()
-                    .children(styles.iter().map(|style| {
-                        let chosen = style.clone();
-                        let style_id = style.id;
-                        button(
-                            (id, style.id as usize),
-                            style.label(),
-                            ButtonStyle::Normal,
-                            selected == Some(style.id),
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                this.select_style(&chosen, query);
-                                cx.notify();
-                            }),
-                        )
-                        .debug_selector(move || format!("{id}-{style_id}"))
-                        .w_full()
-                        .justify_start()
-                        .h_auto()
-                        .min_h(Metrics::CONTROL_HEIGHT)
-                        .py_1()
-                    })),
+            .child(voicevox_form::style_list(
+                id,
+                styles,
+                selected,
+                120.,
+                |style, active| {
+                    let chosen = style.clone();
+                    let style_id = style.id;
+                    button(
+                        (id, style.id as usize),
+                        style.label(),
+                        ButtonStyle::Normal,
+                        active,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.select_style(&chosen, query);
+                            cx.notify();
+                        }),
+                    )
+                    .debug_selector(move || format!("{id}-{style_id}"))
+                    .w_full()
+                    .justify_start()
+                    .h_auto()
+                    .min_h(Metrics::CONTROL_HEIGHT)
+                    .py_1()
+                    .flex_shrink_0()
+                },
+            ))
+            .children(
+                voicevox_form::selected_style(styles, selected).map(|style| {
+                    let style = style.clone();
+                    let url = self.voicevox.url.content().trim().to_owned();
+                    button(
+                        if query {
+                            "query-policy"
+                        } else {
+                            "decode-policy"
+                        },
+                        self.t(Key::VoicePolicyOpen),
+                        ButtonStyle::Normal,
+                        false,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            if this.voicevox.url.content().trim() == url {
+                                crate::ui::voice_policy::Policy::request(
+                                    url.clone(),
+                                    style.clone(),
+                                    |v| Some(&mut v.policy),
+                                    this,
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                }),
             )
             .into_any_element()
     }
@@ -718,20 +738,7 @@ impl VoiceSetupWindow {
 
     fn render_diffsinger(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
-        let toggles = [
-            (
-                Key::VoiceSetupContinuous,
-                self.diffsinger.continuous,
-                0usize,
-            ),
-            (
-                Key::VoiceSetupVariableDepth,
-                self.diffsinger.variable_depth,
-                1,
-            ),
-            (Key::VoiceSetupKeyShift, self.diffsinger.key_shift, 2),
-            (Key::VoiceSetupSpeed, self.diffsinger.speed, 3),
-        ];
+        let toggles = self.diffsinger.toggles();
         div()
             .flex()
             .flex_col()
@@ -750,34 +757,23 @@ impl VoiceSetupWindow {
                 self.render_field(Field::DiffMelBins, Key::VoiceSetupMelBins, cx),
                 self.render_field(Field::DiffMelBase, Key::VoiceSetupMelBase, cx),
             ])
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(toggles.into_iter().map(|(label, active, index)| {
-                        button(
-                            ("diff-option", index),
-                            self.t(label),
-                            ButtonStyle::Normal,
-                            active,
-                            theme.accent,
-                            &theme,
-                            cx.listener(move |this, _, _, cx| {
-                                match index {
-                                    0 => this.diffsinger.continuous = !this.diffsinger.continuous,
-                                    1 => {
-                                        this.diffsinger.variable_depth =
-                                            !this.diffsinger.variable_depth
-                                    }
-                                    2 => this.diffsinger.key_shift = !this.diffsinger.key_shift,
-                                    _ => this.diffsinger.speed = !this.diffsinger.speed,
-                                }
-                                cx.notify();
-                            }),
-                        )
-                    })),
-            )
+            .child(div().flex().flex_wrap().gap_1().children(toggles.map(
+                |(label, active, index)| {
+                    button(
+                        ("diff-option", index),
+                        self.t(label),
+                        ButtonStyle::Normal,
+                        active,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.invalidate_request();
+                            this.diffsinger.toggle(index);
+                            cx.notify();
+                        }),
+                    )
+                },
+            )))
             .into_any_element()
     }
 
@@ -824,44 +820,40 @@ impl VoiceSetupWindow {
             .items_center()
             .gap(theme.atelier.spacing.xs)
             .children(
-                [
-                    (LeapSingerVariant::Full, Key::VoiceSetupLeapFull),
-                    (LeapSingerVariant::Diffsinger, Key::VoiceSetupLeapDiffsinger),
-                ]
-                .into_iter()
-                .map(|(variant, label)| {
-                    button_enabled(
-                        ("leap-variant", variant as usize),
-                        self.t(label),
-                        ButtonStyle::Normal,
-                        ButtonState::available(manifest.variant == variant, !self.saving),
-                        theme.accent,
-                        &theme,
-                        cx.listener(move |this, _, _, cx| {
-                            this.invalidate_request();
-                            this.leapsinger.setup.manifest.variant = variant;
-                            if variant == LeapSingerVariant::Full {
-                                this.leapsinger.setup.manifest.hop_size = 256;
-                            }
-                            cx.notify();
-                        }),
-                    )
-                }),
+                singer_labels::LEAP_VARIANTS
+                    .into_iter()
+                    .map(|(variant, label)| {
+                        button_enabled(
+                            ("leap-variant", variant as usize),
+                            self.t(label),
+                            ButtonStyle::Normal,
+                            ButtonState::available(manifest.variant == variant, !self.saving),
+                            theme.accent,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.invalidate_request();
+                                singer_labels::select_variant(
+                                    &mut this.leapsinger.setup.manifest,
+                                    variant,
+                                );
+                                cx.notify();
+                            }),
+                        )
+                    }),
             );
         let hops = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(theme.atelier.spacing.xs)
-            .children([256, 512].into_iter().map(|hop| {
+            .children(singer_labels::LEAP_HOPS.into_iter().map(|hop| {
                 button_enabled(
                     ("leap-hop", hop as usize),
                     hop.to_string(),
                     ButtonStyle::Normal,
                     ButtonState::available(
                         manifest.hop_size == hop,
-                        !self.saving
-                            && (hop == 256 || manifest.variant == LeapSingerVariant::Diffsinger),
+                        !self.saving && singer_labels::supports_hop(manifest.variant, hop),
                     ),
                     theme.accent,
                     &theme,
@@ -923,60 +915,13 @@ impl VoiceSetupWindow {
     }
 
     fn voicevox_setup(&self) -> Result<VoicevoxSetup, String> {
-        Ok(VoicevoxSetup {
-            name: self.voicevox.name.content().trim().into(),
-            url: self.voicevox.url.content().trim().into(),
-            style_name: self.voicevox.style.content().trim().into(),
-            query_style_id: parse(
-                &self.voicevox.query,
-                self.t(Key::VoiceSetupQueryStyle),
-                self.language,
-            )?,
-            decode_style_id: parse(
-                &self.voicevox.decode,
-                self.t(Key::VoiceSetupDecodeStyle),
-                self.language,
-            )?,
-            sample_rate: parse(
-                &self.voicevox.sample_rate,
-                self.t(Key::VoiceSetupSampleRate),
-                self.language,
-            )?,
-            frame_rate: parse(
-                &self.voicevox.frame_rate,
-                self.t(Key::VoiceSetupFrameRate),
-                self.language,
-            )?,
+        voicevox_form::parse(self.language, |field| {
+            self.field_for(field.into()).content()
         })
     }
 
     fn diffsinger_setup(&self) -> Result<DiffSingerSetup, String> {
-        Ok(DiffSingerSetup {
-            folder: PathBuf::from(self.diffsinger.folder.content().trim()),
-            phonemes: self.diffsinger.phonemes.content().trim().into(),
-            acoustic: self.diffsinger.acoustic.content().trim().into(),
-            vocoder: self.diffsinger.vocoder.content().trim().into(),
-            sample_rate: parse(
-                &self.diffsinger.sample_rate,
-                self.t(Key::VoiceSetupSampleRate),
-                self.language,
-            )?,
-            hop_size: parse(
-                &self.diffsinger.hop,
-                self.t(Key::VoiceSetupHopSize),
-                self.language,
-            )?,
-            num_mel_bins: parse(
-                &self.diffsinger.mel_bins,
-                self.t(Key::VoiceSetupMelBins),
-                self.language,
-            )?,
-            mel_base: self.diffsinger.mel_base.content().trim().into(),
-            use_continuous_acceleration: self.diffsinger.continuous,
-            use_variable_depth: self.diffsinger.variable_depth,
-            use_key_shift_embed: self.diffsinger.key_shift,
-            use_speed_embed: self.diffsinger.speed,
-        })
+        self.diffsinger.parse(self.language, TextField::content)
     }
 
     fn choose_engine(&mut self, cx: &mut Context<Self>) {
@@ -997,12 +942,33 @@ impl VoiceSetupWindow {
     }
 
     fn choose_voicebank(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_request();
+        let generation = self.request_generation;
         cx.spawn(async move |this, cx| {
             let picked = rfd::AsyncFileDialog::new().pick_folder().await;
             if let Some(picked) = picked {
-                let path = picked.path().display().to_string();
+                let folder = picked.path().to_path_buf();
+                let result = cx
+                    .background_executor()
+                    .spawn(
+                        async move { auris_session::voice_setup::read_diffsinger_setup(&folder) },
+                    )
+                    .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.diffsinger.folder = TextField::new(path);
+                    if this.saving || generation != this.request_generation {
+                        return;
+                    }
+                    match result {
+                        Ok(setup) => {
+                            this.diffsinger = DiffSingerFields::new(setup, TextField::new);
+                            this.status_failed = false;
+                            this.status.clear();
+                        }
+                        Err(error) => {
+                            this.status = error.to_string();
+                            this.status_failed = true;
+                        }
+                    }
                     this.active = Field::DiffFolder;
                     cx.notify();
                 });
@@ -1290,24 +1256,12 @@ impl VoiceSetupWindow {
             Ok(catalog) => {
                 // A failed refresh or changed Engine must never silently replace a chosen
                 // performer. Keep explicit IDs even when they are absent from the new list.
-                if !self.styles_selected && !self.advanced {
-                    let query = catalog.query.first().cloned();
-                    let decode = catalog
-                        .decode
-                        .iter()
-                        .find(|style| {
-                            query
-                                .as_ref()
-                                .is_some_and(|query| query.singer == style.singer)
-                        })
-                        .or_else(|| catalog.decode.first())
-                        .cloned();
-                    if let Some(query) = query {
-                        self.select_style(&query, true);
-                    }
-                    if let Some(decode) = decode {
-                        self.select_style(&decode, false);
-                    }
+                if !self.styles_selected
+                    && !self.advanced
+                    && let Some((query, decode)) = catalog.initial_style_pair()
+                {
+                    self.select_style(query, true);
+                    self.select_style(decode, false);
                 }
                 self.styles_selected = true;
                 let selection = self.voicevox_setup().and_then(|setup| {
@@ -1320,6 +1274,7 @@ impl VoiceSetupWindow {
                     Ok(()) => messages::voicevox_engine_connected(self.language, &catalog.version),
                     Err(error) => error,
                 };
+                self.policy = Default::default();
                 self.catalog = Some(catalog);
             }
             Err(error) => {
@@ -1331,21 +1286,19 @@ impl VoiceSetupWindow {
     }
 
     fn select_style(&mut self, style: &VoicevoxStyle, query: bool) {
+        self.policy = Default::default();
         self.invalidate_request();
         self.styles_selected = true;
         if query {
             self.voicevox.query = TextField::new(style.id.to_string());
         } else {
-            let previous = self.catalog.as_ref().and_then(|catalog| {
-                catalog.decode.iter().find(|entry| {
-                    Some(entry.id) == self.voicevox.decode.content().trim().parse::<u32>().ok()
-                })
-            });
-            let default_name = VoicevoxSetup::default().name;
-            if self.voicevox.name.content() == default_name
-                || previous.is_some_and(|entry| entry.singer == self.voicevox.name.content())
-            {
-                self.voicevox.name = TextField::new(style.singer.clone());
+            if let Some(name) = voicevox_form::suggested_name(
+                self.voicevox.name.content(),
+                self.catalog.as_ref(),
+                self.voicevox.decode.content(),
+                style,
+            ) {
+                self.voicevox.name = TextField::new(name);
             }
             self.voicevox.decode = TextField::new(style.id.to_string());
             self.voicevox.style = TextField::new(style.label());
@@ -1674,18 +1627,6 @@ impl AurisApp {
     }
 }
 
-fn parse<T: std::str::FromStr>(
-    field: &TextField,
-    label: &str,
-    language: Language,
-) -> Result<T, String> {
-    field
-        .content()
-        .trim()
-        .parse()
-        .map_err(|_| messages::voice_setup_invalid_field(language, label))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1718,7 +1659,7 @@ mod tests {
         setup.path = folder.path().join("singer.leapsinger.json");
         setup.manifest.acoustic = "diffsinger_speaker.onnx".into();
         setup.manifest.vocoder = "vocoder.onnx".into();
-        setup.manifest.variant = LeapSingerVariant::Diffsinger;
+        setup.manifest.variant = auris_session::LeapSingerVariant::Diffsinger;
         setup.manifest.speakers = vec![
             auris_session::LeapSingerSpeaker {
                 name: "First".into(),

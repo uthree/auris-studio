@@ -1,0 +1,2200 @@
+use crate::gpui_roll::ui_language;
+#[path = "../../auris-gpui/src/track_sound.rs"]
+mod track_sound;
+use auris_i18n::{Key, messages};
+use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
+
+use crate::{
+    editor::{BatchClipEdit, ClipAction, ClipRow, Editor},
+    gpui::{
+        AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
+        ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
+        px, relative, rgb, uniform_list,
+    },
+};
+
+use super::{
+    PianoRoll, button,
+    mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
+    param_widget::{
+        self, ParamAction, ParamControl, SliderLook, control_for, slider_face, slider_fill_for,
+    },
+    picker_label::bounded_picker_label,
+    pointer_input::{Pointer, pointer_input},
+    sfx_designer_ui::{SFX_ID, designer_row},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Panel {
+    Roll,
+    Arrangement,
+    #[cfg(target_os = "android")]
+    AudioClip,
+    Automation,
+    Timing,
+    Harmony,
+    Part,
+    Tracks,
+    History,
+    Problems,
+    #[cfg(target_os = "android")]
+    TrackColor,
+    Layer,
+    Sound,
+    #[cfg(target_os = "android")]
+    TimbreMap,
+    SoundFonts,
+    Parameters,
+    Performance,
+    AddTechnique,
+    StrumClock,
+    UpstrokeCount,
+    EnsembleGroup,
+    GhostTarget,
+    GhostPattern,
+    PerformancePresets,
+    #[cfg(target_os = "android")]
+    SavePerformance,
+    #[cfg(target_os = "android")]
+    DeletePerformance,
+    Mixer,
+    #[cfg(target_os = "android")]
+    SignalFlow,
+    #[cfg(target_os = "android")]
+    Routing,
+    Effects,
+    EffectCatalog,
+    EffectParameters,
+    #[cfg(target_os = "android")]
+    EffectSidechain,
+    #[cfg(target_os = "android")]
+    DrumLanes,
+    #[cfg(target_os = "android")]
+    Recording,
+    #[cfg(target_os = "android")]
+    Midi,
+    #[cfg(target_os = "android")]
+    Agent,
+    #[cfg(target_os = "android")]
+    Analysis,
+}
+
+impl Panel {
+    fn performance_detail(self) -> bool {
+        matches!(
+            self,
+            Self::AddTechnique
+                | Self::StrumClock
+                | Self::UpstrokeCount
+                | Self::EnsembleGroup
+                | Self::GhostPattern
+                | Self::GhostTarget
+        )
+    }
+
+    fn keeps_inspector_position(self, next: Self) -> bool {
+        (self == Self::Performance && next.performance_detail())
+            || (next == Self::Performance && self.performance_detail())
+    }
+
+    pub(super) const ALL: [Self; 4] = [Self::Roll, Self::Tracks, Self::Sound, Self::Parameters];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Roll => auris_i18n::Key::MobileRoll.get(ui_language()),
+            Self::Arrangement => auris_i18n::Key::MenuArrangement.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::AudioClip => auris_i18n::Key::InspectorClip.get(ui_language()),
+            Self::Automation => auris_i18n::Key::HistoryAutomation.get(ui_language()),
+            Self::Timing => auris_i18n::Key::MobileTiming.get(ui_language()),
+            Self::Harmony => auris_i18n::Key::MenuHarmony.get(ui_language()),
+            Self::Part => auris_i18n::Key::PartHeading.get(ui_language()),
+            Self::Tracks => auris_i18n::Key::HistoryTracks.get(ui_language()),
+            Self::Problems => auris_i18n::Key::ProblemsTab.get(ui_language()),
+            Self::History => auris_i18n::Key::HistoryPanel.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::TrackColor => auris_i18n::Key::MenuTrackColor.get(ui_language()),
+            Self::Layer => auris_i18n::Key::InspectorLayer.get(ui_language()),
+            Self::Sound => auris_i18n::Key::InspectorSound.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::TimbreMap => auris_i18n::Key::TimbreMap.get(ui_language()),
+            Self::SoundFonts => "SoundFonts",
+            #[cfg(target_os = "android")]
+            Self::SavePerformance => auris_i18n::Key::PerformPresetSave.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::DeletePerformance => auris_i18n::Key::PerformPresetDelete.get(ui_language()),
+            Self::AddTechnique => auris_i18n::Key::PerformAddTechniqueMenu.get(ui_language()),
+            Self::StrumClock => auris_i18n::Key::PerformStrumClock.get(ui_language()),
+            Self::UpstrokeCount => auris_i18n::Key::PerformStrumUpNotes.get(ui_language()),
+            Self::EnsembleGroup => auris_i18n::Key::PerformEnsembleGroup.get(ui_language()),
+            Self::GhostTarget => auris_i18n::Key::PerformGhostTarget.get(ui_language()),
+            Self::GhostPattern => auris_i18n::Key::PerformGhostPattern.get(ui_language()),
+            Self::Performance => auris_i18n::Key::PerformHeading.get(ui_language()),
+            Self::PerformancePresets => auris_i18n::Key::PerformPresetMenu.get(ui_language()),
+            Self::Parameters => auris_i18n::Key::MobileParameters.get(ui_language()),
+            Self::Mixer => auris_i18n::Key::Mixer.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::SignalFlow => auris_i18n::Key::MixerGraph.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::Routing => auris_i18n::Key::MenuRouteTo.get(ui_language()),
+            Self::Effects => auris_i18n::Key::Effects.get(ui_language()),
+            Self::EffectCatalog => auris_i18n::Key::MenuAddEffect.get(ui_language()),
+            Self::EffectParameters => auris_i18n::Key::MobileEffectParameters.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::EffectSidechain => auris_i18n::Key::MenuSidechain.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::DrumLanes => auris_i18n::Key::MobileDrumLanes.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::Recording => auris_i18n::Key::CmdRecord.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::Midi => "MIDI",
+            #[cfg(target_os = "android")]
+            Self::Agent => auris_i18n::Key::AgentPanel.get(ui_language()),
+            #[cfg(target_os = "android")]
+            Self::Analysis => auris_i18n::Key::GroupAnalysis.get(ui_language()),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) -> Div {
+    use auris_i18n::Key;
+    use auris_session::prelude::PresetFamily;
+    let lang = ui_language();
+    let mut menu = div().flex().flex_col().gap_2().child(
+        button("manage-presets-back", Panel::PerformancePresets.label())
+            .flex_shrink_0()
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::PerformancePresets, cx))),
+    );
+    if panel == Panel::DeletePerformance {
+        menu = menu.child(Key::PerformPresetDeleteMenu.get(lang));
+        for (index, item) in editor
+            .session()
+            .performance_presets()
+            .into_iter()
+            .filter(|p| !p.builtin)
+            .enumerate()
+        {
+            let name = item.preset.name;
+            menu = menu.child(
+                button(
+                    ("forget-performance", index),
+                    format!("{} · {name}", Key::MenuDelete.get(lang)),
+                )
+                .flex_shrink_0()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.forget_performance(&name), cx);
+                    if view.message.is_none() {
+                        view.show_panel(Panel::PerformancePresets, cx);
+                    }
+                })),
+            );
+        }
+        return menu;
+    }
+    let Some(clip) = editor.roll_clip() else {
+        return menu;
+    };
+    menu = menu.child(Key::PerformPresetSaveFamily.get(lang));
+    for (index, family) in PresetFamily::ALL.into_iter().enumerate() {
+        menu = menu.child(
+            button(
+                ("keep-performance", index),
+                super::preset_picker::family_key(family).get(lang),
+            )
+            .flex_shrink_0()
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let Ok(editor) = &view.editor else { return };
+                let document = editor.document().to_owned();
+                let revision = editor.session().revision();
+                view.request_text(
+                    Key::PerformPresetName.get(lang),
+                    "",
+                    move |view, name, cx| {
+                        let Ok(editor) = &view.editor else { return };
+                        if view.panel != Panel::SavePerformance
+                            || editor.document() != document
+                            || editor.roll_clip() != Some(clip)
+                            || editor.session().revision() != revision
+                        {
+                            return;
+                        }
+                        view.edit(|editor| editor.keep_performance(clip, name, family), cx);
+                        if view.message.is_none() {
+                            view.show_panel(Panel::PerformancePresets, cx);
+                        }
+                    },
+                    cx,
+                );
+            })),
+        );
+    }
+    menu
+}
+
+fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
+    use super::preset_picker::{family_key, label, matching};
+    use auris_session::{performance_presets::family_hint, prelude::PresetFamily};
+    let mut menu = div().flex().flex_col().gap_2().child(
+        button("presets-back", Panel::Parameters.label())
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Parameters, cx))),
+    );
+    let Some(clip) = editor.roll_clip() else {
+        return menu;
+    };
+    let session = editor.session();
+    let Some((track, midi)) = session.project().midi_clip(clip) else {
+        return menu;
+    };
+    let suggested = session
+        .project()
+        .track(track)
+        .map_or(PresetFamily::Other, family_hint);
+    let current = matching(session, clip, &midi.transforms);
+    let presets = session.performance_presets();
+    #[cfg(target_os = "android")]
+    {
+        if !midi.transforms.is_empty() {
+            menu = menu.child(
+                button("save-performance", Panel::SavePerformance.label())
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::SavePerformance, cx)),
+                    ),
+            );
+        }
+        if presets.iter().any(|item| !item.builtin) {
+            menu = menu.child(
+                button("delete-performance", Panel::DeletePerformance.label())
+                    .flex_shrink_0()
+                    .on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::DeletePerformance, cx)),
+                    ),
+            );
+        }
+    }
+    let mut families = PresetFamily::ALL;
+    families.sort_by_key(|family| *family != suggested);
+    for family in families {
+        let mut rows = presets
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.preset.family == family)
+            .peekable();
+        if rows.peek().is_none() {
+            continue;
+        }
+        menu = menu.child(family_key(family).get(ui_language()));
+        for (index, item) in rows {
+            let name = item.preset.name.clone();
+            let active = current
+                .as_ref()
+                .is_some_and(|held| held.preset.name == name);
+            menu = menu.child(
+                button(("performance-preset", index), label(item, ui_language()))
+                    .flex_shrink_0()
+                    .when(active, |row| row.bg(rgb(0x246662)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(|editor| editor.apply_preset(clip, &name), cx);
+                        if view.message.is_none() {
+                            view.show_panel(Panel::Parameters, cx);
+                        }
+                    })),
+            );
+        }
+    }
+    menu
+}
+
+impl PianoRoll {
+    pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.arrangement.progression_at = None;
+        self.arrangement.tuning_open = false;
+        self.grid.cancel_paste();
+        if self.panel != panel {
+            if matches!(
+                self.panel,
+                Panel::Roll | Panel::Arrangement | Panel::Harmony
+            ) {
+                self.arrangement.chord_sweep = false;
+                self.release_audition();
+            }
+            #[cfg(target_os = "android")]
+            {
+                self.pins = Default::default();
+            }
+            self.ignore_menu = None;
+            if self.panel == Panel::History
+                && let Ok(editor) = &mut self.editor
+            {
+                editor.end_version_audition();
+            }
+            #[cfg(target_os = "android")]
+            {
+                if self.panel == Panel::Agent {
+                    self.close_workshop();
+                    self.close_agent_file_preview();
+                }
+                self.watch_signal_flow(panel == Panel::SignalFlow);
+                self.leave_graph_mixer_subpanel(panel);
+                if self.panel == Panel::Arrangement {
+                    self.spectrograms.cancel_render();
+                }
+                if self.panel == Panel::TrackColor {
+                    self.timbre_colours.cancel();
+                }
+                if self.panel == Panel::Sound {
+                    self.close_voice_finder();
+                }
+                if self.panel == Panel::TimbreMap {
+                    self.close_timbre_finder();
+                }
+                self.curve_lane.cancel_drag();
+                self.arrangement.cancel_structure_interaction();
+            }
+            self.arrangement.automation.cancel_drag();
+            self.lane_page = None;
+            self.envelope_drag = None;
+            // Detail lists have their own scroll state. Return to the edited row.
+            if !self.panel.keeps_inspector_position(panel) {
+                self.parameter_scroll = crate::gpui::ScrollHandle::new();
+            }
+            self.pad_list = None;
+            self.pad_choke = None;
+            self.sample_layers = None;
+            self.layer_drag = None;
+            self.parameter_preview = None;
+            self.performance_preview = None;
+            self.parameter_choice = None;
+            self.part = super::part::PartState::default();
+        }
+        self.panel = panel;
+        self.message = None;
+        #[cfg(target_os = "android")]
+        self.watch_music_route(cx);
+        #[cfg(target_os = "android")]
+        if panel == Panel::Agent {
+            self.open_agent_history(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn controls(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        #[cfg(target_os = "android")]
+        self.watch_music_route(cx);
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Sound
+            && let Some(finder) = self.render_voice_finder(cx)
+        {
+            return finder;
+        }
+        if self.panel == Panel::Problems {
+            return self.render_problems(cx).into_any_element();
+        }
+        if self.panel == Panel::History {
+            return self.render_versions(cx).into_any_element();
+        }
+        let content = div().flex_1().min_h_0().flex().flex_col().gap(px(6.));
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::TimbreMap {
+            return content
+                .id(("timbre-finder-scroll", self.timbre_finder.pane_index()))
+                .overflow_y_scroll()
+                .child(self.render_timbre_finder(_window, cx))
+                .into_any_element();
+        }
+        #[cfg(target_os = "android")]
+        let content = content.when(
+            matches!(self.panel, Panel::Parameters | Panel::Performance),
+            |list| list.child(slider_scroll_capture(cx)),
+        );
+        let content = content
+            .id(("controls", self.panel as usize))
+            // The transfer screen temporarily replaces the editor during a file pick.
+            .when(
+                matches!(self.panel, Panel::Parameters | Panel::Performance),
+                |list| list.track_scroll(&self.parameter_scroll),
+            )
+            .overflow_y_scroll();
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::SoundFonts
+            && let Ok(editor) = &self.editor
+        {
+            return self
+                .soundfonts
+                .controls(content, editor, self, cx)
+                .into_any_element();
+        }
+        #[cfg(target_os = "android")]
+        let content = content.when(self.panel == Panel::Sound, |content| {
+            content.child(
+                button("show-timbre-finder", Panel::TimbreMap.label())
+                    .on_click(cx.listener(|view, _, _, cx| view.open_timbre_finder(cx))),
+            )
+        });
+        let default_mixer_back = match self.panel {
+            Panel::EffectCatalog | Panel::EffectParameters => Panel::Effects,
+            _ => Panel::Mixer,
+        };
+        #[cfg(target_os = "android")]
+        let mixer_back = self.graph_mixer_back(default_mixer_back);
+        #[cfg(not(target_os = "android"))]
+        let mixer_back = default_mixer_back;
+        #[cfg(target_os = "android")]
+        let track_color_back = self.graph_mixer_back(Panel::Tracks);
+        #[cfg(target_os = "android")]
+        let timbre_controls = if self.panel == Panel::TrackColor {
+            self.editor
+                .as_ref()
+                .ok()
+                .and_then(|editor| editor.track_rows().find(|track| track.selected))
+                .and_then(|track| self.timbre_colour_controls(track.id, cx))
+        } else {
+            None
+        };
+        #[cfg(target_os = "android")]
+        let content = content.when(matches!(self.panel, Panel::Recording | Panel::Midi), |d| {
+            d.children(self.route_warning())
+        });
+        #[cfg(target_os = "android")]
+        let record_punch = (self.panel == Panel::Recording && !self.is_recording())
+            .then(|| self.punch_controls(cx));
+        #[cfg(target_os = "android")]
+        let mut instrument_icons = self
+            .editor
+            .as_ref()
+            .ok()
+            .filter(|editor| {
+                self.panel == Panel::Sound && editor.accepts_generated_part(editor.track())
+            })
+            .map(|editor| {
+                editor
+                    .instruments()
+                    .into_iter()
+                    .map(|(id, name)| {
+                        let icon = self.timbre_library_icon(editor.session(), &id, None, &name);
+                        (id, icon)
+                    })
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let Ok(editor) = &mut self.editor else {
+            return content.into_any_element();
+        };
+        #[cfg(target_os = "android")]
+        let add_bus = Some(super::routing::add_bus_button(cx));
+        #[cfg(not(target_os = "android"))]
+        let add_bus: Option<Stateful<Div>> = None;
+        #[cfg(target_os = "android")]
+        let content = content.when(self.panel == Panel::Sound, |content| {
+            content.children(self.singer.active_job(editor, cx))
+        });
+        let content = match self.panel {
+            #[cfg(target_os = "android")]
+            Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),
+            Panel::Layer => content.child(Self::layer_controls(self.layer_drag, editor, cx)),
+            Panel::Tracks => content
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(
+                            [
+                                (
+                                    "add-track",
+                                    auris_i18n::Key::MobileTrack.get(ui_language()),
+                                    false,
+                                ),
+                                (
+                                    "add-drums",
+                                    auris_i18n::Key::MobileDrums.get(ui_language()),
+                                    true,
+                                ),
+                            ]
+                            .map(|(id, label, drum)| {
+                                button(id, label).on_click(cx.listener(move |view, _, _, cx| {
+                                    let add = |editor: &mut Editor| {
+                                        let count = editor.project().tracks.len() + 1;
+                                        let name = if drum {
+                                            auris_i18n::messages::new_drum_track_name(
+                                                ui_language(),
+                                                count,
+                                            )
+                                        } else {
+                                            auris_i18n::messages::new_track_name(
+                                                ui_language(),
+                                                count,
+                                            )
+                                        };
+                                        editor.add_named_track(drum, &name)
+                                    };
+                                    #[cfg(target_os = "android")]
+                                    view.edit_drum_source(add, cx);
+                                    #[cfg(not(target_os = "android"))]
+                                    view.edit(add, cx);
+                                }))
+                            }),
+                        )
+                        .children(add_bus)
+                        .child(
+                            button("open-mixer", auris_i18n::Key::Mixer.get(ui_language()))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.master_mixer = false;
+                                    view.show_panel(Panel::Mixer, cx);
+                                })),
+                        )
+                        .children(drum_panel_button(editor, cx))
+                        .children(singer_track_button(cx))
+                        .children(midi_panel_button(cx)),
+                )
+                .children(editor.track_rows().enumerate().map(|(index, track)| {
+                    let row =
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_shrink_0()
+                            .gap(px(4.))
+                            .child(track_header(
+                                editor,
+                                &track,
+                                index,
+                                cx,
+                                #[cfg(target_os = "android")]
+                                self.singer.header_badge(editor, track.id),
+                            ));
+                    if track.selected {
+                        row.child(track_actions(
+                            editor,
+                            track,
+                            index,
+                            editor.track_rows().len(),
+                            cx,
+                        ))
+                        .children(paste_clip_button(editor, self.playhead, cx))
+                        .children(track_clips(editor, self.playhead, cx))
+                    } else {
+                        row
+                    }
+                }))
+                .child(history_controls(cx))
+                .child(super::history::open_button(cx))
+                .child(super::problems::open_button(cx)),
+            Panel::Problems => unreachable!("problems has its own scrolling list"),
+            Panel::History => unreachable!("history has its own scrolling version list"),
+            #[cfg(target_os = "android")]
+            Panel::TrackColor => content
+                .child(
+                    button("colour-back", track_color_back.label()).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.show_panel(track_color_back, cx);
+                        },
+                    )),
+                )
+                .children(timbre_controls)
+                .children(
+                    editor
+                        .track_rows()
+                        .find(|track| track.selected)
+                        .map(|track| track_palette(track, cx)),
+                ),
+            #[cfg(target_os = "android")]
+            Panel::Sound if editor.is_singer() => self.singer.controls(content, editor, cx),
+            Panel::Sound if !editor.accepts_generated_part(editor.track()) => {
+                content.child(auris_i18n::Key::MobileSelectInstrument.get(ui_language()))
+            }
+            Panel::Sound => {
+                let current = editor.current_instrument();
+                #[cfg(target_os = "android")]
+                let content = content
+                    .child(super::media::clap_import_button(cx))
+                    .when(!editor.is_drum(), |content| {
+                        content.child(super::sampler::load_button(false, cx))
+                    });
+                let content = content
+                    .child(
+                        button(
+                            "show-soundfonts",
+                            auris_i18n::Key::BrowserSoundFonts.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| view.show_soundfonts(cx))),
+                    )
+                    .children(editor.selected_preset().map(|_| {
+                        editor
+                            .selected_preset_name()
+                            .unwrap_or_else(|| "SoundFont preset unavailable".into())
+                    }));
+                content.children(editor.instruments().into_iter().enumerate().map(
+                    |(index, (id, name))| {
+                        let selected = current == Some(id.as_str());
+                        let row = button(
+                            ("instrument", index),
+                            auris_i18n::audio::plugin_name(&name, ui_language()).to_owned(),
+                        )
+                        .w_full()
+                        .flex_shrink_0()
+                        .bg(rgb(if selected {
+                            0x26635f
+                        } else {
+                            0x354760
+                        }));
+                        #[cfg(target_os = "android")]
+                        let row = row.justify_between().children(instrument_icons.remove(&id));
+                        row.on_click(cx.listener(move |view, _, _, cx| {
+                            #[cfg(target_os = "android")]
+                            view.edit_drum_source(|editor| editor.set_instrument(&id), cx);
+                            #[cfg(not(target_os = "android"))]
+                            view.edit(|editor| editor.set_instrument(&id), cx);
+                        }))
+                    },
+                ))
+            }
+            #[cfg(target_os = "android")]
+            Panel::SoundFonts => {
+                unreachable!("the Android sound library renders with its category state")
+            }
+            #[cfg(not(target_os = "android"))]
+            Panel::SoundFonts => self.soundfonts.controls(content, editor, cx),
+            #[cfg(target_os = "android")]
+            Panel::SavePerformance | Panel::DeletePerformance => {
+                content.child(manage_performance(editor, self.panel, cx))
+            }
+            Panel::AddTechnique
+            | Panel::StrumClock
+            | Panel::UpstrokeCount
+            | Panel::EnsembleGroup
+            | Panel::GhostTarget
+            | Panel::GhostPattern => content.child(super::performance::choices(
+                editor,
+                self.panel,
+                &self.performance_added,
+                cx,
+            )),
+            Panel::Performance => content.child(super::performance::panel(
+                editor,
+                &self.performance_added,
+                self.performance_preview,
+                cx,
+            )),
+            Panel::PerformancePresets => content.child(performance_presets(editor, cx)),
+            Panel::Parameters => {
+                let content =
+                    content.children(editor.roll_clip().map(|clip| {
+                        use auris_i18n::Key;
+                        let session = editor.session();
+                        let stack = session.clip_transforms(clip).unwrap_or_default();
+                        let label = super::preset_picker::matching(session, clip, stack)
+                            .map(|listed| super::preset_picker::label(&listed, ui_language()))
+                            .unwrap_or_else(|| {
+                                if stack.is_empty() {
+                                    Key::PerformPresetNone
+                                } else {
+                                    Key::PerformPresetCustom
+                                }
+                                .get(ui_language())
+                                .to_owned()
+                            });
+                        button(
+                            "perform-preset",
+                            format!("{} · {label}", Key::PerformPresetMenu.get(ui_language())),
+                        )
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.show_panel(Panel::PerformancePresets, cx)
+                        }))
+                    }));
+                let content = content.when(editor.roll_clip().is_some(), |list| {
+                    list.child(
+                        button("perform-open", Panel::Performance.label())
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.show_panel(Panel::Performance, cx)
+                            })),
+                    )
+                });
+                let track = editor.track();
+                let content = if editor.current_instrument() == Some(SFX_ID) {
+                    content
+                        .child(designer_row(ui_language(), |(index, action)| {
+                            button(("sfx-action", index), action.label().get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    let (seed, design) = action.design();
+                                    view.edit(|editor| editor.design_sfx(track, &design), cx);
+                                    if view.message.is_none() {
+                                        view.message = Some(
+                                            messages::sfx_designed(ui_language(), seed).into(),
+                                        );
+                                    }
+                                }))
+                        }))
+                        .child(history_controls(cx))
+                } else {
+                    content
+                };
+                let content = content.children(super::sampler::map(
+                    editor,
+                    self.sample_layers,
+                    self.pad_list,
+                    self.pad_choke,
+                    cx,
+                ));
+                let parameters = editor.instrument_parameters();
+                let content = content.children(super::envelope::graph(
+                    &parameters,
+                    |param| ParamTarget::Instrument { track, param },
+                    editor.session().revision(),
+                    self.envelope_drag,
+                    cx,
+                ));
+                if parameters.is_empty() {
+                    content.child(auris_i18n::Key::MobileNoParameters.get(ui_language()))
+                } else {
+                    content.children(parameters.into_iter().map(|(descriptor, value)| {
+                        let target = ParamTarget::Instrument {
+                            track,
+                            param: descriptor.id,
+                        };
+                        parameter_row(target, descriptor, value, self.parameter_preview, cx)
+                    }))
+                }
+            }
+            Panel::Mixer => content.child(mixer_controls(
+                editor,
+                self.master_mixer,
+                self.audio.active(),
+                self.parameter_preview,
+                cx,
+            )),
+            #[cfg(target_os = "android")]
+            Panel::Routing => content.child(super::routing::routing_controls(
+                editor,
+                mixer_back,
+                self.parameter_preview,
+                cx,
+            )),
+            Panel::Effects => {
+                content.child(effect_chain(editor, self.master_mixer, mixer_back, cx))
+            }
+            Panel::EffectCatalog => {
+                content.child(effect_catalog(editor, self.master_mixer, mixer_back, cx))
+            }
+            Panel::EffectParameters => content.child(effect_editor(
+                editor,
+                self.effect_in_editor,
+                mixer_back,
+                self.parameter_preview,
+                self.envelope_drag,
+                cx,
+            )),
+            #[cfg(target_os = "android")]
+            Panel::EffectSidechain => content.child(super::routing::sidechain_controls(
+                editor,
+                self.effect_in_editor,
+                cx,
+            )),
+            #[cfg(target_os = "android")]
+            Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
+            #[cfg(target_os = "android")]
+            Panel::Recording => {
+                content
+                    .children(record_punch)
+                    .child(super::recording::recording_controls(
+                        editor,
+                        &self.recording,
+                        cx,
+                    ))
+            }
+            #[cfg(target_os = "android")]
+            Panel::Midi => content.child(super::midi::midi_controls(
+                editor,
+                &self.midi,
+                self.audio.needs_resume,
+                cx,
+            )),
+            #[cfg(target_os = "android")]
+            Panel::Agent | Panel::Analysis => content,
+            Panel::Timing => content.child(super::timing::timing_controls(editor, cx)),
+            Panel::Harmony if self.arrangement.tuning_open => {
+                content.child(super::tuning::controls(editor, cx))
+            }
+            Panel::Harmony => content.child(super::harmony::harmony_controls(
+                editor,
+                self.arrangement.progression_at,
+                cx,
+            )),
+            Panel::Part => content.child(super::part::part_controls(editor, &self.part, cx)),
+            Panel::Roll | Panel::Arrangement | Panel::Automation => content,
+            #[cfg(target_os = "android")]
+            Panel::AudioClip | Panel::SignalFlow => content,
+        };
+        content.into_any_element()
+    }
+}
+
+#[cfg(target_os = "android")]
+fn singer_track_button(cx: &Context<PianoRoll>) -> Option<AnyElement> {
+    Some(
+        button(
+            "add-singer",
+            auris_i18n::Key::MenuNewSingerTrack.get(ui_language()),
+        )
+        .on_click(cx.listener(|view, _, _, cx| view.add_singer(cx)))
+        .into_any_element(),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+fn singer_track_button(_: &Context<PianoRoll>) -> Option<AnyElement> {
+    None
+}
+
+#[cfg(target_os = "android")]
+fn midi_panel_button(cx: &Context<PianoRoll>) -> Option<AnyElement> {
+    Some(
+        button("open-midi", "MIDI")
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Midi, cx)))
+            .into_any_element(),
+    )
+}
+
+#[cfg(not(target_os = "android"))]
+fn midi_panel_button(_: &Context<PianoRoll>) -> Option<AnyElement> {
+    None
+}
+
+impl PianoRoll {
+    pub(super) fn apply_track_edit(
+        &mut self,
+        id: auris_session::prelude::TrackId,
+        edit: super::track_edits::TrackEdit,
+        cx: &mut Context<Self>,
+    ) {
+        // Duplication preserves the source drum map. Selecting a neighbour after
+        // deletion must also leave its instrument and mapping untouched.
+        self.edit(|editor| editor.edit_track(id, edit), cx);
+    }
+}
+
+fn track_header(
+    editor: &Editor,
+    track: &crate::editor::TrackRow<'_>,
+    index: usize,
+    cx: &Context<PianoRoll>,
+    #[cfg(target_os = "android")] badge: Option<Div>,
+) -> Div {
+    let session = editor.session();
+    let id = track.id;
+    let lang = ui_language();
+    #[cfg(not(target_os = "android"))]
+    let badge: Option<Div> = None;
+    let sound = track_sound::label(
+        session,
+        id,
+        || {
+            let info = session.singer_voice_info(id).ok()??;
+            Some(format!(
+                "{} · {}",
+                info.name,
+                info.speaker
+                    .as_deref()
+                    .unwrap_or(Key::SingerDefaultSpeaker.get(lang))
+            ))
+        },
+        |plugin| {
+            if let Some(name) = session.hosted_instrument_name(id) {
+                return name.to_owned();
+            }
+            session
+                .registry()
+                .descriptor(plugin)
+                .map(|d| auris_i18n::audio::plugin_name(&d.name, lang).to_string())
+                .unwrap_or_else(|| plugin.to_owned())
+        },
+    );
+    let mixer = &session
+        .project()
+        .track(id)
+        .expect("track row belongs to the project")
+        .mixer;
+    let selected = track.selected;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .rounded(px(8.))
+        .px(px(6.))
+        .py(px(4.))
+        .bg(rgb(if selected { 0x214849 } else { 0x292e39 }))
+        .child(
+            div()
+                .w(px(4.))
+                .h(px(44.))
+                .rounded_full()
+                .bg(rgb(track.color & 0xffffff)),
+        )
+        .child(
+            div()
+                .id(("track", index))
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .min_h(px(48.))
+                .child(
+                    div()
+                        .truncate()
+                        .child(format!("{}   {}", index + 1, track.name)),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .truncate()
+                        .text_color(rgb(if sound.is_unset() { 0xffbf66 } else { 0xb7c5d8 }))
+                        .child(sound.tooltip(lang)),
+                )
+                .children(badge)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.select(index as i32), cx)
+                })),
+        )
+        .children(
+            [
+                (Key::MuteInitial, mixer.mute, "track-mute"),
+                (Key::SoloInitial, mixer.solo, "track-solo"),
+            ]
+            .into_iter()
+            .map(|(key, active, control)| {
+                button((control, index), key.get(lang))
+                    .w(px(44.))
+                    .h(px(44.))
+                    .justify_center()
+                    .when(active, |b| {
+                        b.bg(rgb(if key == Key::MuteInitial {
+                            0x923e49
+                        } else {
+                            0x886415
+                        }))
+                    })
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(
+                            |editor| {
+                                editor.select(index as i32)?;
+                                if key == Key::MuteInitial {
+                                    editor.set_mute(!active)
+                                } else {
+                                    editor.set_solo(!active)
+                                }
+                            },
+                            cx,
+                        )
+                    }))
+            }),
+        )
+}
+
+pub(super) fn track_clip_row(
+    id: impl Into<ElementId>,
+    name: &str,
+    color: u32,
+    selected: bool,
+) -> Stateful<Div> {
+    button(id, name.to_owned())
+        .w_full()
+        .truncate()
+        .border_l_1()
+        .border_color(rgb(color & 0xffffff))
+        .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+}
+
+pub(super) fn paste_clip_button(
+    editor: &Editor,
+    playhead: Option<Ticks>,
+    cx: &Context<PianoRoll>,
+) -> Option<Stateful<Div>> {
+    if !editor.session().can_paste_clips(editor.track()) {
+        return None;
+    }
+    let at = playhead.unwrap_or_else(|| editor.initial_cue());
+    let label = format!(
+        "{} · {}",
+        Key::CmdPasteClips.get(ui_language()),
+        editor.signatures().bar_of(at)
+    );
+    Some(
+        button("clip-paste", label).on_click(cx.listener(move |view, _, _, cx| {
+            view.edit(|editor| editor.paste_clip(at), cx);
+        })),
+    )
+}
+
+fn track_clips(editor: &Editor, playhead: Option<Ticks>, cx: &Context<PianoRoll>) -> Option<Div> {
+    let track = editor.track_rows().find(|track| track.selected)?;
+    let mut clips: Vec<_> = editor.clip_rows(track.id).collect();
+    if clips.is_empty() {
+        return None;
+    }
+    clips.sort_by_key(|clip| (clip.start, clip.id.0));
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(4.))
+            .child(format!(
+                "{} · {}",
+                Key::MenuClipDisplay.get(ui_language()),
+                track.name
+            ))
+            .children(clips.into_iter().map(|clip| {
+                let id = clip.id;
+                let name = format!("{} · {}", clip.name, editor.signatures().bar_of(clip.start));
+                let row = track_clip_row(
+                    ("clip-list", id.0 as usize),
+                    &name,
+                    track.color,
+                    clip.selected,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.select_clip(id), cx);
+                }));
+                div().flex().flex_col().gap(px(4.)).child(row).children(
+                    clip.selected
+                        .then(|| clip_actions(editor, clip, playhead, cx)),
+                )
+            })),
+    )
+}
+
+pub(super) fn clip_actions(
+    editor: &Editor,
+    clip: ClipRow<'_>,
+    playhead: Option<Ticks>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let id = clip.id;
+    if let Some(selected) = editor.clip_selection(id) {
+        let joining = editor.joining_clips();
+        let mut rows = Vec::new();
+        for track in editor
+            .track_rows()
+            .filter(|track| !joining || track.id == editor.track())
+        {
+            let mut clips: Vec<_> = editor.clip_rows(track.id).collect();
+            clips.sort_by_key(|row| (row.start, row.id.0));
+            rows.extend(clips.into_iter().map(|row| (track.name, row)));
+        }
+        let apply = button(
+            "clip-join-apply",
+            format!(
+                "{} ({})",
+                Key::MenuJoinClips.get(ui_language()),
+                selected.len()
+            ),
+        );
+        let apply = if selected.len() > 1 {
+            apply.on_click(cx.listener(move |view, _, _, cx| {
+                let mut joined = None;
+                view.edit(
+                    |editor| {
+                        joined = editor.join_selected(id)?;
+                        Ok(())
+                    },
+                    cx,
+                );
+                if let Some(count) = joined {
+                    #[cfg(target_os = "android")]
+                    view.grid.reset_score();
+                    view.message = Some(messages::joined_clips(ui_language(), count).into());
+                }
+            }))
+        } else {
+            apply.opacity(0.5)
+        };
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(
+                        joining
+                            || super::track_edits::show_join(editor.project(), id, selected.len()),
+                        |bar| bar.child(apply),
+                    )
+                    .when(!joining, |bar| {
+                        bar.child(format!(
+                            "{} ({})",
+                            Key::MobileSelectClips.get(ui_language()),
+                            selected.len()
+                        ))
+                        .children(
+                            [
+                                (
+                                    "multi-mute",
+                                    Key::MenuMuteClip,
+                                    BatchClipEdit::Mute(!clip.muted),
+                                    clip.muted,
+                                ),
+                                (
+                                    "multi-loop",
+                                    Key::MenuLoopClip,
+                                    BatchClipEdit::Loop,
+                                    clip.length > clip.content_length,
+                                ),
+                                (
+                                    "multi-split",
+                                    Key::MenuSplitAtPlayhead,
+                                    BatchClipEdit::Split(
+                                        playhead.unwrap_or_else(|| editor.initial_cue()),
+                                    ),
+                                    false,
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(key, label, action, active)| {
+                                let control = button(key, label.get(ui_language()))
+                                    .when(active, |b| b.bg(rgb(0x26635f)));
+                                if let BatchClipEdit::Split(at) = action
+                                    && !super::track_edits::can_split(
+                                        editor.project(),
+                                        selected,
+                                        at,
+                                    )
+                                {
+                                    return control.opacity(0.5);
+                                }
+                                control.on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.edit_selected_clips(id, action), cx);
+                                }))
+                            }),
+                        )
+                        .child(
+                            button("multi-all", Key::CmdSelectAllClips.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.select_all_clips(id), cx)
+                                })),
+                        )
+                        .children(
+                            [
+                                ("multi-left", Key::CmdNudgeClipsLeft, false),
+                                ("multi-right", Key::CmdNudgeClipsRight, true),
+                            ]
+                            .into_iter()
+                            .map(|(key, label, right)| {
+                                button(key, label.get(ui_language())).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.edit(
+                                            |editor| editor.nudge_selected_clips(id, right),
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            }),
+                        )
+                        .children(playhead.map(|at| {
+                            button("multi-align", Key::MobileAlignClips.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.align_selected_clips(id, at), cx)
+                                }))
+                        }))
+                        .child(
+                            button("multi-duplicate", Key::MenuDuplicate.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.duplicate_selected_clips(id), cx)
+                                })),
+                        )
+                        .children(
+                            [
+                                ("multi-copy", Key::MenuCopy, ClipAction::Copy),
+                                ("multi-cut", Key::MenuCut, ClipAction::Cut),
+                                ("multi-delete", Key::MenuDelete, ClipAction::Delete),
+                            ]
+                            .into_iter()
+                            .map(|(key, label, action)| {
+                                button(key, label.get(ui_language())).on_click(cx.listener(
+                                    move |view, _, _, cx| {
+                                        view.edit(
+                                            |editor| editor.apply_clip_selection(id, action),
+                                            cx,
+                                        )
+                                    },
+                                ))
+                            }),
+                        )
+                    })
+                    .child(
+                        button("clip-join-cancel", Key::Cancel.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.edit(Editor::cancel_clip_selection, cx)
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("clip-join-list", id.0 as usize))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .children(rows.into_iter().map(|(track, row)| {
+                        let target = row.id;
+                        let marked = selected.contains(&target);
+                        let label = format!(
+                            "{} {} · {}",
+                            if marked { "✓" } else { "○" },
+                            format_args!("{} / {}", track, row.name),
+                            editor.signatures().bar_of(row.start)
+                        );
+                        let choice = button(("clip-join-target", target.0 as usize), label)
+                            .flex_shrink_0()
+                            .truncate()
+                            .when(marked, |b| b.bg(rgb(0x26635f)));
+                        if id == target {
+                            choice
+                        } else {
+                            choice.on_click(cx.listener(move |view, _, _, cx| {
+                                view.edit(|editor| editor.toggle_clip_target(id, target), cx)
+                            }))
+                        }
+                    })),
+            );
+    }
+    let cursor = playhead.unwrap_or_else(|| editor.initial_cue());
+    let can_split = super::track_edits::can_split(editor.project(), &[id], cursor);
+    let split = button("clip-split", Key::MenuSplitAtPlayhead.get(ui_language()));
+    let split = if can_split {
+        split.on_click(cx.listener(move |view, _, _, cx| {
+            view.edit(|editor| editor.split_clip(id, cursor), cx);
+        }))
+    } else {
+        split.opacity(0.5)
+    };
+    let muted = clip.muted;
+    let looped = clip.length > clip.content_length;
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button("clip-multi", Key::MobileSelectClips.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| view.edit(|editor| editor.begin_clip_selection(id), cx),
+            )),
+        )
+        .child(
+            button("clip-copy", Key::MenuCopy.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.edit(|editor| editor.copy_clip(id), cx);
+                },
+            )),
+        )
+        .child(
+            button("clip-cut", Key::MenuCut.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.edit(|editor| editor.cut_clip(id), cx);
+                },
+            )),
+        )
+        .child(
+            button("clip-duplicate", Key::CmdDuplicateClip.get(ui_language())).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.duplicate_clip(id), cx);
+                }),
+            ),
+        )
+        .child(split)
+        .when(editor.session().join_partner(id).is_some(), |actions| {
+            actions.child(
+                button("clip-join", Key::MenuJoinClips.get(ui_language())).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.edit(|editor| editor.begin_join(id), cx);
+                    },
+                )),
+            )
+        })
+        .child(
+            button("clip-mute", Key::MenuMuteClip.get(ui_language()))
+                .when(muted, |button| button.bg(rgb(0x26635f)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.set_clip_muted(id, !muted), cx);
+                })),
+        )
+        .when(
+            clip.audio.is_none() && !editor.session().takes_over(id).is_empty(),
+            |actions| {
+                actions.child(
+                    button("clip-next-take", Key::MenuNextTake.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.next_recorded_take(id), cx);
+                        }),
+                    ),
+                )
+            },
+        )
+        .child(
+            button("clip-cycle", Key::MenuCycleOverClip.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.edit(|editor| editor.cycle_over_clip(id), cx);
+                },
+            )),
+        )
+        .child(
+            button("clip-loop", Key::MenuLoopClip.get(ui_language()))
+                .when(looped, |button| button.bg(rgb(0x26635f)))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.toggle_clip_loop(id), cx);
+                })),
+        );
+    #[cfg(target_os = "android")]
+    let actions = {
+        let name = clip.name.to_owned();
+        actions.child(
+            button("clip-rename", Key::Rename.get(ui_language())).on_click(cx.listener(
+                move |view, _, _, cx| {
+                    view.request_editor_text(
+                        Key::MenuRenameClip.get(ui_language()),
+                        &name,
+                        move |editor, value| editor.rename_clip(id, value),
+                        cx,
+                    );
+                },
+            )),
+        )
+    };
+    let actions = if let Some(label) = super::track_edits::clip_editor(editor.project(), id) {
+        actions.child(
+            button("clip-piano-roll", label.get(ui_language()))
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Roll, cx))),
+        )
+    } else {
+        actions
+    };
+    #[cfg(target_os = "android")]
+    let actions = actions.children(
+        clip.audio
+            .map(|audio| {
+                let gain = audio.gain_db;
+                [
+                    button("audio-clip-gain", Key::MenuClipGain.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                Key::SetClipGainTitle.get(ui_language()),
+                                &format!("{gain:.2}"),
+                                move |editor, text| {
+                                    editor.set_audio_clip_gain(id, text.trim().parse()?)
+                                },
+                                cx,
+                            );
+                        }),
+                    ),
+                    button("audio-clip-settings", Panel::AudioClip.label()).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.arrangement.audio_clip_back = Some(view.panel);
+                            view.show_panel(Panel::AudioClip, cx);
+                        },
+                    )),
+                ]
+            })
+            .into_iter()
+            .flatten(),
+    );
+    actions.child(
+        button("clip-delete", Key::MenuDelete.get(ui_language())).on_click(cx.listener(
+            move |view, _, _, cx| {
+                view.edit(|editor| editor.remove_clip(id), cx);
+            },
+        )),
+    )
+}
+
+fn track_actions(
+    editor: &Editor,
+    track: crate::editor::TrackRow<'_>,
+    index: usize,
+    count: usize,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let id = track.id;
+    let actions = div().flex().gap(px(6.)).flex_wrap().child(
+        button("track-arrangement", Panel::Arrangement.label())
+            .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx))),
+    );
+    #[cfg(target_os = "android")]
+    let actions = {
+        let name = track.name.to_owned();
+        actions
+            .child(
+                button("rename-track", auris_i18n::Key::Rename.get(ui_language())).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.request_editor_text(
+                            auris_i18n::Key::MenuRenameTrack.get(ui_language()),
+                            &name,
+                            move |editor, value| editor.rename_track(id, value),
+                            cx,
+                        );
+                    }),
+                ),
+            )
+            .child(
+                button("track-colour", Panel::TrackColor.label())
+                    .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::TrackColor, cx))),
+            )
+    };
+    let actions = actions.children(
+        [
+            (
+                index.checked_sub(1),
+                auris_i18n::Key::MenuMoveUp.get(ui_language()),
+            ),
+            (
+                (index + 1 < count).then_some(index + 1),
+                auris_i18n::Key::MenuMoveDown.get(ui_language()),
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(destination, label)| {
+            destination.map(|destination| {
+                button(label, label).on_click(cx.listener(move |view, _, _, cx| {
+                    view.edit(|editor| editor.move_track(id, destination), cx);
+                }))
+            })
+        }),
+    );
+    let Some(entry) = editor.project().track(id) else {
+        return actions;
+    };
+    let actions = actions.when(entry.kind.layer().is_some(), |row| {
+        row.child(
+            button("open-layer", Panel::Layer.label())
+                .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Layer, cx))),
+        )
+    });
+    actions.children(
+        super::track_edits::TrackEdit::choices(entry)
+            .enumerate()
+            .map(|(index, edit)| {
+                button(("track-edit", index), edit.label().get(ui_language())).on_click(
+                    cx.listener(move |view, _, _, cx| view.apply_track_edit(id, edit, cx)),
+                )
+            }),
+    )
+}
+
+#[cfg(target_os = "android")]
+fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) -> Div {
+    use auris_i18n::track_palette_label;
+    use auris_session::prelude::Color;
+
+    let id = track.id;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .children(
+            Color::PALETTE
+                .into_iter()
+                .enumerate()
+                .map(|(index, colour)| {
+                    let selected = track.color == colour.0;
+                    button(
+                        ("track-colour", index),
+                        track_palette_label(ui_language(), index),
+                    )
+                    .flex_shrink_0()
+                    .justify_between()
+                    .when(selected, |row| row.bg(rgb(0x26635f)))
+                    .child(super::colour_swatch::colour_swatch(rgb(colour.0).into()))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.show_panel(view.graph_mixer_back(Panel::Tracks), cx);
+                        view.edit(|editor| editor.set_track_color(id, colour), cx);
+                    }))
+                }),
+        )
+}
+
+pub(super) fn history_controls(cx: &Context<PianoRoll>) -> Div {
+    history_controls_with(cx, |label| button(label, label))
+}
+
+pub(super) fn history_controls_with(
+    cx: &Context<PianoRoll>,
+    make_button: impl Fn(&'static str) -> Stateful<Div>,
+) -> Div {
+    div().flex().gap(px(6.)).children(
+        [
+            (
+                auris_i18n::Key::CmdUndo.get(ui_language()),
+                Editor::undo as fn(&mut Editor),
+            ),
+            (auris_i18n::Key::CmdRedo.get(ui_language()), Editor::redo),
+        ]
+        .map(|(label, action)| {
+            make_button(label).on_click(cx.listener(move |view, _, _, cx| {
+                view.edit(
+                    |editor| {
+                        action(editor);
+                        Ok(())
+                    },
+                    cx,
+                )
+            }))
+        }),
+    )
+}
+
+#[cfg(target_os = "android")]
+fn drum_panel_button(editor: &Editor, cx: &Context<PianoRoll>) -> Option<AnyElement> {
+    editor.is_drum().then(|| {
+        button(
+            "open-drum-lanes",
+            auris_i18n::Key::MobileLanes.get(ui_language()),
+        )
+        .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)))
+        .into_any_element()
+    })
+}
+
+#[cfg(not(target_os = "android"))]
+fn drum_panel_button(_: &Editor, _: &Context<PianoRoll>) -> Option<AnyElement> {
+    None
+}
+
+#[cfg(target_os = "android")]
+fn drum_controls(
+    editor: &Editor,
+    page: Option<(auris_session::prelude::TrackId, usize)>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    if !editor.is_drum() {
+        return div()
+            .child(auris_i18n::Key::MobileSelectDrums.get(ui_language()))
+            .child(history_controls(cx));
+    }
+    let track = editor.track();
+    let rows = editor.rows();
+    let next_note = (0..=127).find(|note| !rows.iter().any(|row| row.pitch == *note));
+    let (page, pages) = super::drum_page(track, page, rows.len(), 6);
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .children(next_note.map(|note| {
+                    button("add-lane", auris_i18n::Key::MobileLane.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                "MIDI note (0-127)",
+                                &note.to_string(),
+                                move |editor, value| editor.add_drum_lane(track, value),
+                                cx,
+                            );
+                        }),
+                    )
+                }))
+                .child(history_controls(cx)),
+        )
+        .children((pages > 1).then(|| super::drum_page_controls(track, page, pages, cx)))
+        .children(rows.into_iter().skip(page * 6).take(6).filter_map(|row| {
+            let (id, name) = row.lane?;
+            let pitch = row.pitch;
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .child(div().flex_1().child(format!("{} ({pitch})", row.label)))
+                    .child(
+                        button(
+                            ("rename-lane", usize::from(pitch)),
+                            auris_i18n::Key::Rename.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.request_editor_text(
+                                "Drum lane name",
+                                &name,
+                                move |editor, value| editor.rename_drum_lane(track, id, value),
+                                cx,
+                            );
+                        })),
+                    )
+                    .child(
+                        button(
+                            ("remove-lane", usize::from(pitch)),
+                            auris_i18n::Key::MenuRemove.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.remove_drum_lane(track, id), cx);
+                        })),
+                    ),
+            )
+        }))
+}
+
+pub(super) fn parameter_row(
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    stored: f32,
+    preview: Option<(ParamTarget, f32)>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let param = descriptor.id;
+    let value = preview
+        .filter(|(active, _)| *active == target)
+        .map_or(stored, |(_, value)| value);
+    let label = auris_i18n::audio::parameter(&descriptor.name, ui_language()).to_owned();
+    let readout = param_widget::format_param(&descriptor, value, ui_language());
+    let row = div().flex().flex_col().gap(px(4.)).flex_shrink_0();
+    if descriptor.read_only {
+        return row.child(label).child(readout);
+    }
+    let menu_descriptor = descriptor.clone();
+    let label = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(div().flex_1().min_w_0().child(label))
+        .child(
+            button(("param-actions", param.index()), "⋯").on_click(cx.listener(
+                move |view, _, window, cx| {
+                    view.open_parameter_choice(
+                        target,
+                        menu_descriptor.clone(),
+                        stored,
+                        true,
+                        window,
+                        cx,
+                    );
+                },
+            )),
+        );
+    match control_for(&descriptor) {
+        ParamControl::Toggle => {
+            let next = descriptor.next_discrete_value(value);
+            row.child(label)
+                .child(
+                    button(("toggle", param.index()), readout).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.edit(|editor| editor.set_parameter(target, next), cx)
+                        },
+                    )),
+                )
+        }
+        ParamControl::Choice if !descriptor.choices.is_empty() => row.child(label).child(
+            div()
+                .id(("choice", param.index()))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .w_full()
+                .h(px(36.))
+                .px(px(12.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(0x3c4659))
+                .bg(rgb(0x242b38))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(bounded_picker_label(readout)),
+                )
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        |bounds, (), window, _| {
+                            let origin = bounds.origin;
+                            let mut chevron = PathBuilder::stroke(px(1.25));
+                            chevron.move_to(origin + point(px(2.), px(4.)));
+                            chevron.line_to(origin + point(px(6.), px(8.)));
+                            chevron.line_to(origin + point(px(10.), px(4.)));
+                            if let Ok(path) = chevron.build() {
+                                window.paint_path(path, rgb(0xa5b5cd));
+                            }
+                        },
+                    )
+                    .size(px(12.))
+                    .flex_none(),
+                )
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.open_parameter_choice(
+                        target,
+                        descriptor.clone(),
+                        value,
+                        false,
+                        window,
+                        cx,
+                    );
+                })),
+        ),
+        _ => row
+            .child(label)
+            .child(value_bar(target, descriptor, value, readout, cx)),
+    }
+}
+
+const PARAMETER_CHOICE_HEIGHT: crate::gpui::Pixels = px(38.);
+
+pub(super) struct ParameterChoice {
+    actions: Option<f32>,
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    selected: Option<usize>,
+    scroll: UniformListScrollHandle,
+    focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
+}
+
+impl PianoRoll {
+    fn open_parameter_choice(
+        &mut self,
+        target: ParamTarget,
+        descriptor: ParamDescriptor,
+        value: f32,
+        actions: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = descriptor.choice_index(value);
+        let scroll = UniformListScrollHandle::new();
+        if let Some(index) = selected {
+            scroll.scroll_to_item_strict(index, ScrollStrategy::Center);
+        }
+        let previous_focus = window.focused(cx);
+        let focus = cx.focus_handle();
+        focus_choice(window, Some(&focus), cx);
+        self.parameter_choice = Some(ParameterChoice {
+            actions: actions.then_some(value),
+            target,
+            descriptor,
+            selected,
+            scroll,
+            focus,
+            previous_focus,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn close_parameter_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(choice) = self.parameter_choice.take() else {
+            return;
+        };
+        focus_choice(window, choice.previous_focus.as_ref(), cx);
+        cx.notify();
+    }
+
+    fn parameter_actions(&self, choice: &ParameterChoice, value: f32, cx: &Context<Self>) -> Div {
+        let target = choice.target;
+        let descriptor = &choice.descriptor;
+        let mut rows = div()
+            .id("parameter-actions")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(5.));
+        let Ok(editor) = &self.editor else {
+            return div();
+        };
+        let session = editor.session();
+        let offer = self
+            .arrangement
+            .automation
+            .offer(target, session.is_automated(target));
+        let curve = session.automation().lane(target).map(|lane| lane.curve);
+        for (index, (action, key, checked)) in
+            param_widget::parameter_actions(offer, curve).enumerate()
+        {
+            // Automation owns the value until the lane is cleared.
+            let writable =
+                !offer.written || !matches!(action, ParamAction::Set | ParamAction::Reset);
+            let label = key.get(ui_language());
+            let enabled = writable && (cfg!(target_os = "android") || action != ParamAction::Set);
+            let descriptor = descriptor.clone();
+            rows = rows.child(
+                button(("parameter-action", index), label)
+                    .flex_shrink_0()
+                    .when(checked == Some(true), |b| b.bg(rgb(0x26635f)))
+                    .when(!enabled, |b| b.opacity(0.45))
+                    .when(enabled, |b| {
+                        b.on_click(cx.listener(move |view, _, window, cx| {
+                            view.close_parameter_choice(window, cx);
+                            match action {
+                                ParamAction::Set => {
+                                    #[cfg(target_os = "android")]
+                                    {
+                                        let lang = ui_language();
+                                        let title = format!(
+                                            "{} ({} – {})",
+                                            auris_i18n::audio::parameter(&descriptor.name, lang),
+                                            param_widget::format_param(
+                                                &descriptor,
+                                                descriptor.min,
+                                                lang
+                                            ),
+                                            param_widget::format_param(
+                                                &descriptor,
+                                                descriptor.max,
+                                                lang
+                                            )
+                                        );
+                                        view.request_editor_text(
+                                            &title,
+                                            &value.to_string(),
+                                            move |editor, text| {
+                                                let value = param_widget::parse_param_value(text)
+                                                    .ok_or_else(|| {
+                                                    messages::not_a_number(lang, text)
+                                                })?;
+                                                editor.set_parameter(target, value)
+                                            },
+                                            cx,
+                                        );
+                                    }
+                                }
+                                ParamAction::Reset => view.edit(
+                                    |editor| editor.set_parameter(target, descriptor.default),
+                                    cx,
+                                ),
+                                ParamAction::Lane(track) if offer.showing => {
+                                    view.arrangement.automation.hide_lane(track);
+                                    cx.notify();
+                                }
+                                ParamAction::Lane(_) => view.show_automation_lane(target, cx),
+                                ParamAction::Curve(shape) => view.edit(
+                                    |editor| editor.change_automation_curve(target, shape),
+                                    cx,
+                                ),
+                                ParamAction::Clear => {
+                                    view.edit(|editor| editor.clear_automation(target), cx)
+                                }
+                            }
+                        }))
+                    }),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .gap(px(6.))
+            .child(param_widget::format_param(descriptor, value, ui_language()))
+            .child(rows)
+    }
+
+    pub(super) fn render_parameter_choice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+        let choice = self.parameter_choice.as_ref()?;
+        let target = choice.target;
+        let selected_index = choice.selected;
+        let descriptor = choice.descriptor.clone();
+        let count = descriptor.choices.len();
+        let list = uniform_list(
+            "param-choices-scroll",
+            count,
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|index| {
+                        let label =
+                            auris_i18n::audio::choice(&descriptor.choices[index], ui_language())
+                                .to_owned();
+                        let value = descriptor.discrete_value(index);
+                        let selected = selected_index == Some(index);
+                        div()
+                            .id(("param-choice", index))
+                            .w_full()
+                            .h(PARAMETER_CHOICE_HEIGHT)
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .rounded(px(5.))
+                            .when(selected, |row| row.bg(rgb(0x26635f)))
+                            .child(div().w(px(16.)).child(if selected { "✓" } else { "" }))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(bounded_picker_label(label)),
+                            )
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.close_parameter_choice(window, cx);
+                                if !selected {
+                                    view.edit(|editor| editor.set_parameter(target, value), cx);
+                                }
+                            }))
+                    })
+                    .collect()
+            }),
+        )
+        .w_full()
+        .h(PARAMETER_CHOICE_HEIGHT * count as f32)
+        .min_h_0();
+        #[cfg(target_os = "android")]
+        let list = list.track_scroll(&choice.scroll);
+        #[cfg(not(target_os = "android"))]
+        let list = list.track_scroll(choice.scroll.clone());
+
+        let menu = div()
+            .w_full()
+            .max_w(px(420.))
+            .max_h(relative(0.8))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded_lg()
+            .bg(rgb(0x222733))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .flex_none()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(36.))
+                            .child(bounded_picker_label(
+                                auris_i18n::audio::parameter(
+                                    &choice.descriptor.name,
+                                    ui_language(),
+                                )
+                                .to_owned(),
+                            )),
+                    )
+                    .child(
+                        button(
+                            "close-param-choices",
+                            auris_i18n::Key::Cancel.get(ui_language()),
+                        )
+                        .on_click(cx.listener(|view, _, window, cx| {
+                            view.close_parameter_choice(window, cx)
+                        })),
+                    ),
+            )
+            .child(match choice.actions {
+                Some(value) => self.parameter_actions(choice, value, cx).into_any_element(),
+                None => list.into_any_element(),
+            });
+        Some(
+            div()
+                .id("param-choice-menu")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .track_focus(&choice.focus)
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(px(14.))
+                .bg(Rgba {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.55,
+                })
+                .on_key_down(
+                    cx.listener(|view, event: &crate::gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            view.close_parameter_choice(window, cx);
+                        }
+                    }),
+                )
+                .child(menu),
+        )
+    }
+}
+
+fn focus_choice(window: &mut Window, handle: Option<&FocusHandle>, _cx: &mut Context<PianoRoll>) {
+    #[cfg(target_os = "android")]
+    match handle {
+        Some(handle) => window.focus(handle, _cx),
+        None => window.blur(_cx),
+    }
+    #[cfg(not(target_os = "android"))]
+    match handle {
+        Some(handle) => window.focus(handle),
+        None => window.blur(),
+    }
+}
+
+fn value_bar(
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    value: f32,
+    readout: String,
+    cx: &Context<PianoRoll>,
+) -> impl IntoElement {
+    let key = match target {
+        ParamTarget::TrackGain(_) | ParamTarget::MasterGain => ("gain", 0),
+        ParamTarget::TrackPan(_) | ParamTarget::MasterPan => ("pan", 0),
+        _ => ("slider", descriptor.id.index()),
+    };
+    slider_bar(key, target, descriptor, value, readout, px(32.), cx)
+}
+
+pub(super) fn slider_look() -> SliderLook {
+    SliderLook {
+        radius: px(5.),
+        background: rgb(0x242b38).into(),
+        border: rgb(0x3c4659).into(),
+        edge: rgb(0x64728b).into(),
+        accent: rgb(0x52c9bc).into(),
+        ink: rgb(0xe0e8f5).into(),
+    }
+}
+
+pub(super) fn slider_bar(
+    id: impl Into<ElementId>,
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    value: f32,
+    readout: String,
+    height: Pixels,
+    cx: &Context<PianoRoll>,
+) -> Stateful<Div> {
+    let widget = div()
+        .id(id)
+        .relative()
+        .flex()
+        .w_full()
+        .h(height)
+        .child(slider_face(
+            descriptor.normalize(value),
+            slider_fill_for(&descriptor),
+            readout.into(),
+            slider_look(),
+        ));
+    pointer_input(widget, cx, move |view, area, phase, position, cx| {
+        if area.size.width <= px(0.) {
+            return;
+        }
+        let fraction = ((position.x - area.origin.x) / area.size.width).clamp(0., 1.);
+        let value = descriptor.denormalize(fraction);
+        let active = view
+            .parameter_preview
+            .is_some_and(|(current, _)| current == target);
+        match phase {
+            Pointer::Start => view.parameter_preview = Some((target, value)),
+            Pointer::Move if active => view.parameter_preview = Some((target, value)),
+            Pointer::End if active => {
+                view.parameter_preview = None;
+                view.edit(|editor| editor.set_parameter(target, value), cx);
+            }
+            Pointer::Cancel if active => view.parameter_preview = None,
+            _ => return,
+        }
+        cx.notify();
+    })
+}
+
+#[cfg(any(test, target_os = "android"))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum SliderAxis {
+    Adjust,
+    Scroll(Pixels),
+}
+
+#[cfg(any(test, target_os = "android"))]
+fn slider_axis(dx: Pixels, dy: Pixels, offset: Pixels) -> Option<SliderAxis> {
+    if dx.abs().max(dy.abs()) < px(5.) {
+        None
+    } else if dy.abs() > dx.abs() {
+        Some(SliderAxis::Scroll(offset))
+    } else {
+        Some(SliderAxis::Adjust)
+    }
+}
+
+// GPUI offers touch drags on contact, before the direction is known. Keep
+// vertical motion on the list even when the starting slider scrolls away.
+#[cfg(target_os = "android")]
+fn slider_scroll_capture(cx: &Context<PianoRoll>) -> impl IntoElement {
+    use crate::gpui::{DispatchPhase, TouchDragEvent, TouchPhase};
+    let capture = cx.listener(|view, event: &TouchDragEvent, _, cx| {
+        if event.phase == TouchPhase::Started {
+            view.slider_axis = None;
+            return;
+        }
+        if view.slider_axis.is_none()
+            && view.performance_preview.is_none()
+            && view.parameter_preview.is_none()
+        {
+            return;
+        }
+        let delta = event.position - event.start_position;
+        let mut offset = view.parameter_scroll.offset();
+        let axis = view
+            .slider_axis
+            .or_else(|| slider_axis(delta.x, delta.y, offset.y));
+        view.slider_axis = match event.phase {
+            TouchPhase::Ended | TouchPhase::Cancelled => None,
+            _ => axis,
+        };
+        if let Some(SliderAxis::Scroll(start)) = axis {
+            view.performance_preview = None;
+            view.parameter_preview = None;
+            offset.y = (start + delta.y).clamp(-view.parameter_scroll.max_offset().y, px(0.));
+            view.parameter_scroll.set_offset(offset);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    });
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    capture(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+#[cfg(test)]
+#[test]
+fn slider_scroll_distinguishes_jitter_from_a_vertical_swipe() {
+    assert_eq!(slider_axis(px(1.), px(3.), px(-20.)), None);
+    assert_eq!(
+        slider_axis(px(4.), px(-15.), px(-20.)),
+        Some(SliderAxis::Scroll(px(-20.)))
+    );
+    assert_eq!(
+        slider_axis(px(-15.), px(4.), px(-20.)),
+        Some(SliderAxis::Adjust)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn performance_pickers_keep_the_parent_offset_only_within_the_inspector() {
+    for detail in [
+        Panel::AddTechnique,
+        Panel::StrumClock,
+        Panel::UpstrokeCount,
+        Panel::EnsembleGroup,
+        Panel::GhostTarget,
+        Panel::GhostPattern,
+    ] {
+        assert!(Panel::Performance.keeps_inspector_position(detail));
+        assert!(detail.keeps_inspector_position(Panel::Performance));
+        assert!(!detail.keeps_inspector_position(Panel::Parameters));
+    }
+    assert!(!Panel::Parameters.keeps_inspector_position(Panel::Performance));
+}

@@ -619,6 +619,57 @@ pub fn render_video(
     output: &Path,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<u64, VideoError> {
+    encode_frames(renderer, seconds, output, progress, |staging| {
+        let style = renderer.style();
+        VideoWriter::start(
+            ffmpeg,
+            style.size,
+            style.fps,
+            audio,
+            f64::from(style.lead_in),
+            staging.path(),
+        )
+    })
+}
+
+/// Renders the same score and soundtrack to MP4 using Android's system encoders.
+///
+/// The optional WAV is a stereo, 32-bit float mix. The style's lead-in and tail are silent.
+#[cfg(target_os = "android")]
+pub fn render_android_video(
+    renderer: &FrameRenderer,
+    audio: Option<&Path>,
+    seconds: f64,
+    output: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<u64, VideoError> {
+    encode_frames(renderer, seconds, output, progress, |staging| {
+        crate::android::Writer::start(renderer.style(), audio, staging.as_file())
+    })
+}
+
+pub(crate) trait FrameEncoder {
+    fn frame(&mut self, index: u64, rgba: &[u8]) -> Result<(), VideoError>;
+    fn complete(self, frames: u64) -> Result<(), VideoError>;
+}
+
+impl FrameEncoder for VideoWriter {
+    fn frame(&mut self, _: u64, rgba: &[u8]) -> Result<(), VideoError> {
+        self.write_frame(rgba)
+    }
+
+    fn complete(self, _: u64) -> Result<(), VideoError> {
+        self.finish()
+    }
+}
+
+fn encode_frames<Encoder: FrameEncoder>(
+    renderer: &FrameRenderer,
+    seconds: f64,
+    output: &Path,
+    progress: &mut dyn FnMut(f32) -> bool,
+    start: impl FnOnce(&tempfile::NamedTempFile) -> Result<Encoder, VideoError>,
+) -> Result<u64, VideoError> {
     let style = renderer.style();
     let fps = style.fps;
     let lead_in = f64::from(style.lead_in);
@@ -632,16 +683,16 @@ pub fn render_video(
         .prefix(".auris-video-")
         .suffix(".mp4")
         .tempfile_in(folder)?;
-    let mut writer = VideoWriter::start(ffmpeg, style.size, fps, audio, lead_in, staging.path())?;
+    let mut writer = start(&staging)?;
     let mut frame = renderer.canvas();
     for index in 0..frames {
         if !progress(index as f32 / frames as f32) {
             return Err(VideoError::Cancelled);
         }
         renderer.draw(index as f64 / f64::from(fps) - lead_in, &mut frame);
-        writer.write_frame(frame.data())?;
+        writer.frame(index, frame.data())?;
     }
-    writer.finish()?;
+    writer.complete(frames)?;
     // Asked once more after the encoder has finished: the last moment the old file can still be
     // kept.
     if !progress(1.0) {

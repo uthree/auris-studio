@@ -1,11 +1,12 @@
 //! The selected singer's voice, speaker and rendering state, kept beside its track controls.
 
+use super::singer_labels as labels;
 #[cfg(test)]
 #[path = "voicevox_speaker_tests.rs"]
 mod voicevox_speaker_tests;
 
 use auris_i18n::{Key, messages};
-use auris_session::{BackendKind, SingerTakeState, prelude::*};
+use auris_session::{BackendKind, prelude::*};
 use auris_session::{
     VoicevoxCatalog, VoicevoxConnection, VoicevoxSpeakerChoice, fetch_voicevox_catalog,
 };
@@ -29,10 +30,7 @@ impl AurisApp {
 
     /// Whether the clip's backend accepts manual IPA and phoneme boundary edits.
     pub(crate) fn clip_accepts_phonemes(&self, clip: ClipId) -> bool {
-        self.project()
-            .track_of_clip(clip)
-            .and_then(|track| self.session.singer_capabilities(track).ok())
-            .is_some_and(|capabilities| capabilities.manual_phonemes && capabilities.phoneme_timing)
+        super::roll_singing::clip_accepts_phonemes(&self.session, clip)
     }
 
     /// Persistent controls and feedback for a singer; ordinary tracks add no rows.
@@ -84,11 +82,7 @@ impl AurisApp {
                 div()
                     .text_xs()
                     .text_color(theme.text_muted)
-                    .child(self.t(match info.backend {
-                        BackendKind::DiffSinger => Key::VoiceBackendDiffSinger,
-                        BackendKind::Voicevox => Key::VoiceBackendVoicevox,
-                        BackendKind::LeapSinger => Key::VoiceBackendLeapSinger,
-                    }))
+                    .child(self.t(labels::backend_key(info.backend)))
                     .into_any_element(),
             );
             rows.push(
@@ -117,14 +111,14 @@ impl AurisApp {
                 .tooltip(crate::ui::tooltip::text_tip(speaker))
                 .into_any_element(),
             );
-            if !info.capabilities.manual_phonemes || !info.capabilities.phoneme_timing {
+            if let Some(hint) = labels::phoneme_hint(&info.capabilities) {
                 rows.push(
                     div()
                         .debug_selector(|| "singer-phoneme-limits".into())
                         .w_full()
                         .text_xs()
                         .text_color(theme.text_muted)
-                        .child(self.t(Key::VoicevoxPhonemesHint))
+                        .child(self.t(hint))
                         .into_any_element(),
                 );
             }
@@ -135,53 +129,36 @@ impl AurisApp {
             .is_some_and(|job| job.track == track);
         let queued = self.sung_retry.contains(&track);
         let failure = self.singer_failure(track).map(str::to_string);
-        let state = if rendering {
-            self.t(Key::TakeRendering).to_string()
-        } else if queued {
-            self.t(Key::SingerQueued).to_string()
-        } else if let Some(failure) = &failure {
-            failure.clone()
-        } else if info.is_none() {
-            self.t(Key::SingerNoVoice).to_string()
+        let status = if rendering {
+            labels::TakeStatus::Rendering(self.t(Key::TakeRendering).to_string())
         } else {
-            let state = self.singer_take_badge(track);
-            self.t(match state {
-                SingerTakeState::Absent => Key::SingerTakeAbsent,
-                SingerTakeState::Current => Key::SingerTakeCurrent,
-                SingerTakeState::Behind => Key::SingerTakeBehind,
+            labels::TakeStatus::idle(queued, failure, || {
+                info.as_ref().map(|_| self.singer_take_badge(track))
             })
-            .to_string()
         };
         rows.push(
-            div()
+            status
+                .row(
+                    self.language(),
+                    theme.text_muted,
+                    theme.danger,
+                    rendering.then(|| {
+                        crate::ui::widgets::activity_indicator("singer-activity", theme.accent_text)
+                    }),
+                )
                 .debug_selector(|| "singer-status".into())
-                .flex()
-                .items_center()
-                .gap_2()
-                .text_xs()
-                .text_color(if failure.is_some() && !rendering {
-                    theme.danger
-                } else {
-                    theme.text_muted
-                })
-                .when(rendering, |row| {
-                    row.child(crate::ui::widgets::activity_indicator(
-                        "singer-activity",
-                        theme.accent_text,
-                    ))
-                })
-                .child(div().flex_1().min_w_0().child(state))
                 .into_any_element(),
         );
-        if info.is_some() && !rendering && !queued {
+        if let Some(row) = labels::take_voice_row(self.project(), track, self.language()) {
+            rows.push(row.text_color(theme.text_muted).into_any_element());
+        }
+        if info.is_some()
+            && let Some(action) = status.action()
+        {
             rows.push(
                 button(
                     "singer-retry",
-                    self.t(if failure.is_some() {
-                        Key::SingerRetry
-                    } else {
-                        Key::CmdSing
-                    }),
+                    self.t(action),
                     ButtonStyle::Normal,
                     false,
                     theme.accent,
@@ -209,16 +186,18 @@ impl AurisApp {
             .map(|track| track.name.as_str())
             .unwrap_or("");
         let mut menu = ContextMenu::new(at, messages::voice_target(self.language(), name));
-        let current = self
+        let current = self.session.singer_voice_info(track).ok().flatten();
+        let project_voices = self
             .session
-            .singer_voice_info(track)
-            .ok()
-            .flatten()
-            .map(|info| (info.path, info.speaker));
-        for voice in self.voice_list() {
-            let selected = current
-                .as_ref()
-                .is_some_and(|(path, speaker)| voice.is_selected(path, speaker.as_deref()));
+            .project_voice_banks()
+            .into_iter()
+            .map(|(name, path)| auris_session::ShelfVoice {
+                name,
+                path,
+                style: None,
+            });
+        for voice in project_voices.chain(self.voice_list()) {
+            let selected = labels::voice_selected(&voice, current.as_ref());
             menu = menu.toggle(
                 voice.name.clone(),
                 MenuCommand::SingerVoice { track, voice },
@@ -230,6 +209,10 @@ impl AurisApp {
             .item(
                 self.t(Key::CmdChooseVoice),
                 MenuCommand::ChooseSingerVoice(track),
+            )
+            .item(
+                self.t(Key::SingerImportProjectFolder),
+                MenuCommand::ImportSingerVoiceBank(track),
             )
     }
 
@@ -275,21 +258,7 @@ impl AurisApp {
     fn live_voicevox_speaker_label(&self, track: TrackId) -> Option<String> {
         let (connection, catalog) = self.voicevox_catalogs.get(&track)?;
         let info = self.session.singer_voice_info(track).ok()??;
-        if info.path != connection.path || info.speaker.as_deref() != Some(&connection.speaker) {
-            return None;
-        }
-        if !catalog
-            .query
-            .iter()
-            .any(|style| style.id == connection.query_style_id)
-        {
-            return None;
-        }
-        catalog
-            .decode
-            .iter()
-            .find(|style| style.id == connection.decode_style_id)
-            .map(|style| style.label())
+        labels::live_speaker(&info, connection, catalog)
     }
 
     /// Opens saved speakers immediately, then asks a VOICEVOX Engine for its current choices.
@@ -391,8 +360,7 @@ impl AurisApp {
                 let mut menu = ContextMenu::new(at, title);
                 let snapshot = Arc::new(connection.clone());
                 for choice in catalog.speaker_choices(&connection) {
-                    let checked = choice.query_style_id == connection.query_style_id
-                        && choice.decode_style_id == connection.decode_style_id;
+                    let checked = labels::style_selected(&choice, &connection);
                     menu = menu.toggle(
                         choice.name.clone(),
                         MenuCommand::VoicevoxSpeaker {
@@ -493,6 +461,60 @@ mod tests {
     use crate::harness::{choose, click, paint, with_a_singer_clip};
     use crate::ui::context_menu::MenuEntry;
     use gpui::px;
+
+    #[gpui::test]
+    fn live_style_names_follow_engine_ids_without_changing_saved_speakers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = voicevox_test_file();
+        let (app, cx, track, _) = with_a_singer_clip(cx);
+        app.update(cx, |this, _| {
+            this.session.set_singer_voice(track, Some(&path)).unwrap();
+            this.session
+                .set_singer_speaker(track, Some("Warm"))
+                .unwrap();
+            let connection = this.session.singer_voicevox_connection(track).unwrap();
+            let style = |id| auris_session::VoicevoxStyle {
+                id,
+                singer: "Singer".into(),
+                name: "Live".into(),
+            };
+            let mut catalog = auris_session::VoicevoxCatalog {
+                version: "test".into(),
+                query: vec![],
+                decode: vec![style(connection.decode_style_id)],
+            };
+            let info = this.session.singer_voice_info(track).unwrap().unwrap();
+            assert!(labels::live_speaker(&info, &connection, &catalog).is_none());
+            catalog.query.push(style(connection.query_style_id));
+            assert_eq!(
+                labels::live_speaker(&info, &connection, &catalog).as_deref(),
+                Some("Singer / Live")
+            );
+            this.voicevox_catalogs.insert(track, (connection, catalog));
+            assert_eq!(
+                this.singer_voice_label(track).as_deref(),
+                Some("Test Voice · Singer / Live")
+            );
+            assert_eq!(
+                this.session
+                    .singer_voice_info(track)
+                    .unwrap()
+                    .unwrap()
+                    .speaker
+                    .as_deref(),
+                Some("Warm")
+            );
+            this.session
+                .set_singer_speaker(track, Some("Clear"))
+                .unwrap();
+            assert_eq!(
+                this.singer_voice_label(track).as_deref(),
+                Some("Test Voice · Clear")
+            );
+        });
+        let _ = std::fs::remove_file(path);
+    }
 
     #[gpui::test]
     fn the_inspector_keeps_the_speaker_visible_and_selects_it_by_name(

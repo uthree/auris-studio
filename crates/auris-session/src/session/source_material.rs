@@ -45,6 +45,27 @@ pub(crate) struct SourceProject {
     input: bool,
 }
 
+/// A read-only input loaded off the session thread, awaiting explicit installation.
+pub struct PreparedInput {
+    project: Project,
+    folder: PathBuf,
+    title: String,
+}
+
+impl PreparedInput {
+    /// Read a user-selected project without opening it in the current session.
+    pub fn load(title: &str, path: &Path) -> Result<Self, SessionError> {
+        let folder = path
+            .parent()
+            .ok_or_else(|| SessionError::InvalidNotes("Missing input folder".into()))?;
+        Ok(Self {
+            project: auris_io::load_project(path)?,
+            folder: folder.to_owned(),
+            title: title.to_owned(),
+        })
+    }
+}
+
 /// One clip to restore.
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +179,54 @@ impl Operation {
 }
 
 impl Session {
+    /// Attach a prepared song. Never reuse a detached ID in a later agent request.
+    pub fn attach_input_project(&mut self, input: PreparedInput) -> Result<u64, SessionError> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(100);
+        if self
+            .sources
+            .iter()
+            .any(|s| s.input && s.folder.as_ref() == Some(&input.folder))
+        {
+            return Err(SessionError::InvalidNotes(
+                "Input project already attached".into(),
+            ));
+        }
+        let id = loop {
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            if !self
+                .sources
+                .iter()
+                .chain(&self.pinned_score)
+                .any(|s| s.id == id)
+            {
+                break id;
+            }
+        };
+        self.check_source_capacity(id, true)?;
+        self.sources.push(SourceProject {
+            id,
+            title: input.title,
+            folder: Some(input.folder),
+            project: input.project,
+            input: true,
+        });
+        Ok(id)
+    }
+
+    /// Input songs visible to this session's agents, without pinned or earlier scores.
+    pub fn input_projects(&self) -> impl Iterator<Item = (u64, &str, &Path)> {
+        self.sources
+            .iter()
+            .filter(|s| s.input)
+            .filter_map(|s| Some((s.id, s.title.as_str(), s.folder.as_deref()?)))
+    }
+
+    /// Revoke access to this input for future commands. Placed material remains in the score.
+    pub fn detach_input_project(&mut self, id: u64) {
+        self.sources.retain(|s| !s.input || s.id != id);
+    }
+
     /// Holds an earlier saved version of this song for the agent to restore from.
     pub fn add_source_project(
         &mut self,
@@ -179,13 +248,7 @@ impl Session {
         self.hold_source(id, title, path, true)
     }
 
-    fn hold_source(
-        &mut self,
-        id: u64,
-        title: &str,
-        path: &Path,
-        input: bool,
-    ) -> Result<(), SessionError> {
+    fn check_source_capacity(&self, id: u64, input: bool) -> Result<(), SessionError> {
         let held = self
             .sources
             .iter()
@@ -200,6 +263,17 @@ impl Session {
                 "At most {limit} {what} can be supplied"
             )));
         }
+        Ok(())
+    }
+
+    fn hold_source(
+        &mut self,
+        id: u64,
+        title: &str,
+        path: &Path,
+        input: bool,
+    ) -> Result<(), SessionError> {
+        self.check_source_capacity(id, input)?;
         let project = auris_io::load_project(path)?;
         if self.pinned_score.as_ref().is_some_and(|pin| pin.id == id) {
             return Err(SessionError::InvalidNotes(
@@ -225,7 +299,7 @@ impl Session {
                 if self.agent_document_revision()? != expected_revision {
                     return Err("Document changed; read the score again before pinning".into());
                 }
-                let id = (0..=MAX_SOURCES as u64 + 1)
+                let id = (0..=(MAX_SOURCES + MAX_INPUTS) as u64 + 1)
                     .find(|id| {
                         !self
                             .sources
@@ -321,7 +395,7 @@ impl Session {
                     // current score would only invite a restore that means something else.
                     return json!({
                         "source": source.id, "title": source.title, "kind": "input_project",
-                        "bars": source.project.signatures.bar_of(source.project.end_tick()),
+                        "bars": outline::bar_count(&source.project,source.project.end_tick()),
                         "note": "Another song. Call outline for its sections and tracks, then place bars of it.",
                     });
                 }

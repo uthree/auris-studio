@@ -94,6 +94,34 @@ impl Session {
         self.project.punch_region = Some((start.max_zero(), end.max_zero()));
     }
 
+    /// Moves the punch-in marker to the given position and enables punching.
+    pub fn set_punch_start(&mut self, at: Ticks) {
+        let end = self.punch_region().map_or(at, |(_, end)| end);
+        self.set_punch_region(at, end.max(at));
+        self.set_punch_enabled(true);
+    }
+
+    /// Moves the punch-out marker to the given position and enables punching.
+    pub fn set_punch_end(&mut self, at: Ticks) {
+        let start = self.punch_region().map_or(Ticks::ZERO, |(start, _)| start);
+        self.set_punch_region(start.min(at), at);
+        self.set_punch_enabled(true);
+    }
+
+    /// Uses the current cycle markers as the punch range, if a cycle range exists.
+    pub fn punch_from_cycle(&mut self) {
+        if let Some((start, end)) = self.project.loop_region {
+            self.set_punch_region(start, end);
+            self.set_punch_enabled(true);
+        }
+    }
+
+    /// Clears the punch range and switches punching off.
+    pub fn clear_punch(&mut self) {
+        self.set_punch_enabled(false);
+        self.set_punch_region(Ticks::ZERO, Ticks::ZERO);
+    }
+
     /// The punch region in frames at `rate`, when punch is on and the region is a positive span.
     ///
     /// The rate is asked for rather than assumed because the two callers count in different ones:

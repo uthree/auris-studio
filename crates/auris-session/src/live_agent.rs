@@ -117,12 +117,41 @@ impl SettledMix {
 /// What `normalize_mix` adds to its answer when the target it was given is one the song's
 /// style does not hold: `verify_render` and the linter judge the mix by the style's range, so a
 /// mix normalized to a level outside it reaches the level asked for and still fails.
-fn off_style_target(named: Option<f32>, style: Option<(f32, f32)>) -> Option<String> {
+pub(crate) fn off_style_target(named: Option<f32>, style: Option<(f32, f32)>) -> Option<String> {
     let (named, (low, high)) = (named?, style?);
     crate::lint::off_target(named, (low, high))?;
     Some(format!(
         " The target named, {named:.1} LUFS, is outside this style's {low:.0} to {high:.0} LUFS, which verify_render and lint_project hold the mix to; omit target_lufs to aim at the middle of it."
     ))
+}
+
+pub(crate) fn normalization_reply(
+    target_lufs: f32,
+    ceiling_db: f32,
+    offset: f32,
+    limited: bool,
+    before: (Option<f32>, f32),
+    after: (Option<f32>, f32),
+    off_style: &str,
+) -> String {
+    let reached = after.0.unwrap_or(f32::NEG_INFINITY);
+    let stage = match (limited, target_lufs - reached > 1.0) {
+        (true, _) => " The master limiter holds the ceiling.",
+        (false, true) => {
+            " The master chain has no limiter, so the loudest peak stopped the lift; insert auris.fx.limiter last on the master with mixer_graph and normalize again."
+        }
+        (false, false) => "",
+    };
+    format!(
+        "Moved source faders {:+.2} dB. Mix {:.1} -> {:.1} LUFS; true peak {:.1} -> {:.1} dBTP. Target {:.1} LUFS, ceiling {:.1} dBTP.{stage}{off_style} Inspect_audio again before judging the sound.",
+        offset,
+        before.0.unwrap_or(f32::NEG_INFINITY),
+        reached,
+        before.1,
+        after.1,
+        target_lufs,
+        ceiling_db
+    )
 }
 
 fn with_loop_end(
@@ -749,6 +778,9 @@ pub enum Command {
     },
     /// Discover installed singing voices in pages of 16 without loading their models. Copy a returned voice path into set_singer_voice. Each voice lists the measured ranges of its speakers (ranges; empty until measure_voice_range has run): usable is where the voice sings in tune, comfortable where it also stays clean. Choose a voice and speaker whose comfortable range holds the melody, or set the key so it does. Discovery is not validation; no models are downloaded.
     ListVoices {
+        /// VOICEVOX speaker offset within each voice on this page. Follow next_speaker_offset at the same voice offset before selecting a style.
+        #[serde(default)]
+        speaker_offset: usize,
         /// Zero-based page offset; follow next_offset.
         #[serde(default)]
         offset: usize,
@@ -1028,11 +1060,11 @@ pub enum Command {
         /// Stable track ID.
         track: u64,
     },
-    /// Replace the sound of an instrument or drum track using an exact id from search_instruments. Keeps notes, clips, mixer and effects. Remeasure with inspect_audio and normalize_mix because the new sound can be much louder or quieter. Replacing the instrument clears its old parameter automation. SoundFonts must already be loaded; search IDs expire on refresh, library changes, bounded handle eviction, or restart.
+    /// Replace the sound of an instrument or drum track using a built-in plugin ID or an exact ID from search_instruments. The built-in game sound-effect instrument is auris.synth.sfx. Keeps notes, clips, mixer and effects. Replacing the instrument clears its old parameter automation. SoundFonts must already be loaded; search IDs expire on refresh, library changes, bounded handle eviction, or restart.
     SetInstrument {
         /// Stable track ID.
         track: u64,
-        /// Exact id returned by search_instruments.
+        /// Built-in plugin ID, or an exact ID returned by search_instruments.
         #[serde(rename = "sound_id")]
         instrument: String,
     },
@@ -1235,6 +1267,7 @@ impl Command {
             | Self::MeasureVoiceRange { .. }
             | Self::SearchVoices { .. }
             | Self::InspectSinger { .. }
+            | Self::SoundDesign { .. }
             | Self::InspectAudio { .. }
             | Self::MixBalance { .. }
             | Self::ModulationSpectrum { .. }
@@ -1309,7 +1342,8 @@ impl Command {
     pub fn needs_worker(&self) -> bool {
         matches!(
             self,
-            Self::AudioAssets { .. }
+            Self::NormalizeMix { .. }
+                | Self::AudioAssets { .. }
                 | Self::SoundDesign { .. }
                 | Self::Accompaniment { .. }
                 | Self::ListVoices { .. }
@@ -1819,8 +1853,6 @@ impl Session {
                         return Err(error(failure));
                     }
                 };
-                // The song-wide lyrics follow every lyric an agent writes, so a caption or a
-                // lyric sheet never depends on the agent remembering a second call.
                 let lines = self.written_lyric_lines(
                     ClipId(clip),
                     &written.filled_indices,
@@ -2054,7 +2086,12 @@ impl Session {
                 Ok("Removed track".into())
             }
             Command::SetInstrument { track, instrument } => {
-                self.use_library_sound(TrackId(track), &instrument, plugin_paths)?;
+                if self.registry().has_instrument(&instrument) {
+                    self.set_track_instrument(TrackId(track), &instrument)
+                        .map_err(error)?;
+                } else {
+                    self.use_library_sound(TrackId(track), &instrument, plugin_paths)?;
+                }
                 Ok("Changed instrument. Mixer settings stayed the same; inspect_audio again because the new sound may be much louder or quieter.".into())
             }
             Command::NormalizeMix {
@@ -2100,7 +2137,7 @@ impl Session {
                 let guidance = if within && self.settled_mix.is_some() {
                     " Within target tolerance; do not call normalize_mix again unless you change sounds or faders."
                 } else if stalled {
-                    " Ceiling-limited (0 dB headroom left); calling normalize_mix again will move 0 dB — tame loud track peaks or adjust the limiter first."
+                    " Ceiling-limited; tame loud track peaks or adjust the limiter first."
                 } else {
                     ""
                 };
@@ -2637,21 +2674,9 @@ impl Session {
                 }
                 Ok(response.to_string())
             }
-            Command::SearchInstrumentsBatch { requests, refresh } => {
-                if !(1..=8).contains(&requests.len()) {
-                    return Err("requests must contain 1..8 search entries".into());
-                }
-                let mut results = Vec::with_capacity(requests.len());
-                for (index, request) in requests.into_iter().enumerate() {
-                    let raw = self
-                        .sound_library_job(plugin_paths)
-                        .run(request, refresh && index == 0)?;
-                    let parsed: serde_json::Value =
-                        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!(raw));
-                    results.push(parsed);
-                }
-                Ok(serde_json::json!({"results": results, "count": results.len()}).to_string())
-            }
+            Command::SearchInstrumentsBatch { requests, refresh } => self
+                .sound_library_job(plugin_paths)
+                .run_batch(requests, refresh, None),
         }
     }
 
@@ -3725,6 +3750,31 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(session.path(), Some(path.as_path()));
         assert!(session.is_dirty());
+    }
+
+    #[test]
+    fn agent_can_select_the_built_in_sfx_instrument_and_undo_its_patch() {
+        let mut session = session();
+        let track = session.add_default_instrument_track("Laser").unwrap();
+        session
+            .agent_command(Command::SetInstrument {
+                track: track.0,
+                instrument: auris_synth::Sfx::ID.into(),
+            })
+            .unwrap();
+        let before = session.project().clone();
+        let command = serde_json::from_value(serde_json::json!({
+            "action": "design_sfx",
+            "track": track.0,
+            "design": {"kind": "generate", "category": "laser", "seed": 4},
+        }))
+        .unwrap();
+        let changes: Vec<serde_json::Value> =
+            serde_json::from_str(&session.agent_command(command).unwrap()).unwrap();
+        assert!(changes.iter().any(|change| change["param"] == "slide"
+            && change["value"].as_f64().is_some_and(|value| value < 0.0)));
+        assert!(session.undo().is_some());
+        assert_eq!(session.project(), &before);
     }
 
     #[test]

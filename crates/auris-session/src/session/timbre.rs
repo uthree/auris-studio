@@ -208,7 +208,7 @@ impl TimbreMapControl {
         &self.cancelled
     }
     /// Whether `other` is a clone of this control rather than another run's.
-    pub(super) fn same_run(&self, other: &Self) -> bool {
+    pub fn same_run(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.cancelled, &other.cancelled)
     }
     pub(super) fn check(&self) -> Result<(), SessionError> {
@@ -387,6 +387,12 @@ impl Session {
             library: self.sound_library_job(plugin_paths),
             refresh: false,
         }
+    }
+
+    /// Identifies the active document's sound catalog for a frontend's cached timbre map.
+    /// Changes to loaded SoundFonts, settings or configured plugin paths change this identity.
+    pub fn timbre_map_scope(&self, plugin_paths: &[std::path::PathBuf]) -> String {
+        self.sound_library_scope(plugin_paths)
     }
 
     /// The timbre cluster that each track's sound was measured into, in track order.

@@ -30,6 +30,38 @@ impl TimbreNamer {
         clusters: &[TimbreCluster],
         language: &str,
     ) -> Result<Self, String> {
+        Self::start_with(prefs, clusters, language, completion::start)
+    }
+
+    /// Suggests cluster names over the configured relay, confined to its validated endpoint.
+    pub fn start_relay(
+        prefs: AgentPreferences,
+        credential: Option<String>,
+        clusters: &[TimbreCluster],
+        language: &str,
+    ) -> Result<Self, String> {
+        Self::start_with(
+            prefs,
+            clusters,
+            language,
+            move |prefs, instructions, input, limit, timeout| {
+                completion::start_relay(prefs, credential, instructions, input, limit, timeout)
+            },
+        )
+    }
+
+    fn start_with(
+        prefs: AgentPreferences,
+        clusters: &[TimbreCluster],
+        language: &str,
+        start: impl FnOnce(
+            AgentPreferences,
+            String,
+            String,
+            u64,
+            Duration,
+        ) -> Result<CompletionJob, String>,
+    ) -> Result<Self, String> {
         if !prefs.is_configured() {
             return Err("Configure an AI model first".into());
         }
@@ -57,7 +89,7 @@ impl TimbreNamer {
             "icon_presets":SoundIcon::ALL,
             "clusters":data
         });
-        let job = completion::start(
+        let job = start(
             prefs,
             instructions.into(),
             prompt.to_string(),
@@ -82,13 +114,7 @@ fn parse(text: &str, ids: &[usize]) -> Result<Vec<ClusterName>, String> {
     if text.len() > 16_384 {
         return Err("Cluster names are too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.trim().strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
+    let text = crate::json_reply::body(text);
     let mut names: Vec<ClusterName> =
         serde_json::from_str(text).map_err(|e| format!("Invalid cluster names: {e}"))?;
     if names.len() != ids.len() {

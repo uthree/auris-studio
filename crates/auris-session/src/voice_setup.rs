@@ -154,6 +154,17 @@ pub struct VoicevoxCatalog {
 }
 
 impl VoicevoxCatalog {
+    /// Suggest the first melody style and prefer a decoding voice from the same singer.
+    pub fn initial_style_pair(&self) -> Option<(&VoicevoxStyle, &VoicevoxStyle)> {
+        let query = self.query.first()?;
+        let decode = self
+            .decode
+            .iter()
+            .find(|style| style.singer == query.singer)
+            .or_else(|| self.decode.first())?;
+        Some((query, decode))
+    }
+
     /// Offers every singing voice by name, retaining the selected melody style when valid.
     ///
     /// Engines may expose one singing teacher for many decoding voices. If the saved teacher
@@ -200,18 +211,20 @@ impl VoicevoxCatalog {
 
     /// Checks a configured pair against the Engine that supplied this catalogue.
     pub fn validate_styles(&self, setup: &VoicevoxSetup) -> Result<(), VoiceSetupError> {
-        if !self
-            .query
-            .iter()
-            .any(|style| style.id == setup.query_style_id)
-            || !self
-                .decode
-                .iter()
-                .any(|style| style.id == setup.decode_style_id)
+        self.validate_style_ids(setup.query_style_id, setup.decode_style_id)
+    }
+
+    pub(crate) fn validate_style_ids(
+        &self,
+        query_style_id: u32,
+        decode_style_id: u32,
+    ) -> Result<(), VoiceSetupError> {
+        if !self.query.iter().any(|style| style.id == query_style_id)
+            || !self.decode.iter().any(|style| style.id == decode_style_id)
         {
             return Err(VoiceSetupError::Connection(format!(
                 "VOICEVOX styles were not found (query {}, decode {})",
-                setup.query_style_id, setup.decode_style_id
+                query_style_id, decode_style_id
             )));
         }
         Ok(())
@@ -220,6 +233,7 @@ impl VoicevoxCatalog {
 
 /// The supported part of a DiffSinger deployment configuration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DiffSingerSetup {
     /// Voicebank folder in which `dsconfig.yaml` is written.
     #[serde(skip)]
@@ -241,6 +255,7 @@ pub struct DiffSingerSetup {
     /// Whether the acoustic model accepts a continuous diffusion step count.
     pub use_continuous_acceleration: bool,
     /// Whether the acoustic model accepts a variable diffusion depth.
+    #[serde(alias = "use_shallow_diffusion")]
     pub use_variable_depth: bool,
     /// Whether the model accepts the neutral key-shift input.
     pub use_key_shift_embed: bool,
@@ -329,7 +344,15 @@ fn leapsinger_model(setup: &LeapSingerSetup) -> Result<auris_singer::VoiceModel,
 ///
 /// This performs inference and belongs on a worker thread. It does not modify the entry or song.
 pub fn check_leapsinger_setup(setup: &LeapSingerSetup) -> Result<LeapSingerCheck, VoiceSetupError> {
-    let mut voice = leapsinger_model(setup)?;
+    check_leapsinger_model(&mut leapsinger_model(setup)?)
+}
+
+pub(crate) fn check_leapsinger_model(
+    voice: &mut auris_singer::VoiceModel,
+) -> Result<LeapSingerCheck, VoiceSetupError> {
+    if voice.backend_kind() != auris_singer::BackendKind::LeapSinger {
+        return Err(VoiceSetupError::Invalid("Choose a LeapSinger voice".into()));
+    }
     let hop = voice.info().hop_seconds();
     let pad = (0.1 / hop).ceil() as usize;
     let vowel = (0.5 / hop).ceil() as usize;
@@ -766,7 +789,8 @@ pub fn write_voicevox_connection(setup: &VoicevoxSetup) -> Result<PathBuf, Voice
     write_voicevox_connection_in(setup, &folder)
 }
 
-fn write_voicevox_connection_in(
+/// Writes a shelf connection in the frontend's managed Voices directory.
+pub fn write_voicevox_connection_in(
     setup: &VoicevoxSetup,
     folder: &Path,
 ) -> Result<PathBuf, VoiceSetupError> {
@@ -837,13 +861,142 @@ pub fn check_voicevox_connection(setup: &VoicevoxSetup) -> Result<String, VoiceS
     Ok(catalog.version)
 }
 
+fn engine_singers(agent: &ureq::Agent, root: &str) -> Result<Vec<EngineSinger>, VoiceSetupError> {
+    let singers_response = agent
+        .get(&format!("{root}/singers"))
+        .call()
+        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
+    let singers_bytes =
+        read_voicevox_response(singers_response, "/singers", MAX_SINGER_CATALOG_BYTES)?;
+    let singers: Vec<EngineSinger> = serde_json::from_slice(&singers_bytes)
+        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
+    Ok(singers)
+}
+
+impl VoicevoxStyle {
+    /// Read the named singer's policy from the selected Engine or installed CORE folder on a worker thread.
+    /// Recheck the style identity in case the Engine changed since the picker opened.
+    /// Request URL metadata to avoid downloading audio and portraits. Never follow those URLs.
+    pub fn fetch_policy(&self, url: &str) -> Result<String, VoiceSetupError> {
+        let root = url.trim().trim_end_matches('/');
+        validate_voicevox_url(root)?;
+        #[cfg(target_os = "android")]
+        if auris_singer::is_voicevox_core(root) {
+            return auris_singer::with_voicevox_core_resources(|metas, root| {
+                self.local_policy(metas, root)
+            })
+            .map_err(|e| VoiceSetupError::Connection(e.to_string()))?;
+        }
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(3)))
+            .build()
+            .into();
+        let singers = engine_singers(&agent, root)?;
+        let uuid = self.policy_uuid(&singers)?;
+        let response = agent
+            .get(&format!(
+                "{root}/singer_info?speaker_uuid={uuid}&resource_format=url"
+            ))
+            .call()
+            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
+        let bytes = read_voicevox_response(response, "/singer_info", MAX_SINGER_CATALOG_BYTES)?;
+        #[derive(Deserialize)]
+        struct SingerInfo {
+            policy: String,
+        }
+        let info: SingerInfo = serde_json::from_slice(&bytes)
+            .map_err(|e| VoiceSetupError::Connection(format!("VOICEVOX /singer_info: {e}")))?;
+        Self::policy_text(&info.policy)
+    }
+
+    fn policy_uuid<'a>(&self, singers: &'a [EngineSinger]) -> Result<&'a str, VoiceSetupError> {
+        let mut matching = singers.iter().filter(|s| {
+            s.styles.iter().any(|style| {
+                style.id == self.id
+                    && matches!(
+                        style.kind.as_str(),
+                        "sing" | "singing_teacher" | "frame_decode"
+                    )
+            })
+        });
+        let unavailable = || {
+            VoiceSetupError::Connection(
+                "VOICEVOX singer identity is unavailable or has changed".into(),
+            )
+        };
+        let singer = matching.next().ok_or_else(unavailable)?;
+        if matching.next().is_some()
+            || singer.name != self.singer
+            || !singer.styles.iter().any(|s| {
+                s.id == self.id
+                    && s.name == self.name
+                    && matches!(s.kind.as_str(), "sing" | "singing_teacher" | "frame_decode")
+            })
+        {
+            return Err(unavailable());
+        }
+        let uuid = singer
+            .speaker_uuid
+            .as_deref()
+            .filter(|id| {
+                !id.is_empty()
+                    && id.len() <= 128
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            .ok_or_else(unavailable)?;
+        Ok(uuid)
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    fn local_policy(
+        &self,
+        metas: &serde_json::Value,
+        root: &Path,
+    ) -> Result<String, VoiceSetupError> {
+        let singers: Vec<EngineSinger> = serde_json::from_value(metas.clone())
+            .map_err(|e| VoiceSetupError::Invalid(e.to_string()))?;
+        let uuid = self.policy_uuid(&singers)?;
+        let mut path = root.to_owned();
+        for component in ["character_info", uuid, "policy.md"] {
+            path.push(component);
+            if path.symlink_metadata()?.is_symlink() {
+                return Err(VoiceSetupError::Invalid(
+                    "Linked policy paths are not supported".into(),
+                ));
+            }
+        }
+        let bytes = read_voice_config(&path)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| VoiceSetupError::Invalid(e.to_string()))?;
+        Self::policy_text(text)
+    }
+
+    fn policy_text(policy: &str) -> Result<String, VoiceSetupError> {
+        let text = policy.trim();
+        if text.is_empty() || text.len() > 256 * 1024 || text.contains('\0') {
+            return Err(VoiceSetupError::Connection(
+                "VOICEVOX singer policy is empty or invalid".into(),
+            ));
+        }
+        Ok(text.replace("\r\n", "\n"))
+    }
+}
+
 /// Fetches named singing styles without requiring a caller to know any Engine style IDs.
 ///
 /// This is a blocking HTTP operation; a graphical frontend must run it on a worker thread.
 pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupError> {
+    #[cfg(target_os = "android")]
+    if auris_singer::is_voicevox_core(url.trim().trim_end_matches('/')) {
+        let metas = auris_singer::voicevox_core_metas()
+            .map_err(|e| VoiceSetupError::Connection(e.to_string()))?;
+        return VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes());
+    }
     let root = url.trim().trim_end_matches('/');
     validate_voicevox_url(root)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .into();
@@ -860,14 +1013,30 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
         ));
     }
 
-    let singers_response = agent
-        .get(&format!("{root}/singers"))
-        .call()
-        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
-    let singers_bytes =
-        read_voicevox_response(singers_response, "/singers", MAX_SINGER_CATALOG_BYTES)?;
-    let singers: Vec<EngineSinger> = serde_json::from_slice(&singers_bytes)
-        .map_err(|error| VoiceSetupError::Connection(format!("VOICEVOX /singers: {error}")))?;
+    singing_catalog(version, engine_singers(&agent, root)?)
+}
+
+impl VoicevoxCatalog {
+    /// Read the combined character metadata returned by a local CORE synthesizer.
+    /// Load all user-selected models first, since teachers and decoders may live
+    /// in different models. No Engine request or model file access is performed.
+    pub fn from_core_metas(version: &str, metas: &[u8]) -> Result<Self, VoiceSetupError> {
+        if !label_is_valid(version) || metas.len() > MAX_SINGER_CATALOG_BYTES {
+            return Err(VoiceSetupError::Invalid(
+                "Invalid CORE version or oversized metadata".into(),
+            ));
+        }
+        let singers = serde_json::from_slice(metas)
+            .map_err(|e| VoiceSetupError::Invalid(format!("VOICEVOX CORE metadata: {e}")))?;
+        singing_catalog(version.to_owned(), singers)
+    }
+}
+
+fn singing_catalog(
+    version: String,
+    singers: Vec<EngineSinger>,
+) -> Result<VoicevoxCatalog, VoiceSetupError> {
+    let mut combined = Vec::new();
     let mut catalog = VoicevoxCatalog {
         version,
         query: Vec::new(),
@@ -895,13 +1064,19 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
             } else {
                 &mut catalog.decode
             };
-            destination.push(VoicevoxStyle {
+            let entry = VoicevoxStyle {
                 id: style.id,
                 singer: singer.name.clone(),
                 name: style.name,
-            });
+            };
+            if style.kind == "sing" {
+                combined.push(entry.clone());
+            }
+            destination.push(entry);
         }
     }
+    // Keep dedicated decoders first to preserve existing default selections.
+    catalog.decode.extend(combined);
     if catalog.query.is_empty() || catalog.decode.is_empty() {
         return Err(VoiceSetupError::Connection(
             "VOICEVOX did not advertise both melody and singing styles".into(),
@@ -912,6 +1087,8 @@ pub fn fetch_voicevox_catalog(url: &str) -> Result<VoicevoxCatalog, VoiceSetupEr
 
 #[derive(Deserialize)]
 struct EngineSinger {
+    #[serde(default)]
+    speaker_uuid: Option<String>,
     name: String,
     styles: Vec<EngineStyle>,
 }
@@ -922,6 +1099,60 @@ struct EngineStyle {
     name: String,
     #[serde(rename = "type")]
     kind: String,
+}
+
+/// Opens supported fields in an existing bank or starts a new configuration
+/// when the selected folder does not yet have a dsconfig.yaml.
+pub fn read_diffsinger_setup(folder: &Path) -> Result<DiffSingerSetup, VoiceSetupError> {
+    let mut setup: DiffSingerSetup = match read_voice_config(&folder.join("dsconfig.yaml")) {
+        Ok(raw) => serde_yaml_ng::from_slice(&raw).map_err(|error| {
+            VoiceSetupError::Invalid(format!(
+                "Invalid existing DiffSinger configuration: {error}"
+            ))
+        })?,
+        Err(VoiceSetupError::Io(error))
+            if error.kind() == std::io::ErrorKind::NotFound && folder.is_dir() =>
+        {
+            DiffSingerSetup::default()
+        }
+        Err(error) => return Err(error),
+    };
+    setup.folder = folder.to_owned();
+    Ok(setup)
+}
+
+/// Writes a portable DiffSinger bank from a document picker copy. Paths entered
+/// in the form must stay within that copy even before probing for missing files.
+pub fn write_portable_diffsinger_config(
+    setup: &DiffSingerSetup,
+) -> Result<PathBuf, VoiceSetupError> {
+    let root = setup.folder.canonicalize()?;
+    for entry in [&setup.acoustic, &setup.phonemes, &setup.vocoder] {
+        if entry.contains(['\\', ':'])
+            || Path::new(entry).components().any(|part| {
+                !matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            return Err(VoiceSetupError::Invalid(
+                "Choose files inside the selected voice folder".into(),
+            ));
+        }
+    }
+    for file in [
+        setup.folder.join(&setup.acoustic),
+        setup.folder.join(&setup.phonemes),
+        setup.folder.join(&setup.vocoder).join("vocoder.yaml"),
+    ] {
+        if file.try_exists()? && !file.canonicalize()?.starts_with(&root) {
+            return Err(VoiceSetupError::Invalid(
+                "Choose files inside the selected voice folder".into(),
+            ));
+        }
+    }
+    write_diffsinger_config(setup)
 }
 
 /// Validates and writes `dsconfig.yaml` into a DiffSinger voicebank folder.
@@ -994,6 +1225,8 @@ pub fn write_diffsinger_config(setup: &DiffSingerSetup) -> Result<PathBuf, Voice
     let supported = supported.as_mapping().ok_or_else(|| {
         VoiceSetupError::Encode("DiffSinger setup must encode as a mapping".into())
     })?;
+    // The reader accepts this old spelling but rejects duplicate aliases.
+    fields.remove("use_shallow_diffusion");
     // The setup form edits only its own fields; the voicebank owns every auxiliary setting.
     for (key, value) in supported {
         fields.insert(key.clone(), value.clone());
@@ -1027,7 +1260,27 @@ fn validate_voicevox(setup: &VoicevoxSetup) -> Result<(), VoiceSetupError> {
     Ok(())
 }
 
+#[cfg(target_os = "android")]
+pub use auris_singer::{
+    remove_voicevox_core_models, set_voicevox_core_directory, voicevox_core_installed,
+};
+
+/// Install an app-private copy of a user-selected CORE model and dictionary folder.
+/// Run on a worker, as validation loads the dictionary and all models.
+#[cfg(target_os = "android")]
+pub fn install_voicevox_core_models(folder: &std::path::Path, replace: bool) -> Result<(), String> {
+    auris_singer::install_voicevox_core_models(folder, replace, |metas| {
+        VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|e| e.to_string())
+}
+
 fn validate_voicevox_url(url: &str) -> Result<(), VoiceSetupError> {
+    if auris_singer::is_voicevox_core(url.trim_end_matches('/')) {
+        return Ok(());
+    }
     if url.is_empty() || url.len() > MAX_VOICE_URL_BYTES || url.chars().any(char::is_control) {
         return Err(VoiceSetupError::Invalid(
             "VOICEVOX URL must be a printable http:// or https:// URL no longer than 2048 bytes"
@@ -1148,6 +1401,30 @@ mod tests {
     }
 
     #[test]
+    fn loaded_leapsinger_probe_uses_the_same_audio_check_without_editing_the_song() {
+        let (_folder, setup) = leap_bank();
+        let path = write_leapsinger_manifest(&setup).unwrap();
+        let mut session = crate::Session::new(crate::SessionOptions::headless()).unwrap();
+        let revision = session.revision();
+        let load = session
+            .begin_local_singer_voice_load(&path)
+            .run(&std::sync::atomic::AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let checked = load.check_leapsinger().unwrap();
+        assert_eq!(checked.speakers, ["First", "Second"]);
+        assert_eq!(checked.sample_count, 123 * 256);
+        assert_eq!(checked.sample_rate, 44_100);
+        assert!(checked.rms > 0.001);
+        let model = load.model();
+        let guard = model.lock().unwrap();
+        assert!(load.check_leapsinger().is_err());
+        drop(guard);
+        assert!(session.continue_singer_voice_load(load).is_some());
+        assert_eq!(session.revision(), revision);
+    }
+
+    #[test]
     fn leapsinger_setup_refuses_changed_entries_and_invalid_model_contracts() {
         let (_folder, mut setup) = leap_bank();
         setup.manifest.speakers[0].embedding.pop();
@@ -1263,6 +1540,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn core_policy_is_bounded_and_matches_the_selected_character() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("character_info").join("abc-123");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("policy.md");
+        let style = VoicevoxStyle {
+            id: 2,
+            singer: "Singer".into(),
+            name: "Normal".into(),
+        };
+        let mut metas = serde_json::json!([{"name":"Singer","speaker_uuid":"abc-123","styles":[{"id":2,"name":"Normal","type":"frame_decode"}]}]);
+        let read = |metas: &serde_json::Value| style.local_policy(metas, root.path());
+        assert!(read(&metas).is_err());
+        std::fs::write(&path, "Credit\r\nExample").unwrap();
+        assert_eq!(read(&metas).unwrap(), "Credit\nExample");
+        metas[0]["name"] = "Other".into();
+        assert!(read(&metas).is_err());
+        metas[0]["name"] = "Singer".into();
+        metas[0]["speaker_uuid"] = "../character_info/abc-123".into();
+        assert!(read(&metas).is_err());
+        metas[0]["speaker_uuid"] = "abc-123".into();
+        std::fs::write(&path, vec![b'x'; 256 * 1024 + 1]).unwrap();
+        assert!(read(&metas).is_err());
+    }
+
+    #[test]
+    fn singer_policy_uses_the_selected_style_and_rejects_changed_identity() {
+        let body = r#"[{"name":"Other","speaker_uuid":"wrong","styles":[{"name":"Normal","id":1,"type":"sing"}]},{"name":"Example","speaker_uuid":"abc-123","styles":[{"name":"Normal","id":2,"type":"frame_decode"}]}]"#;
+        let style = VoicevoxStyle {
+            id: 2,
+            singer: "Example".into(),
+            name: "Normal".into(),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (expected, response) in [
+                ("/singers", body),
+                (
+                    "/singer_info?speaker_uuid=abc-123&resource_format=url",
+                    r#"{"policy":"規約\r\nCredit Example","portrait":"https://example.invalid/image"}"#,
+                ),
+                ("/singers", body),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1),
+                    Some(expected)
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
+                    response.len()
+                )
+                .unwrap();
+            }
+        });
+        assert_eq!(style.fetch_policy(&url).unwrap(), "規約\nCredit Example");
+        let changed = VoicevoxStyle {
+            singer: "Stale".into(),
+            ..style
+        };
+        assert!(changed.fetch_policy(&url).is_err());
+        server.join().unwrap();
+    }
+
     fn catalog_server(body: &'static str) -> (String, std::thread::JoinHandle<Vec<String>>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1312,7 +1658,7 @@ mod tests {
                 .iter()
                 .map(|style| style.id)
                 .collect::<Vec<_>>(),
-            [81, 82]
+            [81, 82, 71]
         );
         assert_eq!(catalog.decode[0].label(), "波音リツ / 通常");
         assert_eq!(catalog.decode[1].label(), "別の歌手 / 通常");
@@ -1331,10 +1677,27 @@ mod tests {
     }
 
     #[test]
+    fn combined_styles_can_sing_without_a_separate_decoder() {
+        let body = r#"[{"name":"Singer","styles":[{"id":71,"name":"Normal","type":"sing"}]}]"#;
+        let (url, server) = catalog_server(body);
+        let engine = fetch_voicevox_catalog(&url).unwrap();
+        server.join().unwrap();
+        let local = VoicevoxCatalog::from_core_metas("0.16.4", body.as_bytes()).unwrap();
+        for catalog in [engine, local] {
+            let (teacher, decoder) = catalog.initial_style_pair().unwrap();
+            assert_eq!((teacher.id, decoder.id), (71, 71));
+        }
+        assert!(
+            VoicevoxCatalog::from_core_metas("0.16.4", &vec![b' '; MAX_SINGER_CATALOG_BYTES + 1])
+                .is_err()
+        );
+    }
+
+    #[test]
     fn malformed_or_incomplete_singer_catalogs_are_reported() {
         for body in [
             r#"{"styles":[]}"#,
-            r#"[{"name":"Singer","styles":[{"id":71,"name":"Normal","type":"sing"}]}]"#,
+            r#"[{"name":"Singer","styles":[{"id":71,"name":"Normal","type":"singing_teacher"}]}]"#,
             r#"[{"name":"Singer","styles":[{"id":71,"name":"","type":"sing"},{"id":81,"name":"Normal","type":"frame_decode"}]}]"#,
         ] {
             let (url, server) = catalog_server(body);
@@ -1577,6 +1940,43 @@ mod tests {
             assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
         }
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn portable_diffsinger_setup_preserves_extra_fields_and_upgrades_depth_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let path = folder.join("dsconfig.yaml");
+        let mut setup = read_diffsinger_setup(folder).unwrap();
+        assert_eq!(setup.hop_size, 512);
+        assert!(!path.exists());
+        std::fs::create_dir(folder.join("dsvocoder")).unwrap();
+        for file in ["phonemes.txt", "custom.onnx", "dsvocoder/vocoder.yaml"] {
+            std::fs::write(folder.join(file), "").unwrap();
+        }
+        std::fs::write(
+            &path,
+            "acoustic: custom.onnx\nuse_shallow_diffusion: true\nmax_depth: 600\nnum_mel_bins: 2\n",
+        )
+        .unwrap();
+        setup = read_diffsinger_setup(folder).unwrap();
+        assert!(setup.use_variable_depth);
+        assert_eq!(setup.num_mel_bins, 2);
+        write_portable_diffsinger_config(&setup).unwrap();
+        assert_eq!(read_diffsinger_setup(folder).unwrap(), setup);
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(original.contains("max_depth: 600"));
+        assert!(!original.contains("use_shallow_diffusion"));
+        for unsafe_path in [
+            "../custom.onnx",
+            "/custom.onnx",
+            "C:/custom.onnx",
+            r"..\custom.onnx",
+        ] {
+            setup.acoustic = unsafe_path.into();
+            assert!(write_portable_diffsinger_config(&setup).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        }
     }
 
     #[test]

@@ -53,6 +53,13 @@ impl Key {
         self.tonic.transposed(self.semitone(degree))
     }
 
+    /// Whether a pitch class belongs to this key's scale.
+    pub fn contains_pitch_class(self, pitch: PitchClass) -> bool {
+        self.scale
+            .steps()
+            .contains(&self.tonic.distance_up_to(pitch))
+    }
+
     /// The MIDI pitch of a zero-based scale degree in `octave`.
     pub fn midi(self, degree: i32, octave: i32) -> i32 {
         self.tonic.midi(octave) + self.semitone(degree)

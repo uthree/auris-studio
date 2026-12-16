@@ -106,13 +106,7 @@ impl AgentSettings {
             output_tokens: self.prefs.output_tokens,
             max_tool_failures: self.prefs.max_tool_failures,
             max_tool_calls: self.prefs.max_tool_calls,
-            system_prompt: if prompt.trim().is_empty()
-                || prompt == auris_agent::default_system_prompt()
-            {
-                String::new()
-            } else {
-                prompt.to_owned()
-            },
+            system_prompt: auris_agent::system_prompt_override(prompt),
         }
     }
 
@@ -182,11 +176,7 @@ impl AgentSettings {
             output_tokens: prefs.output_tokens,
             max_tool_failures: prefs.max_tool_failures,
             max_tool_calls: prefs.max_tool_calls,
-            system_prompt: if prompt.content() == auris_agent::default_system_prompt() {
-                String::new()
-            } else {
-                prefs.system_prompt.clone()
-            },
+            system_prompt: auris_agent::system_prompt_override(prompt.content()),
         };
         let inputs: [crate::ui::text_input::MirroredInput; 6] = std::array::from_fn(|index| {
             crate::ui::text_input::MirroredInput::new(
@@ -571,12 +561,7 @@ impl SettingsWindow {
         self.agent.prefs.opencode_path = self.agent.fields[4].content().trim().to_owned();
         self.agent.prefs.antigravity_path = self.agent.fields[5].content().trim().to_owned();
         let prompt = self.agent.fields[AgentSettings::PROMPT_FIELD].content();
-        self.agent.prefs.system_prompt =
-            if prompt.trim().is_empty() || prompt == auris_agent::default_system_prompt() {
-                String::new()
-            } else {
-                prompt.to_owned()
-            };
+        self.agent.prefs.system_prompt = auris_agent::system_prompt_override(prompt);
         let draft = self.agent.prefs.clone();
         let selected_connection = self.agent.selected_connection.clone();
         let result = self.app.update(cx, move |app, cx| {
@@ -1097,19 +1082,18 @@ impl SettingsWindow {
                     .child(
                         self.dropdown(
                             "agent-context-tokens",
-                            [32768, 65536, 131072, 262144]
+                            crate::ui::agent_limits::CONTEXT
                                 .into_iter()
                                 .map(|n| (n, format!("{}K", n / 1024), String::new()))
                                 .collect(),
                             &context,
                             |this, value, cx| {
-                                this.agent.prefs.context_tokens = Some(value);
-                                this.agent.prefs.output_tokens = Some(
-                                    this.agent
-                                        .prefs
-                                        .output_tokens
-                                        .unwrap_or(4096)
-                                        .min(value / 4),
+                                (
+                                    this.agent.prefs.context_tokens,
+                                    this.agent.prefs.output_tokens,
+                                ) = crate::ui::agent_limits::select_context(
+                                    value,
+                                    this.agent.prefs.output_tokens,
                                 );
                                 cx.notify();
                             },
@@ -1123,16 +1107,19 @@ impl SettingsWindow {
                     .child(
                         self.dropdown(
                             "agent-output-tokens",
-                            [4096, 8192, 16384, 32768, 65536]
+                            crate::ui::agent_limits::OUTPUT
                                 .into_iter()
                                 .map(|n| (n, format!("{}K", n / 1024), String::new()))
                                 .collect(),
                             &output,
                             |this, value, cx| {
-                                this.agent.prefs.output_tokens = Some(value);
-                                if value >= this.agent.prefs.context_tokens.unwrap_or(32768) / 2 {
-                                    this.agent.prefs.context_tokens = Some(value * 4);
-                                }
+                                (
+                                    this.agent.prefs.context_tokens,
+                                    this.agent.prefs.output_tokens,
+                                ) = crate::ui::agent_limits::select_output(
+                                    value,
+                                    this.agent.prefs.context_tokens,
+                                );
                                 cx.notify();
                             },
                             cx,
@@ -1238,10 +1225,7 @@ impl SettingsWindow {
             );
         }
         let limit = self.agent.prefs.tool_call_limit();
-        let mut limits = vec![100, 250, 500, 1000, 2000, 5000, 10000];
-        limits.push(limit);
-        limits.sort_unstable();
-        limits.dedup();
+        let limits = crate::ui::agent_limits::tool_calls(limit);
         rows.push(
             FormField::new(self.t(Key::AgentToolCallLimit))
                 .description(self.t(Key::AgentToolCallLimitHelp))
@@ -1267,7 +1251,7 @@ impl SettingsWindow {
                 .child(
                     self.dropdown(
                         "agent-tool-failure-limit",
-                        (1..=20usize)
+                        crate::ui::agent_limits::tool_failures()
                             .map(|n| (n, n.to_string(), String::new()))
                             .collect(),
                         &self.agent.prefs.tool_failure_limit(),

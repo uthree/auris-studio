@@ -8,21 +8,6 @@
 
 use super::*;
 
-/// A track the canvas menu can add.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NewMixerTrack {
-    /// An instrument track playing the default instrument.
-    Instrument,
-    /// A drum track with the built-in kit.
-    Drum,
-    /// A singer track.
-    Singer,
-    /// An empty audio track.
-    Audio,
-    /// A summing bus.
-    Bus,
-}
-
 impl AurisApp {
     /// What right-clicking `node` offers.
     pub(crate) fn mixer_node_menu(
@@ -53,16 +38,17 @@ impl AurisApp {
 
     /// What right-clicking the empty canvas offers: a new node there, or a fresh layout.
     pub(crate) fn mixer_canvas_menu(&self, at: gpui::Point<gpui::Pixels>) -> ContextMenu {
-        let new = |kind| MenuCommand::NewMixerTrack { kind, at };
-        ContextMenu::new(at, self.t(Key::MixerGraph))
-            .item(
-                self.t(Key::MenuNewInstrumentTrack),
-                new(NewMixerTrack::Instrument),
+        NewMixerTrack::CHOICES
+            .into_iter()
+            .fold(
+                ContextMenu::new(at, self.t(Key::MixerGraph)),
+                |menu, kind| {
+                    menu.item(
+                        self.t(kind.label()),
+                        MenuCommand::NewMixerTrack { kind, at },
+                    )
+                },
             )
-            .item(self.t(Key::MenuNewDrumTrack), new(NewMixerTrack::Drum))
-            .item(self.t(Key::MenuNewSingerTrack), new(NewMixerTrack::Singer))
-            .item(self.t(Key::MenuNewAudioTrack), new(NewMixerTrack::Audio))
-            .item(self.t(Key::MenuNewBusTrack), new(NewMixerTrack::Bus))
             .separator()
             .item(self.t(Key::MixerLayout), MenuCommand::ArrangeMixerGraph)
     }

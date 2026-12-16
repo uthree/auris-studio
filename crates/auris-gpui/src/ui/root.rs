@@ -9,13 +9,12 @@ use gpui::{
 };
 
 use crate::actions;
-use crate::app::{
-    AudioExportTarget, AurisApp, Drag, ExportDialog, ExportOutcome, OrnamentHandle, Pane,
-};
+use crate::app::{AudioExportTarget, AurisApp, Drag, ExportDialog, ExportOutcome, Pane};
 use crate::dock::{Dock, Panel, PanelLayout, TimelineLane};
 use crate::gestures::past_drag_threshold;
 use crate::menu::MenuRow;
 use crate::theme::Theme;
+use crate::ui::audio_export_ui;
 use crate::ui::context_menu::MenuCommand;
 
 use crate::ui::drop::{drop_action, lanes_offset};
@@ -30,6 +29,7 @@ enum ExportDialogControl {
     Depth(WavBitDepth),
     Rate(Option<u32>),
     Bitrate(Mp3Bitrate),
+    VorbisQuality(VorbisQuality),
     Dither,
     IntroLoop,
     TrimSilence,
@@ -112,63 +112,30 @@ mod step_input_target_tests {
     }
 }
 
-fn export_dialog_rates(settings: ExportPreferences, project_rate: f64) -> Vec<Option<u32>> {
-    let rate_choices: &[u32] = if matches!(settings.format, AudioExportFormat::Mp3) {
-        &ExportPreferences::MP3_RATE_CHOICES
-    } else {
-        &AudioPreferences::RATE_CHOICES
-    };
-    let mut rates = Vec::new();
-    if settings
-        .format
-        .supports_sample_rate(project_rate.round().max(1.0) as u32)
-    {
-        rates.push(None);
-    }
-    rates.extend(rate_choices.iter().copied().map(Some));
-    if let Some(custom) = settings.sample_rate
-        && settings.format.supports_sample_rate(custom)
-        && !rate_choices.contains(&custom)
-    {
-        rates.push(Some(custom));
-    }
-    rates
-}
-
 fn export_dialog_controls(dialog: ExportDialog, project_rate: f64) -> Vec<ExportDialogControl> {
     let settings = dialog.settings;
-    let mut controls = vec![
-        ExportDialogControl::Format(AudioExportFormat::Wav),
-        ExportDialogControl::Format(AudioExportFormat::Flac),
-        ExportDialogControl::Format(AudioExportFormat::Mp3),
-        ExportDialogControl::Format(AudioExportFormat::Ogg),
-    ];
-    match settings.format {
-        AudioExportFormat::Wav => controls.extend([
-            ExportDialogControl::Depth(WavBitDepth::Int16),
-            ExportDialogControl::Depth(WavBitDepth::Int24),
-            ExportDialogControl::Depth(WavBitDepth::Float32),
-        ]),
-        AudioExportFormat::Flac => controls.extend([
-            ExportDialogControl::Depth(WavBitDepth::Int16),
-            ExportDialogControl::Depth(WavBitDepth::Int24),
-        ]),
-        AudioExportFormat::Mp3 | AudioExportFormat::Ogg => {}
-    }
+    let mut controls = Vec::from(audio_export_ui::FORMATS.map(ExportDialogControl::Format));
     controls.extend(
-        export_dialog_rates(settings, project_rate)
+        audio_export_ui::depths(settings.format)
+            .iter()
+            .copied()
+            .map(ExportDialogControl::Depth),
+    );
+    controls.extend(
+        audio_export_ui::rates(settings, project_rate)
             .into_iter()
             .map(ExportDialogControl::Rate),
     );
-    if matches!(settings.format, AudioExportFormat::Mp3) {
-        controls.extend([
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps128),
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps192),
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps256),
-            ExportDialogControl::Bitrate(Mp3Bitrate::Kbps320),
-        ]);
-    } else if settings.dither_applies() {
-        controls.push(ExportDialogControl::Dither);
+    match settings.format {
+        AudioExportFormat::Mp3 => {
+            controls.extend(audio_export_ui::MP3_BITRATES.map(ExportDialogControl::Bitrate));
+        }
+        AudioExportFormat::Ogg => {
+            controls
+                .extend(audio_export_ui::VORBIS_QUALITIES.map(ExportDialogControl::VorbisQuality));
+        }
+        _ if settings.dither_applies() => controls.push(ExportDialogControl::Dither),
+        _ => {}
     }
     if export_dialog_shapes(dialog.target) {
         // Disabled buttons take no focus: the loop when the song does not loop, the trim when
@@ -404,6 +371,24 @@ impl Render for AurisApp {
 }
 
 impl AurisApp {
+    pub(super) fn export_voice_credits(
+        &self,
+        target: AudioExportTarget,
+        format: Option<AudioExportFormat>,
+    ) -> Option<gpui::Div> {
+        audio_export_ui::voice_credits(
+            &self.session,
+            target,
+            format,
+            self.language(),
+            |id, key, text| {
+                atelier::CopyButton::new(id, text)
+                    .tooltip(self.t(key))
+                    .copied_label(self.t(Key::CopiedToClipboard))
+            },
+        )
+    }
+
     pub(crate) fn modal_blocks_document_actions(&self) -> bool {
         self.reference_score_claims_keys()
             || self.export_dialog.is_some()
@@ -484,6 +469,9 @@ impl AurisApp {
             overlays.push(element.into_any_element());
         }
         if let Some(element) = export_dialog {
+            overlays.push(element);
+        }
+        if let Some(element) = self.render_clip_processor(cx) {
             overlays.push(element);
         }
 
@@ -1076,56 +1064,45 @@ impl AurisApp {
                 .expect("every rendered export option participates in keyboard focus");
             self.modal_focus.export_option(index).clone()
         };
-        let formats = [
-            AudioExportFormat::Wav,
-            AudioExportFormat::Flac,
-            AudioExportFormat::Mp3,
-            AudioExportFormat::Ogg,
-        ]
-        .into_iter()
-        .map(|format| {
-            let focus = focus_for(ExportDialogControl::Format(format));
-            let id = match format {
-                AudioExportFormat::Wav => "export-format-wav",
-                AudioExportFormat::Flac => "export-format-flac",
-                AudioExportFormat::Mp3 => "export-format-mp3",
-                AudioExportFormat::Ogg => "export-format-ogg",
-            };
-            button_enabled(
-                id,
-                self.t(crate::i18n::audio_export_format_key(format)),
-                ButtonStyle::Normal,
-                ButtonState::Enabled(Latch::from(dialog.settings.format == format)),
-                theme.accent,
-                &theme,
-                cx.listener(move |this, _, _, cx| {
-                    let project_rate = this.project().sample_rate;
-                    if let Some(dialog) = this.export_dialog.as_mut() {
-                        dialog.settings.format = format;
-                        dialog.settings.normalize_for_project_rate(project_rate);
-                    }
-                    cx.notify();
-                }),
-            )
-            .track_focus(&focus)
-            .into_any_element()
-        })
-        .collect::<Vec<_>>();
-
-        let depth_choices = match dialog.settings.format {
-            AudioExportFormat::Wav => {
-                vec![WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32]
-            }
-            AudioExportFormat::Flac => vec![WavBitDepth::Int16, WavBitDepth::Int24],
-            AudioExportFormat::Mp3 | AudioExportFormat::Ogg => Vec::new(),
-        };
-        let depths = depth_choices
+        let formats = audio_export_ui::FORMATS
             .into_iter()
+            .map(|format| {
+                let focus = focus_for(ExportDialogControl::Format(format));
+                let id = match format {
+                    AudioExportFormat::Wav => "export-format-wav",
+                    AudioExportFormat::Flac => "export-format-flac",
+                    AudioExportFormat::Mp3 => "export-format-mp3",
+                    AudioExportFormat::Ogg => "export-format-ogg",
+                };
+                button_enabled(
+                    id,
+                    self.t(audio_export_ui::format_key(format)),
+                    ButtonStyle::Normal,
+                    ButtonState::Enabled(Latch::from(dialog.settings.format == format)),
+                    theme.accent,
+                    &theme,
+                    cx.listener(move |this, _, _, cx| {
+                        let project_rate = this.project().sample_rate;
+                        if let Some(dialog) = this.export_dialog.as_mut() {
+                            dialog.settings.format = format;
+                            dialog.settings.normalize_for_project_rate(project_rate);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .track_focus(&focus)
+                .into_any_element()
+            })
+            .collect::<Vec<_>>();
+
+        let depths = audio_export_ui::depths(dialog.settings.format)
+            .iter()
+            .copied()
             .map(|depth| {
                 let focus = focus_for(ExportDialogControl::Depth(depth));
                 button_enabled(
                     ("export-depth", u64::from(depth.bits())),
-                    self.t(crate::i18n::wav_bit_depth_key(depth)),
+                    self.t(audio_export_ui::depth_key(depth)),
                     ButtonStyle::Normal,
                     ButtonState::Enabled(Latch::from(dialog.settings.bit_depth == depth)),
                     theme.accent,
@@ -1142,22 +1119,13 @@ impl AurisApp {
             })
             .collect::<Vec<_>>();
 
-        let rates = export_dialog_rates(dialog.settings, project_rate);
+        let rates = audio_export_ui::rates(dialog.settings, project_rate);
         let rate_buttons = rates
             .into_iter()
             .map(|rate| {
                 let focus = focus_for(ExportDialogControl::Rate(rate));
                 let id = ("export-rate", u64::from(rate.unwrap_or(0)));
-                let label = rate.map_or_else(
-                    || {
-                        format!(
-                            "{} · {}",
-                            self.t(Key::ProjectRate),
-                            messages::rate_single(self.language(), project_rate / 1_000.0)
-                        )
-                    },
-                    |rate| messages::rate_single(self.language(), f64::from(rate) / 1_000.0),
-                );
+                let label = audio_export_ui::rate_label(self.language(), rate, project_rate);
                 button_enabled(
                     id,
                     label,
@@ -1178,36 +1146,64 @@ impl AurisApp {
             .collect::<Vec<_>>();
 
         let bitrates = if matches!(dialog.settings.format, AudioExportFormat::Mp3) {
-            [
-                Mp3Bitrate::Kbps128,
-                Mp3Bitrate::Kbps192,
-                Mp3Bitrate::Kbps256,
-                Mp3Bitrate::Kbps320,
-            ]
-            .into_iter()
-            .map(|bitrate| {
-                let focus = focus_for(ExportDialogControl::Bitrate(bitrate));
+            audio_export_ui::MP3_BITRATES
+                .into_iter()
+                .map(|bitrate| {
+                    let focus = focus_for(ExportDialogControl::Bitrate(bitrate));
+                    button_enabled(
+                        ("export-bitrate", u64::from(bitrate.kbps())),
+                        format!("{} kbps", bitrate.kbps()),
+                        ButtonStyle::Normal,
+                        ButtonState::Enabled(Latch::from(dialog.settings.mp3_bitrate == bitrate)),
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(dialog) = this.export_dialog.as_mut() {
+                                dialog.settings.mp3_bitrate = bitrate;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .track_focus(&focus)
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+
+        let quality = (dialog.settings.format == AudioExportFormat::Ogg).then(|| {
+            let choices = audio_export_ui::VORBIS_QUALITIES.map(|quality| {
+                let focus = focus_for(ExportDialogControl::VorbisQuality(quality));
                 button_enabled(
-                    ("export-bitrate", u64::from(bitrate.kbps())),
-                    format!("{} kbps", bitrate.kbps()),
+                    ("export-vorbis-quality", u64::from(quality.level())),
+                    audio_export_ui::vorbis_quality_label(quality),
                     ButtonStyle::Normal,
-                    ButtonState::Enabled(Latch::from(dialog.settings.mp3_bitrate == bitrate)),
+                    ButtonState::Enabled(Latch::from(dialog.settings.vorbis_quality == quality)),
                     theme.accent,
                     &theme,
                     cx.listener(move |this, _, _, cx| {
                         if let Some(dialog) = this.export_dialog.as_mut() {
-                            dialog.settings.mp3_bitrate = bitrate;
+                            dialog.settings.vorbis_quality = quality;
                         }
                         cx.notify();
                     }),
                 )
                 .track_focus(&focus)
                 .into_any_element()
-            })
-            .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(self.t(Key::ExportVorbisQuality)),
+                )
+                .child(div().flex().flex_wrap().gap_2().children(choices))
+        });
 
         let dither = if dialog.settings.dither_applies() {
             let focus = focus_for(ExportDialogControl::Dither);
@@ -1326,7 +1322,7 @@ impl AurisApp {
                     let control = ExportDialogControl::Normalize(normalize);
                     button_enabled(
                         ("export-normalize", index as u64),
-                        self.t(crate::i18n::export_normalize_key(normalize)),
+                        self.t(audio_export_ui::normalize_key(normalize)),
                         ButtonStyle::Normal,
                         ButtonState::Enabled(Latch::from(dialog.settings.normalize == normalize)),
                         theme.accent,
@@ -1375,6 +1371,7 @@ impl AurisApp {
             .when(dialog.settings.format == AudioExportFormat::Mp3, |body| {
                 body.child(section(Key::ExportBitrate).child(choices(bitrates)))
             })
+            .children(quality.map(|quality| quality.flex_shrink_0()))
             .when(lossless, |body| {
                 body.child(
                     section(Key::ExportDither)
@@ -1396,7 +1393,11 @@ impl AurisApp {
                                 .debug_selector(|| "export-shaping-note".into()),
                         ),
                 )
-            });
+            })
+            .children(
+                self.export_voice_credits(dialog.target, Some(dialog.settings.format))
+                    .map(|credits| credits.flex_shrink_0()),
+            );
 
         // Resolve the width before measuring wrapped notes. A flex item with a percentage
         // width and a separate cap can retain the height measured at a narrower width.
@@ -1825,9 +1826,11 @@ impl AurisApp {
             }
             Drag::LyricLine { at, grab_offset } => {
                 let x = event.position.x - self.timeline_origin().x;
-                let wanted = self
-                    .snap_unless_held(self.timeline.x_to_tick(x) - grab_offset, event.modifiers)
-                    .max_zero();
+                let wanted = crate::ui::caption_ui::destination(
+                    self.timeline.x_to_tick(x),
+                    grab_offset,
+                    |t| self.snap_unless_held(t, event.modifiers),
+                );
                 if wanted != at
                     && self.session.move_lyric_line(at, wanted)
                     && let Some(Drag::LyricLine { at, .. }) = &mut self.drag
@@ -2068,8 +2071,8 @@ impl AurisApp {
                     .tempo_map
                     .ticks_to_seconds(self.roll_timeline.x_to_tick(x))
                     .0;
-                let widest = (end_seconds - from_seconds - auris_session::MIN_PHONEME_SECONDS)
-                    .max(auris_session::MIN_PHONEME_SECONDS);
+                let widest =
+                    auris_session::Session::phoneme_duration_limit(end_seconds - from_seconds);
                 let seconds = (at - from_seconds).clamp(auris_session::MIN_PHONEME_SECONDS, widest);
                 let _ = self
                     .session
@@ -2098,49 +2101,19 @@ impl AurisApp {
                 else {
                     return;
                 };
-                let tempo = &self.project().tempo_map;
-                let start = tempo.ticks_to_seconds(clip_start + note.start).0;
-                let end = tempo.ticks_to_seconds(clip_start + note.end()).0;
-                let at = tempo
-                    .ticks_to_seconds(self.roll_timeline.x_to_tick(event.position.x - origin.x))
-                    .0;
-                let centre = (self.pitch.top_pitch as f32 - f32::from(note.pitch))
-                    * self.pitch.row_height
-                    + self.pitch.row_height / 2.0;
-                let below =
-                    (f32::from(event.position.y - origin.y) - centre) / self.pitch.row_height;
-                let _ = match handle {
-                    OrnamentHandle::Scoop => self.session.set_note_scoop(
-                        clip,
-                        index,
-                        Some(Scoop {
-                            depth: below,
-                            seconds: at - start,
-                        }),
-                    ),
-                    OrnamentHandle::Fall => self.session.set_note_fall(
-                        clip,
-                        index,
-                        Some(Fall {
-                            depth: below,
-                            seconds: end - at,
-                        }),
-                    ),
-                    // The crest is above the note and the rate and fade are not on this
-                    // handle, so only the sway's depth and onset move.
-                    OrnamentHandle::Vibrato => {
-                        let worn = note.vibrato.unwrap_or_default();
-                        self.session.set_note_vibrato(
-                            clip,
-                            index,
-                            Some(Vibrato {
-                                depth: -below,
-                                delay: at - start,
-                                ..worn
-                            }),
-                        )
-                    }
-                };
+                let tick = self.roll_timeline.x_to_tick(event.position.x - origin.x);
+                let pitch = self.pitch.top_pitch as f32 + 0.5
+                    - f32::from(event.position.y - origin.y) / self.pitch.row_height;
+                let _ = super::roll_singing::shape_ornament(
+                    &mut self.session,
+                    clip,
+                    index,
+                    &note,
+                    clip_start,
+                    handle,
+                    tick,
+                    pitch,
+                );
             }
             Drag::NoteVelocity {
                 clip,
@@ -2483,12 +2456,14 @@ impl AurisApp {
                     // group for floating-point WAV. Lossy formats omit depth and dither.
                     let format = dialog.settings.format;
                     let rate = 1 + usize::from(!format.is_lossy());
-                    let shaping = rate + 1 + usize::from(format != AudioExportFormat::Ogg);
+                    let shaping = rate + 2;
                     let group = match control {
                         ExportDialogControl::Format(_) => 0,
                         ExportDialogControl::Depth(_) => 1,
                         ExportDialogControl::Rate(_) => rate,
-                        ExportDialogControl::Bitrate(_) | ExportDialogControl::Dither => rate + 1,
+                        ExportDialogControl::Bitrate(_)
+                        | ExportDialogControl::VorbisQuality(_)
+                        | ExportDialogControl::Dither => rate + 1,
                         ExportDialogControl::IntroLoop
                         | ExportDialogControl::TrimSilence
                         | ExportDialogControl::Mono => shaping,
@@ -2544,6 +2519,7 @@ impl AurisApp {
             ExportDialogControl::Depth(depth) => dialog.settings.bit_depth = depth,
             ExportDialogControl::Rate(rate) => dialog.settings.sample_rate = rate,
             ExportDialogControl::Bitrate(bitrate) => dialog.settings.mp3_bitrate = bitrate,
+            ExportDialogControl::VorbisQuality(quality) => dialog.settings.vorbis_quality = quality,
             ExportDialogControl::Dither if dialog.settings.dither_applies() => {
                 dialog.settings.dither = !dialog.settings.dither;
             }
@@ -3615,24 +3591,7 @@ impl AurisApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let clips: std::collections::BTreeSet<ClipId> = self
-            .project()
-            .tracks
-            .iter()
-            .flat_map(|track| {
-                let midi = track
-                    .kind
-                    .note_clips()
-                    .into_iter()
-                    .flat_map(|clips| clips.iter().map(|clip| clip.id));
-                let audio = track
-                    .kind
-                    .as_audio()
-                    .into_iter()
-                    .flat_map(|audio| audio.clips.iter().map(|clip| clip.id));
-                midi.chain(audio)
-            })
-            .collect();
+        let clips: std::collections::BTreeSet<ClipId> = self.session.all_clip_ids().collect();
         // The editors keep pointing at the clip they were on, so selecting everything does not
         // swap the piano roll out from under the user.
         let primary = self.selected_clip.filter(|id| clips.contains(id));
@@ -3766,6 +3725,10 @@ impl AurisApp {
             cx.notify();
             return;
         }
+        if self.clip_processor.take().is_some() {
+            cx.notify();
+            return;
+        }
         // A gesture in progress goes back where it started. Clearing the field alone would
         // leave the session's transaction open, and every edit after that inaudible.
         if self.abort_drag() {
@@ -3819,7 +3782,7 @@ impl AurisApp {
             return;
         }
         let surface = self.time_surface_at(window.mouse_position());
-        self.time_view_mut(surface).zoom_by(1.3, px(0.0));
+        self.time_view_mut(surface).zoom_step(true);
         cx.notify();
     }
 
@@ -3841,7 +3804,7 @@ impl AurisApp {
             return;
         }
         let surface = self.time_surface_at(window.mouse_position());
-        self.time_view_mut(surface).zoom_by(1.0 / 1.3, px(0.0));
+        self.time_view_mut(surface).zoom_step(false);
         cx.notify();
     }
 
@@ -4138,7 +4101,9 @@ mod window_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32};
 
-    use auris_session::prelude::{AudioExportFormat, Mp3Bitrate, Ticks, WavBitDepth};
+    use auris_session::prelude::{
+        AudioExportFormat, Mp3Bitrate, Ticks, VorbisQuality, WavBitDepth,
+    };
     use gpui::{TestAppContext, px, size};
 
     use crate::actions;
@@ -4393,6 +4358,29 @@ mod window_tests {
             let tentative = this.export_dialog.expect("the choices stay open").settings;
             assert_eq!(tentative.format, AudioExportFormat::Mp3);
             assert_eq!(tentative.mp3_bitrate, Mp3Bitrate::Kbps320);
+            assert_eq!(this.settings.export, saved, "nothing was committed yet");
+        });
+
+        click("export-format-ogg", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let controls = super::export_dialog_controls(
+                this.export_dialog.unwrap(),
+                this.project().sample_rate,
+            );
+            assert!(!controls.iter().any(|choice| {
+                matches!(
+                    choice,
+                    super::ExportDialogControl::Depth(_) | super::ExportDialogControl::Dither
+                )
+            }));
+        });
+        click("export-vorbis-quality-8", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let tentative = this.export_dialog.expect("the choices stay open").settings;
+            assert_eq!(tentative.format, AudioExportFormat::Ogg);
+            assert_eq!(tentative.vorbis_quality, VorbisQuality::Q8);
             assert_eq!(this.settings.export, saved, "nothing was committed yet");
         });
 

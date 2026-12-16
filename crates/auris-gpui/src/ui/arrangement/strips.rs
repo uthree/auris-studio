@@ -16,6 +16,7 @@ use gpui::{IntoElement, MouseButton, MouseDownEvent, Pixels, canvas, div, prelud
 use crate::app::{AurisApp, Drag};
 use crate::theme::Metrics;
 use crate::ui::paint;
+use crate::ui::structure_ui::structure_spans;
 
 use super::geometry::{chord_handle_at, section_handle_at};
 
@@ -39,20 +40,7 @@ impl AurisApp {
         let (from, to) = view.visible_range(width);
         let sections = &self.project().sections;
         let structure = paint::StructurePaint {
-            spans: sections
-                .spans_in(from, to)
-                .into_iter()
-                .map(|span| {
-                    // Numbered only when the label repeats: サビ 1 and サビ 2 need telling
-                    // apart, a lone イントロ does not.
-                    let shown = if sections.repeats(&span.label) > 1 {
-                        format!("{} {}", span.label, span.instance)
-                    } else {
-                        span.label.clone()
-                    };
-                    (span, shown)
-                })
-                .collect(),
+            spans: structure_spans(sections, from, to),
             held: match self.drag {
                 Some(Drag::SectionLabel { at, .. }) => Some(at),
                 _ => None,
@@ -193,11 +181,8 @@ impl AurisApp {
                 AurisApp::opens_menu(cx, |this, at| {
                     let x = at.x - this.timeline_origin().x;
                     let tick = this.timeline.x_to_tick(x).max_zero();
-                    let placed = if this.project().lyrics.text_at(tick).is_some() {
-                        tick
-                    } else {
-                        this.snap(tick).max_zero()
-                    };
+                    let placed =
+                        crate::ui::caption_ui::target(this.project(), tick, |t| this.snap(t));
                     this.lyrics_menu(at, placed)
                 }),
             )
@@ -212,11 +197,7 @@ impl AurisApp {
         let x = event.position.x - self.timeline_origin().x;
         let tick = self.timeline.x_to_tick(x).max_zero();
         if event.click_count >= 2 {
-            let at = if self.project().lyrics.text_at(tick).is_some() {
-                tick
-            } else {
-                self.snap(tick).max_zero()
-            };
+            let at = crate::ui::caption_ui::target(self.project(), tick, |t| self.snap(t));
             self.prompt_for_lyric_line(at);
             return;
         }

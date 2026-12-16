@@ -172,6 +172,7 @@ jobs:
           ln -s "Auris Studio.app/Contents/Resources/Dictionary" "$stage/Dictionary"
 
           cp README.md README.ja.md CHANGELOG.md LICENSE "$stage/"
+          cp -R licenses "$stage/"
           # The README links into `docs/`, so an archive without it has dead links in the
           # first file anybody opens.
           cp -R docs "$stage/docs"
@@ -308,6 +309,7 @@ jobs:
           # Beside the binaries, which is the first place `auris_session::library` looks.
           cp -R Dictionary "$stage/Dictionary"
           cp README.md README.ja.md CHANGELOG.md LICENSE "$stage/"
+          cp -R licenses "$stage/"
           # The README links into `docs/`, so an archive without it has dead links in the
           # first file anybody opens.
           cp -R docs "$stage/docs"
@@ -344,7 +346,8 @@ jobs:
           if ($setup.ExitCode -ne 0) { throw "Installer exited with code $($setup.ExitCode)." }
           try {
             $files = @('auris-studio.exe', 'auris.exe', 'auris-mcp.exe', 'Dictionary',
-              'README.md', 'README.ja.md', 'CHANGELOG.md', 'LICENSE', 'docs/development.md')
+              'README.md', 'README.ja.md', 'CHANGELOG.md', 'LICENSE', 'docs/development.md',
+              'licenses/ogg-vorbis.txt')
             if ($env:AURIS_UPDATE_HELPER -eq 'true') { $files += 'auris-update-helper.exe' }
             foreach ($file in $files) {
               if (-not (Test-Path -LiteralPath (Join-Path $installDir $file))) { throw "Missing installed file: $file" }
@@ -437,6 +440,7 @@ jobs:
           # Kanji lyrics use the same dictionary on every platform.
           cp -R Dictionary "$stage/Dictionary"
           cp README.md README.ja.md CHANGELOG.md LICENSE "$stage/"
+          cp -R licenses "$stage/"
           # The README links into `docs/`, so an archive without it has dead links in the
           # first file anybody opens.
           cp -R docs "$stage/docs"

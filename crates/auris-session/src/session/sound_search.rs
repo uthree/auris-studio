@@ -947,7 +947,7 @@ impl Session {
         }
     }
 
-    fn sound_library_scope(&self, extra_paths: &[PathBuf]) -> String {
+    pub(super) fn sound_library_scope(&self, extra_paths: &[PathBuf]) -> String {
         self.sound_library_scope_of(&self.document_scope(), extra_paths)
     }
 
@@ -993,6 +993,30 @@ impl Session {
             hash_scope_part(&mut digest, &path);
         }
         hex::encode(digest.finalize())
+    }
+
+    /// Search only built-ins, factory sounds and already loaded SoundFonts.
+    /// Keep a distinct cache and handle scope from provider scans and user
+    /// patches, which may reference arbitrary external plugins or assets.
+    pub fn portable_sound_library_job(&self) -> SoundLibraryJob {
+        let mut job = self.sound_library_job(&[]).without_plugins();
+        job.user_sounds = None;
+        job.key = format!("portable:{}", job.key);
+        job
+    }
+
+    fn portable_sound_scopes(&self) -> Vec<String> {
+        self.sound_library_scopes(&[])
+            .into_iter()
+            .map(|key| format!("portable:{key}"))
+            .collect()
+    }
+
+    /// Resolve an issued portable search result for an approval card without
+    /// opening files. Never resolve native plugin handles from another catalog.
+    pub fn portable_sound_label(&self, id: &str) -> Result<String, String> {
+        let sound = resolve_library_sound(&self.portable_sound_scopes(), id)?;
+        Ok(format!("{} / {}", sound.library, sound.name))
     }
 
     /// Snapshots loaded libraries and plugin search roots without loading or walking plugins.
@@ -1130,7 +1154,10 @@ impl Session {
         {
             return Err("Choose an instrument or drum track".into());
         }
-        let keys = self.sound_library_scopes(paths);
+        let mut keys = self.sound_library_scopes(paths);
+        if paths.is_empty() {
+            keys.extend(self.portable_sound_scopes());
+        }
         // Selection can run on the UI thread. Resolve only metadata previously issued by a worker;
         // rebuilding a heavy catalog here would synchronously invoke every native provider.
         let source = resolve_library_sound(&keys, id)?;
@@ -1424,8 +1451,29 @@ impl SoundLibraryJob {
         self.run_inner(request, refresh, Some(cancelled))
     }
 
+    /// Run up to eight searches on this snapshot in request order. Only the first
+    /// search refreshes the catalog so earlier sound handles remain usable.
+    pub fn run_batch(
+        &self,
+        requests: Vec<SoundSearch>,
+        refresh: bool,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<String, String> {
+        if !(1..=8).contains(&requests.len()) {
+            return Err("requests must contain 1..8 search entries".into());
+        }
+        let mut results = Vec::with_capacity(requests.len());
+        for (index, request) in requests.into_iter().enumerate() {
+            let raw = self.run_inner(request, refresh && index == 0, cancelled)?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!(raw));
+            results.push(parsed);
+        }
+        Ok(serde_json::json!({"results":results,"count":results.len()}).to_string())
+    }
+
     fn run_inner(
-        self,
+        &self,
         request: SoundSearch,
         refresh: bool,
         cancelled: Option<&AtomicBool>,
@@ -1499,7 +1547,7 @@ impl SoundLibraryJob {
     /// Ranks measured sounds by map-axis targets, envelope ranges and resemblance to `like`.
     /// With `like` alone the order is pure full-feature distance.
     fn search_acoustic(
-        self,
+        &self,
         catalog: Arc<Catalog>,
         request: &SoundSearch,
     ) -> Result<String, String> {

@@ -361,7 +361,7 @@ impl AurisApp {
         };
         // The sound-effect voice's generate row, above its knobs.
         let sfx = match subject {
-            PluginSubject::Instrument(track) if plugin_id == crate::ui::sfx_designer::SFX_ID => {
+            PluginSubject::Instrument(track) if plugin_id == super::sfx_designer_ui::SFX_ID => {
                 Some(track)
             }
             _ => None,

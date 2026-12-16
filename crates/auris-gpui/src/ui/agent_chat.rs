@@ -33,7 +33,6 @@ use crate::ui::widgets::{
 pub(crate) mod chat_view;
 pub(crate) mod controls;
 mod conversations;
-pub(crate) use conversations::relative_time;
 pub(crate) mod midi;
 mod midi_record;
 pub(super) mod model_search;
@@ -170,8 +169,7 @@ mod choice_card_tests {
     }
 }
 
-/// Maximum transcript rows retained in the panel.
-const CHAT_CAPACITY: usize = 500;
+use super::agent_limits::{CHAT_CAPACITY, TranscriptWindow};
 
 /// A model-selector-local action carrying the standard key that requested navigation.
 #[derive(Clone, Debug, PartialEq, gpui::Action)]
@@ -240,61 +238,7 @@ pub(crate) fn model_key_bindings() -> [gpui::KeyBinding; 10] {
     ]
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AgentPhase {
-    #[default]
-    Idle,
-    Waiting,
-    Prefill,
-    Thinking,
-    Decode,
-    Tool,
-}
-
-#[derive(Default)]
-struct SpeedMeter {
-    samples: VecDeque<(Instant, u64)>,
-}
-
-impl SpeedMeter {
-    fn record(&mut self, tokens: u64) {
-        self.record_at(Instant::now(), tokens);
-    }
-
-    fn record_at(&mut self, now: Instant, tokens: u64) {
-        self.samples.push_back((now, tokens));
-        while self
-            .samples
-            .front()
-            .is_some_and(|(at, _)| now.duration_since(*at) > Duration::from_secs(10))
-        {
-            self.samples.pop_front();
-        }
-    }
-
-    fn rate(&self) -> Option<f64> {
-        let (first, _) = self.samples.front()?;
-        let (last, _) = self.samples.back()?;
-        let span = last.duration_since(*first);
-        if span < Duration::from_millis(500) {
-            return None;
-        }
-        let tokens: u64 = self.samples.iter().skip(1).map(|(_, tokens)| tokens).sum();
-        Some(tokens as f64 / span.as_secs_f64())
-    }
-
-    fn reset(&mut self) {
-        self.samples.clear();
-    }
-}
-
-fn stream_token_estimate(text: &str) -> u64 {
-    let ascii = text.chars().filter(char::is_ascii).count();
-    let non_ascii = text.chars().count().saturating_sub(ascii);
-    u64::try_from(ascii.div_ceil(4) + non_ascii)
-        .unwrap_or(u64::MAX)
-        .max(1)
-}
+use super::agent_stream::{AgentPhase, SpeedMeter, stream_token_estimate};
 
 fn log_preview(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -605,14 +549,7 @@ pub(crate) fn parse_event(line: &str) -> Option<AgentEvent> {
         },
         "ended" => AgentEvent::Ended,
         "permission" => AgentEvent::Permission {
-            origin: parsed
-                .get("origin")
-                .and_then(|origin| serde_json::from_value(origin.clone()).ok())
-                .unwrap_or_else(
-                    || auris_session::execution_trace::PermissionOrigin::Independent {
-                        source: "legacy_transport".into(),
-                    },
-                ),
+            origin: super::agent_tool_events::origin(&parsed),
             id: parsed.get("id")?.as_u64()?,
             tool: text("tool"),
             args: parsed.get("args")?.clone(),
@@ -652,50 +589,23 @@ pub(crate) fn parse_event(line: &str) -> Option<AgentEvent> {
             model: text("model"),
         },
         "phase" => AgentEvent::Phase {
-            phase: match parsed.get("phase")?.as_str()? {
-                "waiting" => AgentPhase::Waiting,
-                "prefill" => AgentPhase::Prefill,
-                "thinking" => AgentPhase::Thinking,
-                "decode" => AgentPhase::Decode,
-                "tool" => AgentPhase::Tool,
-                "idle" => AgentPhase::Idle,
-                _ => return None,
-            },
+            phase: AgentPhase::parse(parsed.get("phase")?.as_str()?)?,
         },
         "reasoning_delta" => AgentEvent::ReasoningDelta { text: text("text") },
         "text_delta" => AgentEvent::TextDelta { text: text("text") },
         "call" => {
             let tool = text("tool");
             AgentEvent::Call {
-                call_id: parsed
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("legacy:{tool}")),
+                call_id: super::agent_tool_events::call_id(&parsed, &tool),
                 tool,
-                args: parsed
-                    .get("args")
-                    .and_then(|args| {
-                        args.as_str()
-                            .and_then(|args| serde_json::from_str::<serde_json::Value>(args).ok())
-                            .as_ref()
-                            .map_or_else(
-                                || serde_json::to_string_pretty(args).ok(),
-                                |args| serde_json::to_string_pretty(args).ok(),
-                            )
-                    })
-                    .unwrap_or_default(),
+                args: super::agent_tool_events::arguments(&parsed),
             }
         }
         "result" => {
             let detail = text("text");
             let tool = text("tool");
             AgentEvent::Result {
-                call_id: parsed
-                    .get("call_id")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("legacy:{tool}")),
+                call_id: super::agent_tool_events::call_id(&parsed, &tool),
                 tool,
                 ok: parsed
                     .get("ok")
@@ -752,12 +662,7 @@ pub(crate) fn framed_say(text: &str, project: Option<&Path>) -> String {
 /// tools it runs itself, and the window holds its own live edits to it for as long as the turn
 /// lasts.
 fn turn_wire(message: &PendingAgentSend) -> (String, bool) {
-    let command = auris_agent::PhaseCommand::parse(&message.text);
-    let said = command.map_or_else(
-        || message.text.clone(),
-        |(command, instruction)| command.assignment(instruction),
-    );
-    let read_only = command.is_some_and(|(command, _)| command.read_only());
+    let (said, read_only) = super::chat_commands::phase_turn::assignment(&message.text);
     let framed = format!(
         "[Window context: {}]\n{}",
         message.selection_context,
@@ -845,18 +750,7 @@ fn drop_offers_attachment(paths: &[PathBuf]) -> bool {
         .any(|path| auris_agent::attachment_kind(path).is_some())
 }
 
-/// A tool cancellation is terminal without pretending the tool itself failed.
-fn tool_mark(ok: bool, line: &str) -> &'static str {
-    if line.is_empty() {
-        "…"
-    } else if line == "stopped" {
-        "■"
-    } else if ok {
-        "✓"
-    } else {
-        "✗"
-    }
-}
+use super::agent_transcript::{self, tool_mark};
 
 /// The whole conversation as Markdown, for pasting into a report or an issue.
 ///
@@ -864,89 +758,23 @@ fn tool_mark(ok: bool, line: &str) -> &'static str {
 /// arguments and results in full — because whoever pastes this is investigating, and the part
 /// left folded is the part that would have been asked for next.
 fn transcript_text(entries: &[ChatEntry], language: auris_i18n::Language) -> String {
-    entries
-        .iter()
-        .map(|entry| entry_text(entry, language))
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    agent_transcript::markdown(entries.iter().map(|entry| entry_text(entry, language)))
 }
 
-/// One entry of [`transcript_text`], headed by who or what said it.
-fn entry_text(entry: &ChatEntry, language: auris_i18n::Language) -> String {
-    let t = |key: Key| key.get(language);
-    let headed = |key: Key, body: &str| format!("**{}:**\n{body}", t(key));
+fn clipboard_content(
+    entry: &ChatEntry,
+    language: auris_i18n::Language,
+) -> auris_session::conversations::ConversationContent {
     match entry {
-        ChatEntry::You { text, attachments } => {
-            let mut out = headed(Key::AgentTranscriptYou, text);
-            if !attachments.is_empty() {
-                out.push_str(&format!("\n\n{}:", t(Key::AgentAttachedFiles)));
-                for path in attachments {
-                    out.push_str(&format!("\n- {}", path.display()));
-                }
-            }
-            out
-        }
-        ChatEntry::Agent(text) => headed(Key::AgentTranscriptAgent, text),
-        ChatEntry::Reasoning(text) => headed(Key::AgentReasoningLog, text),
-        ChatEntry::Status(text) => text.clone(),
-        ChatEntry::RestoredContext(detail) => headed(Key::AgentRestoredContext, detail),
-        ChatEntry::Tool {
-            name,
-            args,
-            ok,
-            line,
-            detail,
-            ..
-        } => {
-            let mut out = format!(
-                "**{}:** {} {name}  {line}",
-                t(Key::AgentTranscriptTool),
-                tool_mark(*ok, line)
-            );
-            for (key, body) in [
-                (Key::AgentToolArguments, args),
-                (Key::AgentToolResult, detail),
-            ] {
-                if !body.is_empty() {
-                    out.push_str(&format!("\n\n{}:\n{}", t(key), fenced(body)));
-                }
-            }
-            out
-        }
-        ChatEntry::Error(message) => format!(
-            "**{}:** {}",
-            t(Key::AgentTranscriptError),
-            crate::i18n::agent_error_text(message, language, false)
-        ),
-        ChatEntry::Note(key) => t(*key).to_string(),
-        ChatEntry::Choices { card, picked, .. } => {
-            let mut out = headed(Key::AgentTranscriptAgent, &card.question);
-            for (index, option) in card.options.iter().enumerate() {
-                let mark = if picked.contains(&index) {
-                    "[x]"
-                } else {
-                    "[ ]"
-                };
-                out.push_str(&format!("\n- {mark} {}", option.label));
-                if let Some(detail) = &option.detail {
-                    out.push_str(&format!(" — {detail}"));
-                }
-            }
-            out
-        }
+        ChatEntry::Error(message) => auris_session::conversations::ConversationContent::Error {
+            text: crate::i18n::agent_error_text(message, language, false),
+        },
+        _ => entry.saved_content(language),
     }
 }
 
-/// `body` in a fenced code block whose fence no backtick run inside it can close.
-fn fenced(body: &str) -> String {
-    let mut longest = 0;
-    let mut run = 0;
-    for c in body.chars() {
-        run = if c == '`' { run + 1 } else { 0 };
-        longest = longest.max(run);
-    }
-    let fence = "`".repeat(longest.max(2) + 1);
-    format!("{fence}\n{}\n{fence}", body.trim_end_matches('\n'))
+fn entry_text(entry: &ChatEntry, language: auris_i18n::Language) -> String {
+    agent_transcript::entry_text(&clipboard_content(entry, language), language)
 }
 
 /// What the window should do after one event has been absorbed.
@@ -1033,69 +861,7 @@ pub(crate) enum AgentField {
     ConversationSearch,
 }
 
-/// One model a provider reported serving.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ModelOption {
-    /// The name the provider answers to.
-    pub(crate) name: String,
-    /// Its context window, when the provider says.
-    pub(crate) context_length: Option<u64>,
-    /// Human-readable model name supplied by the provider.
-    pub(crate) display_name: Option<String>,
-    /// Provider route when the option came from automatic discovery.
-    pub(crate) connection: Option<auris_agent::ModelConnection>,
-    /// Provider-reported reasoning levels, when present.
-    pub(crate) efforts: Option<Vec<ReasoningEffort>>,
-}
-
-impl ModelOption {
-    pub(crate) fn label(&self) -> String {
-        let name = self.display_name.as_deref().unwrap_or(&self.name);
-        let name = if let Some(suffix) = name.strip_prefix("gpt-") {
-            let mut words = suffix.split('-');
-            let version = words.next().unwrap_or_default();
-            let rest = words
-                .map(|word| {
-                    let mut chars = word.chars();
-                    chars.next().map_or_else(String::new, |first| {
-                        first.to_uppercase().chain(chars).collect::<String>()
-                    })
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            format!("GPT-{version} {rest}").trim().to_owned()
-        } else {
-            name.to_owned()
-        };
-        match &self.connection {
-            Some(connection) => format!("{name} ({})", connection.label()),
-            None => name,
-        }
-    }
-
-    pub(crate) fn matches(&self, prefs: &AgentPreferences) -> bool {
-        self.name == prefs.model
-            && self
-                .connection
-                .as_ref()
-                .is_none_or(|route| route.matches(prefs))
-    }
-
-    /// Makes this model the choice in `prefs`: its route, its name, and an effort it accepts.
-    pub(crate) fn apply_to(&self, prefs: &mut AgentPreferences) {
-        if let Some(route) = &self.connection {
-            route.apply_to(prefs);
-        }
-        prefs.model.clone_from(&self.name);
-        if self
-            .efforts
-            .as_ref()
-            .is_some_and(|levels| !levels.contains(&prefs.effort))
-        {
-            prefs.effort = ReasoningEffort::Default;
-        }
-    }
-}
+pub(crate) use model_search::{ModelOption, parse_model_list};
 
 /// Which listed model stands in for a remembered one that is no longer offered.
 ///
@@ -1119,47 +885,6 @@ pub(crate) fn fallback_model(models: &[ModelOption], prefs: &AgentPreferences) -
                 .is_some_and(|route| route.matches(prefs))
         })
         .or(Some(0))
-}
-
-/// Reads the one line `auris-agent models` prints into the picker's options.
-///
-/// A free function because it is a decision — what counts as a model, what counts as the
-/// provider having failed — and the worker thread should carry none.
-pub(crate) fn parse_model_list(line: &str) -> Result<Vec<ModelOption>, String> {
-    let parsed: serde_json::Value =
-        serde_json::from_str(line).map_err(|error| format!("not JSON: {error}"))?;
-    if let Some(error) = parsed.get("error").and_then(|value| value.as_str()) {
-        return Err(error.to_string());
-    }
-    let models = parsed
-        .get("models")
-        .and_then(|value| value.as_array())
-        .ok_or("no models in the answer")?;
-    Ok(models
-        .iter()
-        .filter_map(|model| {
-            Some(ModelOption {
-                name: model.get("name")?.as_str()?.to_string(),
-                context_length: model.get("context_length").and_then(|value| value.as_u64()),
-                display_name: model
-                    .get("display_name")
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned),
-                connection: model
-                    .get("connection")
-                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
-                efforts: model
-                    .get("efforts")
-                    .and_then(|value| value.as_array())
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(|value| value.as_str().and_then(ReasoningEffort::named))
-                            .collect()
-                    }),
-            })
-        })
-        .collect())
 }
 
 /// One cancellable worker owned by the panel. Dropping it stops the conversation.
@@ -1239,7 +964,9 @@ struct PendingSoundSearch {
 }
 
 struct PendingAgentJob {
-    revision: u64,
+    progress: super::agent_vocal_progress::VocalProgress,
+    last_label: Option<String>,
+    document: auris_session::session::AgentDocument,
     operation: auris_session::agent_policy::Operation,
     /// The phase lock in force when the job was asked for, which its publication is held to.
     lock: Option<auris_session::phase::Lock>,
@@ -1250,11 +977,11 @@ struct PendingAgentJob {
 impl PendingAgentJob {
     fn poll(
         &self,
-        revision: u64,
+        session: &auris_session::Session,
         same_document: bool,
         policy: &auris_session::agent_policy::Policy,
     ) -> Option<Result<auris_session::live_agent::AgentResult, String>> {
-        let error = if self.revision != revision || !same_document {
+        let error = if !self.document.matches(session) || !same_document {
             Some("The document changed during the agent operation; retry it".to_string())
         } else if let auris_session::agent_policy::Decision::Deny(reason) =
             policy.decide(&self.operation)
@@ -1285,24 +1012,29 @@ impl Drop for PendingAgentJob {
 
 fn spawn_agent_job(
     job: auris_session::live_agent::AgentJob,
-    revision: u64,
+    document: auris_session::session::AgentDocument,
     operation: auris_session::agent_policy::Operation,
     lock: Option<auris_session::phase::Lock>,
 ) -> Result<PendingAgentJob, String> {
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_cancel = cancel.clone();
+    let progress = super::agent_vocal_progress::VocalProgress::default();
+    let reporter = progress.clone();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("auris-agent-job".into())
         .spawn(move || {
-            let result =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(&worker_cancel)))
-                    .unwrap_or_else(|_| Err("Agent worker stopped unexpectedly".into()));
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                job.run_with_vocal_progress(&worker_cancel, |step| reporter.update(step))
+            }))
+            .unwrap_or_else(|_| Err("Agent worker stopped unexpectedly".into()));
             let _ = sender.send(result);
         })
         .map_err(|e| e.to_string())?;
     Ok(PendingAgentJob {
-        revision,
+        progress,
+        last_label: None,
+        document,
         operation,
         lock,
         cancel,
@@ -1553,7 +1285,7 @@ pub(crate) struct AgentChat {
     jump_pending: bool,
     /// Whether a managed transcript's window keeps to its newest entries, rather than staying
     /// where "earlier messages" moved it.
-    follow_tail: bool,
+    transcript_window: TranscriptWindow,
     link: Option<AgentLink>,
 }
 
@@ -1636,7 +1368,7 @@ impl Default for AgentChat {
             transcript_epoch: 0,
             trimmed: 0,
             jump_pending: false,
-            follow_tail: true,
+            transcript_window: TranscriptWindow::default(),
             link: None,
         }
     }
@@ -1650,7 +1382,7 @@ impl AgentChat {
 
     /// Explicitly resumes automatic tail following and clears the new-message count.
     pub(crate) fn jump_to_latest(&mut self) {
-        self.follow_tail = true;
+        self.transcript_window.latest();
         self.jump_pending = true;
     }
 
@@ -1658,7 +1390,7 @@ impl AgentChat {
     /// its end.
     pub(crate) fn new_transcript(&mut self) {
         self.transcript_epoch = self.transcript_epoch.wrapping_add(1);
-        self.follow_tail = true;
+        self.transcript_window.latest();
     }
 
     /// Replaces the transcript with persisted turns and presents their newest exchange.
@@ -1833,8 +1565,7 @@ impl AgentChat {
 
     /// The share of the chosen model's context window the last turn filled, when known.
     pub(crate) fn context_ratio(&self) -> Option<f32> {
-        let window = self.context_window?;
-        (window > 0).then(|| (self.tokens_in as f32 / window as f32).min(1.0))
+        super::agent_usage::ratio(self.tokens_in, self.context_window)
     }
 
     /// Whether opening or repainting the panel should start its one automatic model query.
@@ -1853,9 +1584,7 @@ impl AgentChat {
             .find(|option| option.matches(&prefs))
             .and_then(|option| option.efforts.as_ref())
         {
-            return std::iter::once(ReasoningEffort::Default)
-                .chain(efforts.iter().copied())
-                .collect();
+            return super::reasoning_options::normalized_choices(efforts);
         }
         if self.backend == "antigravity" {
             return vec![
@@ -2468,70 +2197,13 @@ impl AurisApp {
 
     /// Frames the selection using live command IDs and zero-based note indices.
     fn agent_selection_context(&self) -> serde_json::Value {
-        let project = self.project();
-        let clips: Vec<_> = project
-            .tracks
-            .iter()
-            .flat_map(|track| {
-                track.kind.note_clips().into_iter().flatten().enumerate()
-                .filter(|(_, clip)| self.selected_clips.contains(&clip.id))
-                .map(|(index, clip)| serde_json::json!({
-                    "track": track.name, "clip": index + 1, "id": clip.id.0,
-                    "primary": self.selected_clip == Some(clip.id),
-                    "start_bar": project.signatures.bar_of(clip.start),
-                    "start_tick": clip.start.raw(), "end_tick": (clip.start + clip.length).raw()
-                }))
-            })
-            .collect();
-        let notes: Vec<_> = self
-            .selected_clip
-            .and_then(|id| project.midi_clip(id))
-            .map(|(_, clip)| {
-                clip.notes
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| self.selected_notes.contains(index))
-                    .map(|(index, _)| index)
-                    .collect()
-            })
-            .unwrap_or_default();
-        // The comments a person can see beside what they selected: "do what the comment says"
-        // should not need a lookup first. Every other comment is in inspect_project.
-        let here: Vec<_> = self
-            .selected_track
-            .and_then(|id| project.track(id))
-            .into_iter()
-            .flat_map(|track| {
-                track.comments.iter().map(move |comment| {
-                    serde_json::json!({"track": track.id.0, "comment": comment.id.0,
-                        "bar": project.signatures.bar_of(comment.at), "text": comment.text})
-                })
-            })
-            .chain(
-                self.selected_clip
-                    .and_then(|id| project.midi_clip(id))
-                    .into_iter()
-                    .flat_map(|(_, clip)| {
-                        clip.comments.iter().map(move |comment| {
-                            serde_json::json!({"clip": clip.id.0, "comment": comment.id.0,
-                                "bar": project.signatures.bar_of(clip.start + comment.at),
-                                "pitch": comment.pitch, "text": comment.text})
-                        })
-                    }),
-            )
-            .collect();
-        serde_json::json!({
-            "comments_on_selection": here,
-            "selected_track": self.selected_track.and_then(|id| project.track(id)).map(|track| &track.name),
-            "song_creation_reference": project.creation_brief,
-            "selected_track_id": self.selected_track.map(|id| id.0),
-            "selected_clip_id": self.selected_clip.map(|id| id.0),
-            "selected_clips": clips, "selected_note_indices": notes,
-            "playhead_tick": self.session.playhead().raw(),
-            "playhead_bar": project.signatures.bar_of(self.session.playhead()),
-            "loop_region_ticks": project.loop_region.map(|(start, end)| (start.raw(), end.raw())),
-            "addressing": "Use stable numeric track and clip IDs. Note indices are zero-based storage indices as read_notes reports. The selection is context, not authorization to change unselected material."
-        })
+        super::agent_selection::context(
+            &self.session,
+            self.selected_track,
+            self.selected_clip,
+            &self.selected_clips,
+            &self.selected_notes,
+        )
     }
 
     /// Starts fresh model history and rebinds the next child to the current document.
@@ -2719,26 +2391,12 @@ impl AurisApp {
             }
             return;
         }
-        if let Err(error) = auris_agent::validate_attachments(
+        if let Err(error) = super::attachment_feedback::validate(
             &self.settings.agent,
             &self.agent_chat.references.attachments,
+            self.language(),
         ) {
-            self.agent_chat.references.attachment_error = Some(
-                if self.settings.agent.backend == "antigravity"
-                    && self.agent_chat.references.attachments.iter().any(|path| {
-                        auris_agent::attachment_kind(path)
-                            == Some(auris_agent::AttachmentKind::Image)
-                    })
-                {
-                    self.t(Key::AgentAttachmentImageUnsupported).to_owned()
-                } else if self.agent_chat.references.attachments.iter().any(|path| {
-                    auris_agent::attachment_kind(path) == Some(auris_agent::AttachmentKind::Audio)
-                }) {
-                    self.t(Key::AgentAttachmentAudioUnsupported).to_owned()
-                } else {
-                    error
-                },
-            );
+            self.agent_chat.references.attachment_error = Some(error);
             return;
         }
         self.agent_chat.references.attachment_error = None;
@@ -3131,7 +2789,7 @@ impl AurisApp {
         let job = self
             .session
             .begin_agent_job(command, self.settings.clone())?;
-        let pending = spawn_agent_job(job, self.session.revision(), operation, lock)?;
+        let pending = spawn_agent_job(job, self.session.agent_document(), operation, lock)?;
         self.agent_chat
             .link
             .as_mut()
@@ -3141,17 +2799,23 @@ impl AurisApp {
     }
 
     fn poll_agent_job(&mut self, cx: &mut gpui::Context<Self>) {
+        let language = self.language();
         let Some(link) = self.agent_chat.link.as_mut() else {
             return;
         };
-        let Some(pending) = link.job.take() else {
+        let Some(mut pending) = link.job.take() else {
             return;
         };
         let Some(result) = pending.poll(
-            self.session.revision(),
+            &self.session,
             self.agent_chat.bound_project.as_deref() == self.session.path(),
             &self.settings.agent.policy,
         ) else {
+            let label = pending.progress.label(language);
+            if pending.last_label != label {
+                pending.last_label = label;
+                cx.notify();
+            }
             link.job = Some(pending);
             return;
         };
@@ -3164,7 +2828,7 @@ impl AurisApp {
             Ok(auris_session::live_agent::AgentStep::Work(job)) => {
                 match spawn_agent_job(
                     job,
-                    revision,
+                    pending.document.clone(),
                     pending.operation.clone(),
                     pending.lock.clone(),
                 ) {
@@ -3892,15 +3556,13 @@ impl AurisApp {
             .header_section_focus
             .get_or_insert_with(|| cx.focus_handle())
             .clone();
-        if self.agent_chat.conversations.managed() && self.agent_chat.follow_tail {
-            self.agent_chat.conversations.transcript_start =
-                self.agent_chat.entries.len().saturating_sub(CHAT_CAPACITY);
-        }
-        let transcript_start = self
-            .agent_chat
-            .conversations
-            .transcript_start
-            .min(self.agent_chat.entries.len());
+        let transcript_start = if self.agent_chat.conversations.managed() {
+            self.agent_chat
+                .transcript_window
+                .start(self.agent_chat.entries.len())
+        } else {
+            0
+        };
         let thinking = self.agent_operation_busy().then(|| {
             SharedString::from(self.t(if self.agent_chat.controls.compacting {
                 Key::AgentCompacting
@@ -4115,6 +3777,23 @@ impl AurisApp {
                         .child(self.agent_rules(cx)),
                 )
             })
+            .when(
+                self.agent_chat.transcript_window.reading_earlier(),
+                |this| {
+                    this.child(button(
+                        "agent-jump-latest",
+                        self.t(Key::AgentJumpLatest),
+                        ButtonStyle::Ghost,
+                        false,
+                        theme.accent,
+                        &theme,
+                        cx.listener(|this, _, _, cx| {
+                            this.agent_chat.jump_to_latest();
+                            cx.notify();
+                        }),
+                    ))
+                },
+            )
             .when(transcript_start > 0, |this| {
                 this.child(
                     div()
@@ -4129,12 +3808,9 @@ impl AurisApp {
                             theme.accent,
                             &theme,
                             cx.listener(|this, _, _, cx| {
-                                this.agent_chat.conversations.transcript_start = this
-                                    .agent_chat
-                                    .conversations
-                                    .transcript_start
-                                    .saturating_sub(CHAT_CAPACITY);
-                                this.agent_chat.follow_tail = false;
+                                this.agent_chat
+                                    .transcript_window
+                                    .earlier(this.agent_chat.entries.len());
                                 cx.notify();
                             }),
                         )),
@@ -4237,14 +3913,7 @@ impl AurisApp {
         } else if self.agent_chat.controls.pending.is_some() {
             Key::AgentAwaitingApproval
         } else {
-            match self.agent_chat.phase {
-                AgentPhase::Idle => Key::AgentPhaseIdle,
-                AgentPhase::Waiting => Key::AgentPhaseWaiting,
-                AgentPhase::Prefill => Key::AgentPhasePrefill,
-                AgentPhase::Thinking => Key::AgentPhaseThinking,
-                AgentPhase::Decode => Key::AgentPhaseDecode,
-                AgentPhase::Tool => Key::AgentPhaseTool,
-            }
+            self.agent_chat.phase.key()
         };
         let active = (self.agent_chat.busy && self.agent_chat.controls.pending.is_none())
             || self.agent_chat.controls.compacting
@@ -4272,9 +3941,9 @@ impl AurisApp {
             counters = counters.child(format!("{:>3.0} tok/s", rate.max(1.0)));
         }
         if self.agent_chat.tokens_in > 0 || self.agent_chat.tokens_out > 0 {
-            counters = counters.child(format!(
-                "↑ {} ↓ {}",
-                self.agent_chat.tokens_in, self.agent_chat.tokens_out
+            counters = counters.child(super::agent_usage::counters(
+                self.agent_chat.tokens_in,
+                self.agent_chat.tokens_out,
             ));
         }
         let mut row = div()
@@ -4291,32 +3960,11 @@ impl AurisApp {
             .text_color(theme.text_faint)
             .child(counters);
         if let Some(ratio) = ratio {
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .w_full()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("agent-gauge-meter")
-                            .debug_selector(|| "agent-gauge-meter".to_string())
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(5.0))
-                            .rounded_full()
-                            .bg(theme.surface_raised)
-                            .child(
-                                div()
-                                    .w(relative(ratio))
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(gauge_colour(ratio, theme)),
-                            ),
-                    )
-                    .child(format!("{:>3.0}%", ratio * 100.0)),
-            );
+            row = row.child(super::agent_usage::meter(
+                ratio,
+                theme.surface_raised,
+                gauge_colour(ratio, theme),
+            ));
         }
         row.into_any_element()
     }
@@ -4577,14 +4225,10 @@ impl AurisApp {
                 },
             )
             .map(|this| {
-                // A message is copied as it was written; anything else as the conversation
-                // copy writes it, which for a tool call includes its arguments and result.
-                let (label, text) = match entry {
-                    ChatEntry::Agent(text) | ChatEntry::You { text, .. } => {
-                        (Key::AgentCopyMarkdown, text.clone())
-                    }
-                    other => (Key::AgentCopyText, entry_text(other, self.language())),
-                };
+                let content = clipboard_content(entry, self.language());
+                let action = agent_transcript::MessageCopy::new(&content);
+                let label = action.label();
+                let text = action.text(self.language());
                 this.on_mouse_down(
                     MouseButton::Right,
                     Self::opens_menu(cx, move |this, at| {
@@ -4902,11 +4546,12 @@ impl AurisApp {
             )))
             .child(picker)
             .when(self.agent_chat.model_menu && enabled, |row| {
+                let prefs = self.agent_chat.preferences();
                 let names = self
                     .agent_chat
                     .models
                     .iter()
-                    .map(ModelOption::label)
+                    .map(|model| model.picker_label(&prefs))
                     .collect::<Vec<_>>();
                 row.child(self.model_option_rows(&names, &self.theme.clone(), cx))
             })
@@ -5611,6 +5256,13 @@ impl AurisApp {
                         })),
                 )
             })
+            .children(
+                self.agent_chat
+                    .link
+                    .as_ref()
+                    .and_then(|link| link.job.as_ref())
+                    .and_then(|job| job.progress.label(self.language())),
+            )
             .child(self.midi_composer_controls(locked, cx))
             .when(self.agent_chat.references.midi_draft.is_some(), |this| {
                 this.child(self.midi_editor(editor_height, cx))
@@ -5636,6 +5288,10 @@ impl AurisApp {
                 !locked,
                 &theme,
                 cx,
+            ))
+            .children(model_search::cloud_notice(
+                &self.agent_chat.preferences(),
+                self.language(),
             ))
             .child(
                 agent_components::composer_controls("agent-panel-controls", &theme)
@@ -5855,10 +5511,15 @@ mod tests {
 
     #[test]
     fn pending_vocals_cancel_on_document_switch_policy_revocation_and_drop() {
-        for (revision, same_document, mode) in [
-            (2, true, Mode::Edit),
-            (1, false, Mode::Edit),
-            (1, true, Mode::ReadOnly),
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let other = auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        assert_eq!(session.revision(), other.revision());
+        assert!(!session.agent_document().matches(&other));
+        for (edit, same_document, mode) in [
+            (true, true, Mode::Edit),
+            (false, false, Mode::Edit),
+            (false, true, Mode::ReadOnly),
         ] {
             let (_sender, receiver) = std::sync::mpsc::channel();
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -5868,16 +5529,21 @@ mod tests {
             )
             .unwrap();
             let pending = PendingAgentJob {
-                revision: 1,
+                progress: Default::default(),
+                last_label: None,
+                document: session.agent_document(),
                 operation,
                 lock: None,
                 cancel: cancel.clone(),
                 receiver,
             };
+            if edit {
+                session.add_singer_track("Another");
+            }
             assert!(
                 pending
                     .poll(
-                        revision,
+                        &session,
                         same_document,
                         &auris_session::agent_policy::Policy {
                             mode,
@@ -5897,13 +5563,15 @@ mod tests {
         )
         .unwrap();
         let pending = PendingAgentJob {
-            revision: 1,
+            progress: Default::default(),
+            last_label: None,
+            document: session.agent_document(),
             operation,
             lock: None,
             cancel: cancel.clone(),
             receiver,
         };
-        assert!(pending.poll(1, true, &Default::default()).is_none());
+        assert!(pending.poll(&session, true, &Default::default()).is_none());
         drop(pending);
         assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
     }
@@ -7996,18 +7664,6 @@ mod tests {
         app.read_with(cx, |this, _| {
             assert!(this.agent_chat.tool_players.is_empty())
         });
-    }
-
-    #[test]
-    fn speed_uses_a_stable_recent_window() {
-        let mut speed = SpeedMeter::default();
-        let start = Instant::now();
-        speed.record_at(start, 50);
-        speed.record_at(start + Duration::from_secs(1), 10);
-        speed.record_at(start + Duration::from_secs(2), 10);
-        assert!((speed.rate().unwrap() - 10.0).abs() < 0.01);
-        speed.reset();
-        assert_eq!(speed.rate(), None);
     }
 
     #[test]

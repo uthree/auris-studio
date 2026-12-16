@@ -1,0 +1,101 @@
+//! Native entry points for the Android editor.
+
+#![warn(missing_docs)]
+
+#[cfg(any(test, all(target_os = "android", target_arch = "aarch64")))]
+mod android_cpu;
+
+#[cfg(any(target_os = "android", test))]
+mod editor;
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_arguments;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "gpui_agent/connection.rs"]
+mod agent_connection;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_limits.rs"]
+mod agent_limits;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_midi;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_modes;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_reply;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_selection.rs"]
+mod agent_selection;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_stream.rs"]
+mod agent_stream;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_tool_events.rs"]
+mod agent_tool_events;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_tool_history;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod auto_sing;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod preview_gate;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod queued_selection;
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod agent_markdown;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/ui/agent_messages.rs"]
+mod agent_messages;
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod dictionary;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod projects;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod workspace_files;
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod workshop_files;
+
+#[cfg(target_os = "android")]
+mod android;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/i18n/agent_errors.rs"]
+mod agent_errors;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/ui/attachment_feedback.rs"]
+mod attachment_feedback;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_agent;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_android;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/log_ring.rs"]
+mod logbook;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_audio_focus;
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod music_route;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_document_picker;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_file_exchange;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_microphone;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_project_picker;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_roll;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+mod gpui_text_input;
+
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+use gpui_mobile::gpui;

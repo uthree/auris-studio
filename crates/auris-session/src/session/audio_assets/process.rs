@@ -4,10 +4,14 @@
 //! means something only before or after another: a fade written before a reverse would end up at
 //! the wrong end, and a peak measured before a pitch change is the peak of a different waveform.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use auris_core::AudioBuffer;
-use auris_core::param::{db_to_gain, gain_to_db};
 use auris_core::project::{MAX_STRETCH, MIN_STRETCH};
-use auris_dsp::stretch::time_stretch;
+use auris_dsp::stretch::time_stretch_cancellable;
+use auris_io::import::{MAX_IMPORT_SAMPLES, resample_buffer_cancellable};
+
+use super::check;
 
 /// Widest pitch change one process accepts, in semitones either way.
 ///
@@ -80,40 +84,85 @@ impl AudioProcessing {
         }
         Ok(())
     }
+
+    pub(super) fn validate_extent(&self, frames: usize, channels: usize) -> Result<(), String> {
+        let factor = self.pitch_factor();
+        let input = frames as f64;
+        let pitched = if self.keep_length {
+            input
+        } else {
+            (input / factor).ceil()
+        };
+        let intermediate = if self.keep_length {
+            (input * factor).ceil()
+        } else {
+            pitched
+        };
+        let output = (pitched * self.stretch.unwrap_or(1.0)).ceil();
+        if input.max(intermediate).max(output) * channels as f64 > MAX_IMPORT_SAMPLES as f64 {
+            return Err("The processed audio would exceed the audio import size limit".into());
+        }
+        Ok(())
+    }
+
+    fn pitch_factor(&self) -> f64 {
+        2f64.powf(f64::from(self.pitch_semitones.unwrap_or(0.0)) / 12.0)
+    }
 }
 
 /// Plays `buffer` at `factor` times its speed: higher and shorter above one, as a tape does.
-fn varispeed(buffer: &AudioBuffer, factor: f64) -> Result<AudioBuffer, String> {
+fn varispeed(
+    mut buffer: AudioBuffer,
+    factor: f64,
+    cancelled: impl Fn() -> bool,
+) -> Result<AudioBuffer, String> {
     let rate = buffer.sample_rate();
-    let faster = AudioBuffer::from_planar(buffer.channels().to_vec(), rate * factor)
-        .map_err(|error| error.to_string())?;
-    auris_io::resample_buffer(&faster, rate).map_err(|error| error.to_string())
+    buffer.set_sample_rate(rate * factor);
+    resample_buffer_cancellable(&buffer, rate, cancelled).map_err(|error| error.to_string())
 }
 
 /// Runs the steps of `processing` over `buffer`, in their fixed order.
 pub fn process_audio(
-    mut buffer: AudioBuffer,
+    buffer: AudioBuffer,
     processing: &AudioProcessing,
 ) -> Result<AudioBuffer, String> {
+    process_audio_cancellable(buffer, processing, &AtomicBool::new(false))
+}
+
+pub(super) fn process_audio_cancellable(
+    mut buffer: AudioBuffer,
+    processing: &AudioProcessing,
+    cancelled: &AtomicBool,
+) -> Result<AudioBuffer, String> {
+    check(cancelled)?;
     processing.validate()?;
+    processing.validate_extent(buffer.frame_count(), buffer.channel_count())?;
+    let stopped = || cancelled.load(Ordering::Relaxed);
+    let stretch = |input: &AudioBuffer, ratio| {
+        time_stretch_cancellable(input, ratio, stopped)
+            .ok_or_else(|| "Audio operation cancelled".to_owned())
+    };
     let rate = buffer.sample_rate();
     if processing.reverse {
         for channel in 0..buffer.channel_count() {
+            check(cancelled)?;
             buffer.channel_mut(channel).reverse();
         }
     }
-    if let Some(semitones) = processing.pitch_semitones.filter(|s| *s != 0.0) {
-        let factor = 2f64.powf(f64::from(semitones) / 12.0);
+    if processing
+        .pitch_semitones
+        .is_some_and(|semitones| semitones != 0.0)
+    {
+        let factor = processing.pitch_factor();
         if processing.keep_length {
             // Stretch to the length varispeed will then take back off: the pitch moves and the
             // duration comes out where it started.
-            buffer = varispeed(&time_stretch(&buffer, factor), factor)?;
-        } else {
-            buffer = varispeed(&buffer, factor)?;
+            buffer = stretch(&buffer, factor)?;
         }
+        buffer = varispeed(buffer, factor, stopped)?;
     }
     if let Some(ratio) = processing.stretch.filter(|r| *r != 1.0) {
-        buffer = time_stretch(&buffer, ratio);
+        buffer = stretch(&buffer, ratio)?;
     }
     let frames = buffer.frame_count();
     let fade_frames = |seconds: Option<f64>| {
@@ -124,6 +173,7 @@ pub fn process_audio(
         fade_frames(processing.fade_out_seconds),
     );
     for channel in 0..buffer.channel_count() {
+        check(cancelled)?;
         let samples = buffer.channel_mut(channel);
         for (index, sample) in samples.iter_mut().take(fade_in).enumerate() {
             *sample *= index as f32 / fade_in as f32;
@@ -137,10 +187,11 @@ pub fn process_audio(
         if peak <= 0.0 {
             return Err("the audio is silent, so there is no level to normalise".into());
         }
-        let gain = db_to_gain(target - gain_to_db(peak));
+        let amplitude = 10.0_f32.powf(target / 20.0);
         for channel in 0..buffer.channel_count() {
+            check(cancelled)?;
             for sample in buffer.channel_mut(channel) {
-                *sample *= gain;
+                *sample = (*sample / peak) * amplitude;
             }
         }
     }
@@ -150,6 +201,7 @@ pub fn process_audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use auris_core::param::gain_to_db;
 
     const RATE: f64 = 48_000.0;
 

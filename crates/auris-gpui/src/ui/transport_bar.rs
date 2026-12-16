@@ -1,6 +1,12 @@
 //! The transport bar across the top of the window.
 
-use auris_i18n::{Key, Language, messages};
+#[cfg(test)]
+use super::transport_position::POSITION_UNIT;
+pub use super::transport_position::{format_position, parse_position};
+
+#[cfg(test)]
+use auris_i18n::Language;
+use auris_i18n::{Key, messages};
 use auris_session::ToolbarItem;
 use auris_session::prelude::*;
 use auris_session::session::MonitorStatus;
@@ -13,24 +19,13 @@ use crate::theme::Metrics;
 use crate::ui::context_menu::count_in_label;
 use crate::ui::icons::Icon;
 use crate::ui::prompt::{Prompt, PromptTarget};
+use crate::ui::recording_ui::{input_label, monitoring_summary, recording_summary};
 use crate::ui::widgets::{ButtonStyle, MeterReading, button, channel_meter, icon_button, readout};
 
-/// Grid divisions offered in the transport bar, as a fraction of a quarter note.
-///
-/// The command palette offers the same seven, so that typing `1/16` reaches the grid the button
-/// cycles to. One list, or the two would drift.
-pub(crate) const GRID_CHOICES: [(&str, i64); 7] = [
-    ("1/1", TICKS_PER_QUARTER * 4),
-    ("1/2", TICKS_PER_QUARTER * 2),
-    ("1/4", TICKS_PER_QUARTER),
-    ("1/8", TICKS_PER_QUARTER / 2),
-    ("1/16", TICKS_PER_QUARTER / 4),
-    ("1/32", TICKS_PER_QUARTER / 8),
-    // Off. A tick is the finest position the document can hold, so snapping to one is not
-    // snapping — and `Key::GridFree` has labelled this state since the button was written, for
-    // a value the cycle could never reach.
-    (GRID_OFF_LABEL, 1),
-];
+pub(crate) use super::roll_grid::GRID_CHOICES;
+#[cfg(test)]
+use super::roll_grid::GRID_OFF_LABEL;
+use super::roll_grid::{grid_label_for, next_grid};
 
 /// The narrowest window whose title bar holds the transport as well.
 ///
@@ -76,9 +71,6 @@ pub(crate) fn transport_height(width: Pixels, layout: TopBarLayout) -> Pixels {
     }
 }
 
-/// Marks the entry whose label is translated rather than notation. See [`AurisApp::grid_label`].
-const GRID_OFF_LABEL: &str = "";
-
 /// The dropout high-water mark to retain when monitor membership changes.
 fn monitor_gap_baseline(status: Option<&MonitorStatus>) -> u64 {
     status.map_or(0, |status| status.rebuffers)
@@ -86,42 +78,6 @@ fn monitor_gap_baseline(status: Option<&MonitorStatus>) -> u64 {
 
 /// What a finished take gets reported as.
 ///
-/// A free function because the answers are a decision — the two that produced no clip in
-/// particular, neither of which is a failure and both of which read as one unless they are said
-/// out loud — and a decision in a view is a decision with no test.
-///
-/// The count only appears once there is more than one track to count. A band going down at once
-/// wants to know all four arrived; somebody recording a vocal does not need telling it was one.
-pub(crate) fn recording_summary(report: &RecordingReport, language: Language) -> String {
-    let duration = Seconds(report.seconds()).format_clock();
-    match (report.clips(), report.dropped_frames) {
-        // Played, but not where the punch was. Nothing is wrong with the microphone and saying
-        // "the take was empty" would send somebody to check it.
-        (0, _) if report.outside_punch() => messages::recorded_outside_punch(language),
-        (0, _) => messages::recorded_nothing(language),
-        (1, 0) => messages::recorded_take(language, &duration),
-        // The take is kept and usable, and everything after the gap has moved earlier by that
-        // much. Something a person needs told now rather than found in a mix next week.
-        (1, dropped) => messages::recorded_with_gaps(language, &duration, dropped),
-        (tracks, 0) => messages::recorded_takes(language, tracks, &duration),
-        (tracks, dropped) => {
-            messages::recorded_takes_with_gaps(language, tracks, &duration, dropped)
-        }
-    }
-}
-
-/// How a run of input channels is written for a person: from one, and a pair joined by a dash.
-///
-/// Every channel below this line is counted from zero, and every channel printed on the back of
-/// an interface is counted from one. The number somebody is looking at while they choose is the
-/// one on the box.
-pub(crate) fn input_label(input: InputChannels) -> String {
-    match input.count {
-        1 => format!("{}", input.first + 1),
-        _ => format!("{}-{}", input.first + 1, input.end()),
-    }
-}
-
 /// What is going wrong with a take while it runs.
 ///
 /// The session has counted both of these since recording was written and neither has ever been
@@ -251,63 +207,6 @@ fn input_peak_text(db: f32) -> String {
 /// The readout has always shown hundredths of a beat rather than raw ticks, because 960 of
 /// anything is a number nobody reads. Typing one back has to use the same unit, or the box would
 /// be asking for something other than what the display just said.
-const POSITION_UNIT: i64 = TICKS_PER_QUARTER / 96;
-
-/// The playhead position as the readout writes it: bar, beat and hundredth, counting from one.
-///
-/// Nothing about the tempo comes into it. Bars are a function of the meter alone — the tempo map
-/// decides how long a bar *lasts*, never where it *is* — and this used to be asked of the tempo
-/// map anyway, which was the wrong object holding the right arithmetic.
-pub fn format_position(at: Ticks, signatures: &SignatureMap) -> String {
-    let (bar, beat, tick) = signatures.bar_beat_at(at);
-    format!("{bar}.{beat}.{:03}", tick / POSITION_UNIT)
-}
-
-/// Reads a position back out of what [`format_position`] wrote.
-///
-/// Forgiving about how much of it is there — `17` is the top of bar seventeen and `17.3` is its
-/// third beat — because the trailing fields are almost always zero and typing `.1.000` every time
-/// is the sort of thing that makes people go back to the wheel. Strict about the rest: a beat past
-/// the end of its bar is a typo rather than a way of writing the next bar, and answering it by
-/// silently jumping somewhere else would be worse than saying no.
-pub fn parse_position(text: &str, signatures: &SignatureMap) -> Option<Ticks> {
-    let mut fields = text
-        .split(['.', ':', '|', ' '])
-        .filter(|field| !field.is_empty());
-    let bar: i64 = fields.next()?.trim().parse().ok()?;
-    let beat: i64 = fields
-        .next()
-        .map_or(Ok(1), |field| field.trim().parse())
-        .ok()?;
-    let unit: i64 = fields
-        .next()
-        .map_or(Ok(0), |field| field.trim().parse())
-        .ok()?;
-    if fields.next().is_some() {
-        return None;
-    }
-
-    // Refused before the bar is looked up, because the bar is the one field with no upper bound:
-    // sixteen typed nines is a number no timeline reaches, and `bar_start` would spend the whole
-    // map walking towards it and overflow at the end. A bar past any song is a typo like any
-    // other. The limit is generous — a thousand hours at 120 BPM.
-    const BARS: std::ops::RangeInclusive<i64> = 1..=1_000_000;
-    if !BARS.contains(&bar) {
-        return None;
-    }
-    // Which meter the beat is checked against is the meter *of that bar*: `2.4` is a typo in 3/4
-    // and a position in 4/4, and after a change the answer differs from bar to bar.
-    let start = signatures.bar_start(bar as u32);
-    let signature = signatures.signature_at(start);
-    let beats_per_bar = i64::from(signature.numerator.max(1));
-    let ticks_per_beat = signature.ticks_per_beat().raw().max(1);
-    let units_per_beat = ticks_per_beat / POSITION_UNIT.max(1);
-    if !(1..=beats_per_bar).contains(&beat) || !(0..units_per_beat).contains(&unit) {
-        return None;
-    }
-    Some(start + Ticks((beat - 1) * ticks_per_beat + unit * POSITION_UNIT))
-}
-
 impl AurisApp {
     /// Playback controls beside their position and tempo readouts.
     pub(crate) fn render_transport_buttons(
@@ -1246,14 +1145,7 @@ impl AurisApp {
         }
         let status = self.session.monitor_status();
         self.monitor_gaps = monitor_gap_baseline(status.as_ref());
-        let line = match status {
-            Some(status) => match status.tracks.len() {
-                1 => messages::monitoring_on(self.language, &status.device),
-                heard => messages::monitoring_tracks(self.language, heard, &status.device),
-            },
-            None => self.t(Key::MonitoringOff).to_string(),
-        };
-        self.set_status(line);
+        self.set_status(monitoring_summary(status.as_ref(), self.language));
     }
 
     /// Says so when the monitor has broken up since this was last checked.
@@ -1343,14 +1235,6 @@ impl AurisApp {
     }
 }
 
-fn next_grid(current: i64) -> i64 {
-    let index = GRID_CHOICES
-        .iter()
-        .position(|(_, ticks)| *ticks == current)
-        .unwrap_or(2);
-    GRID_CHOICES[(index + 1) % GRID_CHOICES.len()].1
-}
-
 fn accumulated_scroll_steps(remainder: &mut f32, notches: f32) -> i64 {
     *remainder += notches;
     let steps = remainder.trunc() as i64;
@@ -1365,15 +1249,6 @@ impl AurisApp {
     pub(crate) fn grid_label(&self) -> &'static str {
         grid_label_for(self.project().grid.raw(), self.t(Key::GridFree))
     }
-}
-
-fn grid_label_for(current: i64, free: &'static str) -> &'static str {
-    GRID_CHOICES
-        .iter()
-        .find(|(_, ticks)| *ticks == current)
-        .map(|(label, _)| *label)
-        .filter(|label| *label != GRID_OFF_LABEL)
-        .unwrap_or(free)
 }
 
 #[cfg(test)]

@@ -39,10 +39,160 @@ pub struct Preview {
 /// Automatic restarts allowed per candidate and explicit recovery request.
 pub const AUTO_RECOVERY_LIMIT: u32 = 3;
 
+/// A validated model operation with credentials confined to its original endpoint.
+/// This envelope never enters the transcript, settings or model inputs.
+pub struct RelayCommand {
+    command: Box<Command>,
+    route: Route,
+}
+
+#[derive(Clone, Default)]
+pub(crate) enum Route {
+    #[default]
+    Configured,
+    Relay {
+        endpoint: String,
+        credential: Option<rig_core::wire::Secret>,
+    },
+    ChatGpt(rig_core::wire::Secret),
+}
+
+impl Route {
+    pub(crate) fn worker(
+        &self,
+        prefs: AgentPreferences,
+        workshop_epoch: Option<Instant>,
+    ) -> Result<crate::Worker, String> {
+        match self {
+            Self::Configured => crate::Worker::spawn_isolated(prefs, workshop_epoch),
+            Self::Relay {
+                endpoint,
+                credential,
+            } if prefs.provider == "openai" && endpoint == &prefs.url => {
+                crate::Worker::spawn_isolated_relay(
+                    prefs,
+                    credential.as_ref().map(|secret| secret.expose().to_owned()),
+                    workshop_epoch,
+                )
+            }
+            Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+            Self::ChatGpt(token) if prefs.provider == "chatgpt" => {
+                crate::Worker::spawn_isolated_relay(
+                    prefs,
+                    Some(token.expose().to_owned()),
+                    workshop_epoch,
+                )
+            }
+            Self::ChatGpt(_) => Err("Workshop ChatGPT connection changed.".into()),
+        }
+    }
+    fn summary(
+        &self,
+        prefs: AgentPreferences,
+        instructions: String,
+        input: String,
+        max_tokens: u64,
+        timeout: Duration,
+    ) -> Result<crate::completion::CompletionJob, String> {
+        match self {
+            Self::Configured => {
+                crate::completion::start(prefs, instructions, input, max_tokens, timeout)
+            }
+            Self::Relay {
+                endpoint,
+                credential,
+            } if prefs.provider == "openai" && endpoint == &prefs.url => {
+                crate::completion::start_relay(
+                    prefs,
+                    credential.as_ref().map(|secret| secret.expose().to_owned()),
+                    instructions,
+                    input,
+                    max_tokens,
+                    timeout,
+                )
+            }
+            Self::Relay { .. } => Err("Workshop relay endpoint changed".into()),
+            Self::ChatGpt(token) if prefs.provider == "chatgpt" => crate::completion::start_relay(
+                prefs,
+                Some(token.expose().to_owned()),
+                instructions,
+                input,
+                max_tokens,
+                timeout,
+            ),
+            Self::ChatGpt(_) => Err("Workshop ChatGPT connection changed.".into()),
+        }
+    }
+}
+
+impl Command {
+    /// Bind a generation request and its follow-up jobs to a specific relay.
+    /// Even an anonymous relay must bypass ambient provider credentials.
+    pub fn via_relay(self, credential: Option<String>) -> Result<Self, String> {
+        let prefs = self.model_preferences()?;
+        crate::backends::Backend::relay_options(prefs, credential.clone(), false)?;
+        let route = Route::Relay {
+            endpoint: prefs.url.clone(),
+            credential: credential.map(rig_core::wire::Secret::from),
+        };
+        Ok(self.with_connection(route))
+    }
+
+    /// Bind a generation request and its follow-up jobs to a signed-in ChatGPT connection.
+    pub fn via_chatgpt(self, access_token: String) -> Result<Self, String> {
+        crate::backends::Backend::for_chatgpt(self.model_preferences()?, access_token.clone())?;
+        Ok(self.with_connection(Route::ChatGpt(access_token.into())))
+    }
+
+    fn model_preferences(&self) -> Result<&AgentPreferences, String> {
+        match self {
+            Self::Send(_, prefs, _)
+            | Self::AnswerChoice(_, _, _, prefs)
+            | Self::SendTo(_, _, prefs, _)
+            | Self::QueuedTo(_, _, prefs, _)
+            | Self::Select(_, prefs, _)
+            | Self::Recover(_, prefs)
+            | Self::Retry(_, prefs) => Ok(prefs),
+            _ => Err("Expected a Workshop model request".into()),
+        }
+    }
+
+    fn with_connection(self, route: Route) -> Self {
+        Self::ViaRelay(RelayCommand {
+            command: Box::new(self),
+            route,
+        })
+    }
+}
+
+/// A message waiting for the workshop to finish the current round.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueuedBrief {
+    /// The user's instruction, independent of any later draft.
+    pub text: String,
+    /// References chosen when the message was queued.
+    pub attachments: Vec<PathBuf>,
+}
+
+impl QueuedBrief {
+    /// Move an existing message to the front without disturbing the order of the others.
+    pub fn prioritize(queue: &mut std::collections::VecDeque<Self>, index: usize) -> bool {
+        let Some(message) = queue.remove(index) else {
+            return false;
+        };
+        queue.push_front(message);
+        true
+    }
+}
+
 /// Commands accepted by the background workshop owner.
 pub enum Command {
+    /// A request bound by [Command::via_relay] or [Command::via_chatgpt].
+    ViaRelay(RelayCommand),
     /// Create an independent song conversation. Work in the one being left carries on.
     NewThread,
+    /// Read local failure details for a candidate in this conversation.
+    ToolFailures(String, u64),
     /// Open a conversation by its host-assigned identity. Work in the one being left carries on.
     OpenThread(String),
     /// Rename an exact conversation.
@@ -58,6 +208,16 @@ pub enum Command {
     /// [`Command::Send`] aimed at an exact conversation, which need not be the open one: a
     /// message queued in a conversation the user has left goes out once that one is idle.
     SendTo(String, String, Box<AgentPreferences>, Vec<PathBuf>),
+    /// Deliver a waiting brief without replacing a newer draft. The receipt reports
+    /// whether the owner accepted the message into this conversation's history.
+    QueuedTo(
+        String,
+        QueuedBrief,
+        Box<AgentPreferences>,
+        mpsc::Sender<bool>,
+    ),
+    /// Answer the latest director question without consuming the typed draft or its files.
+    AnswerChoice(String, usize, Vec<usize>, Box<AgentPreferences>),
     /// Choose an exact completed candidate without closing the conversation.
     Select(u64, Box<AgentPreferences>, String),
     /// Retry only this candidate in a new artifact directory.
@@ -78,6 +238,22 @@ pub enum Command {
     Forget,
     /// Remove one incorrect or no-longer-relevant preference observation.
     ForgetChoice(String, u64),
+}
+
+/// Live production across the open and parked conversations.
+#[derive(Default)]
+pub struct CompositionProgress {
+    /// Number of conversations with an active director.
+    pub planning: usize,
+    /// Number of active candidates in each host stage.
+    pub stages: BTreeMap<String, usize>,
+    /// Terminal failures in this worker's lifetime. Restored errors and manual stops do not count.
+    pub failures: u64,
+    /// Latest bounded terminal diagnostic, including parked threads. Never display it
+    /// verbatim in notifications. Use only to select a fixed localized message.
+    pub last_failure: Option<Arc<str>>,
+    /// Thread that failed, including when it was parked during generation.
+    pub last_failure_thread: Option<Arc<str>>,
 }
 
 /// Full UI snapshot, containing immutable shared audition buffers.
@@ -104,6 +280,9 @@ pub struct Snapshot {
     /// The composer's own latest account of what it is doing, from its report_status calls.
     /// Shown only while its stage is the composer's; see [`Snapshot::status_line`].
     pub status: BTreeMap<u64, String>,
+    /// Latest failed result per candidate and tool. Local UI only, never model context.
+    /// Absent until inspected. Empty when no local reason was recorded.
+    pub tool_failures: BTreeMap<u64, BTreeMap<String, Arc<str>>>,
     /// The director is responding.
     pub planning: bool,
     /// Preference evidence the user may inspect or clear.
@@ -113,6 +292,8 @@ pub struct Snapshot {
     /// Conversations whose director or composers are at work, the open one included. A
     /// conversation left while busy keeps working in the background until it is done.
     pub working: BTreeSet<String>,
+    /// Window-wide composition state, including activity in parked conversations.
+    pub composition: CompositionProgress,
     /// How many commands the owner had handled when this snapshot was taken, to compare with
     /// [`Workshop::sent`]: a snapshot that has caught up has seen the effect of every send.
     pub handled: u64,
@@ -184,10 +365,12 @@ impl Workshop {
                         running_since: BTreeMap::new(),
                         live_timings: BTreeMap::new(),
                         status: BTreeMap::new(),
+                        tool_failures: BTreeMap::new(),
                         planning: false,
                         preferences: Preferences::default(),
                         error: Some(error),
                         working: BTreeSet::new(),
+                        composition: CompositionProgress::default(),
                         handled: 0,
                     });
                 }
@@ -246,14 +429,24 @@ pub fn handoff(
     library: Store,
     document: Document,
 ) -> Result<(auris_session::conversations::ConversationStore, String), String> {
-    use auris_session::conversations::{
-        ConversationContent, ConversationMessage, ConversationStore,
-    };
+    use auris_session::conversations::ConversationStore;
     let store = if unsaved {
         ConversationStore::for_unsaved_document(&folder)?
     } else {
         ConversationStore::for_project(&folder)
     };
+    let id = handoff_into(&store, library, document)?;
+    Ok((store, id))
+}
+
+/// Create a fresh chat in the editor's current store, including app-private recovery stores.
+/// This only writes local history. No request is dispatched to a provider.
+pub fn handoff_into(
+    store: &auris_session::conversations::ConversationStore,
+    library: Store,
+    document: Document,
+) -> Result<String, String> {
+    use auris_session::conversations::{ConversationContent, ConversationMessage};
     let mut conversation = store.create()?;
     let mut memory = crate::memory::Memory::default();
     let mut pending = String::new();
@@ -317,7 +510,7 @@ pub fn handoff(
     conversation.transcript.attachments = document.draft_attachments;
     store.save(&conversation.info.id, &conversation.transcript)?;
     memory.save(&store.memory_path(&conversation.info.id)?)?;
-    Ok((store, conversation.info.id))
+    Ok(conversation.info.id)
 }
 
 /// The most projects one conversation may have attached over its whole life.
@@ -446,15 +639,16 @@ fn decision(text: &str) -> Result<Decision, String> {
     if text.len() > 100_000 {
         return Err("Director response is too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
-    let value: Decision =
-        serde_json::from_str(text).map_err(|e| format!("Invalid director response: {e}"))?;
+    let text = crate::json_reply::body(text);
+    if text.is_empty() {
+        return Err("Empty director response".into());
+    }
+    // Serde data errors can echo arbitrary fields from the model reply.
+    let value: Decision = serde_json::from_str(text).map_err(|e| match e.classify() {
+        serde_json::error::Category::Eof => "Incomplete director response",
+        serde_json::error::Category::Data => "Invalid director fields",
+        _ => "Invalid director response",
+    })?;
     if value.reply.trim().is_empty()
         || value.reply.chars().count() > 4000
         || value.directions.len() > 3
@@ -558,7 +752,7 @@ fn numbered_choices(reply: &str) -> Option<(String, auris_session::choices::Choi
 }
 
 enum JobEvent {
-    Tool(u64, String, Option<bool>, ToolObservation),
+    Tool(u64, String, Option<Result<(), String>>, ToolObservation),
     ModelWait(u64, Instant, bool),
     /// Input and output tokens one model turn reported.
     Tokens(u64, u64, u64),
@@ -623,7 +817,11 @@ fn observe_tool_event(
         let _ = sender.send(JobEvent::Tool(
             candidate,
             name.into(),
-            Some(event["ok"] == true),
+            Some(if event["ok"] == true {
+                Ok(())
+            } else {
+                Err(composer_log::failure_text(event))
+            }),
             ToolObservation { call_id: id, at },
         ));
     }
@@ -642,6 +840,7 @@ struct Owner {
     preference_digest_failed: usize,
     planned_parent: Option<u64>,
     selection_followup: bool,
+    route: Route,
     prefs: AgentPreferences,
     jobs: BTreeMap<u64, Arc<AtomicBool>>,
     waiting: std::collections::VecDeque<(Candidate, AgentPreferences)>,
@@ -658,6 +857,15 @@ struct Owner {
     parked_changed: bool,
     /// Commands handled by this window's owner so far; carried across conversation changes.
     handled: u64,
+    /// Shared by all the conversation owners in this window, including short-lived parked owners.
+    failures: Arc<std::sync::Mutex<FailureState>>,
+}
+
+#[derive(Default)]
+struct FailureState {
+    thread: Option<Arc<str>>,
+    count: u64,
+    latest: Option<Arc<str>>,
 }
 
 impl Drop for Owner {
@@ -755,6 +963,7 @@ impl Owner {
             .collect();
         Self {
             lease: None,
+            route: Route::Configured,
             prefs: settings.agent.clone(),
             store,
             settings,
@@ -775,6 +984,7 @@ impl Owner {
             is_parked: false,
             parked_changed: false,
             handled: 0,
+            failures: Default::default(),
             snapshot: Snapshot {
                 threads,
                 document,
@@ -786,10 +996,12 @@ impl Owner {
                 running_since: BTreeMap::new(),
                 live_timings: BTreeMap::new(),
                 status: BTreeMap::new(),
+                tool_failures: BTreeMap::new(),
                 planning: false,
                 preferences,
                 error,
                 working: BTreeSet::new(),
+                composition: CompositionProgress::default(),
                 handled: 0,
             },
         }
@@ -826,6 +1038,21 @@ impl Owner {
         if self.busy() {
             working.insert(self.thread_id().to_owned());
         }
+        let mut composition = {
+            let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+            CompositionProgress {
+                failures: failures.count,
+                last_failure: failures.latest.clone(),
+                last_failure_thread: failures.thread.clone(),
+                ..Default::default()
+            }
+        };
+        for owner in std::iter::once(&*self).chain(self.parked.values()) {
+            composition.planning += usize::from(owner.planner.is_some());
+            for stage in owner.snapshot.progress.values() {
+                *composition.stages.entry(stage.clone()).or_default() += 1;
+            }
+        }
         let _ = self.events.send(Snapshot {
             threads: self.snapshot.threads.clone(),
             document: self.snapshot.document.clone(),
@@ -837,10 +1064,12 @@ impl Owner {
             running_since: self.snapshot.running_since.clone(),
             live_timings: self.snapshot.live_timings.clone(),
             status: self.snapshot.status.clone(),
+            tool_failures: self.snapshot.tool_failures.clone(),
             planning: self.planner.is_some(),
             preferences: self.snapshot.preferences.clone(),
             error: self.snapshot.error.clone(),
             working,
+            composition,
             handled: self.handled,
         });
     }
@@ -850,8 +1079,9 @@ impl Owner {
             match commands.recv_timeout(Duration::from_millis(25)) {
                 Ok(command) => {
                     self.handled += 1;
+                    let save = !matches!(command, Command::ToolFailures(..));
                     self.command(command);
-                    self.publish(true);
+                    self.publish(save);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -922,6 +1152,19 @@ impl Owner {
             self.publish(false);
         }
     }
+    fn record_failure(&self, error: &str) {
+        let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        failures.count += 1;
+        failures.thread = Some(Arc::from(self.thread_id()));
+        // Never keep an unbounded provider response or match a truncated prefix.
+        failures.latest = (error.len() <= 1024).then(|| Arc::from(error));
+    }
+
+    fn failed_composition(&mut self, error: String) {
+        self.record_failure(&error);
+        self.snapshot.error = Some(error);
+    }
+
     /// Take in the director's answer and the composers' events for this conversation.
     fn tick(&mut self) {
         if !self.waiting.is_empty() {
@@ -931,7 +1174,7 @@ impl Owner {
             if let Some(answer) = self.planner.as_mut().and_then(|p| p.poll_text()) {
                 self.planner = None;
                 match answer.and_then(|text| decision(&text)) {
-                    Err(e) => self.snapshot.error = Some(e),
+                    Err(e) => self.failed_composition(e),
                     Ok(mut answer) => {
                         // After "Continue with this song" the suggestions are always a card,
                         // even from a model that wrote them as a numbered list anyway.
@@ -994,30 +1237,37 @@ impl Owner {
                             .flat_map(|r| &mut r.candidates)
                             .find(|c| c.id == id)
                         {
-                            let elapsed_us = match (self.snapshot.live_timings.get_mut(&id), result)
-                            {
-                                (Some(timing), None) => {
-                                    timing.tool_started(
+                            let elapsed_us =
+                                match (self.snapshot.live_timings.get_mut(&id), &result) {
+                                    (Some(timing), None) => {
+                                        timing.tool_started(
+                                            &mut candidate.production.timing,
+                                            observed.at,
+                                            observed.call_id,
+                                            name.clone(),
+                                        );
+                                        0
+                                    }
+                                    (Some(timing), Some(_)) => timing.tool_finished(
                                         &mut candidate.production.timing,
                                         observed.at,
-                                        observed.call_id,
-                                        name.clone(),
-                                    );
-                                    0
-                                }
-                                (Some(timing), Some(_)) => timing.tool_finished(
-                                    &mut candidate.production.timing,
-                                    observed.at,
-                                    &observed.call_id,
-                                ),
-                                (None, _) => 0,
-                            };
-                            let usage = candidate.tools.entry(name).or_default();
+                                        &observed.call_id,
+                                    ),
+                                    (None, _) => 0,
+                                };
+                            let usage = candidate.tools.entry(name.clone()).or_default();
                             usage.elapsed_us = usage.elapsed_us.saturating_add(elapsed_us);
                             match result {
                                 None => usage.total += 1,
-                                Some(true) => usage.succeeded += 1,
-                                Some(false) => usage.failed += 1,
+                                Some(Ok(())) => usage.succeeded += 1,
+                                Some(Err(reason)) => {
+                                    usage.failed += 1;
+                                    self.snapshot
+                                        .tool_failures
+                                        .entry(id)
+                                        .or_default()
+                                        .insert(name, reason.into());
+                                }
                             }
                         }
                         self.publish(true);
@@ -1098,7 +1348,9 @@ impl Owner {
                             }
                             candidate.error = Some(error);
                         }
-                        self.snapshot.progress.insert(id, "recovering".into());
+                        if !self.jobs[&id].load(Ordering::Acquire) {
+                            self.snapshot.progress.insert(id, "recovering".into());
+                        }
                         // A new attempt has not said what it is doing yet.
                         self.snapshot.status.remove(&id);
                         self.publish(true);
@@ -1107,8 +1359,11 @@ impl Owner {
                         if stage == "planning" {
                             self.snapshot.status.remove(&id);
                         }
-                        self.snapshot.progress.insert(id, stage);
-                        self.publish(false);
+                        if !self.jobs[&id].load(Ordering::Acquire) {
+                            self.snapshot.progress.insert(id, stage);
+                            self.parked_changed |= self.is_parked;
+                            self.publish(false);
+                        }
                     }
                     JobEvent::Status(id, status) if self.jobs.contains_key(&id) => {
                         self.snapshot.status.insert(id, status);
@@ -1119,6 +1374,9 @@ impl Owner {
                             .jobs
                             .remove(&id)
                             .is_none_or(|c| c.load(Ordering::Acquire));
+                        if !cancelled && let Err(error) = &result {
+                            self.record_failure(error);
+                        }
                         self.snapshot.progress.remove(&id);
                         self.snapshot.status.remove(&id);
                         let started = self.snapshot.running_since.remove(&id);
@@ -1195,34 +1453,203 @@ impl Owner {
         match command {
             Command::ThreadDraft(thread, ..)
             | Command::Feedback(thread, ..)
+            | Command::QueuedTo(thread, ..)
             | Command::SendTo(thread, ..) => Some(thread),
             _ => None,
         }
     }
     fn command(&mut self, command: Command) {
+        match command {
+            Command::ViaRelay(request) => self.dispatch(*request.command, request.route),
+            other => self.dispatch(other, Route::Configured),
+        }
+    }
+    fn submit_brief(
+        &mut self,
+        text: String,
+        prefs: AgentPreferences,
+        attachments: Vec<PathBuf>,
+        route: Route,
+        preserve_draft: bool,
+    ) {
+        if text.trim().is_empty() || text.chars().count() > 16000 {
+            self.failed_composition("Enter 1..16000 characters".into());
+            return;
+        }
+        if !preserve_draft {
+            self.snapshot.document.draft = text.clone();
+            self.snapshot.document.draft_attachments = attachments.clone();
+        }
+        self.route = route;
+        self.prefs = prefs;
+        // The conversation keeps its own copies of project attachments for composers to use.
+        let (projects, attachments): (Vec<_>, Vec<_>) = attachments
+            .into_iter()
+            .partition(|path| is_project_file(path));
+        let attachments = match crate::validate_attachments(&self.prefs, &attachments)
+            .and_then(|()| self.store.capture_attachments(&attachments))
+        {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.failed_composition(error);
+                return;
+            }
+        };
+        let mut references = match capture_references(&attachments) {
+            Ok(references) => references,
+            Err(error) => {
+                self.failed_composition(error);
+                return;
+            }
+        };
+        self.selection_followup = false;
+        self.planned_parent = self
+            .snapshot
+            .document
+            .continuation_candidate()
+            .map(|c| c.id);
+        self.snapshot.error = None;
+        match auris_session::workshop::load_preferences() {
+            Ok(preferences) => self.snapshot.preferences = preferences,
+            Err(e) => {
+                self.failed_composition(e);
+                return;
+            }
+        }
+        let inputs = match self.capture_inputs(&projects) {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                self.failed_composition(error);
+                return;
+            }
+        };
+        references.extend(inputs.iter().map(input_reference));
+        self.snapshot.document.next_id += inputs.len() as u64;
+        self.snapshot.document.inputs.extend(inputs);
+        if !preserve_draft {
+            self.snapshot.document.draft.clear();
+            self.snapshot.document.draft_attachments.clear();
+        }
+        self.snapshot.document.messages.push(Message {
+            choices: None,
+            user: true,
+            text,
+            references,
+            attachments,
+        });
+        let selected = self.snapshot.document.continuation_candidate();
+        let voices = auris_session::library::voices_with_settings(&self.settings);
+        let candidate_history: Vec<_> = self.snapshot.document.rounds.iter().enumerate().map(|(round_index, round)| {
+                    json!({"after_message": round.after_message, "candidates": round.candidates.iter().enumerate().map(|(position, candidate)| {
+                        json!({"id": candidate.id, "label": auris_session::workshop::candidate_label(round_index, position), "parent": candidate.parent,
+                            "title": candidate.direction.title, "description": candidate.direction.description,
+                            "feedback": candidate.feedback})
+                    }).collect::<Vec<_>>()})
+                }).collect();
+        let prompt = json!({"conversation_summary": conversation_summary(&self.snapshot.document),
+                    "conversation": self.snapshot.document.model_messages(), "selected": selected, "selected_score":self.planned_parent.and_then(|id| self.snapshot.candidates.get(&id)).map(|c| c.workshop_outline()),
+                    "candidate_history": candidate_history,
+                    "input_projects": input_projects(&self.snapshot.document),
+                    "preference_evidence": self.snapshot.preferences.context(), "installed_voices": voices}).to_string();
+        let references = self
+            .snapshot
+            .document
+            .messages
+            .iter()
+            .rev()
+            .find(|message| !message.attachments.is_empty())
+            .map(|message| message.attachments.as_slice())
+            .unwrap_or_default();
+        let references = self.store.owned_attachments(references);
+        match crate::song_ideas::SongPlanner::conversation_with_attachments(
+            self.prefs.clone(),
+            prompt,
+            &references,
+            &self.route,
+        ) {
+            Ok(planner) => self.planner = Some(planner),
+            Err(e) => self.failed_composition(e),
+        }
+    }
+
+    fn dispatch(&mut self, command: Command, route: Route) {
         if let Some(thread) = Self::addressee(&command)
             && thread != self.thread_id()
             && !self.is_parked
         {
             let thread = thread.to_owned();
-            if matches!(command, Command::SendTo(..))
+            if matches!(command, Command::SendTo(..) | Command::QueuedTo(..))
                 && !self.parked.contains_key(&thread)
                 && let Err(error) = self.park(&thread)
             {
-                self.snapshot.error = Some(error);
+                self.failed_composition(error);
                 return;
             }
             if let Some(owner) = self.parked.get_mut(&thread) {
-                owner.command(command);
+                owner.dispatch(command, route);
                 owner.publish(true);
                 return;
             }
         }
+        if let Command::QueuedTo(thread, brief, prefs, receipt) = command {
+            if thread != self.thread_id() || self.busy() || self.snapshot.document.archived {
+                let _ = receipt.send(false);
+                return;
+            }
+            let before = self.snapshot.document.messages.len();
+            self.submit_brief(brief.text, *prefs, brief.attachments, route, true);
+            let _ = receipt.send(self.snapshot.document.messages.len() > before);
+            return;
+        }
+        let answering = matches!(command, Command::AnswerChoice(..));
         let command = match command {
+            Command::AnswerChoice(thread, index, picked, prefs) => {
+                let doc = &self.snapshot.document;
+                if thread != doc.thread_id || index.checked_add(1) != Some(doc.messages.len()) {
+                    return;
+                }
+                let message = &doc.messages[index];
+                let Some(answer) = message
+                    .choices
+                    .as_ref()
+                    .filter(|_| !message.user)
+                    .and_then(|card| card.answer(&picked))
+                else {
+                    return;
+                };
+                Command::Send(answer, prefs, Vec::new())
+            }
             Command::SendTo(_, text, prefs, attachments) => Command::Send(text, prefs, attachments),
             command => command,
         };
         match command {
+            Command::ToolFailures(thread, id) => {
+                if thread != self.thread_id() {
+                    return;
+                }
+                let Some(candidate) = self
+                    .snapshot
+                    .document
+                    .rounds
+                    .iter()
+                    .flat_map(|r| &r.candidates)
+                    .find(|c| c.id == id)
+                else {
+                    return;
+                };
+                let current = self.snapshot.tool_failures.entry(id).or_default();
+                if candidate.tools.iter().any(|(name, usage)| {
+                    usage.failed > 0 && current.get(name).is_none_or(|text| text.is_empty())
+                }) {
+                    let mut saved = composer_log::failures(&self.store.candidate_path(id));
+                    for (name, usage) in &candidate.tools {
+                        if usage.failed > 0 && current.get(name).is_none_or(|text| text.is_empty())
+                        {
+                            current.insert(name.clone(), saved.remove(name).unwrap_or_default());
+                        }
+                    }
+                }
+            }
             Command::NewThread => {
                 if let Err(error) = self.change_thread(None) {
                     self.snapshot.error = Some(error);
@@ -1292,99 +1719,7 @@ impl Owner {
             Command::Send(text, prefs, attachments)
                 if self.planner.is_none() && self.jobs.is_empty() =>
             {
-                if text.trim().is_empty() || text.chars().count() > 16000 {
-                    self.snapshot.error = Some("Enter 1..16000 characters".into());
-                    return;
-                }
-                self.snapshot.document.draft = text.clone();
-                self.snapshot.document.draft_attachments = attachments.clone();
-                self.prefs = *prefs;
-                // Another Auris project is not a reference to read but a song to take bars
-                // of: the conversation keeps its own copy and the composers place from it.
-                let (projects, attachments): (Vec<_>, Vec<_>) = attachments
-                    .into_iter()
-                    .partition(|path| is_project_file(path));
-                let inputs = match self.capture_inputs(&projects) {
-                    Ok(inputs) => inputs,
-                    Err(error) => {
-                        self.snapshot.error = Some(error);
-                        return;
-                    }
-                };
-                let attachments = match crate::validate_attachments(&self.prefs, &attachments)
-                    .and_then(|()| self.store.capture_attachments(&attachments))
-                {
-                    Ok(paths) => paths,
-                    Err(error) => {
-                        self.snapshot.error = Some(error);
-                        return;
-                    }
-                };
-                let mut references = match capture_references(&attachments) {
-                    Ok(references) => references,
-                    Err(error) => {
-                        self.snapshot.error = Some(error);
-                        return;
-                    }
-                };
-                references.extend(inputs.iter().map(input_reference));
-                self.snapshot.document.next_id += inputs.len() as u64;
-                self.snapshot.document.inputs.extend(inputs);
-                self.selection_followup = false;
-                self.planned_parent = self
-                    .snapshot
-                    .document
-                    .continuation_candidate()
-                    .map(|c| c.id);
-                self.snapshot.error = None;
-                match auris_session::workshop::load_preferences() {
-                    Ok(preferences) => self.snapshot.preferences = preferences,
-                    Err(e) => {
-                        self.snapshot.error = Some(e);
-                        return;
-                    }
-                }
-                self.snapshot.document.draft.clear();
-                self.snapshot.document.draft_attachments.clear();
-                self.snapshot.document.messages.push(Message {
-                    choices: None,
-                    user: true,
-                    text,
-                    references,
-                    attachments,
-                });
-                let selected = self.snapshot.document.continuation_candidate();
-                let voices = auris_session::library::voices_with_settings(&self.settings);
-                let candidate_history: Vec<_> = self.snapshot.document.rounds.iter().enumerate().map(|(round_index, round)| {
-                    json!({"after_message": round.after_message, "candidates": round.candidates.iter().enumerate().map(|(position, candidate)| {
-                        json!({"id": candidate.id, "label": auris_session::workshop::candidate_label(round_index, position), "parent": candidate.parent,
-                            "title": candidate.direction.title, "description": candidate.direction.description,
-                            "feedback": candidate.feedback})
-                    }).collect::<Vec<_>>()})
-                }).collect();
-                let prompt = json!({"conversation_summary": conversation_summary(&self.snapshot.document),
-                    "conversation": self.snapshot.document.model_messages(), "selected": selected, "selected_score":self.planned_parent.and_then(|id| self.snapshot.candidates.get(&id)).map(|c| c.workshop_outline()),
-                    "candidate_history": candidate_history,
-                    "input_projects": input_projects(&self.snapshot.document),
-                    "preference_evidence": self.snapshot.preferences.context(), "installed_voices": voices}).to_string();
-                let references = self
-                    .snapshot
-                    .document
-                    .messages
-                    .iter()
-                    .rev()
-                    .find(|message| !message.attachments.is_empty())
-                    .map(|message| message.attachments.as_slice())
-                    .unwrap_or_default();
-                let references = self.store.owned_attachments(references);
-                match crate::song_ideas::SongPlanner::conversation_with_attachments(
-                    self.prefs.clone(),
-                    prompt,
-                    &references,
-                ) {
-                    Ok(planner) => self.planner = Some(planner),
-                    Err(e) => self.snapshot.error = Some(e),
-                }
+                self.submit_brief(text, *prefs, attachments, route, answering);
             }
             Command::Select(id, prefs, message) if self.snapshot.candidates.contains_key(&id) => {
                 if self.selection_followup
@@ -1437,6 +1772,7 @@ impl Owner {
                         Err(e) => self.snapshot.error = Some(e),
                     }
                 }
+                self.route = route;
                 self.prefs = *prefs;
                 self.selection_followup = true;
                 self.planned_parent = Some(id);
@@ -1465,9 +1801,14 @@ impl Owner {
                     "preference_recorded":recorded,
                     "instruction":"Acknowledge the selected song and propose 3 to 5 concrete, distinct arrangement or improvement options as a choices card with multiple true, so several can be combined, grounded in this song and the conversation. Ask which to pursue in its question and invite a custom request in reply; do not list the options in reply. Mention preference recording only if preference_recorded is true. Return an empty directions array; selection requests suggestions, not another production batch. Do not claim to have listened."
                 }).to_string();
-                match crate::song_ideas::SongPlanner::conversation(self.prefs.clone(), prompt) {
+                match crate::song_ideas::SongPlanner::conversation_with_attachments(
+                    self.prefs.clone(),
+                    prompt,
+                    &[],
+                    &self.route,
+                ) {
                     Ok(planner) => self.planner = Some(planner),
-                    Err(e) => self.snapshot.error = Some(e),
+                    Err(e) => self.failed_composition(e),
                 }
             }
             Command::Recover(id, prefs)
@@ -1485,6 +1826,7 @@ impl Owner {
                 if let Some(candidate) = candidate {
                     candidate.recoveries = 0;
                     let candidate = candidate.clone();
+                    self.route = route;
                     self.prefs = *prefs;
                     self.launch(candidate);
                 }
@@ -1503,6 +1845,7 @@ impl Owner {
                     .find(|c| c.id == id)
                     .cloned();
                 if let Some(mut candidate) = candidate {
+                    self.route = route;
                     self.prefs = *prefs;
                     self.snapshot.document.next_id += 1;
                     candidate.id = self.snapshot.document.next_id;
@@ -1617,8 +1960,11 @@ impl Owner {
             && let Some(to) = self.snapshot.document.digest_due()
             && to > self.conversation_digest_failed
         {
-            self.conversation_digest =
-                digest::ConversationDigest::start(&self.prefs, &self.snapshot.document);
+            self.conversation_digest = digest::ConversationDigest::start(
+                &self.route,
+                &self.prefs,
+                &self.snapshot.document,
+            );
             if self.conversation_digest.is_none() {
                 self.conversation_digest_failed = to;
             }
@@ -1627,8 +1973,11 @@ impl Owner {
             && let Some(folded) = self.snapshot.preferences.digest_due().map(<[_]>::len)
             && folded > self.preference_digest_failed
         {
-            self.preference_digest =
-                digest::PreferenceDigest::start(&self.prefs, &self.snapshot.preferences);
+            self.preference_digest = digest::PreferenceDigest::start(
+                &self.route,
+                &self.prefs,
+                &self.snapshot.preferences,
+            );
             if self.preference_digest.is_none() {
                 self.preference_digest_failed = folded;
             }
@@ -1651,6 +2000,7 @@ impl Owner {
         store.load()?;
         let mut owner = Self::new(store, self.settings.clone(), self.events.clone());
         owner.lease = Some(lease);
+        owner.failures = self.failures.clone();
         owner.is_parked = true;
         self.parked.insert(id.to_owned(), owner);
         Ok(())
@@ -1688,6 +2038,7 @@ impl Owner {
         self.store.save(&self.snapshot.document)?;
         next.parked = std::mem::take(&mut self.parked);
         next.handled = self.handled;
+        next.failures = self.failures.clone();
         let mut previous = std::mem::replace(self, next);
         if let Ok(threads) = self.store.threads() {
             self.snapshot.threads = threads;
@@ -1770,6 +2121,7 @@ impl Owner {
             .live_timings
             .insert(candidate.id, LiveTiming::new(started));
         let settings = self.settings.clone();
+        let route = self.route.clone();
         let sender = self.job_sender.clone();
         let folder = self.store.candidate_path(candidate.id);
         let parent = candidate
@@ -1808,7 +2160,7 @@ impl Owner {
                     wait_for_recovery,
                     |candidate| {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            compose(
+                            compose_guided(
                                 candidate,
                                 prefs.clone(),
                                 settings.clone(),
@@ -1817,6 +2169,8 @@ impl Owner {
                                 &cancel,
                                 &sender,
                                 &references,
+                                Guidance::Full,
+                                &route,
                             )
                         }))
                         .unwrap_or_else(|_| Err(AttemptError::permanent("Candidate worker failed")))
@@ -1831,7 +2185,7 @@ impl Owner {
                 self.snapshot.progress.remove(&id);
                 self.snapshot.running_since.remove(&id);
                 self.snapshot.live_timings.remove(&id);
-                self.snapshot.error = Some(e.to_string());
+                self.failed_composition(e.to_string());
             }
         }
     }
@@ -1866,6 +2220,17 @@ struct AttemptError {
 }
 
 impl AttemptError {
+    fn from_event(event: &serde_json::Value) -> Self {
+        let message = event["message"].as_str().unwrap_or("Candidate failed");
+        // Older workers omit the retry hint. Preserve their recovery behavior,
+        // including the independent limit on automatic tool calls.
+        if event["retryable"] == false || crate::tool_calls::limit_from_error(message).is_some() {
+            Self::permanent(message)
+        } else {
+            message.into()
+        }
+    }
+
     fn permanent(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
@@ -2075,6 +2440,17 @@ fn input_projects(document: &Document) -> Vec<serde_json::Value> {
         .collect()
 }
 
+type LibraryOptions = Box<dyn Fn(SessionOptions) -> SessionOptions + Send + Sync>;
+static LIBRARY_OPTIONS: std::sync::OnceLock<LibraryOptions> = std::sync::OnceLock::new();
+
+/// Bind the process's app-private library locations before starting any workshops.
+/// Resolve mutable preferences on each candidate and input capture, including retakes.
+pub fn configure_workshop_libraries(
+    resolve: impl Fn(SessionOptions) -> SessionOptions + Send + Sync + 'static,
+) {
+    LIBRARY_OPTIONS.get_or_init(|| Box::new(resolve));
+}
+
 fn candidate_options(settings: &Settings) -> SessionOptions {
     let installed = !cfg!(test);
     let mut options = SessionOptions::headless()
@@ -2095,6 +2471,9 @@ fn candidate_options(settings: &Settings) -> SessionOptions {
             )
             .with_voice_ranges(auris_session::voice_ranges::VoiceRangeBook::path())
             .with_voice_timbres(auris_session::voice_timbres::VoiceTimbreBook::path());
+    }
+    if let Some(resolve) = LIBRARY_OPTIONS.get() {
+        options = resolve(options);
     }
     options
 }
@@ -2200,6 +2579,7 @@ pub fn compose_trial(
                             &sender,
                             &[],
                             guidance,
+                            &Route::Configured,
                         )
                     }))
                     .unwrap_or_else(|_| Err(AttemptError::permanent("Candidate worker failed")))
@@ -2211,9 +2591,10 @@ pub fn compose_trial(
                 match event {
                     JobEvent::Progress(_, stage) => progress(format!("stage {stage}")),
                     JobEvent::Status(_, status) => progress(format!("status {status}")),
-                    JobEvent::Tool(_, name, Some(ok), _) => {
-                        progress(format!("tool {name} {}", if ok { "ok" } else { "FAILED" }))
-                    }
+                    JobEvent::Tool(_, name, Some(ok), _) => progress(format!(
+                        "tool {name} {}",
+                        if ok.is_ok() { "ok" } else { "FAILED" }
+                    )),
                     JobEvent::Recovering(_, count, error) => {
                         progress(format!("recovering ({count}): {error}"))
                     }
@@ -2239,6 +2620,7 @@ static FOREGROUND_AUDIO_WAITERS: std::sync::atomic::AtomicUsize =
 /// boundaries still checkpoint immediately, and errors flush any pending dirty state.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
 
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "isolated candidate inputs and worker channels"
@@ -2263,6 +2645,7 @@ fn compose(
         sender,
         references,
         Guidance::Full,
+        &Route::Configured,
     )
 }
 
@@ -2292,6 +2675,7 @@ fn compose_guided(
     sender: &mpsc::Sender<JobEvent>,
     references: &[PathBuf],
     guidance: Guidance,
+    route: &Route,
 ) -> Result<SongCandidate, AttemptError> {
     if cancel.load(Ordering::Acquire) {
         return Err("Cancelled".into());
@@ -2503,7 +2887,7 @@ fn compose_guided(
             None => candidate_withheld(&prefs.policy.deny),
         };
         let epoch = Instant::now();
-        let worker = crate::Worker::spawn_workshop(phase_prefs.clone(), epoch)?;
+        let worker = route.worker(phase_prefs.clone(), Some(epoch))?;
         let mut opening = base_assignment.clone();
         let mut score_engaged = false;
         const HOST_SCORE_REASON: &str = "Starting score phase for a new song.";
@@ -2894,17 +3278,7 @@ fn compose_guided(
                         let _ = save_checkpoint(&mut session, &folder);
                         let _ = keep_record(&worker, &folder.join(CHECKPOINT_RECORD));
                     }
-                    let message = event["message"]
-                        .as_str()
-                        .unwrap_or("Candidate failed")
-                        .to_owned();
-                    // Repeating a deliberately exhausted allowance automatically would multiply
-                    // the user's chosen limit. Explicit recovery starts a fresh allowance.
-                    return Err(if crate::tool_calls::limit_from_error(&message).is_some() {
-                        AttemptError::permanent(message)
-                    } else {
-                        message.into()
-                    });
+                    return Err(AttemptError::from_event(&event));
                 }
                 "ended" => {
                     if checkpoint_dirty {
@@ -3346,7 +3720,10 @@ fn live_voices_snapshot(
     settings: &Settings,
 ) -> Result<serde_json::Value, String> {
     let job = session.begin_agent_vocal(
-        auris_session::live_agent::Command::ListVoices { offset: 0 },
+        auris_session::live_agent::Command::ListVoices {
+            offset: 0,
+            speaker_offset: 0,
+        },
         settings.clone(),
     )?;
     let cancel = AtomicBool::new(false);
@@ -3907,7 +4284,7 @@ mod tests {
             JobEvent::Tool(
                 1,
                 "normalize_mix".into(),
-                Some(true),
+                Some(Ok(())),
                 ToolObservation {
                     call_id: "mix".into(),
                     at: at(25),
@@ -3957,6 +4334,113 @@ mod tests {
         assert_eq!(candidate.tools["inspect_audio"].interrupted, 1);
         assert!(candidate.tools["inspect_audio"].elapsed_us >= 10_000_000);
     }
+    #[test]
+    fn workshop_tool_failures_are_local_and_scoped_to_the_open_thread() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().into());
+        let (sender, _events) = mpsc::channel();
+        let mut owner = Owner::new(store.clone(), Settings::default(), sender);
+        owner.snapshot.document.rounds.push(Round {
+            after_message: 0,
+            candidates: vec![assignment()],
+        });
+        owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        let mut log = composer_log::Log::open(&store.candidate_path(1));
+        let mut calls = BTreeMap::new();
+        for event in [
+            serde_json::json!({"event":"call","call_id":"a","tool":"production_record"}),
+            serde_json::json!({"event":"result","call_id":"a","tool":"production_record","ok":false,"text":"missing basis"}),
+        ] {
+            log.observe(&event);
+            observe_tool_event(1, &event, Instant::now(), &mut calls, &owner.job_sender);
+        }
+        owner.tick();
+        assert_eq!(
+            &*owner.snapshot.tool_failures[&1]["production_record"],
+            "missing basis"
+        );
+        assert!(
+            !serde_json::to_string(&owner.snapshot.document)
+                .unwrap()
+                .contains("missing basis")
+        );
+        owner.snapshot.tool_failures.clear();
+        owner.snapshot.document.rounds[0].candidates[0]
+            .tools
+            .insert(
+                "missing_log".into(),
+                auris_session::workshop::ToolUsage {
+                    total: 1,
+                    failed: 1,
+                    ..Default::default()
+                },
+            );
+        owner.command(Command::ToolFailures("other".into(), 1));
+        assert!(owner.snapshot.tool_failures.is_empty());
+        owner.command(Command::ToolFailures(owner.thread_id().to_owned(), 1));
+        assert!(owner.snapshot.tool_failures[&1]["missing_log"].is_empty());
+        assert_eq!(
+            &*owner.snapshot.tool_failures[&1]["production_record"],
+            "missing basis"
+        );
+    }
+
+    #[test]
+    fn composition_status_survives_parked_failures_without_counting_restored_errors_or_stops() {
+        use super::*;
+
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().into());
+        let mut restored = assignment();
+        restored.error = Some("Failed during a previous launch".into());
+        let mut cancelled = assignment();
+        cancelled.id = 2;
+        store
+            .save(&Document {
+                rounds: vec![Round {
+                    after_message: 0,
+                    candidates: vec![restored, cancelled],
+                }],
+                ..Document::default()
+            })
+            .unwrap();
+        let (sender, events) = mpsc::channel();
+        let mut owner = Owner::new(store.clone(), Settings::default(), sender);
+        owner.lease = Some(store.lease().unwrap());
+        owner.publish(false);
+        assert_eq!(events.try_iter().last().unwrap().composition.failures, 0);
+
+        owner.jobs.insert(1, Arc::new(AtomicBool::new(false)));
+        owner.jobs.insert(2, Arc::new(AtomicBool::new(true)));
+        owner.snapshot.progress.insert(2, "stopping".into());
+        owner.command(Command::NewThread);
+        let parked = owner.parked["default"].job_sender.clone();
+        parked.send(JobEvent::Progress(1, "melody".into())).unwrap();
+        owner.tick_parked();
+        let progress = events.try_iter().last().unwrap().composition;
+        assert_eq!(progress.stages["melody"], 1);
+        assert_eq!(progress.stages["stopping"], 1);
+
+        parked
+            .send(JobEvent::Done(1, Err("New failure".into())))
+            .unwrap();
+        parked
+            .send(JobEvent::Done(2, Err("Cancelled".into())))
+            .unwrap();
+        owner.tick_parked();
+        assert!(owner.parked.is_empty());
+        let progress = events.try_iter().last().unwrap().composition;
+        assert!(progress.stages.is_empty());
+        assert_eq!(progress.failures, 1);
+        assert_eq!(progress.last_failure.as_deref(), Some("New failure"));
+        assert_eq!(progress.last_failure_thread.as_deref(), Some("default"));
+
+        owner.command(Command::OpenThread("default".into()));
+        owner.publish(false);
+        assert_eq!(events.try_iter().last().unwrap().composition.failures, 1);
+    }
+
     #[test]
     fn a_conversation_at_work_keeps_working_while_another_is_open() {
         use super::*;
@@ -4230,7 +4714,7 @@ mod tests {
         let observed: Vec<_> = receiver
             .try_iter()
             .map(|event| match event {
-                JobEvent::Tool(id, name, result, _) => (id, name, result),
+                JobEvent::Tool(id, name, result, _) => (id, name, result.map(|r| r.is_ok())),
                 _ => panic!("Expected a tool observation"),
             })
             .collect();
@@ -4432,6 +4916,47 @@ mod tests {
 
     #[test]
     fn unselected_single_song_is_inherited_by_followup_composer_after_reopening() {
+        followup_after_reopening(false);
+    }
+
+    #[test]
+    fn relay_director_and_composer_preserve_the_reopened_score() {
+        followup_after_reopening(true);
+    }
+
+    #[test]
+    fn workshop_relay_rejects_mismatched_endpoints_and_plaintext_tokens() {
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            model: "mock".into(),
+            url: "http://127.0.0.1:12345/v1".into(),
+            ..Default::default()
+        };
+        assert!(
+            Command::Retry(1, Box::new(prefs.clone()))
+                .via_relay(Some("dummy".into()))
+                .is_err()
+        );
+        assert!(Command::Stop(None).via_relay(None).is_err());
+        let route = super::Route::Relay {
+            endpoint: "https://relay.invalid/v1".into(),
+            credential: Some("dummy".into()),
+        };
+        assert!(route.worker(prefs.clone(), None).is_err());
+        assert!(
+            route
+                .summary(
+                    prefs,
+                    String::new(),
+                    String::new(),
+                    32,
+                    Duration::from_secs(1)
+                )
+                .is_err()
+        );
+    }
+
+    fn followup_after_reopening(relay: bool) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::new(dir.path().into());
         let cancel = AtomicBool::new(false);
@@ -4500,7 +5025,7 @@ mod tests {
         ]);
         let (events, snapshots) = mpsc::channel();
         let mut owner = Owner::new(store.clone(), Settings::default(), events);
-        owner.command(Command::Send(
+        let command = Command::Send(
             "Keep the arrangement, but slow it to 90 BPM.".into(),
             Box::new(AgentPreferences {
                 provider: "openai".into(),
@@ -4509,7 +5034,13 @@ mod tests {
                 ..Default::default()
             }),
             vec![],
-        ));
+        );
+        owner.command(if relay {
+            command.via_relay(None).unwrap()
+        } else {
+            command
+        });
+        assert_eq!(matches!(owner.route, super::Route::Relay { .. }), relay);
         assert_eq!(
             owner.planned_parent,
             Some(1),
@@ -4556,6 +5087,86 @@ mod tests {
             prompt["selected_score"]["tracks"][0]["name"],
             "Original drums"
         );
+    }
+
+    #[test]
+    fn workshop_queue_preserves_new_drafts_and_acknowledges_only_accepted_briefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _) = mpsc::channel();
+        let mut owner = Owner::new(Store::new(dir.path().into()), Settings::default(), events);
+        let thread = owner.thread_id().to_owned();
+        owner.snapshot.document.draft = "later".into();
+        let mut queue = ["first", "second", "third"]
+            .map(|text| QueuedBrief {
+                text: text.into(),
+                attachments: vec![],
+            })
+            .into_iter()
+            .collect();
+        assert!(!QueuedBrief::prioritize(&mut queue, 3));
+        assert!(QueuedBrief::prioritize(&mut queue, 1));
+        assert_eq!(queue[1].text, "first");
+        for (text, accepted) in [("", false), ("second", true)] {
+            let (tx, rx) = mpsc::channel();
+            owner.command(Command::QueuedTo(
+                thread.clone(),
+                QueuedBrief {
+                    text: text.into(),
+                    attachments: vec![],
+                },
+                Box::default(),
+                tx,
+            ));
+            assert_eq!(rx.recv().unwrap(), accepted);
+            assert_eq!(owner.snapshot.document.draft, "later");
+        }
+        assert_eq!(owner.snapshot.document.messages.len(), 1);
+        assert_eq!(owner.snapshot.document.messages[0].text, queue[0].text);
+    }
+
+    #[test]
+    fn workshop_choice_preserves_the_draft_and_ignores_stale_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _) = mpsc::channel();
+        let mut owner = Owner::new(Store::new(dir.path().into()), Settings::default(), events);
+        let doc = &mut owner.snapshot.document;
+        let thread = doc.thread_id.clone();
+        doc.draft = "Keep this".into();
+        let path = dir.path().join("unsent.txt");
+        doc.draft_attachments = vec![path.clone()];
+        doc.messages.push(Message {
+            user: false,
+            text: "Tempo".into(),
+            references: vec![],
+            attachments: vec![],
+            choices: Some(
+                serde_json::from_value(
+                    json!({"question":"Tempo?", "options":[{"label":"Slow"},{"label":"Fast"}]}),
+                )
+                .unwrap(),
+            ),
+        });
+        for (thread, index, picks) in [
+            ("other".to_owned(), 0, vec![1]),
+            (thread.clone(), 1, vec![1]),
+            (thread.clone(), 0, vec![8]),
+        ] {
+            owner.command(Command::AnswerChoice(thread, index, picks, Box::default()));
+        }
+        assert_eq!(owner.snapshot.document.messages.len(), 1);
+        owner.command(Command::AnswerChoice(
+            thread.clone(),
+            0,
+            vec![1],
+            Box::default(),
+        ));
+        owner.command(Command::AnswerChoice(thread, 0, vec![0], Box::default()));
+        let doc = &owner.snapshot.document;
+        assert_eq!(doc.messages.len(), 2);
+        assert_eq!(doc.messages[1].text, "Fast");
+        assert!(doc.messages[1].attachments.is_empty());
+        assert_eq!(doc.draft, "Keep this");
+        assert_eq!(doc.draft_attachments, vec![path]);
     }
 
     #[test]
@@ -4619,6 +5230,44 @@ mod tests {
             std::fs::read_to_string(&paths[0]).unwrap(),
             "LYRIC_REFERENCE_夜の雨"
         );
+    }
+
+    #[test]
+    fn editor_handoff_into_private_history_preserves_the_existing_chat() {
+        use auris_session::conversations::ConversationStore;
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        let store =
+            ConversationStore::for_unsaved_document_in(&workspace, &root.path().join("private"))
+                .unwrap();
+        let mut old = store.create().unwrap();
+        old.transcript.draft = "existing draft".into();
+        store.save(&old.info.id, &old.transcript).unwrap();
+        let mut document = Document {
+            selected: Some(7),
+            draft: "continue here".into(),
+            ..Default::default()
+        };
+        document.rounds.push(serde_json::from_value(json!({
+            "after_message":0,
+            "candidates":[
+                {"id":6,"ready":true,"direction":{"title":"Other","description":"other","instructions":"unused assignment"}},
+                {"id":7,"ready":true,"direction":{"title":"Selected","description":"selected","instructions":"keep the bridge"}}
+            ]
+        })).unwrap());
+        let id = handoff_into(&store, Store::new(root.path().into()), document).unwrap();
+        assert_ne!(id, old.info.id);
+        assert_eq!(
+            store.load(&old.info.id).unwrap().transcript.draft,
+            "existing draft"
+        );
+        let chat = store.load(&id).unwrap();
+        assert_eq!(chat.transcript.draft, "continue here");
+        assert!(chat.transcript.queued.is_empty());
+        let memory = crate::memory::Memory::load(&store.memory_path(&id).unwrap()).unwrap();
+        assert!(memory.summary.contains("keep the bridge"));
+        assert!(!memory.summary.contains("unused assignment"));
     }
 
     #[test]
@@ -4894,6 +5543,29 @@ mod tests {
             .agent_source_material(auris_session::source_material::Operation::List)
             .unwrap();
         assert!(listed.contains("\"in_current\":false"), "{listed}");
+    }
+
+    #[test]
+    fn provider_rejections_do_not_restart_the_composer() {
+        let (sender, receiver) = mpsc::channel();
+        let cancel = AtomicBool::new(false);
+        let mut attempts = 0;
+        let event = json!({"event":"error", "message":"Rejected", "retryable":false});
+        let result = recover_candidate::<()>(
+            &assignment(),
+            &cancel,
+            &sender,
+            |_, _| panic!("unexpected backoff"),
+            |_| {
+                attempts += 1;
+                Err(AttemptError::from_event(&event))
+            },
+        );
+        assert_eq!(result.unwrap_err(), "Rejected");
+        assert_eq!(attempts, 1);
+        assert!(receiver.try_recv().is_err());
+        assert!(AttemptError::from_event(&json!({"message":"disconnected"})).retryable);
+        assert!(AttemptError::from_event(&json!({"message":"outage","retryable":true})).retryable);
     }
 
     fn assignment() -> Candidate {
@@ -5551,7 +6223,7 @@ mod tests {
         let completed: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                JobEvent::Tool(_, name, Some(ok), _) => Some((name.as_str(), *ok)),
+                JobEvent::Tool(_, name, Some(ok), _) => Some((name.as_str(), ok.is_ok())),
                 _ => None,
             })
             .collect();
@@ -5594,10 +6266,12 @@ mod tests {
             running_since: BTreeMap::new(),
             live_timings: BTreeMap::new(),
             status: BTreeMap::new(),
+            tool_failures: BTreeMap::new(),
             planning: false,
             preferences: Preferences::default(),
             error: None,
             working: BTreeSet::new(),
+            composition: CompositionProgress::default(),
             handled: 0,
         };
         snapshot.progress.insert(1, "melody".into());
@@ -5647,6 +6321,24 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("not available"));
     }
+    #[test]
+    fn director_response_errors_distinguish_truncation_and_never_echo_input() {
+        for (reply, expected) in [
+            (" ", "Empty director response"),
+            ("{", "Incomplete director response"),
+            ("QA QA", "Invalid director response"),
+            (r#"{"private-field":"secret"}"#, "Invalid director fields"),
+            (
+                r#"{"reply":"ok","directions":[]} {}"#,
+                "Invalid director response",
+            ),
+        ] {
+            assert_eq!(decision(reply).err().unwrap(), expected);
+        }
+        let fenced = "``` JSON\r\n{\"reply\":\"ok\",\"directions\":[]}\r\n```";
+        assert_eq!(decision(fenced).unwrap().reply, "ok");
+    }
+
     #[test]
     fn clarification_does_not_dispatch_composers() {
         assert!(
@@ -5838,15 +6530,19 @@ mod tests {
             })
             .collect();
         assert!(
-            completed.iter().any(|(n, ok)| n == "mix_balance" && *ok),
+            completed
+                .iter()
+                .any(|(n, ok)| n == "mix_balance" && ok.is_ok()),
             "{completed:?}"
         );
         assert!(
-            completed.iter().any(|(n, ok)| n == "listen" && *ok),
+            completed.iter().any(|(n, ok)| n == "listen" && ok.is_ok()),
             "{completed:?}"
         );
         assert!(
-            completed.iter().any(|(n, ok)| n == "tool_help" && *ok),
+            completed
+                .iter()
+                .any(|(n, ok)| n == "tool_help" && ok.is_ok()),
             "{completed:?}"
         );
         let requests = seen.lock().unwrap();

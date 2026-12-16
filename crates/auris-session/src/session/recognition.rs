@@ -529,6 +529,40 @@ impl Session {
         Ok(hex::encode(Sha256::digest(bytes)))
     }
 
+    /// Prepares the editor's written-chord analysis for one note track or the arrangement.
+    ///
+    /// A selected track uses the span of its note clips. With no selection, the analysis covers
+    /// the whole arrangement and reads every pitched note track.
+    pub fn written_chord_analysis_job(
+        &self,
+        track: Option<TrackId>,
+    ) -> Result<ChordAnalysisJob, SessionError> {
+        let tracks: Vec<_> = track.into_iter().collect();
+        let (from, to) = if let Some(track) = track {
+            let track = &self.project.tracks[self.require_track(track)?];
+            let clips = track
+                .kind
+                .note_clips()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            (
+                clips
+                    .iter()
+                    .map(|clip| clip.start)
+                    .min()
+                    .unwrap_or(Ticks::ZERO),
+                clips
+                    .iter()
+                    .map(|clip| clip.sounding_end())
+                    .max()
+                    .unwrap_or(Ticks::ZERO),
+            )
+        } else {
+            (Ticks::ZERO, self.project.end_tick())
+        };
+        self.chord_analysis_job(&tracks, from, to, ChordOptions::default())
+    }
+
     /// Prepares written notes from selected tracks (empty means all pitched note tracks).
     ///
     /// Reads stored pitches, clipping and repeats, without playback humanization. Muted clips,

@@ -254,20 +254,36 @@ impl Record {
 
     /// Update a note after checking all limits; a failure leaves the record unchanged.
     pub fn update(&mut self, operation: Operation) -> Result<(), String> {
+        self.apply_update(operation).map_err(|reason| {
+            log::warn!("Tool input rejected: production_record: {reason}");
+            reason.to_owned()
+        })
+    }
+
+    // Only static diagnostics may enter usage logs. Never interpolate a model's
+    // key, rationale, lyrics, or track identifiers into the failure message.
+    fn apply_update(&mut self, operation: Operation) -> Result<(), &'static str> {
         match operation {
             Operation::EnterPhase {
                 phase,
                 reason,
                 writing_order,
             } => {
-                if reason.trim().is_empty() || reason.len() > 2048 {
-                    return Err("Give a nonempty reason up to 2048 bytes".into());
+                if reason.trim().is_empty() {
+                    return Err("enter_phase: operation.reason must not be blank");
+                }
+                if reason.len() > 2048 {
+                    return Err("enter_phase: operation.reason exceeds 2048 UTF-8 bytes");
                 }
                 if writing_order.is_some() && phase != Phase::Score {
-                    return Err("writing_order applies to the score phase only".into());
+                    return Err(
+                        "enter_phase: operation.writing_order applies to the score phase only",
+                    );
                 }
                 if phase > Phase::Score && self.roles.is_none() {
-                    return Err("Register the foreground first: production_record set_roles with foreground track IDs, or no_foreground with a reason".into());
+                    return Err(
+                        "enter_phase: Register the foreground first: production_record set_roles with foreground track IDs, or no_foreground with a reason",
+                    );
                 }
                 let previous = self.phase.as_ref();
                 let state = PhaseState {
@@ -300,13 +316,26 @@ impl Record {
                     }
                 }
                 let reason = no_foreground.filter(|r| !r.trim().is_empty());
-                if foreground.is_empty() == reason.is_none()
-                    || foreground.len() > 16
-                    || guide.len() > 16
-                    || reason.as_ref().is_some_and(|r| r.len() > 2048)
-                    || guide.iter().any(|id| foreground.contains(id))
-                {
-                    return Err("Give 1..16 foreground track IDs or a no_foreground reason (not both), at most 16 guide IDs, none in both lists".into());
+                if foreground.is_empty() == reason.is_none() {
+                    return Err(
+                        "set_roles: supply either operation.foreground track IDs or a nonblank operation.no_foreground reason, never both",
+                    );
+                }
+                if foreground.len() > 16 {
+                    return Err("set_roles: operation.foreground exceeds 16 track IDs");
+                }
+                if guide.len() > 16 {
+                    return Err(
+                        "set_roles: operation.guide exceeds 16 track IDs including previously registered guides",
+                    );
+                }
+                if reason.as_ref().is_some_and(|r| r.len() > 2048) {
+                    return Err("set_roles: operation.no_foreground exceeds 2048 UTF-8 bytes");
+                }
+                if guide.iter().any(|id| foreground.contains(id)) {
+                    return Err(
+                        "set_roles: operation.foreground and operation.guide cannot share a track ID",
+                    );
                 }
                 self.roles = Some(Roles {
                     foreground,
@@ -322,13 +351,25 @@ impl Record {
                         .key
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                    || entry.text.trim().is_empty()
-                    || entry.text.len() > 2048
-                    || entry.basis.trim().is_empty()
-                    || entry.basis.len() > 2048
-                    || entry.clips.len() > 16
                 {
-                    return Err("Use a valid key, nonempty text/basis up to 2048 bytes and at most 16 clip IDs".into());
+                    return Err(
+                        "put: operation.entry.key requires 1 to 64 ASCII letters, digits, dots, underscores or hyphens",
+                    );
+                }
+                if entry.text.trim().is_empty() {
+                    return Err("put: operation.entry.text must not be blank");
+                }
+                if entry.text.len() > 2048 {
+                    return Err("put: operation.entry.text exceeds 2048 UTF-8 bytes");
+                }
+                if entry.basis.trim().is_empty() {
+                    return Err("put: operation.entry.basis must not be blank");
+                }
+                if entry.basis.len() > 2048 {
+                    return Err("put: operation.entry.basis exceeds 2048 UTF-8 bytes");
+                }
+                if entry.clips.len() > 16 {
+                    return Err("put: operation.entry.clips exceeds 16 clip IDs");
                 }
                 if let Some(existing) = self.entries.iter_mut().find(|e| e.key == entry.key) {
                     *existing = entry;
@@ -336,7 +377,7 @@ impl Record {
                     self.entries.push(entry);
                 } else {
                     return Err(
-                        "Production record has 64 entries; remove an obsolete entry first".into(),
+                        "put: Production record has 64 entries; remove an obsolete entry first",
                     );
                 }
             }
@@ -797,6 +838,57 @@ pub fn verification_regions(project: &Project) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejected_updates_identify_the_constraint_without_echoing_content() {
+        let mut record = Record::default();
+        for (field, value, expected) in [
+            ("key", json!("secret/song"), "key requires"),
+            ("basis", json!("  "), "basis must not be blank"),
+            ("basis", json!("歌".repeat(683)), "basis exceeds 2048"),
+            ("text", json!(""), "text must not be blank"),
+            ("text", json!("x".repeat(2049)), "text exceeds 2048"),
+            ("clips", json!(vec![123456; 17]), "clips exceeds 16"),
+        ] {
+            let mut args = json!({"kind":"put","entry":{"key":"secret","basis":"secret quote",
+                "text":"secret lyric","category":"intent","source":"agent_assumption"}});
+            args["entry"][field] = value;
+            let reason = record
+                .update(serde_json::from_value(args).unwrap())
+                .unwrap_err();
+            assert!(
+                reason.contains(&format!("operation.entry.{expected}")),
+                "{reason}"
+            );
+            assert!(!reason.contains("secret") && !reason.contains("123456"));
+            assert!(record.entries.is_empty());
+        }
+        for (args, expected) in [
+            (
+                json!({"kind":"set_roles","foreground":[123456],"guide":[123456]}),
+                "cannot share",
+            ),
+            (
+                json!({"kind":"set_roles","guide":vec![1;17],"foreground":[123456]}),
+                "guide exceeds",
+            ),
+            (
+                json!({"kind":"set_roles","no_foreground":"secret".repeat(350)}),
+                "no_foreground exceeds",
+            ),
+            (
+                json!({"kind":"enter_phase","phase":"score","reason":" "}),
+                "reason must not be blank",
+            ),
+        ] {
+            let reason = record
+                .update(serde_json::from_value(args).unwrap())
+                .unwrap_err();
+            assert!(reason.contains(expected), "{reason}");
+            assert!(!reason.contains("secret") && !reason.contains("123456"));
+            assert!(record.roles.is_none() && record.phase.is_none());
+        }
+    }
+
     #[test]
     fn dotted_production_keys_survive_replacement_and_resume() {
         let mut record = Record::default();

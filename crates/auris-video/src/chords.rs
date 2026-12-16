@@ -28,13 +28,14 @@ const FADE_SECONDS: f64 = 0.12;
 const FADE_FROM: f64 = 0.35;
 
 /// Families tried in order: the platforms' own interface faces, then what a Linux machine has.
-const FAMILIES: [&str; 6] = [
+const FAMILIES: [&str; 7] = [
     "Helvetica Neue",
     "Segoe UI",
     "Arial",
     "Inter",
     "DejaVu Sans",
     "Noto Sans",
+    "Roboto",
 ];
 
 /// An installed font, read once per process.
@@ -50,8 +51,7 @@ pub(crate) struct FontData {
 pub(crate) fn system_font() -> Option<&'static FontData> {
     static FONT: OnceLock<Option<FontData>> = OnceLock::new();
     FONT.get_or_init(|| {
-        let mut database = fontdb::Database::new();
-        database.load_system_fonts();
+        let database = crate::system_fonts();
         let mut families: Vec<_> = FAMILIES
             .iter()
             .map(|name| fontdb::Family::Name(name))

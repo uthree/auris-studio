@@ -7,9 +7,8 @@ use crate::app::{AurisApp, Pane};
 use atelier::{Badge, Button, IconName, Label, ListItem, SectionHeader, TextColor, TextSize, Tone};
 use auris_agent::workshop::{Command, Snapshot, Workshop};
 use auris_i18n::{Key, messages};
-use auris_session::{SongCandidate, WorkshopDraft};
+use auris_session::SongCandidate;
 use gpui::{AnyElement, Context, FocusHandle, IntoElement, Window, div, prelude::*};
-use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -25,59 +24,9 @@ fn title_of(label: &str) -> String {
     label.trim_end_matches(['…', '.']).to_owned()
 }
 
-fn tool_counts(template: &str, usage: &auris_session::workshop::ToolUsage) -> String {
-    template
-        .replace("{total}", &usage.total.to_string())
-        .replace("{succeeded}", &usage.succeeded.to_string())
-        .replace("{failed}", &usage.failed.to_string())
-        .replace("{running}", &usage.running().to_string())
-        .replace("{interrupted}", &usage.interrupted.to_string())
-}
-
-/// A duration as a clock reads it: `4:05`, or `1:02:05` past the hour.
-fn clock(seconds: f64) -> String {
-    let seconds = seconds.max(0.0) as u64;
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
-    }
-}
-
-fn timing_duration(microseconds: u64) -> String {
-    let seconds = microseconds as f64 / 1_000_000.0;
-    if seconds < 10.0 {
-        format!("{seconds:.1}s")
-    } else {
-        clock(seconds)
-    }
-}
-
-/// A count short enough for a badge: `950`, `12.3k`, `312k`, `1.25M`.
-fn compact(count: u64) -> String {
-    let count_f = count as f64;
-    match count {
-        // Each bound is where the next shorter form would round up into the following one.
-        0..1_000 => count.to_string(),
-        1_000..99_950 => format!("{:.1}k", count_f / 1e3),
-        99_950..999_500 => format!("{:.0}k", count_f / 1e3),
-        _ => format!("{:.2}M", count_f / 1e6),
-    }
-}
-
-/// A count with every digit, grouped in thousands: `1,234,567`.
-fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
+use super::workshop_ui::{
+    production_breakdown, tool_counts, tool_details, tool_elapsed, tool_summary,
+};
 
 #[path = "song_workshop/chat_input.rs"]
 mod input;
@@ -87,38 +36,7 @@ mod preview;
 mod queue;
 mod threads;
 
-#[derive(Clone)]
-enum CandidateProject {
-    Finished(Arc<SongCandidate>),
-    Checkpoint(PathBuf),
-}
-
-impl CandidateProject {
-    fn matches(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Finished(a), Self::Finished(b)) => Arc::ptr_eq(a, b),
-            (Self::Checkpoint(a), Self::Checkpoint(b)) => a == b,
-            _ => false,
-        }
-    }
-
-    fn draft(&self) -> Result<WorkshopDraft, auris_session::SessionError> {
-        match self {
-            Self::Finished(song) => Ok(song.draft()),
-            Self::Checkpoint(path) => WorkshopDraft::load(path),
-        }
-    }
-
-    fn save_as(
-        &self,
-        path: &Path,
-    ) -> Result<auris_session::SaveReport, auris_session::SessionError> {
-        match self {
-            Self::Finished(song) => song.save_as(path),
-            Self::Checkpoint(checkpoint) => WorkshopDraft::save_checkpoint_as(checkpoint, path),
-        }
-    }
-}
+use super::workshop_ui::CandidateProject;
 
 pub(crate) struct SongWorkshop {
     pub(crate) identity: u64,
@@ -186,29 +104,14 @@ impl SongWorkshop {
             .iter()
             .flat_map(|round| &round.candidates)
             .nth(index)?;
-        if snapshot.progress.contains_key(&entry.id) || self.switching {
-            return None;
-        }
-        if entry.ready {
-            snapshot
-                .candidates
-                .get(&entry.id)
-                .cloned()
-                .map(CandidateProject::Finished)
-        } else {
-            snapshot
-                .checkpoints
-                .get(&entry.id)
-                .cloned()
-                .map(CandidateProject::Checkpoint)
-        }
+        CandidateProject::for_entry(snapshot, entry, self.switching)
     }
 
     /// Release outdated audition snapshots once playback and preparation are idle.
     pub(super) fn sync_idle_auditions(&mut self) -> bool {
         let mut changed = false;
         for index in 0..self.players.len() {
-            if preview::should_refresh_audition(
+            if super::workshop_ui::should_refresh_audition(
                 self.played_audio[index].as_ref(),
                 self.audition(index).as_ref(),
                 self.players[index].playing(),
@@ -501,15 +404,13 @@ impl AurisApp {
     ) -> AnyElement {
         let theme = &self.theme;
         let spacing = theme.atelier.spacing;
-        let rating = feedback.map_or(0, |f| f.rating.min(5));
-        let mut stars = div().flex().items_center().gap(spacing.xs).child(
+        let stars = super::workshop_ui::rating_row(
+            feedback,
             Label::new(self.t(Key::WorkshopFeedbackRating))
                 .size(TextSize::Small)
                 .color(TextColor::Muted),
-        );
-        for value in 1..=5u8 {
-            let filled = value <= rating;
-            stars = stars.child(
+            spacing.xs,
+            |value, filled| {
                 Button::icon_only(
                     gpui::ElementId::Name(format!("song-star-{index}-{value}").into()),
                     super::icons::Icon::Star { filled }.source(),
@@ -523,9 +424,9 @@ impl AurisApp {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.rate_workshop_candidate(id, value);
                     cx.notify();
-                })),
-            );
-        }
+                }))
+            },
+        );
         let mut column = div().flex().flex_col().gap(spacing.xs).child(stars);
         if let Some(feedback) = feedback {
             let mut impressions = div()
@@ -551,11 +452,7 @@ impl AurisApp {
                 impressions.child(
                     Button::new(
                         gpui::ElementId::Name(format!("song-impressions-{index}").into()),
-                        self.t(if feedback.comment.is_empty() {
-                            Key::WorkshopWriteImpressions
-                        } else {
-                            Key::WorkshopEditImpressions
-                        }),
+                        self.t(super::workshop_ui::impressions_key(feedback)),
                     )
                     .ghost()
                     .size(atelier::ControlSize::Small)
@@ -705,6 +602,20 @@ impl AurisApp {
             cx.notify();
             return;
         }
+        if let Err(error) = s.check_draft_songs(None, self.language) {
+            s.references.attachment_error = Some(error);
+            cx.notify();
+            return;
+        }
+        if let Err(error) = super::attachment_feedback::workshop(
+            &s.preferences,
+            &s.references.attachments,
+            self.language,
+        ) {
+            s.references.attachment_error = Some(error);
+            cx.notify();
+            return;
+        }
         if !s.send(Command::Send(
             s.brief.content().to_owned(),
             Box::new(s.preferences.clone()),
@@ -830,12 +741,9 @@ impl AurisApp {
             return;
         }
         // Keep any feedback already drafted, and let the user refine the request before sending.
-        if !s.brief.content().contains(&request) {
-            let prefix = if s.brief.content().is_empty() {
-                request
-            } else {
-                format!("{request}\n\n")
-            };
+        if let Some(prefix) =
+            super::workshop_ui::more_candidates_prefix(s.brief.content(), &request)
+        {
             s.brief.replace(0..0, &prefix);
         }
         s.active_field = Some(0);
@@ -948,8 +856,7 @@ impl AurisApp {
             if changed_thread || snapshot.error.is_some() {
                 s.switching = false;
             }
-            let follow_tail =
-                f32::from(s.scroll.max_offset().height) + f32::from(s.scroll.offset().y) < 64.0;
+            let follow_tail = super::workshop_ui::follows_transcript(&s.scroll);
             let initial = s.snapshot.is_none() || changed_thread;
             let added = s
                 .snapshot
@@ -1019,7 +926,7 @@ impl AurisApp {
             cx.notify();
         }
         if let Some(s) = &mut self.song_workshop
-            && s.dispatch_parked_queues()
+            && s.dispatch_parked_queues(self.language)
         {
             cx.notify();
         }
@@ -1036,15 +943,11 @@ impl AurisApp {
                 .flat_map(|round| &round.candidates)
                 .nth(index)
         {
-            let message = selection_request
-                .replace(
-                    "{label}",
-                    &snapshot
-                        .document
-                        .candidate_label(candidate.id)
-                        .unwrap_or_default(),
-                )
-                .replace("{song}", &candidate.direction.title);
+            let message = super::workshop_ui::selection_message(
+                &snapshot.document,
+                candidate,
+                &selection_request,
+            );
             if s.send(Command::Select(
                 candidate.id,
                 Box::new(s.preferences.clone()),
@@ -1334,14 +1237,17 @@ impl AurisApp {
                     message.user,
                     message.text.clone(),
                 );
-                let entry =
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(spacing.xs)
-                        .child(entry)
-                        .children(message.attachments.iter().enumerate().map(
-                            |(file_index, path)| {
+                let entry = div()
+                    .flex()
+                    .flex_col()
+                    .gap(spacing.xs)
+                    .child(entry)
+                    .children(
+                        message
+                            .attachments
+                            .iter()
+                            .enumerate()
+                            .map(|(file_index, path)| {
                                 let preview = self.inline_attachment(
                                     path,
                                     format!("song-inline-attachment-{i}-{file_index}"),
@@ -1376,33 +1282,28 @@ impl AurisApp {
                                         ),
                                     )
                                     .child(preview)
-                            },
-                        ))
-                        // A project attached for a medley or mashup is kept by the
-                        // conversation rather than as a file reference, so it shows by title.
-                        .children(
-                            snapshot
-                                .document
-                                .inputs
-                                .iter()
-                                .filter(|input| input.message == i)
-                                .map(|input| {
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .min_w_0()
-                                        .when(message.user, |column| column.items_end())
-                                        .child(atelier::agent::ContextChip::new(
-                                            gpui::ElementId::Name(
-                                                format!("song-input-{}", input.id).into(),
-                                            ),
-                                            IconName::Folder,
-                                            self.t(Key::WorkshopInputProject)
-                                                .replace("{title}", &input.title),
-                                        ))
-                                }),
-                        )
-                        .into_any_element();
+                            }),
+                    )
+                    // A project attached for a medley or mashup is kept by the
+                    // conversation rather than as a file reference, so it shows by title.
+                    .children(
+                        super::workshop_ui::message_inputs(&snapshot.document, i, self.language())
+                            .map(|(input_id, label)| {
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .when(message.user, |column| column.items_end())
+                                    .child(atelier::agent::ContextChip::new(
+                                        gpui::ElementId::Name(
+                                            format!("song-input-{input_id}").into(),
+                                        ),
+                                        IconName::Folder,
+                                        label,
+                                    ))
+                            }),
+                    )
+                    .into_any_element();
                 // The person's own words are already in an opaque bubble.
                 transcript = transcript.child(if message.user {
                     entry
@@ -1494,7 +1395,11 @@ impl AurisApp {
         }
         if let Some(error) = &s.error {
             transcript = transcript.child(text_panel(
-                agent_components::error_notice(error.clone()),
+                agent_components::error_notice(crate::i18n::agent_error_text(
+                    error,
+                    self.language(),
+                    true,
+                )),
                 &theme,
             ));
         }
@@ -1630,29 +1535,29 @@ impl AurisApp {
                 // A surface of its own, as `text_panel` gives the transcript's words, but only
                 // as wide as the greeting: a heading over the composer rather than a card.
                 .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .text_center()
-                        .gap(spacing.xs)
-                        .px(spacing.xl)
-                        .py(spacing.md)
-                        .rounded(theme.atelier.shape.radius_lg)
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .child(
-                            Label::new(self.t(Key::WorkshopGreeting))
-                                .size(TextSize::XLarge)
-                                .heading_weight(),
-                        )
-                        .child(
-                            Label::new(self.t(Key::WorkshopChatHint))
-                                .size(TextSize::Small)
-                                .color(TextColor::Muted),
-                        ),
+                    super::workshop_ui::greeting(
+                        spacing.xs,
+                        |key| {
+                            div().child(
+                                Label::new(self.t(key))
+                                    .size(TextSize::XLarge)
+                                    .heading_weight(),
+                            )
+                        },
+                        |key| {
+                            div().child(
+                                Label::new(self.t(key))
+                                    .size(TextSize::Small)
+                                    .color(TextColor::Muted),
+                            )
+                        },
+                    )
+                    .px(spacing.xl)
+                    .py(spacing.md)
+                    .rounded(theme.atelier.shape.radius_lg)
+                    .bg(theme.surface)
+                    .border_1()
+                    .border_color(theme.border_subtle),
                 );
             content
                 .child(div().flex_1().min_h(spacing.xl))
@@ -1804,91 +1709,93 @@ impl AurisApp {
         let audition = s.audition(index);
         let running = snapshot.progress.contains_key(&id);
         let selected = snapshot.document.selected == Some(id);
-        let mut badges = div().flex().flex_wrap().gap(spacing.xs);
-        if selected {
-            badges = badges.child(
-                Badge::new(self.t(Key::WorkshopSelected))
+        use super::workshop_ui::{CandidateBadge, candidate_badges};
+        let badges = candidate_badges(
+            snapshot,
+            candidate,
+            audition.is_some() && !ready,
+            spacing.xs,
+            |badge| match badge {
+                CandidateBadge::Selected => Badge::new(self.t(Key::WorkshopSelected))
                     .tone(Tone::Accent)
-                    .icon(IconName::Check),
-            );
-        }
-        if audition.is_some() && !ready {
-            badges = badges.child(Badge::new(self.t(Key::WorkshopDraftPreview)));
-        }
-        // What the song has cost so far: the clock counts up while it is being made.
-        let production = candidate.production;
-        let now = std::time::Instant::now();
-        let live_timing = snapshot.live_timings.get(&id);
-        let timing = live_timing.map_or(production.timing, |live| {
-            live.breakdown(production.timing, now)
-        });
-        let seconds = production.seconds
-            + snapshot
-                .running_since
-                .get(&id)
-                .map_or(0.0, |since| since.elapsed().as_secs_f64());
-        if seconds >= 1.0 {
-            badges = badges.child(
-                div()
+                    .icon(IconName::Check)
+                    .into_any_element(),
+                CandidateBadge::Draft => {
+                    Badge::new(self.t(Key::WorkshopDraftPreview)).into_any_element()
+                }
+                CandidateBadge::Time(time) => div()
                     .id(("song-production-time", index))
                     .debug_selector(move || format!("song-production-time-{index}"))
                     .tooltip(super::tooltip::text_tip(
                         self.t(Key::WorkshopProductionTimeTip).to_owned(),
                     ))
                     .child(Badge::new(
-                        self.t(Key::WorkshopProductionTime)
-                            .replace("{time}", &clock(seconds)),
-                    )),
-            );
-        }
-        if production.tokens() > 0 {
-            badges = badges.child(
-                div()
+                        self.t(Key::WorkshopProductionTime).replace("{time}", &time),
+                    ))
+                    .into_any_element(),
+                CandidateBadge::Tokens {
+                    count,
+                    input,
+                    output,
+                } => div()
                     .id(("song-tokens", index))
                     .debug_selector(move || format!("song-tokens-{index}"))
                     .tooltip(super::tooltip::text_tip(
                         self.t(Key::WorkshopTokensTip)
-                            .replace("{input}", &grouped(production.input_tokens))
-                            .replace("{output}", &grouped(production.output_tokens)),
+                            .replace("{input}", &input)
+                            .replace("{output}", &output),
                     ))
                     .child(Badge::new(
-                        self.t(Key::WorkshopTokens)
-                            .replace("{tokens}", &compact(production.tokens())),
-                    )),
-            );
-        }
-        if running {
-            badges = badges.child(
-                Badge::new(self.t(Key::WorkshopGenerating))
+                        self.t(Key::WorkshopTokens).replace("{tokens}", &count),
+                    ))
+                    .into_any_element(),
+                CandidateBadge::Generating => Badge::new(self.t(Key::WorkshopGenerating))
                     .tone(Tone::Accent)
-                    .dot(),
-            );
-        }
-        let description = div()
-            .flex()
-            .items_start()
-            .gap(spacing.xs)
-            .group("workshop-copy")
-            .text_size(theme.atelier.typography.size_sm)
-            .text_color(theme.text_muted)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(agent_components::selectable_text(
-                        gpui::SharedString::from(format!("song-concept-{id}")),
-                        candidate.direction.description.clone(),
-                        window,
-                        cx,
-                    )),
-            )
-            .child(self.workshop_copy_button(
-                ("song-copy-concept", index),
-                Key::WorkshopCopyConcept,
-                candidate.direction.description.clone(),
-                window,
-                cx,
-            ));
+                    .dot()
+                    .into_any_element(),
+            },
+        );
+        use super::workshop_ui::{CandidateField, candidate_header};
+        let header = candidate_header(
+            snapshot,
+            candidate,
+            badges,
+            spacing.xs,
+            theme.text_muted,
+            |field, row| {
+                let (copy_id, key, text) = field.content(candidate);
+                let (row, selector) = match field {
+                    CandidateField::Title => (
+                        row.text_size(theme.atelier.typography.size_lg)
+                            .font_weight(theme.atelier.typography.heading_weight),
+                        "song-title",
+                    ),
+                    CandidateField::Concept => (
+                        row.text_size(theme.atelier.typography.size_sm)
+                            .text_color(theme.text_muted),
+                        "song-concept",
+                    ),
+                };
+                row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(agent_components::selectable_text(
+                            gpui::SharedString::from(format!("{selector}-{id}")),
+                            text.to_owned(),
+                            window,
+                            cx,
+                        )),
+                )
+                .child(self.workshop_copy_button(
+                    (copy_id, index),
+                    key,
+                    text.to_owned(),
+                    window,
+                    cx,
+                ))
+            },
+        );
         let mut card = div()
             .id(("song-candidate", index))
             .debug_selector(move || format!("song-candidate-{index}"))
@@ -1913,63 +1820,11 @@ impl AurisApp {
                     colors.border
                 })
             })
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(spacing.xs)
-                    .group("workshop-copy")
-                    .text_size(theme.atelier.typography.size_lg)
-                    .font_weight(theme.atelier.typography.heading_weight)
-                    // The name the user and the director both call this song by, such as 1B.
-                    .when_some(snapshot.document.candidate_label(id), |row, label| {
-                        row.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_color(theme.text_muted)
-                                .child(label),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(agent_components::selectable_text(
-                                gpui::SharedString::from(format!("song-title-{id}")),
-                                candidate.direction.title.clone(),
-                                window,
-                                cx,
-                            )),
-                    )
-                    .child(self.workshop_copy_button(
-                        ("song-copy-title", index),
-                        Key::WorkshopCopyTitle,
-                        candidate.direction.title.clone(),
-                        window,
-                        cx,
-                    )),
-            )
-            .child(badges)
-            .child(description);
-        if let Some(stage) = snapshot.progress.get(&id) {
-            let stage_label = self.t(match stage.as_str() {
-                "harmony" => Key::WorkshopHarmonyProgress,
-                "melody" => Key::WorkshopMelodyProgress,
-                "compose" => Key::WorkshopComposing,
-                "sing" => Key::WorkshopSinging,
-                "render" => Key::WorkshopRendering,
-                "render_wait" | "queued" => Key::WorkshopQueued,
-                "stopping" => Key::WorkshopStopping,
-                "planning" => Key::WorkshopPlanning,
-                "recovering" => Key::WorkshopRecovering,
-                _ => Key::WorkshopArrangeProgress,
-            });
-            // The composer's own words when it has said what it is doing.
-            let label = gpui::SharedString::from(
-                snapshot
-                    .status_line(id)
-                    .map_or_else(|| stage_label.to_string(), str::to_owned),
-            );
+            .children(header);
+        if let Some(activity) =
+            super::workshop_ui::candidate_activity(snapshot, id, |key| self.t(key))
+        {
+            let label = gpui::SharedString::from(activity.to_owned());
             card = card.child(
                 div()
                     .debug_selector(move || format!("song-candidate-activity-{index}"))
@@ -1998,55 +1853,25 @@ impl AurisApp {
                     ),
             );
         }
-        if timing.elapsed_us > 0 {
-            let parts = [
-                (Key::WorkshopModelTime, timing.model_wait_us),
-                (Key::WorkshopToolsTime, timing.tool_us),
-                (Key::WorkshopHostTime, timing.other_us()),
-            ];
+        if let Some(row) =
+            production_breakdown(snapshot, candidate, self.language(), spacing.sm, |part| {
+                Label::new(part)
+                    .size(TextSize::Small)
+                    .color(TextColor::Muted)
+            })
+        {
             card = card.child(
-                div()
-                    .id(("song-timing", index))
+                row.id(("song-timing", index))
                     .debug_selector(move || format!("song-timing-{index}"))
-                    .flex()
-                    .flex_wrap()
-                    .gap(spacing.sm)
                     .tooltip(super::tooltip::text_tip(
                         self.t(Key::WorkshopTimingTip).to_owned(),
-                    ))
-                    .children(parts.map(|(key, duration)| {
-                        let share = duration as f64 * 100.0 / timing.elapsed_us as f64;
-                        Label::new(
-                            self.t(key)
-                                .replace("{time}", &timing_duration(duration))
-                                .replace("{percent}", &format!("{share:.0}")),
-                        )
-                        .size(TextSize::Small)
-                        .color(TextColor::Muted)
-                    })),
+                    )),
             );
         }
         if !candidate.tools.is_empty() {
             let opened = s.expanded_tools.contains(&id);
-            let mut total = auris_session::workshop::ToolUsage::default();
-            for usage in candidate.tools.values() {
-                total.total += usage.total;
-                total.succeeded += usage.succeeded;
-                total.failed += usage.failed;
-                total.interrupted += usage.interrupted;
-            }
-            let mut label = self
-                .t(Key::AgentToolGroup)
-                .replace("{count}", &total.total.to_string());
-            for (count, key) in [
-                (total.running(), Key::AgentToolGroupRunning),
-                (total.failed, Key::AgentToolGroupFailed),
-            ] {
-                if count > 0 {
-                    label.push_str(" · ");
-                    label.push_str(&self.t(key).replace("{count}", &count.to_string()));
-                }
-            }
+            let thread = snapshot.document.thread_id.clone();
+            let (total, label) = tool_summary(candidate, |key| self.t(key));
             let mut tools = div()
                 .flex()
                 .flex_col()
@@ -2063,6 +1888,9 @@ impl AurisApp {
                                 && !workshop.expanded_tools.remove(&id)
                             {
                                 workshop.expanded_tools.insert(id);
+                                if total.failed > 0 {
+                                    workshop.send(Command::ToolFailures(thread.clone(), id));
+                                }
                             }
                             cx.notify();
                         }),
@@ -2070,59 +1898,50 @@ impl AurisApp {
                     .when(total.failed > 0, |row| row.text_color(theme.danger)),
                 );
             if opened {
-                let mut details = div()
-                    .flex()
-                    .flex_col()
-                    .gap(spacing.xs)
-                    .debug_selector(move || format!("song-tools-body-{index}"))
-                    .child(
+                let details =
+                    tool_details(
+                        snapshot,
+                        self.language(),
+                        candidate,
+                        spacing.xs,
                         Label::new(tool_counts(self.t(Key::WorkshopToolCounts), &total))
                             .size(TextSize::Small),
-                    );
-                let mut tools_by_time: Vec<_> = candidate
-                    .tools
-                    .iter()
-                    .map(|(name, usage)| {
-                        let pending = live_timing.map_or(0, |live| live.pending_tool_us(name, now));
-                        (name, usage, usage.elapsed_us.saturating_add(pending))
-                    })
-                    .collect();
-                tools_by_time.sort_by_key(|(_, _, duration)| std::cmp::Reverse(*duration));
-                for (name, usage, duration) in tools_by_time {
-                    let counts = tool_counts(self.t(Key::WorkshopToolCounts), usage);
-                    details = details.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(spacing.sm)
-                            .min_w_0()
-                            .child(super::icons::icon(
-                                super::icons::tool_icon(name),
-                                theme.atelier.typography.size_sm,
-                                if usage.running() > 0 {
-                                    colors.accent
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(theme.atelier.typography.size_sm)
-                                    .child(div().child(name.clone()))
-                                    .child(div().text_color(theme.text_muted).child(counts))
-                                    .when(duration > 0, |row| {
-                                        row.child(
-                                            div().text_color(theme.text_muted).child(
-                                                self.t(Key::WorkshopToolElapsed)
-                                                    .replace("{time}", &timing_duration(duration)),
-                                            ),
-                                        )
-                                    }),
-                            ),
-                    );
-                }
+                        |name, usage, duration| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(spacing.sm)
+                                .min_w_0()
+                                .child(super::icons::icon(
+                                    super::icons::tool_icon(name),
+                                    theme.atelier.typography.size_sm,
+                                    if usage.running() > 0 {
+                                        colors.accent
+                                    } else {
+                                        theme.text_muted
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(theme.atelier.typography.size_sm)
+                                        .child(div().child(name.to_owned()))
+                                        .child(div().text_color(theme.text_muted).child(
+                                            tool_counts(self.t(Key::WorkshopToolCounts), usage),
+                                        ))
+                                        .when_some(
+                                            tool_elapsed(self.language(), duration),
+                                            |row, time| {
+                                                row.child(
+                                                    div().text_color(theme.text_muted).child(time),
+                                                )
+                                            },
+                                        ),
+                                )
+                        },
+                    )
+                    .debug_selector(move || format!("song-tools-body-{index}"));
                 tools = tools.child(details);
             }
             card = card.child(tools);
@@ -2164,22 +1983,19 @@ impl AurisApp {
                 .color(TextColor::Faint),
             );
         }
-        if candidate.recoveries > 0 {
+        let (count, exhausted) = super::workshop_ui::recovery_summary(
+            candidate,
+            running,
+            self.t(Key::WorkshopRecoveryCount),
+        );
+        if let Some(count) = count {
             card = card.child(
-                Label::new(format!(
-                    "{} {}/{}",
-                    self.t(Key::WorkshopRecoveryCount),
-                    candidate.recoveries,
-                    auris_agent::workshop::AUTO_RECOVERY_LIMIT
-                ))
-                .size(TextSize::Small)
-                .color(TextColor::Faint),
+                Label::new(count)
+                    .size(TextSize::Small)
+                    .color(TextColor::Faint),
             );
         }
-        if !running
-            && !candidate.ready
-            && candidate.recoveries >= auris_agent::workshop::AUTO_RECOVERY_LIMIT
-        {
+        if exhausted {
             card = card.child(
                 Label::new(self.t(Key::WorkshopRecoveryLimit))
                     .size(TextSize::Small)
@@ -2198,7 +2014,6 @@ impl AurisApp {
                 cx,
             ),
         );
-        let usable = ready && !running && !s.switching;
         let can_open_or_save = s.candidate_project(index).is_some();
         if let Some(song) = &s.candidates[index] {
             let lyrics = song.lyrics();
@@ -2223,9 +2038,13 @@ impl AurisApp {
                 );
             }
         }
-        let retry_enabled =
-            !s.switching && (running || (!snapshot.planning && snapshot.progress.len() < 3));
-        let unfinished = !candidate.ready;
+        let action = super::workshop_ui::CandidateAction::new(snapshot, candidate);
+        let controls = action.controls(
+            s.switching,
+            ready,
+            can_open_or_save,
+            s.busy() || self.agent_chat.busy,
+        );
         // Rated where the song is heard: a star press is the rating, sent as it is pressed,
         // and the impressions are written over the card rather than in a sheet.
         let rateable = candidate.ready && !running && !s.switching;
@@ -2237,67 +2056,41 @@ impl AurisApp {
             cx,
         ));
         let title = candidate.direction.title.clone();
-        card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(spacing.sm)
-                .child(
-                    Button::new(("song-adopt", index), self.t(Key::WorkshopContinue))
-                        .icon(IconName::Check)
-                        .disabled(!usable)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.adopt_song_candidate(index, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new(("song-editor", index), self.t(Key::WorkshopOpenEditor))
-                        .disabled(!can_open_or_save || s.busy() || self.agent_chat.busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_workshop_editor(id, index, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new(
-                        ("song-retry", index),
-                        self.t(if running {
-                            Key::WorkshopCancel
-                        } else if unfinished {
-                            Key::WorkshopRecover
-                        } else {
-                            Key::WorkshopRetry
-                        }),
-                    )
-                    .ghost()
-                    .icon(if running {
-                        IconName::Stop
-                    } else {
-                        IconName::Refresh
-                    })
-                    .disabled(!retry_enabled)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = &this.song_workshop {
-                            s.send(if running {
-                                Command::Stop(Some(id))
-                            } else if unfinished {
-                                Command::Recover(id, Box::new(s.preferences.clone()))
-                            } else {
-                                Command::Retry(id, Box::new(s.preferences.clone()))
-                            });
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    Button::new(("song-save", index), self.t(Key::WorkshopSave))
-                        .ghost()
-                        .icon(IconName::Folder)
-                        .disabled(!can_open_or_save)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.save_song_candidate(index, title.clone(), window, cx)
-                        })),
-                ),
-        )
+        card.child(super::workshop_ui::candidate_actions(
+            spacing.sm,
+            Button::new(("song-adopt", index), self.t(Key::WorkshopContinue))
+                .icon(IconName::Check)
+                .disabled(!controls.select)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.adopt_song_candidate(index, window, cx)
+                })),
+            Button::new(("song-editor", index), self.t(Key::WorkshopOpenEditor))
+                .disabled(!controls.open)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_workshop_editor(id, index, window, cx);
+                })),
+            Button::new(("song-retry", index), self.t(action.key()))
+                .ghost()
+                .icon(if running {
+                    IconName::Stop
+                } else {
+                    IconName::Refresh
+                })
+                .disabled(!controls.retry)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = &this.song_workshop {
+                        s.send(action.command(s.preferences.clone()));
+                    }
+                    cx.notify();
+                })),
+            Button::new(("song-save", index), self.t(Key::WorkshopSave))
+                .ghost()
+                .icon(IconName::Folder)
+                .disabled(!controls.save)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.save_song_candidate(index, title.clone(), window, cx)
+                })),
+        ))
         .into_any_element()
     }
 
@@ -2317,45 +2110,40 @@ impl AurisApp {
                     })),
             ),
         );
-        if !snapshot.preferences.digest.is_empty() {
-            list = list.child(
+        list = list.child(super::workshop_ui::memory_list(
+            &snapshot.preferences,
+            spacing.xs,
+            |digest| {
                 ListItem::new(
                     "song-memory-digest",
                     self.t(Key::PreferenceDigest).to_owned(),
                 )
                 .icon(IconName::Music)
-                .description(snapshot.preferences.digest.clone()),
-            );
-        }
-        for (index, selection) in snapshot.preferences.selections.iter().enumerate() {
-            let Some(chosen) = selection.alternatives.get(selection.chosen) else {
-                continue;
-            };
-            let conversation = selection.conversation.clone();
-            let candidate = selection.candidate;
-            list = list.child(
-                ListItem::new(
-                    ("song-memory-item", index),
-                    format!("{} — {}", chosen.title, chosen.description),
-                )
-                .icon(IconName::Music)
-                .description(selection.context.clone())
-                .trailing(
-                    Button::new(
-                        ("song-forget-choice", index),
-                        self.t(Key::WorkshopForgetChoice),
+                .description(digest)
+            },
+            |index, title, selection| {
+                let conversation = selection.conversation.clone();
+                let candidate = selection.candidate;
+
+                ListItem::new(("song-memory-item", index), title)
+                    .icon(IconName::Music)
+                    .description(selection.context.clone())
+                    .trailing(
+                        Button::new(
+                            ("song-forget-choice", index),
+                            self.t(Key::WorkshopForgetChoice),
+                        )
+                        .ghost()
+                        .size(atelier::ControlSize::Small)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(s) = &this.song_workshop {
+                                s.send(Command::ForgetChoice(conversation.clone(), candidate));
+                            }
+                            cx.notify();
+                        })),
                     )
-                    .ghost()
-                    .size(atelier::ControlSize::Small)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = &this.song_workshop {
-                            s.send(Command::ForgetChoice(conversation.clone(), candidate));
-                        }
-                        cx.notify();
-                    })),
-                ),
-            );
-        }
+            },
+        ));
         list.into_any_element()
     }
 }
@@ -2416,22 +2204,6 @@ fn workshop_veil_layer(has_messages: bool, veil: f32, theme: &crate::theme::Them
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn production_figures_read_as_a_clock_and_a_short_count() {
-        assert_eq!(clock(0.4), "0:00");
-        assert_eq!(clock(125.9), "2:05");
-        assert_eq!(clock(3_725.0), "1:02:05");
-        assert_eq!(compact(950), "950");
-        assert_eq!(compact(12_345), "12.3k");
-        assert_eq!(compact(99_960), "100k");
-        assert_eq!(compact(312_400), "312k");
-        assert_eq!(compact(999_600), "1.00M");
-        assert_eq!(compact(1_254_000), "1.25M");
-        assert_eq!(grouped(7), "7");
-        assert_eq!(grouped(1_234_567), "1,234,567");
-        assert_eq!(grouped(100_000), "100,000");
-    }
 
     /// A short instrumental candidate rendered from an authored document: two bars of a lead
     /// over the axis progression.
@@ -2875,10 +2647,12 @@ mod tests {
                 running_since: Default::default(),
                 live_timings: Default::default(),
                 status: Default::default(),
+                tool_failures: Default::default(),
                 planning: false,
                 preferences: Default::default(),
                 error: None,
                 working: Default::default(),
+                composition: Default::default(),
                 handled: 0,
             });
         });
@@ -2909,10 +2683,12 @@ mod tests {
             running_since: Default::default(),
             live_timings: Default::default(),
             status: Default::default(),
+            tool_failures: Default::default(),
             planning,
             preferences: Default::default(),
             error: None,
             working: Default::default(),
+            composition: Default::default(),
             handled: 0,
         }
     }
@@ -3106,6 +2882,96 @@ mod tests {
         crate::harness::paint(&app, cx);
         crate::harness::click("song-choices-1-send", cx);
         assert_eq!(sent_text(&commands).as_deref(), Some("- Bright\n- Dark"));
+    }
+
+    #[gpui::test]
+    fn workshop_queue_reserves_song_slots_before_the_next_file_picker(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx) = crate::harness::open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.show_project_chooser(window, cx);
+                this.open_song_workshop(window, cx);
+            })
+        });
+        make_ready(&app, cx);
+        app.update(cx, |this, cx| {
+            let limit = auris_agent::workshop::MAX_CONVERSATION_INPUTS;
+            let s = this.song_workshop.as_mut().unwrap();
+            s.preferences.model = "test".into();
+            s.preferences.provider = "ollama".into();
+            for n in 0..limit {
+                s.queued.push_back(queue::QueuedBrief {
+                    text: "Mix".into(),
+                    attachments: vec![format!("song{n}.auris").into()],
+                });
+            }
+            s.brief = TextField::new("Add another");
+            let song = std::path::PathBuf::from("another.auris");
+            this.attach_music_files(std::slice::from_ref(&song), cx);
+            let s = this.song_workshop.as_mut().unwrap();
+            assert!(s.references.attachments.is_empty());
+            assert!(
+                s.references
+                    .attachment_error
+                    .as_ref()
+                    .unwrap()
+                    .contains(&limit.to_string())
+            );
+            assert_eq!(s.brief.content(), "Add another");
+            s.queued.pop_back();
+            this.attach_music_files(std::slice::from_ref(&song), cx);
+            assert!(this.enqueue_workshop_brief(false));
+            let s = this.song_workshop.as_ref().unwrap();
+            assert_eq!(s.queued.len(), limit);
+            assert_eq!(s.queued.back().unwrap().attachments, [song]);
+        });
+    }
+
+    #[gpui::test]
+    fn unsupported_audio_stays_in_the_workshop_draft_and_queue(cx: &mut gpui::TestAppContext) {
+        let (app, cx) = crate::harness::open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.show_project_chooser(window, cx);
+                this.open_song_workshop(window, cx);
+            })
+        });
+        make_ready(&app, cx);
+        app.update(cx, |this, _| {
+            let error = Key::AgentAttachmentAudioUnsupported.get(this.language);
+            let s = this.song_workshop.as_mut().unwrap();
+            s.preferences.model = "test".into();
+            s.preferences.provider = "ollama".into();
+            s.brief = TextField::new("Use this take");
+            s.references.attachments = vec!["take.wav".into()];
+            s.references.attached_here.insert("take.wav".into());
+            assert!(!this.enqueue_workshop_brief(false));
+            let s = this.song_workshop.as_mut().unwrap();
+            assert_eq!(s.references.attachment_error.as_deref(), Some(error));
+            assert_eq!(s.brief.content(), "Use this take");
+            assert_eq!(s.references.attachments.len(), 1);
+            assert!(s.queued.is_empty());
+            s.preferences.provider = "openai".into();
+            assert!(this.enqueue_workshop_brief(false));
+            let s = this.song_workshop.as_mut().unwrap();
+            s.preferences.provider = "ollama".into();
+            s.queue_paused = true;
+            s.snapshot = Some(conversation_snapshot(&[], true));
+            this.prioritize_workshop_brief(0);
+            let s = this.song_workshop.as_mut().unwrap();
+            assert!(s.queue_paused);
+            assert_eq!(s.references.attachment_error.take().as_deref(), Some(error));
+            s.queue_paused = false;
+            s.snapshot = Some(conversation_snapshot(&[], false));
+            assert!(this.dispatch_queued_workshop_brief());
+            let s = this.song_workshop.as_ref().unwrap();
+            assert_eq!(s.references.attachment_error.as_deref(), Some(error));
+            assert!(s.queue_paused);
+            assert_eq!(s.queued[0].text, "Use this take");
+            assert_eq!(s.queued[0].attachments.len(), 1);
+        });
     }
 
     #[gpui::test]
@@ -3719,7 +3585,7 @@ mod tests {
                 auris_session::workshop::ToolUsage {
                     total: 3,
                     succeeded: 1,
-                    failed: 1,
+                    failed: 0,
                     interrupted: 0,
                     elapsed_us: 5_000_000,
                 },
@@ -3753,6 +3619,7 @@ mod tests {
         crate::harness::paint(&app, cx);
         assert!(cx.debug_bounds("song-tools-body-0").is_some());
         assert!(cx.debug_bounds("song-tools-body-1").is_none());
+        let counts_height = cx.debug_bounds("song-tools-body-0").unwrap().size.height;
         app.update(cx, |this, _| {
             let snapshot = this
                 .song_workshop
@@ -3762,15 +3629,23 @@ mod tests {
                 .as_mut()
                 .unwrap();
             snapshot.progress.clear();
-            snapshot.document.rounds[0].candidates[0]
+            snapshot.tool_failures.entry(0).or_default().insert(
+                "edit_notes".into(),
+                "Invalid input\nmissing revision".into(),
+            );
+            // One of the two pending calls failed while the card was open.
+            // The other was stopped before it returned.
+            let usage = snapshot.document.rounds[0].candidates[0]
                 .tools
                 .get_mut("edit_notes")
-                .unwrap()
-                .interrupt();
+                .unwrap();
+            usage.failed += 1;
+            usage.interrupt();
         });
         crate::harness::paint(&app, cx);
         assert!(cx.debug_bounds("song-candidate-tools-0").is_some());
         assert!(cx.debug_bounds("song-tools-body-0").is_some());
+        assert!(cx.debug_bounds("song-tools-body-0").unwrap().size.height > counts_height);
         let expanded_height = cx
             .debug_bounds("song-candidate-tools-0")
             .unwrap()

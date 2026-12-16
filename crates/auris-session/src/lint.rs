@@ -651,12 +651,29 @@ pub(crate) fn sort(diagnostics: &mut [Diagnostic]) {
 }
 
 impl crate::Session {
+    /// The score lint plus the last audio lint, when that still describes this revision.
+    pub fn current_lint(&self) -> LintReport {
+        let mut report = self.lint_score();
+        if let Some(audio) = &self.lint_audio
+            && audio.revision == self.revision()
+        {
+            report.merge_audio(audio.clone(), self.project());
+        }
+        report
+    }
+
+    /// Keep a completed sound check for the current document.
+    pub fn accept_audio_lint(&mut self, result: AudioLintResult) -> bool {
+        if result.revision != self.revision() {
+            return false;
+        }
+        self.lint_audio = Some(result);
+        true
+    }
+
     /// Sets the tracks currently treated as disposable Score-phase guides.
-    ///
     /// While non-empty, accompaniment-style sketch warnings on or involving those tracks are
-    /// downgraded from `Warning` to `Info` so the Score phase does not spend turns editing a
-    /// temporary guide track that Arrangement will delete. Pass an empty iterator outside the
-    /// Score phase.
+    /// downgraded from Warning to Info during the Score phase.
     pub fn set_guide_tracks(&mut self, tracks: impl IntoIterator<Item = TrackId>) {
         self.guide_tracks = tracks.into_iter().collect();
     }

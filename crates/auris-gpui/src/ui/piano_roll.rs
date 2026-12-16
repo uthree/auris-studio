@@ -1,6 +1,8 @@
 //! The piano roll: note editing for the selected MIDI clip.
 
-use auris_i18n::{Key, Language, messages};
+#[cfg(test)]
+use auris_i18n::Language;
+use auris_i18n::{Key, messages};
 use auris_session::prelude::*;
 
 use gpui::{
@@ -8,7 +10,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 
-use crate::app::{AurisApp, Drag, OrnamentHandle, PhonemeSpan, PitchContour, SungGeometry};
+use crate::app::{AurisApp, Drag, OrnamentHandle, SungGeometry};
 use crate::dock::Dock;
 use crate::gestures::{EmptyPress, empty_press};
 use crate::theme::{Metrics, Theme};
@@ -81,54 +83,16 @@ impl RollTool {
     }
 }
 
+use super::roll_note::paint_lyric;
+#[cfg(test)]
+use super::roll_note::{MIN_VELOCITY, PIXELS_PER_VELOCITY_STEP, RESIZE_HANDLE, bar_fits};
+use super::roll_note::{
+    dragged_velocity, midi_velocity, paint_note_body, paint_velocity_bar, resize_grab,
+};
+use super::roll_singing::{paint_phoneme_spans, phoneme_spans};
+
 /// How readily the roll's title gives up width beside the hint, which shrinks at weight one.
 const TITLE_SHRINK: f32 = 0.001;
-
-/// Width of the grab zone on a note's right edge, in pixels.
-const RESIZE_HANDLE: f32 = 5.0;
-
-/// How far the pointer travels for one step of MIDI velocity.
-///
-/// The whole range is then about 190 pixels — a comfortable drag, short enough to reach either
-/// end without letting go, and long enough that a single step is still deliberate.
-const PIXELS_PER_VELOCITY_STEP: f32 = 1.5;
-
-/// The softest a note may be struck.
-///
-/// MIDI spends velocity 0 on "this note has stopped", so nothing is written at it. A note dragged
-/// down to nothing would otherwise still be drawn, still be selected and still be movable, and
-/// never once be heard.
-const MIN_VELOCITY: u8 = 1;
-
-/// A stored velocity as the number a musician and the MIDI cable both use.
-fn midi_velocity(velocity: f32) -> u8 {
-    (velocity.clamp(0.0, 1.0) * 127.0).round() as u8
-}
-
-/// Where a note struck at `origin` ends up after the pointer has travelled `dy` from where the
-/// drag began.
-///
-/// Up is louder. Screen y grows downward, which is the negation — but every fader in the
-/// application, every fader in every mixing desk, and Logic's own velocity tool all move that
-/// way, and a velocity drag that went the other way would be wrong however consistent the
-/// arithmetic was.
-///
-/// Measured from `origin` rather than from wherever the note is now, so the whole gesture is one
-/// idempotent rewrite: a drag past either end and back leaves the selection exactly as it was
-/// rather than collapsed against the limit it was pushed into.
-fn dragged_velocity(origin: u8, dy: Pixels) -> u8 {
-    let steps = -f32::from(dy) / PIXELS_PER_VELOCITY_STEP;
-    (i32::from(origin) + steps.round() as i32).clamp(i32::from(MIN_VELOCITY), 127) as u8
-}
-
-/// How wide the grab zone on a note's right edge is, for a note drawn `width` across.
-///
-/// Never more than a third of the note. At a 1/32 grid a note is about eight pixels wide, and a
-/// fixed five-pixel handle either side of its end swallowed the whole thing: the note could be
-/// stretched and never moved, which reads as the roll refusing to let go of it.
-fn resize_grab(width: Pixels) -> f32 {
-    RESIZE_HANDLE.min(f32::from(width) / 3.0)
-}
 
 /// The horizontal span of a note's resize grab, as an origin and a width.
 ///
@@ -247,401 +211,20 @@ fn shade_runs(outside: (f32, f32), neighbours: &[(f32, f32)]) -> Vec<(f32, f32, 
 const PHONEME_GRAB: f32 = 5.0;
 const PHONEME_GRAB_HALF: f32 = PHONEME_GRAB / 2.0;
 
-/// Which phoneme boundary of `note` a press `at` seconds along the timeline takes hold of.
-///
-/// The answer is the phoneme whose *end* sits within `slack` — the one whose width the drag
-/// will pin — and where that phoneme begins, in timeline seconds. Only boundaries strictly
-/// inside the note answer: its edges belong to the resize and move gestures, and a note
-/// singing a single phoneme has no cut to move.
-fn grabbed_phoneme_boundary(
-    note: &Note,
-    start_seconds: f64,
-    end_seconds: f64,
-    at_seconds: f64,
-    slack_seconds: f64,
-    widths: Option<&ConsonantWidths>,
-) -> Option<(usize, f64)> {
-    if note.phonemes.len() < 2 {
-        return None;
-    }
-    let length = (end_seconds - start_seconds).max(0.0);
-    let layout = phoneme_layout(&note.phonemes, &note.phoneme_seconds, length, widths);
-    layout
-        .iter()
-        .take(layout.len().saturating_sub(1))
-        .enumerate()
-        .filter(|(_, (_, to))| *to > 0.0 && *to < length)
-        .filter(|(_, (_, to))| (start_seconds + to - at_seconds).abs() <= slack_seconds)
-        .min_by(|(_, (_, a)), (_, (_, b))| {
-            (start_seconds + a - at_seconds)
-                .abs()
-                .total_cmp(&(start_seconds + b - at_seconds).abs())
-        })
-        .map(|(index, (from, _))| (index, start_seconds + from))
-}
+use super::roll_singing::grabbed_phoneme_boundary;
 
-/// The pitch contour a singer track's frames describe, as drawable runs.
-///
-/// One run per voiced span — silence is a gap in the line, not a dive to nowhere — each
-/// point a timeline tick and a *fractional* MIDI pitch, so a drawn bend reads as the slide
-/// it is and a consonant rides its vowel's pitch the way the model will sing it. Pure
-/// arithmetic on the frames, which is what lets a test hear it without a window.
-fn f0_contour(frames: &SingerFrames, tempo: &TempoMap) -> PitchContour {
-    pitch_contour(
-        frames.f0_hz.iter().map(|hz| f64::from(*hz)),
-        frames.hop_seconds,
-        tempo,
-    )
-}
-
-fn pitch_contour(
-    hz: impl Iterator<Item = f64>,
-    hop_seconds: f64,
-    tempo: &TempoMap,
-) -> PitchContour {
-    let mut runs: PitchContour = Vec::new();
-    let mut run: Vec<(Ticks, f32)> = Vec::new();
-    for (index, hz) in hz.enumerate() {
-        if hz.is_finite() && hz > 0.0 {
-            let seconds = index as f64 * hop_seconds;
-            let tick = tempo.seconds_to_ticks(Seconds(seconds));
-            let pitch = 69.0 + 12.0 * (hz / 440.0).log2();
-            run.push((tick, pitch as f32));
-        } else if !run.is_empty() {
-            runs.push(std::mem::take(&mut run));
-        }
-    }
-    if !run.is_empty() {
-        runs.push(run);
-    }
-    runs
-}
-
-/// The phoneme segmentation a singer track's frames describe: each sung span's half-open
-/// tick range and the symbol the model is given for it.
-///
-/// Run-length over the frames, silence dropped — a rest is the absence of a phoneme, not a
-/// segment called silence. Two notes singing the same vowel back to back come out as one
-/// span, and the painter clips against the notes to give each its own symbol.
-fn phoneme_spans(frames: &SingerFrames, tempo: &TempoMap) -> Vec<PhonemeSpan> {
-    let tick = |frame: usize| tempo.seconds_to_ticks(Seconds(frame as f64 * frames.hop_seconds));
-    let mut spans = Vec::new();
-    let mut start = 0usize;
-    for index in 1..=frames.phonemes.len() {
-        if index < frames.phonemes.len() && frames.phonemes[index] == frames.phonemes[start] {
-            continue;
-        }
-        let symbol = frames
-            .inventory
-            .get(frames.phonemes[start] as usize)
-            .cloned()
-            .unwrap_or_default();
-        if symbol != SILENCE {
-            spans.push(PhonemeSpan {
-                from: tick(start),
-                to: tick(index),
-                symbol,
-            });
-        }
-        start = index;
-    }
-    spans
-}
-
-/// Shortest a phoneme segment may be drawn before its symbol is left off, in pixels.
-///
-/// The divider still marks the cut: a sixty-millisecond consonant far zoomed out is a
-/// boundary worth seeing even where its symbol would smear into its neighbour's.
-const PHONEME_LABEL_MIN: f32 = 12.0;
-
-/// Draws the model's phoneme segmentation on the notes: a divider inside the note at each
-/// cut, the symbol above it where there is room.
-///
-/// This is the *timed* truth — the same frames the model is fed, so a sixty-millisecond
-/// consonant is sixty milliseconds wide however long its note holds — where the static list
-/// [`paint_lyric`] used to write only said what the phonemes were. Spans are clipped to
-/// each note, so two same-vowel notes in a row each carry their own symbol even though the
-/// frames run them together.
-#[allow(clippy::too_many_arguments)]
-fn paint_phoneme_spans(
-    window: &mut Window,
-    cx: &mut App,
-    bounds: Bounds<Pixels>,
-    spans: &[PhonemeSpan],
-    notes: &[Note],
-    clip_start: Ticks,
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    theme: &Theme,
-) {
-    // The symbols borrow the row above the note, the same bargain as the untimed list they
-    // replace: below this zoom they would read as notes, so only the dividers stay.
-    let labelled = pitch_view.row_height + 2.0 >= LYRIC_PHONEME_MIN_ROW;
-    for note in notes {
-        let from = clip_start + note.start;
-        let to = clip_start + note.end();
-        let y = bounds.origin.y + pitch_view.pitch_to_y(note.pitch);
-        if y + px(pitch_view.row_height) < bounds.origin.y
-            || y > bounds.origin.y + bounds.size.height
-        {
-            continue;
-        }
-        // The dividers stop short of the note's edges, so a cut reads as a mark on the note
-        // rather than a note ending there.
-        let row = Bounds {
-            origin: point(bounds.origin.x, y + px(3.0)),
-            size: size(
-                bounds.size.width,
-                px((pitch_view.row_height - 6.0).max(1.0)),
-            ),
-        };
-        let ink = theme.text_on(theme.velocity_color(note.velocity));
-        let faint = gpui::Hsla {
-            a: ink.a * 0.5,
-            ..ink
-        };
-        for span in spans {
-            if span.to <= from || span.from >= to {
-                continue;
-            }
-            let begin = span.from.max(from);
-            let end = span.to.min(to);
-            let x = bounds.origin.x + view.tick_to_x(begin);
-            if x < bounds.origin.x || x > bounds.origin.x + bounds.size.width {
-                continue;
-            }
-            if begin > from {
-                paint::vline(window, row, x, px(1.0), faint);
-            }
-            if labelled && f32::from(view.duration_to_width(end - begin)) >= PHONEME_LABEL_MIN {
-                paint::label(
-                    window,
-                    cx,
-                    point(x + px(2.0), y - px(11.0)),
-                    span.symbol.clone(),
-                    px(8.5),
-                    theme.text_muted,
-                );
-            }
-        }
-    }
-}
+#[cfg(test)]
+use super::roll_singing::{f0_contour, note_pitch_contour, pitch_contour};
+use super::roll_singing::{
+    note_pitch_spans, ornament_handles, paint_curve as paint_sung_curve, paint_handles,
+    sung_contour,
+};
 
 /// How near a press must land to an ornament handle to take hold of it, in pixels.
 const ORNAMENT_GRAB: f32 = 6.0;
 
 fn within_ornament_handle(dx: f32, dy: f32) -> bool {
     dx.abs() <= ORNAMENT_GRAB / 2.0 && dy.abs() <= ORNAMENT_GRAB / 2.0
-}
-
-/// Where a note's ornament handles sit: `(handle, seconds into the note, semitones off it)`.
-///
-/// The scoop's and the fall's handles sit at the *corner* of each gesture — as far into the
-/// note as it reaches, the full depth under it — because the corner is the one point whose x
-/// is the span and whose y is the depth, so a single drag shapes both. The vibrato's sits at
-/// the crest of its first sway: where the sway begins, the depth above. Spans wear the same
-/// half-note cap the sung shape wears, so a handle always sits on the audible gesture.
-fn ornament_handles(note: &Note, length: f64) -> Vec<(OrnamentHandle, f64, f32)> {
-    let mut handles = Vec::new();
-    if let Some(scoop) = &note.scoop {
-        handles.push((
-            OrnamentHandle::Scoop,
-            ornament_reach(scoop.seconds, length),
-            -scoop.depth,
-        ));
-    }
-    if let Some(fall) = &note.fall {
-        handles.push((
-            OrnamentHandle::Fall,
-            length - ornament_reach(fall.seconds, length),
-            -fall.depth,
-        ));
-    }
-    if let Some(vibrato) = &note.vibrato {
-        handles.push((
-            OrnamentHandle::Vibrato,
-            vibrato.delay.clamp(0.0, length),
-            vibrato.depth,
-        ));
-    }
-    handles
-}
-
-/// Draws the grab handles of every ornamented note: a small square at each shaping point.
-///
-/// Painted with the contour they shape and in its accent, and only while the sung geometry
-/// is on screen — a handle on a track that cannot sing would offer a gesture nothing hears.
-#[allow(clippy::too_many_arguments)]
-fn paint_ornament_handles(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    notes: &[Note],
-    clip_start: Ticks,
-    tempo: &TempoMap,
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    theme: &Theme,
-) {
-    let half = px(ORNAMENT_GRAB / 2.0);
-    for note in notes {
-        if note.scoop.is_none() && note.fall.is_none() && note.vibrato.is_none() {
-            continue;
-        }
-        let start = tempo.ticks_to_seconds(clip_start + note.start).0;
-        let end = tempo.ticks_to_seconds(clip_start + note.end()).0;
-        let centre = (pitch_view.top_pitch as f32 - f32::from(note.pitch)) * pitch_view.row_height
-            + pitch_view.row_height / 2.0;
-        for (_, t, semis) in ornament_handles(note, end - start) {
-            let x = bounds.origin.x + view.tick_to_x(tempo.seconds_to_ticks(Seconds(start + t)));
-            let y = bounds.origin.y + px(centre - semis * pitch_view.row_height);
-            paint::rect(
-                window,
-                Bounds {
-                    origin: point(x - half, y - half),
-                    size: size(px(ORNAMENT_GRAB), px(ORNAMENT_GRAB)),
-                },
-                theme.accent,
-            );
-        }
-    }
-}
-
-/// The selected clip's occupied time ranges, merging overlapping and adjacent notes.
-fn note_pitch_spans(notes: &[Note], clip_start: Ticks, clip_end: Ticks) -> Vec<(Ticks, Ticks)> {
-    let mut spans: Vec<_> = notes
-        .iter()
-        .filter_map(|note| {
-            let start = (clip_start + note.start).max(clip_start);
-            let end = (clip_start + note.end()).min(clip_end);
-            (start < end).then_some((start, end))
-        })
-        .collect();
-    spans.sort_unstable();
-    let mut merged: Vec<(Ticks, Ticks)> = Vec::new();
-    for (start, end) in spans {
-        if let Some(last) = merged.last_mut()
-            && start <= last.1
-        {
-            last.1 = last.1.max(end);
-        } else {
-            merged.push((start, end));
-        }
-    }
-    merged
-}
-
-/// Clips track-wide pitch runs to the edited clip's occupied note spans.
-///
-/// Interpolating at note boundaries keeps short notes visible and breaks even a rest that falls
-/// between two sampled points.
-fn note_pitch_contour(contour: &PitchContour, spans: &[(Ticks, Ticks)]) -> PitchContour {
-    let mut clipped = Vec::new();
-    for run in contour.iter().filter(|run| run.len() > 1) {
-        for &(from, to) in spans {
-            let from = from.max(run[0].0);
-            let to = to.min(run[run.len() - 1].0);
-            if from >= to {
-                continue;
-            }
-            let boundary = |tick: Ticks| {
-                let next = run.partition_point(|(at, _)| *at <= tick);
-                let (before, pitch) = run[next - 1];
-                if before == tick {
-                    return (tick, pitch);
-                }
-                let (after, next_pitch) = run[next];
-                let fraction = (tick - before).raw() as f32 / (after - before).raw() as f32;
-                (tick, pitch + (next_pitch - pitch) * fraction)
-            };
-            let first = run.partition_point(|(tick, _)| *tick <= from);
-            let end = run.partition_point(|(tick, _)| *tick < to);
-            let mut segment = Vec::with_capacity(end - first + 2);
-            segment.push(boundary(from));
-            segment.extend_from_slice(&run[first..end]);
-            segment.push(boundary(to));
-            clipped.push(segment);
-        }
-    }
-    clipped
-}
-
-/// Draws the sung pitch contour over the notes.
-///
-/// Trimmed to the edited clip's occupied note spans — the frames cover the whole track, and the
-/// neighbouring clips are drawn behind it — with y at the centre of the row a note at that
-/// pitch would occupy, which is where the eye lines a curve up against a note.
-fn paint_f0_curve(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    contour: &PitchContour,
-    spans: &[(Ticks, Ticks)],
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    color: gpui::Hsla,
-) {
-    let centre = |pitch: f32| {
-        (pitch_view.top_pitch as f32 - pitch) * pitch_view.row_height + pitch_view.row_height / 2.0
-    };
-    for run in note_pitch_contour(contour, spans) {
-        let drawn: Vec<gpui::Point<Pixels>> = run
-            .iter()
-            .map(|(tick, pitch)| {
-                point(
-                    bounds.origin.x + view.tick_to_x(*tick),
-                    bounds.origin.y + px(centre(*pitch)),
-                )
-            })
-            .collect();
-        if drawn.len() > 1 {
-            paint::polyline(window, &drawn, px(1.5), color);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_performed_pitch(
-    window: &mut Window,
-    bounds: Bounds<Pixels>,
-    notes: &[Note],
-    bend: &[CurvePoint],
-    clip_start: Ticks,
-    view: &TimelineView,
-    pitch_view: &PitchView,
-    color: gpui::Hsla,
-) {
-    if bend.is_empty() {
-        return;
-    }
-    for note in notes {
-        let start = note.start;
-        let end = note.end() - Ticks(1);
-        if clip_start + end < view.scroll_ticks
-            || clip_start + start > view.x_to_tick(bounds.size.width)
-        {
-            continue;
-        }
-        let mut points = vec![(start, auris_session::prelude::curve_at(bend, start))];
-        points.extend(
-            bend.iter()
-                .filter(|p| p.at > start && p.at < end)
-                .map(|p| (p.at, p.value)),
-        );
-        points.push((end, auris_session::prelude::curve_at(bend, end)));
-        let drawn: Vec<_> = points
-            .into_iter()
-            .map(|(at, value)| {
-                point(
-                    bounds.origin.x + view.tick_to_x(clip_start + at),
-                    bounds.origin.y
-                        + px(
-                            (pitch_view.top_pitch as f32 - (f32::from(note.pitch) + value) + 0.5)
-                                * pitch_view.row_height,
-                        ),
-                )
-            })
-            .collect();
-        paint::polyline(window, &drawn, px(1.5), color);
-    }
 }
 
 impl AurisApp {
@@ -663,23 +246,7 @@ impl AurisApp {
         }
         let frames = self.session.singer_frames(track).ok()?;
         let tempo = &self.project().tempo_map;
-        // One curve, the one the voice sings. A backend that predicts pitch sings its own and
-        // takes the host's only as a guide, so drawing the host's beside it showed a line no
-        // one hears; a backend that is fed the host's sings exactly that.
-        let predicts_pitch = self
-            .session
-            .singer_capabilities(track)
-            .is_ok_and(|capabilities| {
-                capabilities.curves.pitch == auris_session::CurveSource::Backend
-            });
-        let contour = match predicts_pitch {
-            true => self
-                .session
-                .singer_backend_pitch(track)
-                .map(|pitch| pitch_contour(pitch.hz.iter().copied(), pitch.hop_seconds, tempo))
-                .unwrap_or_default(),
-            false => f0_contour(&frames, tempo),
-        };
+        let contour = sung_contour(&self.session, track, &frames);
         let geometry = std::sync::Arc::new(SungGeometry {
             contour,
             phonemes: phoneme_spans(&frames, tempo),
@@ -1187,16 +754,13 @@ impl AurisApp {
                                                 );
                                             }
                                             if performed && !singing {
-                                                paint_performed_pitch(
-                                                    window,
-                                                    bounds,
-                                                    &notes,
-                                                    &performed_bend,
-                                                    clip_start,
-                                                    &view,
-                                                    &pitch_view,
-                                                    theme.accent,
-                                                );
+                                                super::score_preview::PitchTrace {
+    visible: (view.scroll_ticks-clip_start)..=(view.x_to_tick(bounds.size.width)-clip_start),
+    top_pitch:pitch_view.top_pitch,
+    top:bounds.origin.y,
+    row_height:px(pitch_view.row_height),
+    color:theme.accent,
+}.paint(window,&notes,&performed_bend,|at| bounds.origin.x + view.tick_to_x(clip_start+at));
                                             }
                                             if let Some(geometry) = &geometry {
                                                 let pitch_spans = note_pitch_spans(
@@ -1212,34 +776,25 @@ impl AurisApp {
                                                         &geometry.phonemes,
                                                         &notes,
                                                         clip_start,
-                                                        &view,
-                                                        &pitch_view,
-                                                        &theme,
+                                                        pitch_view.row_height,
+                                                        |pitch| Some(bounds.origin.y + pitch_view.pitch_to_y(pitch)),
+                                                        |tick| bounds.origin.x + view.tick_to_x(tick),
+                                                        |velocity| theme.text_on(theme.velocity_color(velocity)),
+                                                        theme.text_muted,
                                                     );
                                                 }
                                                 // The handles go with the curve they shape:
                                                 // a square left behind would still cover the
                                                 // lyric the curve was put away to show.
                                                 if sung_pitch {
-                                                    paint_f0_curve(
-                                                        window,
-                                                        bounds,
-                                                        &geometry.contour,
-                                                        &pitch_spans,
-                                                        &view,
-                                                        &pitch_view,
-                                                        theme.warning,
-                                                    );
-                                                    paint_ornament_handles(
-                                                        window,
-                                                        bounds,
-                                                        &notes,
-                                                        clip_start,
-                                                        &tempo,
-                                                        &view,
-                                                        &pitch_view,
-                                                        &theme,
-                                                    );
+                                                    let project = |tick, pitch: f32| {
+                                                        point(
+                                                            bounds.origin.x + view.tick_to_x(tick),
+                                                            bounds.origin.y + px((pitch_view.top_pitch as f32 - pitch + 0.5) * pitch_view.row_height),
+                                                        )
+                                                    };
+                                                    paint_sung_curve(window, &geometry.contour, &pitch_spans, project, theme.warning);
+                                                    paint_handles(window, &notes, clip_start, &tempo, project, theme.accent, px(ORNAMENT_GRAB));
                                                 }
                                             }
                                             paint::playhead(
@@ -1987,11 +1542,6 @@ impl AurisApp {
         let clip = self.session.midi_clip(clip)?;
         let note = clip.notes.get(index)?;
         let start = clip.start + note.start;
-        let (bar, beat, tick) = self.project().signatures.bar_beat_at(start);
-        let signature = self.project().signatures.signature_at(start);
-        let per_bar = signature.ticks_per_bar().raw().max(1);
-        let per_beat = signature.ticks_per_beat().raw().max(1);
-        let length = note.length.raw();
         // Where the note sounds, which in a tuning is not what its key would say.
         let pitch = crate::ui::key_face::sounding_name(&self.roll_tuning(), note.pitch);
         let title = if copying {
@@ -2003,16 +1553,13 @@ impl AurisApp {
             start,
             length: note.length,
             pitch: note.pitch,
-            lines: [
+            lines: super::roll_note::edit_lines(
+                self.language(),
                 title,
-                messages::note_drag_position(self.language(), bar, beat, tick),
-                messages::note_drag_length(
-                    self.language(),
-                    length / per_bar,
-                    length % per_bar / per_beat,
-                    length % per_beat,
-                ),
-            ],
+                &self.project().signatures,
+                start,
+                note.length,
+            ),
         })
     }
 
@@ -2461,28 +2008,16 @@ impl AurisApp {
 
     /// Opens the sheet that lays a phrase across the selected notes.
     pub(crate) fn open_write_lyrics_prompt(&mut self, clip: ClipId) {
-        let title = self.t(Key::PromptLyrics);
+        let title = super::roll_singing::lyric_phrase_title(
+            Key::PromptLyrics,
+            self.language(),
+            self.selected_notes.len(),
+        );
         self.open_prompt(crate::ui::prompt::Prompt::new(
             title,
             crate::ui::prompt::PromptTarget::Lyrics { clip },
             String::new(),
         ));
-    }
-
-    /// The note sung after `index`, in the order the words go by: start, then pitch.
-    ///
-    /// What Return advances along, so a verse can be typed word after word without touching
-    /// the mouse. Indices break ties so two notes struck together are each visited once.
-    pub(crate) fn next_sung_note(&self, clip: ClipId, index: usize) -> Option<usize> {
-        let notes = &self.session.midi_clip(clip)?.notes;
-        let current = notes.get(index)?;
-        let key = (current.start, current.pitch, index);
-        notes
-            .iter()
-            .enumerate()
-            .filter(|(at, note)| (note.start, note.pitch, *at) > key)
-            .min_by_key(|(at, note)| (note.start, note.pitch, *at))
-            .map(|(at, _)| at)
     }
 
     /// Index of the note at a clip-relative position.
@@ -2723,94 +2258,14 @@ fn paint_performance_overlay(
     });
 }
 
-/// Distance from a note's ends to the velocity bar inside it.
-const VELOCITY_BAR_INSET: f32 = 2.0;
-
-/// Narrowest a note may be and still carry a velocity bar.
-///
-/// Below this the bar is a smudge that says nothing about the value and everything about the
-/// zoom, and the note's own colour is left to do the talking.
-const VELOCITY_BAR_MIN_WIDTH: f32 = 12.0;
-
-/// Shortest a row may be and still carry a velocity bar.
-const VELOCITY_BAR_MIN_ROW: f32 = 7.0;
-
 /// Width of the tag that reports the value during a drag.
 ///
 /// Fixed at three digits rather than measured, so the tag does not change width — and so the
 /// number does not shuffle sideways — as the value crosses 9 and 99.
 const VELOCITY_TAG_WIDTH: f32 = 30.0;
 
-/// Whether a note drawn this size has room for a legible velocity bar.
-///
-/// Zoomed out far enough, every note is a few pixels of colour and a bar inside one is a smudge
-/// that says more about the zoom than about the value. The colour is left to do the talking
-/// there, which it can, because it does not depend on how much room there is.
-fn bar_fits(note_bounds: Bounds<Pixels>) -> bool {
-    f32::from(note_bounds.size.width) - VELOCITY_BAR_INSET * 2.0 >= VELOCITY_BAR_MIN_WIDTH
-        && f32::from(note_bounds.size.height) >= VELOCITY_BAR_MIN_ROW
-}
-
-/// Draws the bar inside a note that says how hard it is struck.
-///
-/// Logic's marking, and the reason it is worth having on top of the colour: a hue ramp says
-/// roughly where in the range a note sits, and cannot show the difference between 96 and 100,
-/// which is exactly the difference a velocity drag is being made to find.
-fn paint_velocity_bar(
-    window: &mut Window,
-    note_bounds: Bounds<Pixels>,
-    velocity: f32,
-    theme: &Theme,
-    fill: gpui::Hsla,
-) {
-    if !bar_fits(note_bounds) {
-        return;
-    }
-    let span = f32::from(note_bounds.size.width) - VELOCITY_BAR_INSET * 2.0;
-    let thickness = (note_bounds.size.height / 5.0).clamp(px(1.0), px(2.0));
-    let filled = (span * velocity.clamp(0.0, 1.0)).max(1.0);
-    paint::rect(
-        window,
-        Bounds {
-            origin: point(
-                note_bounds.origin.x + px(VELOCITY_BAR_INSET),
-                note_bounds.origin.y + (note_bounds.size.height - thickness) / 2.0,
-            ),
-            size: size(px(filled), thickness),
-        },
-        // Against the note's own fill, which runs from blue to red: a fixed colour would vanish
-        // into one end of the ramp or the other.
-        Theme::translucent(theme.text_on(fill), 0.8),
-    );
-}
-
-/// Fits the readout beside a note, including notes dragged beyond the visible canvas.
-fn note_tag_bounds(
-    canvas: Bounds<Pixels>,
-    note: Bounds<Pixels>,
-    wanted: gpui::Size<Pixels>,
-    gap: Pixels,
-) -> Bounds<Pixels> {
-    let width = wanted.width.min(canvas.size.width).max(px(0.0));
-    let height = wanted.height.min(canvas.size.height).max(px(0.0));
-    let x = if note.right() + gap + width <= canvas.right() {
-        note.right() + gap
-    } else {
-        note.left() - gap - width
-    };
-    let y = if note.top() - gap - height >= canvas.top() {
-        note.top() - gap - height
-    } else {
-        note.bottom() + gap
-    };
-    Bounds {
-        origin: point(
-            x.clamp(canvas.left(), canvas.right() - width),
-            y.clamp(canvas.top(), canvas.bottom() - height),
-        ),
-        size: size(width, height),
-    }
-}
+#[cfg(test)]
+use super::roll_note::note_tag_bounds;
 
 /// Paints a non-interactive readout, measured in the current font and kept inside the roll.
 fn paint_note_edit_tag(
@@ -2822,15 +2277,6 @@ fn paint_note_edit_tag(
     pitch_view: &PitchView,
     theme: &Theme,
 ) {
-    let font_size = window.rem_size() * 0.75;
-    let padding = font_size / 2.0;
-    let line_height = font_size * paint::LINE_HEIGHT;
-    let width = tag
-        .lines
-        .iter()
-        .map(|line| paint::measure_label(window, line.clone(), font_size))
-        .fold(px(0.0), |a, b| a.max(b))
-        + padding * 2.0;
     let note = Bounds {
         origin: point(
             canvas.left() + view.tick_to_x(tag.start),
@@ -2841,35 +2287,20 @@ fn paint_note_edit_tag(
             px(pitch_view.row_height),
         ),
     };
-    let bounds = note_tag_bounds(
+    super::roll_note::paint_readout(
+        window,
+        cx,
         canvas,
         note,
-        size(width, line_height * 3.0 + padding * 2.0),
-        padding,
+        &tag.lines,
+        super::roll_note::ReadoutStyle {
+            background: theme.surface_raised,
+            border: theme.text_muted,
+            text: theme.text,
+            radius: Metrics::RADIUS_XS,
+            clearance: px(0.),
+        },
     );
-    paint::rounded_rect(window, bounds, Metrics::RADIUS_XS, theme.surface_raised);
-    paint::rounded_outline(
-        window,
-        bounds,
-        Metrics::RADIUS_XS,
-        px(1.0),
-        theme.text_muted,
-    );
-    paint::clipped(window, bounds, |window| {
-        for (row, line) in tag.lines.iter().enumerate() {
-            paint::label(
-                window,
-                cx,
-                point(
-                    bounds.left() + padding,
-                    bounds.top() + padding + line_height * row as f32,
-                ),
-                line.clone(),
-                font_size,
-                theme.text,
-            );
-        }
-    });
 }
 
 /// Draws the number a velocity drag has reached, beside the note it has hold of.
@@ -2914,64 +2345,6 @@ fn paint_velocity_tag(
     );
 }
 
-/// Shortest a row may be for a note to carry its lyric, in pixels.
-///
-/// Below this the word is a smear over the grid; the roll still shows the melody, and zooming
-/// in is how the words come back.
-const LYRIC_MIN_ROW: f32 = 11.0;
-
-/// Shortest a row may be for the phonemes to be written above the note.
-///
-/// Taller than [`LYRIC_MIN_ROW`], because the phonemes borrow the row above: at a zoom where
-/// rows are thin, a symbol between two notes reads as a note.
-const LYRIC_PHONEME_MIN_ROW: f32 = 15.0;
-
-/// Draws what a note sings: the lyric on the note, the phonemes in the row above it.
-///
-/// The lyric gets the contrast the velocity bar would have had — the two want the same spot,
-/// and on a singer track the word is the thing being edited. The phonemes are the model's
-/// truth, dimmer and smaller, so a hand-corrected reading is visible without being shouted.
-fn paint_lyric(
-    window: &mut Window,
-    cx: &mut App,
-    note_bounds: Bounds<Pixels>,
-    note: &Note,
-    theme: &Theme,
-    timed: bool,
-    fill: gpui::Hsla,
-) {
-    let row = f32::from(note_bounds.size.height);
-    if row >= LYRIC_MIN_ROW && !note.lyric.is_empty() {
-        let size = px((row - 4.0).clamp(8.0, 11.0));
-        paint::label(
-            window,
-            cx,
-            point(
-                note_bounds.origin.x + px(3.0),
-                note_bounds.origin.y + (note_bounds.size.height - size * paint::LINE_HEIGHT) / 2.0,
-            ),
-            note.lyric.clone(),
-            size,
-            theme.text_on(fill),
-        );
-    }
-    // The untimed list yields to the timed segmentation — the same symbols drawn where
-    // their frames actually fall — so it is only written when no frames are around to say.
-    if !timed && row + 2.0 >= LYRIC_PHONEME_MIN_ROW && !note.phonemes.is_empty() {
-        paint::label(
-            window,
-            cx,
-            point(
-                note_bounds.origin.x + px(3.0),
-                note_bounds.origin.y - px(11.0),
-            ),
-            note.phonemes.join(" "),
-            px(8.5),
-            theme.text_muted,
-        );
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_notes(
     window: &mut Window,
@@ -3013,16 +2386,25 @@ fn paint_notes(
             origin: point(x, y + px(1.0)),
             size: size(width, px((pitch_view.row_height - 2.0).max(2.0))),
         };
-        paint::rounded_rect(window, note_bounds, Metrics::RADIUS_XS, fill);
+        paint_note_body(window, note_bounds, fill);
         // The word and the bar want the same pixels; on a singer track the word wins.
-        if lyrics {
-            paint_lyric(window, cx, note_bounds, note, theme, timed_phonemes, fill);
-        }
-        if !(lyrics
-            && !note.lyric.is_empty()
-            && f32::from(note_bounds.size.height) >= LYRIC_MIN_ROW)
+        if !lyrics
+            || !paint_lyric(
+                window,
+                cx,
+                note_bounds,
+                &note.lyric,
+                &note.phonemes,
+                timed_phonemes,
+                (theme.text_on(fill), theme.text_muted),
+            )
         {
-            paint_velocity_bar(window, note_bounds, note.velocity, theme, fill);
+            paint_velocity_bar(
+                window,
+                note_bounds,
+                note.velocity,
+                Theme::translucent(theme.text_on(fill), 0.8),
+            );
         }
         if tag.is_some_and(|(grabbed, _)| grabbed == index) {
             tag_at = Some(note_bounds);
@@ -3082,29 +2464,13 @@ const CURVE_POINT_RADIUS: f32 = 3.0;
 /// How large the numbers down the side of a curve lane are drawn.
 const CURVE_SCALE_TEXT: f32 = 9.0;
 
-/// What a strip is called, in the gutter and in the menu that opens it.
-///
-/// A controller is named where MIDI has a name for it and numbered where it does not — see
-/// `auris_i18n::controller`. The bend is not a controller and never was: it is fourteen bits of
-/// its own message, and calling it CC anything would be wrong in a way somebody would act on.
-pub fn curve_label(which: ClipCurve, language: Language) -> String {
-    match which {
-        ClipCurve::Bend => Key::BendLane.get(language).to_string(),
-        ClipCurve::Controller(number) => auris_i18n::controller::controller_label(number, language),
-    }
-}
-
-/// What a strip is called in its own gutter, which is a keyboard wide and no wider.
-///
-/// The number rather than the name, for everything but the bend. Fifty-six pixels does not hold
-/// "エクスプレッション", and a name cut off after three characters says less than `CC11` does —
-/// the menu that opened the lane is where the names are, and it is one click away.
-pub fn curve_tag(which: ClipCurve, language: Language) -> String {
-    match which {
-        ClipCurve::Bend => Key::BendLane.get(language).to_string(),
-        ClipCurve::Controller(number) => format!("CC{number}"),
-    }
-}
+#[path = "roll_curve_ui.rs"]
+mod curve_ui;
+use curve_ui::curve_line;
+pub use curve_ui::{
+    curve_label, curve_lane_choices, curve_of_row, curve_point_at, curve_row, curve_scale,
+    curve_tag,
+};
 
 /// A number that tells one strip's elements from another's.
 ///
@@ -3114,77 +2480,6 @@ fn lane_id(which: ClipCurve) -> usize {
     match which {
         ClipCurve::Bend => usize::from(CONTROLLER_MAX) + 1,
         ClipCurve::Controller(number) => usize::from(number),
-    }
-}
-
-/// The rows the lane menu offers, in the order it offers them.
-///
-/// The bend, then the controllers a keyboard actually has, then anything else this clip is
-/// already carrying or already showing. That last group is what makes an imported file usable: a
-/// part shaped by controller 85 has a lane to open, and it is the one lane somebody is looking
-/// for — a menu of eight fixed rows would leave that curve audible and undrawable.
-pub fn curve_lane_choices(open: &[ClipCurve], carried: &[ClipCurve]) -> Vec<ClipCurve> {
-    let mut rows = vec![ClipCurve::Bend];
-    rows.extend(
-        auris_i18n::controller::NOTABLE
-            .into_iter()
-            .map(ClipCurve::Controller),
-    );
-    let mut extra: Vec<ClipCurve> = open
-        .iter()
-        .chain(carried)
-        .copied()
-        .filter(|which| which.controller().is_some() && !rows.contains(which))
-        .collect();
-    extra.sort_unstable();
-    extra.dedup();
-    rows.extend(extra);
-    rows
-}
-
-/// Where `value` sits in the strip, from 0 at the top to 1 at the bottom.
-///
-/// A bend gets the whole of its limit either way with nothing at the middle — not the two
-/// semitones MIDI assumes, because the document works in semitones and can hold an octave, and a
-/// strip that only reached a tone would make a dive of a fifth undrawable and, worse, unreadable
-/// once written. The wheel gets the bottom of the strip for nothing and the top for all the way
-/// up, because that is the whole of its travel: half a strip drawn under a control that cannot go
-/// there would be half a strip of nothing.
-pub fn curve_row(which: ClipCurve, value: f32) -> f32 {
-    let (low, high) = which.range();
-    let value = value.clamp(low, high);
-    match which.is_bipolar() {
-        true => 0.5 - (value / high) * 0.5,
-        false => 1.0 - value / high,
-    }
-}
-
-/// The value a row in the strip stands for. The inverse of [`curve_row`].
-pub fn curve_of_row(which: ClipCurve, row: f32) -> f32 {
-    let (_, high) = which.range();
-    let row = row.clamp(0.0, 1.0);
-    match which.is_bipolar() {
-        true => (0.5 - row) * 2.0 * high,
-        false => (1.0 - row) * high,
-    }
-}
-
-/// The two numbers written down the side of a curve lane: the top of the scale, then the bottom.
-///
-/// Both ends, and not just the top. A single number in a corner reads as a *value*: the wheel's
-/// lane carried "127" alone, over a zero line that sits on the floor where there is nothing to
-/// mark it out as a line, and it was taken for a wheel that had come up full. Two numbers, one at
-/// each end, can only be a scale.
-///
-/// The bend is written signed for the same reason — a lane labelled `12` and `-12` says at a
-/// glance that zero is between them.
-pub fn curve_scale(which: ClipCurve) -> (String, String) {
-    let (low, high) = which.range();
-    match which {
-        ClipCurve::Bend => (format!("{high:+.0}"), format!("{low:+.0}")),
-        // Stored as a fraction, but read as a MIDI controller: 127 is what somebody who has seen
-        // a mod wheel before expects the top of its travel to be called.
-        ClipCurve::Controller(_) => ("127".to_string(), format!("{low:.0}")),
     }
 }
 
@@ -3199,25 +2494,6 @@ pub fn curve_scale(which: ClipCurve) -> (String, String) {
 /// the point itself.
 fn curve_grab_radius(view: &TimelineView) -> Ticks {
     Ticks(view.width_to_duration(px(CURVE_GRAB)).raw().abs().max(1))
-}
-
-/// The point within `radius` ticks of `at`, nearest first.
-///
-/// In ticks rather than pixels so the answer does not change with the zoom in a way the caller has
-/// to compensate for; the caller turns its pixels into ticks, which it has to do anyway.
-pub fn curve_point_at(
-    points: &[CurvePoint],
-    clip_length: Ticks,
-    at: Ticks,
-    radius: Ticks,
-) -> Option<Ticks> {
-    points
-        .iter()
-        .filter(|point| point.at <= clip_length)
-        .map(|point| (point.at, (point.at - at).raw().abs()))
-        .filter(|(_, distance)| *distance <= radius.raw().abs())
-        .min_by_key(|(_, distance)| *distance)
-        .map(|(at, _)| at)
 }
 
 /// Draws a curve: its zero line, the curve itself, and a handle on each point.
@@ -3296,16 +2572,9 @@ fn paint_curve(
         .filter(|point| point.at <= clip_length)
         .collect();
     if !visible.is_empty() {
-        // Held flat outside the points, which is what `curve_at` says and therefore what is heard.
-        // A curve drawn only between its ends would show a slide starting somewhere it does not.
-        let mut drawn: Vec<Point<Pixels>> = Vec::with_capacity(visible.len() + 2);
-        let first = visible[0];
-        let last = visible[visible.len() - 1];
-        drawn.push(at(Ticks::ZERO, first.value));
-        drawn.extend(visible.iter().map(|point| at(point.at, point.value)));
-        if last.at < clip_length {
-            drawn.push(at(clip_length, last.value));
-        }
+        let drawn: Vec<_> = curve_line(points, clip_length)
+            .map(|point| at(point.at, point.value))
+            .collect();
         paint::polyline(window, &drawn, px(1.5), theme.accent);
         for held in visible {
             let centre = at(held.at, held.value);

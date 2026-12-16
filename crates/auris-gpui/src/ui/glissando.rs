@@ -11,12 +11,11 @@
 
 use auris_i18n::Key;
 use auris_session::prelude::*;
-use gpui::{Bounds, MouseDownEvent, Pixels, Point, Window, point, px, size};
+use gpui::{Bounds, MouseDownEvent, Pixels, Point, Window, point, px};
 
 use crate::app::{AurisApp, Drag};
 use crate::theme::Theme;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::paint;
 use crate::ui::timeline::{PitchView, TimelineView};
 
 /// How far from a point's centre a press still takes it, and half the side of its square.
@@ -25,36 +24,9 @@ const HANDLE_REACH: f32 = 5.0;
 /// How far from the line a press still lands on it.
 const LINE_REACH: f32 = 4.0;
 
-/// How strong the struck keys are drawn under the line: there, but plainly not written notes.
-const STRUCK_ALPHA: f32 = 0.35;
-
-/// What a press in the roll landed on.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub(crate) enum GlissandoHit {
-    /// One of a line's points.
-    Point {
-        /// The line it belongs to.
-        id: GlissandoId,
-        /// Which point, counted from the start.
-        index: usize,
-    },
-    /// Somewhere along a line, between two of its points.
-    Line {
-        /// The line.
-        id: GlissandoId,
-        /// The point the stretch begins at; the press is between it and the next.
-        after: usize,
-    },
-}
-
-impl GlissandoHit {
-    /// The line the press landed on.
-    pub(crate) fn id(self) -> GlissandoId {
-        match self {
-            GlissandoHit::Point { id, .. } | GlissandoHit::Line { id, .. } => id,
-        }
-    }
-}
+use super::roll_glissando::{
+    GlissandoHit, hit_at, is_silent_stub, moved_point, with_point_inserted, without_point,
+};
 
 /// Where a point of a line is drawn, from the grid's top-left corner.
 ///
@@ -84,146 +56,16 @@ pub(crate) fn glissando_hit(
     pitch_view: &PitchView,
     at: Point<Pixels>,
 ) -> Option<GlissandoHit> {
-    let drawn = |line: &Glissando| -> Vec<Point<Pixels>> {
-        line.path
-            .iter()
-            .map(|p| point_position(p.at, p.value, clip_start, view, pitch_view))
-            .collect()
-    };
-    let mut nearest: Option<(f32, GlissandoHit)> = None;
-    for line in lines {
-        for (index, spot) in drawn(line).into_iter().enumerate() {
-            let distance = distance(spot, at);
-            if distance <= HANDLE_REACH && nearest.is_none_or(|(best, _)| distance < best) {
-                nearest = Some((distance, GlissandoHit::Point { id: line.id, index }));
-            }
-        }
-    }
-    if let Some((_, hit)) = nearest {
-        return Some(hit);
-    }
-    for line in lines {
-        for (after, pair) in drawn(line).windows(2).enumerate() {
-            let distance = distance_to_segment(at, pair[0], pair[1]);
-            if distance <= LINE_REACH && nearest.is_none_or(|(best, _)| distance < best) {
-                nearest = Some((distance, GlissandoHit::Line { id: line.id, after }));
-            }
-        }
-    }
-    nearest.map(|(_, hit)| hit)
-}
-
-fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
-    let (dx, dy) = (f32::from(a.x - b.x), f32::from(a.y - b.y));
-    (dx * dx + dy * dy).sqrt()
-}
-
-fn distance_to_segment(at: Point<Pixels>, from: Point<Pixels>, to: Point<Pixels>) -> f32 {
-    let (dx, dy) = (f32::from(to.x - from.x), f32::from(to.y - from.y));
-    let length = dx * dx + dy * dy;
-    if length <= f32::EPSILON {
-        return distance(at, from);
-    }
-    let through =
-        ((f32::from(at.x - from.x) * dx + f32::from(at.y - from.y) * dy) / length).clamp(0.0, 1.0);
-    distance(
+    hit_at(
+        lines,
         at,
-        point(from.x + px(dx * through), from.y + px(dy * through)),
+        |p| point_position(p.at, p.value, clip_start, view, pitch_view),
+        HANDLE_REACH,
+        LINE_REACH,
     )
 }
 
-/// The line with point `index` moved to `at` and `pitch`, and the index the point has now.
-///
-/// A point may pass its neighbours. A line goes forward in time, so the points are taken in
-/// the order of their ticks again and the dragged one changes places: carrying the end of a
-/// rising line back past its start makes it the start of a falling one, as the line drawn on
-/// screen shows. Two points never share a tick, since a line keeps only one of them, so a
-/// point carried onto another's tick stays a tick to the side it came from.
-pub(crate) fn moved_point(
-    line: &Glissando,
-    index: usize,
-    at: Ticks,
-    pitch: f32,
-) -> (Glissando, usize) {
-    let mut moved = line.clone();
-    if index >= moved.path.len() {
-        return (moved, index);
-    }
-    let was = moved.path.remove(index).at;
-    let mut at = at;
-    let step = if at < was { Ticks(1) } else { Ticks(-1) };
-    while moved.path.iter().any(|p| p.at == at) {
-        at += step;
-    }
-    let index = moved.path.partition_point(|p| p.at < at);
-    moved.path.insert(
-        index,
-        CurvePoint {
-            at,
-            value: pitch.clamp(0.0, 127.0),
-        },
-    );
-    (moved, index)
-}
-
-/// The line with a new point at `at` and `pitch` between point `after` and the next, and the new
-/// point's index; `None` when there is no room between them.
-pub(crate) fn with_point_inserted(
-    line: &Glissando,
-    after: usize,
-    at: Ticks,
-    pitch: f32,
-) -> Option<(Glissando, usize)> {
-    let (before, next) = (line.path.get(after)?, line.path.get(after + 1)?);
-    if next.at - before.at < Ticks(2) {
-        return None;
-    }
-    let at = at.clamp(before.at + Ticks(1), next.at - Ticks(1));
-    let mut bent = line.clone();
-    bent.path.insert(
-        after + 1,
-        CurvePoint {
-            at,
-            value: pitch.clamp(0.0, 127.0),
-        },
-    );
-    Some((bent, after + 1))
-}
-
-/// The line without point `index`, or `None` when that would leave fewer than two points — the
-/// line is then taken off rather than left as a point that strikes nothing.
-pub(crate) fn without_point(line: &Glissando, index: usize) -> Option<Glissando> {
-    if line.path.len() <= 2 || index >= line.path.len() {
-        return None;
-    }
-    let mut shorter = line.clone();
-    shorter.path.remove(index);
-    Some(shorter)
-}
-
-/// Whether a line strikes nothing and has nothing to shape: two points at one pitch.
-///
-/// What a click with the tool leaves behind when it was not dragged anywhere. Kept, it would be a
-/// line on the roll that is never heard.
-pub(crate) fn is_silent_stub(line: &Glissando) -> bool {
-    line.path.len() == 2 && line.path[0].value == line.path[1].value
-}
-
-/// The velocities the menu offers, first and last.
-pub(crate) const DYNAMICS: [(Key, f32, f32); 5] = [
-    (Key::MenuGlissandoSoft, 0.45, 0.45),
-    (Key::MenuGlissandoMedium, 0.7, 0.7),
-    (Key::MenuGlissandoStrong, 0.95, 0.95),
-    (Key::MenuGlissandoCrescendo, 0.4, 0.95),
-    (Key::MenuGlissandoDiminuendo, 0.95, 0.4),
-];
-
-/// How long each struck key is held, as the menu offers it.
-pub(crate) const HOLDS: [(Key, f32); 3] = [
-    (Key::MenuGlissandoDetached, 0.5),
-    (Key::MenuGlissandoLegato, 1.0),
-    (Key::MenuGlissandoRing, 3.0),
-];
+use super::roll_glissando::{DYNAMICS, HOLDS, step_choices};
 
 /// Paints every line of the clip, the keys it strikes under it, and — while the tool is in hand
 /// — the points that shape it.
@@ -239,44 +81,21 @@ pub(crate) fn paint_glissandi(
     theme: &Theme,
     handles: bool,
 ) {
-    let row = pitch_view.row_height;
-    let struck_colour = theme.accent.opacity(STRUCK_ALPHA);
-    for line in lines {
-        for note in line.notes() {
-            if note.start < Ticks::ZERO || note.start >= clip_length {
-                continue;
-            }
-            let end = note.end().min(clip_length);
-            let x = view.tick_to_x(clip_start + note.start);
-            let width = (view.tick_to_x(clip_start + end) - x).max(px(1.0));
-            let y = pitch_view.pitch_to_y(note.pitch) + px(row * 0.25);
-            paint::rect(
-                window,
-                Bounds {
-                    origin: bounds.origin + point(x, y),
-                    size: size(width, px((row * 0.5).max(1.0))),
-                },
-                struck_colour,
-            );
-        }
-        let drawn: Vec<_> = line
-            .path
-            .iter()
-            .map(|p| bounds.origin + point_position(p.at, p.value, clip_start, view, pitch_view))
-            .collect();
-        paint::polyline(window, &drawn, px(2.0), theme.accent);
-        if handles {
-            for spot in &drawn {
-                let side = px(HANDLE_REACH * 2.0 - 2.0);
-                let square = Bounds {
-                    origin: *spot - point(side / 2.0, side / 2.0),
-                    size: size(side, side),
-                };
-                paint::rect(window, square, theme.accent);
-                paint::rounded_outline(window, square, px(1.0), px(1.0), theme.surface_sunken);
-            }
-        }
-    }
+    super::roll_glissando::paint_runs(
+        window,
+        lines,
+        clip_length,
+        px(pitch_view.row_height),
+        super::roll_glissando::RunStyle {
+            accent: theme.accent,
+            handles: handles.then_some((px(HANDLE_REACH * 2. - 2.), theme.surface_sunken)),
+        },
+        |tick| bounds.origin.x + view.tick_to_x(clip_start + tick),
+        |pitch| {
+            bounds.origin.y
+                + px((pitch_view.top_pitch as f32 - pitch + 0.5) * pitch_view.row_height)
+        },
+    );
 }
 
 impl AurisApp {
@@ -440,12 +259,7 @@ impl AurisApp {
                 PitchClasses::of_key(self.project().harmony.key_at(start + p.at))
             })
             .unwrap_or(PitchClasses::WHITE);
-        let sets = [
-            (Key::MenuGlissandoKey, key),
-            (Key::MenuGlissandoWhiteKeys, PitchClasses::WHITE),
-            (Key::MenuGlissandoBlackKeys, PitchClasses::BLACK),
-            (Key::MenuGlissandoChromatic, PitchClasses::CHROMATIC),
-        ];
+        let sets = step_choices(key);
         let mut menu = menu;
         for (label, steps) in sets {
             menu = menu.toggle(

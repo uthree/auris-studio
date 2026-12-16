@@ -5,6 +5,8 @@
 How the workspace is laid out, how to build it on each platform, and how to add an
 instrument or an effect.
 
+For the Android editor, see [Build and run Auris GPUI on Android](android-setup.md).
+
 ## Where things are
 
 ```

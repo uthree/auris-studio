@@ -50,6 +50,14 @@ url.workspace = true
 # The hosting tests need a CLAP plugin, and must not need one installed on the machine.
 auris-clap = { workspace = true, features = ["testkit"] }
 
+[[example]]
+name = "mobile_probe_android"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dev-dependencies]
+jni = { version = "0.22", default-features = false }
+ndk-context = "0.1"
+
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = [
     "Win32_System_Threading",

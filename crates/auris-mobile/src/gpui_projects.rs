@@ -1,0 +1,1252 @@
+use crate::gpui_roll::ui_language;
+use std::{
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+use auris_i18n::Key;
+
+use crate::{
+    editor::{Editor, Result},
+    gpui::{Context, Div, div, prelude::*, px, rgb},
+    projects::ProjectEntry,
+};
+
+use super::audio_export_ui::AudioExportTarget;
+use super::recovery::RecoveryDialog;
+use super::{Panel, PianoRoll, button};
+
+#[derive(Default)]
+pub(super) struct ProjectBrowser {
+    pub(super) open: bool,
+    pub(super) workspace: Option<crate::workspace_files::Folder>,
+    deleted: bool,
+    pub(super) recent: Option<Vec<ProjectEntry>>,
+    recent_from_library: bool,
+    selected: Option<String>,
+    confirm_delete: bool,
+    confirm_input: Option<String>,
+    pub(super) archive: Option<super::project_share::ArchiveReview>,
+    pub(super) about: Option<About>,
+}
+
+pub(super) struct About {
+    pub(super) crash: Option<auris_session::diagnostics::CrashReport>,
+    notices: Vec<String>,
+    error: Option<String>,
+    pub(super) document: Option<(String, String)>,
+}
+
+enum NameAction {
+    Create,
+    SaveAs,
+    Rename(String),
+}
+
+impl PianoRoll {
+    pub(super) fn show_projects(&mut self, cx: &mut Context<Self>) {
+        if self.panel == Panel::History
+            && let Ok(editor) = &mut self.editor
+        {
+            editor.end_version_audition();
+        }
+        self.watch_signal_flow(false);
+        if self.panel == Panel::TimbreMap {
+            self.close_timbre_finder();
+        }
+        let recording = self.is_recording();
+        self.project_browser = ProjectBrowser {
+            open: true,
+            ..ProjectBrowser::default()
+        };
+        self.grid.cancel_paste();
+        self.message = None;
+        if recording {
+            self.stop_audio(cx);
+        }
+        cx.notify();
+    }
+
+    fn notice_asset(&self, name: &str) -> Result<String> {
+        use std::io::Read;
+        let assets = self.android_app.asset_manager();
+        let mut file = assets
+            .open(&std::ffi::CString::new(name)?)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(text)
+    }
+
+    fn show_about(&mut self, cx: &mut Context<Self>) {
+        let index = self
+            .notice_asset("auris-notices.json")
+            .and_then(|s| Ok(serde_json::from_str::<Vec<String>>(&s)?));
+        let (notices, error) = match index {
+            Ok(names) => (names, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        };
+        self.project_browser.about = Some(About {
+            crash: self
+                .android_app
+                .internal_data_path()
+                .and_then(|_| auris_session::diagnostics::Crashes::default().latest()),
+            notices,
+            error,
+            document: None,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn show_voice_notice(&mut self, name: String, text: String, cx: &mut Context<Self>) {
+        self.project_browser.about = Some(About {
+            crash: None,
+            notices: Vec::new(),
+            error: None,
+            document: Some((name, text)),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn leave_about(&mut self, cx: &mut Context<Self>) {
+        if let Some(about) = &mut self.project_browser.about
+            && (!self.project_browser.open
+                || self.project_browser.archive.is_some()
+                || about.document.take().is_none())
+        {
+            self.project_browser.about = None;
+        }
+        cx.notify();
+    }
+
+    fn render_about(&self, about: &About, cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let title = about.document.as_ref().map_or_else(
+            || Key::CmdAbout.get(lang).to_owned(),
+            |(name, _)| name.clone(),
+        );
+        let mut list = div()
+            .id(if about.document.is_some() {
+                "notice-text"
+            } else {
+                "about-list"
+            })
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(10.));
+        if let Some((_, text)) = &about.document {
+            for paragraph in text.split("\n\n") {
+                list = list.child(div().flex_shrink_0().text_sm().child(paragraph.to_owned()));
+            }
+        } else {
+            let directory = self.android_app.internal_data_path();
+            for line in super::about::lines(
+                lang,
+                self.editor.as_ref().ok().map(Editor::session),
+                directory.as_deref(),
+            ) {
+                list = list.child(div().flex_shrink_0().child(line));
+            }
+            list = list.child(
+                button("report-problem", Key::IssueReport.get(lang))
+                    .on_click(cx.listener(|view, _, _, cx| view.start_issue(cx))),
+            );
+            if about.crash.is_some() {
+                list = list.child(
+                    button("latest-crash", Key::IssueCrashReport.get(lang)).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.crash = view
+                                .project_browser
+                                .about
+                                .as_ref()
+                                .and_then(|a| a.crash.clone());
+                            view.reviewing_crash = view.crash.is_some();
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .child(Key::ThirdPartyLicenses.get(lang)),
+            );
+            if let Some(error) = &about.error {
+                list = list.child(error.clone());
+            }
+            for (index, name) in about.notices.iter().enumerate() {
+                let name = name.clone();
+                list = list.child(button(("open-notice", index), name.clone()).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        let text = view
+                            .notice_asset(&name)
+                            .map(|text| text.replace("\r\n", "\n"))
+                            .unwrap_or_else(|err| err.to_string());
+                        if let Some(about) = &mut view.project_browser.about {
+                            about.document = Some((name.clone(), text));
+                        }
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        button("about-back", Key::WorkshopBack.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.leave_about(cx))),
+                    )
+                    .child(div().flex_1().child(title)),
+            )
+            .child(list)
+    }
+
+    pub(super) fn show_recent(&mut self, cx: &mut Context<Self>) {
+        let from_library = self.project_browser.open;
+        self.report_project_operation(cx, |view, cx| {
+            let entries = view.project_library()?.recent_entries()?;
+            if !from_library {
+                view.show_projects(cx);
+            }
+            view.project_browser.recent_from_library = from_library;
+            view.project_browser.recent = Some(entries);
+            Ok(())
+        });
+    }
+
+    pub(super) fn leave_recent(&mut self, cx: &mut Context<Self>) {
+        if self.project_browser.recent_from_library {
+            self.project_browser.recent = None;
+            self.message = None;
+            cx.notify();
+        } else {
+            self.close_projects(cx);
+        }
+    }
+
+    fn render_recent(&self, entries: &[ProjectEntry], cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let list = div()
+            .id("recent-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(6.))
+            .when(entries.is_empty(), |list| {
+                list.child(Key::ChooseRecentEmpty.get(lang))
+            })
+            .children(entries.iter().map(|entry| {
+                let id = entry.id().to_owned();
+                let open = self
+                    .editor
+                    .as_ref()
+                    .is_ok_and(|editor| entry.is_open(editor));
+                let label = if open {
+                    format!("✓ {}", entry.name())
+                } else {
+                    entry.name().to_owned()
+                };
+                button(format!("recent-{id}"), label)
+                    .flex_none()
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_library_entry(&id, cx)))
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        button("recent-back", Key::WorkshopBack.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.leave_recent(cx))),
+                    )
+                    .child(Key::ChooseRecent.get(lang)),
+            )
+            .child(list)
+            .when(!entries.is_empty(), |panel| {
+                panel.child(
+                    button("forget-recent", Key::MenuForgetRecent.get(lang)).on_click(cx.listener(
+                        |view, _, _, cx| {
+                            view.report_project_operation(cx, |view, _| {
+                                view.project_library()?.forget_recent()?;
+                                view.project_browser.recent = Some(Vec::new());
+                                Ok(())
+                            });
+                        },
+                    )),
+                )
+            })
+    }
+
+    pub(super) fn render_projects(&self, wide: bool, cx: &Context<Self>) -> Div {
+        if let Some(entries) = &self.project_browser.recent {
+            return self.render_recent(entries, cx);
+        }
+        if let Some(about) = &self.project_browser.about {
+            return self.render_about(about, cx);
+        }
+        if let Some(review) = &self.project_browser.archive {
+            return self.archive_review(review, cx);
+        }
+        if let Some(folder) = &self.project_browser.workspace {
+            return self.workspace_panel(folder, cx);
+        }
+        let open = self.editor.as_ref().ok();
+        let mut heading = div().flex().gap(px(6.)).flex_wrap().items_center();
+        if self.startup_open || open.is_some() {
+            heading = heading.child(
+                button(
+                    "project-back",
+                    auris_i18n::Key::WorkshopBack.get(ui_language()),
+                )
+                .on_click(cx.listener(|view, _, _, cx| view.close_projects(cx))),
+            );
+        }
+        let mut actions = div().flex().gap(px(6.)).flex_wrap().items_center();
+        if open.is_some() {
+            actions = actions.child(
+                button("project-workspace", Key::MobileWorkspace.get(ui_language()))
+                    .on_click(cx.listener(|v, _, _, cx| v.open_workspace(String::new(), cx))),
+            );
+            actions = actions.child(button("project-history", Panel::History.label()).on_click(
+                cx.listener(|view, _, _, cx| {
+                    view.close_projects(cx);
+                    view.show_panel(Panel::History, cx);
+                }),
+            ));
+        }
+        let deleted = self.project_browser.deleted;
+        let page = button(
+            "project-page",
+            if deleted {
+                auris_i18n::Key::MobileProjects.get(ui_language())
+            } else {
+                auris_i18n::Key::MobileRecentlyDeleted.get(ui_language())
+            },
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.project_browser.deleted = !view.project_browser.deleted;
+            view.project_browser.selected = None;
+            view.project_browser.confirm_delete = false;
+            view.message = None;
+            cx.notify();
+        }));
+        let heading = heading
+            .flex_shrink_0()
+            .child(div().flex_1().child(if deleted {
+                auris_i18n::Key::MobileRecentlyDeleted.get(ui_language())
+            } else {
+                auris_i18n::Key::MobileProjects.get(ui_language())
+            }));
+        let content = div().flex().flex_col().flex_shrink_0().gap(px(8.)).child(
+            actions
+                .when(!deleted, |header| {
+                    header.child(
+                        button("project-recent", Key::CmdOpenRecent.get(ui_language()))
+                            .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
+                    )
+                })
+                .child(page)
+                .child(
+                    button("project-about", Key::CmdAbout.get(ui_language()))
+                        .on_click(cx.listener(|view, _, _, cx| view.show_about(cx))),
+                ),
+        );
+        let content = content.when(!deleted, |content| {
+            content
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            button(
+                                "project-new",
+                                auris_i18n::Key::CmdNewProject.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.new_empty_project(cx))),
+                        )
+                        .child(
+                            button(
+                                "project-import",
+                                auris_i18n::Key::MobileImportFolder.get(ui_language()),
+                            )
+                            .on_click(
+                                cx.listener(|view, _, _, cx| view.transfer_folder(false, cx)),
+                            ),
+                        )
+                        .children(open.map(|_| {
+                            button(
+                                "project-export",
+                                auris_i18n::Key::MobileExportFolder.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.transfer_folder(true, cx)))
+                        }))
+                        .child(
+                            button(
+                                "import-midi",
+                                auris_i18n::Key::MobileImportMidi.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.import_media(super::media::ImportMedia::Midi, cx)
+                            })),
+                        )
+                        .children(open.map(|_| {
+                            button(
+                                "export-midi",
+                                auris_i18n::Key::MobileExportMidi.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.export_midi(cx)))
+                        }))
+                        .children(open.map(|editor| {
+                            let suggested = if editor.needs_save_as() {
+                                proposed_name(editor.document())
+                            } else {
+                                copy_name(editor.document())
+                            };
+                            button(
+                                "project-save-as",
+                                auris_i18n::Key::MenuSaveAsItem.get(ui_language()),
+                            )
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.ask_project_name(NameAction::SaveAs, &suggested, cx)
+                                },
+                            ))
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            button(
+                                "open-project-file",
+                                auris_i18n::Key::MobileOpenFile.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| view.open_project_file(cx))),
+                        )
+                        .when(open.is_some_and(|editor| !editor.needs_save_as()), |row| {
+                            row.child(
+                                button(
+                                    "project-collect-assets",
+                                    Key::MenuCollectAssetsItem.get(ui_language()),
+                                )
+                                .on_click(cx.listener(
+                                    |view, _, _, cx| {
+                                        view.report_project_operation(cx, |view, cx| {
+                                            view.start_collect_assets(cx)
+                                        });
+                                    },
+                                )),
+                            )
+                        })
+                        .children(
+                            open.map(|_| {
+                                [
+                                    button(
+                                        "export-project-zip",
+                                        auris_i18n::Key::MobileExportZip.get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| view.export_project_archive(false, cx),
+                                    )),
+                                    button(
+                                        "share-project",
+                                        auris_i18n::Key::MobileShareProject.get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| view.export_project_archive(true, cx),
+                                    )),
+                                    button("export-audio", Key::CmdExportWav.get(ui_language()))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Mix,
+                                                false,
+                                                cx,
+                                            )
+                                        })),
+                                    button("share-audio", Key::ShareAudio.get(ui_language()))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.show_audio_export(AudioExportTarget::Mix, true, cx)
+                                        })),
+                                    button(
+                                        "export-note-roll",
+                                        Key::CmdExportVideo.get(ui_language()),
+                                    )
+                                    .on_click(
+                                        cx.listener(|view, _, _, cx| view.show_video_export(cx)),
+                                    ),
+                                    button(
+                                        "export-cycle",
+                                        AudioExportTarget::Cycle.command().get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Cycle,
+                                                false,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                    button(
+                                        "export-stems",
+                                        AudioExportTarget::Stems.command().get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Stems,
+                                                false,
+                                                cx,
+                                            )
+                                        },
+                                    )),
+                                    button(
+                                        "export-sections",
+                                        AudioExportTarget::Sections.command().get(ui_language()),
+                                    )
+                                    .on_click(cx.listener(
+                                        |view, _, _, cx| {
+                                            view.show_audio_export(
+                                                AudioExportTarget::Sections,
+                                                false,
+                                                cx,
+                                            );
+                                        },
+                                    )),
+                                ]
+                            })
+                            .into_iter()
+                            .flatten(),
+                        ),
+                )
+        });
+        let content = content.when(!deleted, |content| {
+            let unsaved = open.is_some_and(Editor::needs_save_as);
+            if !unsaved && !self.recovery.available() {
+                return content;
+            }
+            content.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .when(self.recovery.available(), |actions| {
+                        actions.child(
+                            button("project-recovery", Key::Recover.get(ui_language())).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.recovery.dialog = RecoveryDialog::Snapshot;
+                                    view.message = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                    })
+                    .when(unsaved, |actions| {
+                        actions.child(
+                            button(
+                                "project-discard-unsaved",
+                                Key::DiscardUnsavedProject.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.recovery.dialog = RecoveryDialog::DiscardCurrent;
+                                view.message = None;
+                                cx.notify();
+                            })),
+                        )
+                    }),
+            )
+        });
+        // Keep navigation visible even when the actions alone exceed the viewport.
+        let layout = |list: Div| {
+            let body = div().flex().flex_1().min_h_0().gap(px(8.));
+            let scroll = |id: &'static str| {
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .overflow_y_scroll()
+            };
+            let body = if wide {
+                body.child(scroll("project-actions").child(content))
+                    .child(scroll("project-list").child(list))
+            } else {
+                body.child(scroll("project-browser").child(content).child(list))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(8.))
+                .child(heading)
+                .child(body)
+        };
+        let Some(library) = &self.projects else {
+            return layout(div());
+        };
+        let entries = match library.entries(deleted) {
+            Ok(entries) => entries,
+            Err(error) => return layout(div().child(error.to_string())),
+        };
+        let list = div().flex().flex_col().flex_shrink_0().gap(px(6.));
+        let list = list.when_some(
+            open.filter(|editor| !deleted && !editor.missing_assets().is_empty()),
+            |list, editor| {
+                let missing = editor.missing_assets();
+                let lines = super::missing_assets::notice_lines(ui_language(), missing, |id| {
+                    editor.project().track(id).map(|t| t.name.clone())
+                });
+                list.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .gap(px(4.))
+                        .p_2()
+                        .when(super::missing_assets::wants_notice(missing), |notice| {
+                            notice.bg(rgb(0x392e28)).text_color(rgb(0xffcc70))
+                        })
+                        .child(Key::MissingAudioTitle.get(ui_language()))
+                        .children(lines.into_iter().map(|line| div().child(line))),
+                )
+            },
+        );
+        let list = list.when_some(open.filter(|_| !deleted), |list, editor| {
+            list.children(editor.session().input_projects().map(|(id, title, _)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(px(4.))
+                    .child(format!(
+                        "{} #{id} · {title}",
+                        Key::MobileInputSong.get(ui_language())
+                    ))
+                    .child(
+                        button(
+                            ("detach-song", id as usize),
+                            Key::MobileInputDetach.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if let Ok(editor) = &mut view.editor {
+                                editor.detach_input(id);
+                                view.message = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+            }))
+        });
+        if entries.is_empty() {
+            return layout(list.child(if deleted {
+                auris_i18n::Key::MobileNoDeletedProjects.get(ui_language())
+            } else {
+                auris_i18n::Key::MobileNoProjects.get(ui_language())
+            }));
+        }
+        layout(list.children(entries.iter().map(|entry| {
+            self.project_row(entry, open.is_some_and(|editor| entry.is_open(editor)), cx)
+        })))
+    }
+
+    fn project_row(&self, entry: &ProjectEntry, open: bool, cx: &Context<Self>) -> Div {
+        let id = entry.id();
+        let selected = self.project_browser.selected.as_deref() == Some(id);
+        let name = entry.name();
+        let label = if open {
+            format!("\u{2713} {name}")
+        } else {
+            name.to_owned()
+        };
+        let selected_id = id.to_owned();
+        let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
+            button(format!("project-{id}"), label)
+                .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.project_browser.confirm_input = None;
+                    view.project_browser.selected = Some(selected_id.clone());
+                    view.project_browser.confirm_delete = false;
+                    view.message = None;
+                    cx.notify();
+                })),
+        );
+        if !selected {
+            return row;
+        }
+        let actions = div().flex().flex_wrap().gap(px(6.));
+        if self.project_browser.deleted {
+            let id = id.to_owned();
+            return row.child(actions.child(
+                button("project-restore", Key::HistoryRestore.get(ui_language())).on_click(
+                    cx.listener(move |view, _, _, cx| {
+                        view.report_project_operation(cx, |view, _| {
+                            view.project_library()?.restore(&id)?;
+                            view.project_browser.selected = None;
+                            Ok(())
+                        });
+                    }),
+                ),
+            ));
+        }
+        if self.project_browser.confirm_delete {
+            let id = id.to_owned();
+            return row
+                .child(auris_i18n::messages::mobile_confirm_project_removal(
+                    ui_language(),
+                    name,
+                ))
+                .child(
+                    actions
+                        .child(
+                            button(
+                                "project-cancel-delete",
+                                auris_i18n::Key::Cancel.get(ui_language()),
+                            )
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.project_browser.confirm_delete = false;
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            button(
+                                "project-confirm-delete",
+                                auris_i18n::Key::MobileDeleteProject.get(ui_language()),
+                            )
+                            .bg(rgb(0x654454))
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    view.report_project_operation(cx, |view, _| {
+                                        view.delete_project(&id, open)
+                                    });
+                                },
+                            )),
+                        ),
+                );
+        }
+        let attached = self
+            .editor
+            .as_ref()
+            .is_ok_and(|editor| entry.input_id(editor).is_some());
+        let actions = if !open && !attached && !self.agent.busy && self.editor.is_ok() {
+            if self.project_browser.confirm_input.as_deref() == Some(id) {
+                let selected = entry.clone();
+                return row.child(Key::MobileInputWarning.get(ui_language())).child(
+                    actions
+                        .child(
+                            button("input-cancel", Key::Cancel.get(ui_language())).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.project_browser.confirm_input = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("input-confirm", Key::AgentRuleAllow.get(ui_language()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.report_project_operation(cx, |view, cx| {
+                                        view.start_input_song(selected.clone(), cx)
+                                    });
+                                })),
+                        ),
+                );
+            }
+            let id = id.to_owned();
+            actions.child(
+                button("input-song", Key::MobileInputAdd.get(ui_language())).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.project_browser.confirm_input = Some(id.clone());
+                        cx.notify();
+                    },
+                )),
+            )
+        } else {
+            actions
+        };
+        let open_id = id.to_owned();
+        let rename_id = id.to_owned();
+        let name = name.to_owned();
+        let actions = actions.child(
+            button(
+                "project-open",
+                auris_i18n::Key::ChooseOpen.get(ui_language()),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.open_library_entry(&open_id, cx);
+            })),
+        );
+        if attached {
+            // Keep the source folder stable while the agent can request new excerpts.
+            return row
+                .child(actions)
+                .child(Key::MobileInputInUse.get(ui_language()));
+        }
+        row.child(
+            actions
+                .child(
+                    button("project-rename", auris_i18n::Key::Rename.get(ui_language())).on_click(
+                        cx.listener(move |view, _, _, cx| {
+                            view.ask_project_name(NameAction::Rename(rename_id.clone()), &name, cx);
+                        }),
+                    ),
+                )
+                .child(
+                    button(
+                        "project-delete",
+                        auris_i18n::Key::MenuDelete.get(ui_language()),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.project_browser.confirm_delete = true;
+                        cx.notify();
+                    })),
+                ),
+        )
+    }
+
+    fn start_collect_assets(&mut self, cx: &mut Context<Self>) -> Result<()> {
+        self.agent.can_leave_project()?;
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
+        let job = editor.session().begin_collect_assets()?;
+        let progress = super::export_progress::ExportProgress::new(Key::CmdCollectAssets);
+        self.document_transfer = Some(Key::CmdCollectAssets.get(ui_language()));
+        self.track_export(progress.clone(), cx);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let result = executor.spawn(async move { progress.collect(job) }).await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                view.export_progress = None;
+                view.report_project_operation(cx, |view, _| {
+                    use auris_i18n::messages;
+                    let lang = ui_language();
+                    let editor = view
+                        .editor
+                        .as_mut()
+                        .map_err(|_| crate::gpui_roll::open_project_first())?;
+                    let message = match result {
+                        None => Key::BackgroundCommandCancelled.get(lang).to_owned(),
+                        Some(output) => match editor.finish_asset_collection(output)? {
+                            None => Key::BackgroundCommandChanged.get(lang).to_owned(),
+                            Some(0) if !editor.missing_assets().is_empty() => {
+                                Key::MissingAudioTitle.get(lang).to_owned()
+                            }
+                            Some(0) => messages::assets_already_collected(lang).to_string(),
+                            Some(count) => messages::assets_collected(lang, count).to_string(),
+                        },
+                    };
+                    view.message = Some(message.into());
+                    Ok(())
+                });
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn start_input_song(&mut self, entry: ProjectEntry, cx: &mut Context<Self>) -> Result<()> {
+        let editor = self
+            .editor
+            .as_ref()
+            .map_err(|_| crate::gpui_roll::open_project_first())?;
+        if self.agent.busy
+            || self.document_transfer.is_some()
+            || entry.is_open(editor)
+            || self.project_browser.confirm_input.as_deref() != Some(entry.id())
+        {
+            return Err("Cannot attach a reference right now".into());
+        }
+        let document = editor.session().agent_document();
+        self.project_browser.confirm_input = None;
+        self.document_transfer = Some(Key::MobileInputLoading.get(ui_language()));
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let input = executor.spawn(async move { entry.prepare_input() }).await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                view.report_project_operation(cx, |view, _| {
+                    if view.agent.busy {
+                        return Err("An agent request is running".into());
+                    }
+                    let editor = view
+                        .editor
+                        .as_mut()
+                        .map_err(|_| crate::gpui_roll::open_project_first())?;
+                    editor.attach_input(&document, input?)?;
+                    Ok(())
+                });
+            });
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn open_library_entry(&mut self, open_id: &str, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            let entry = view.project_library()?.find(open_id, false)?;
+            if !view
+                .editor
+                .as_ref()
+                .is_ok_and(|editor| entry.is_open(editor))
+            {
+                view.prepare_project_switch()?;
+                let library = view.project_library()?;
+                let editor = library.open(open_id)?;
+                library.set_active(open_id)?;
+                view.replace_project(Ok(editor));
+            }
+            view.startup_open = false;
+            view.close_projects(cx);
+            view.message = view
+                .editor
+                .as_ref()
+                .ok()
+                .and_then(Editor::opening_notice)
+                .map(Into::into);
+            Ok(())
+        });
+    }
+
+    pub(super) fn close_projects(&mut self, cx: &mut Context<Self>) {
+        self.watch_signal_flow(self.panel == Panel::SignalFlow);
+        self.project_browser = ProjectBrowser::default();
+        self.message = None;
+        cx.notify();
+    }
+
+    pub(super) fn save_current_project(&mut self, cx: &mut Context<Self>) {
+        if let Ok(editor) = &self.editor
+            && editor.needs_save_as()
+        {
+            let suggested = proposed_name(editor.document());
+            self.ask_project_name(NameAction::SaveAs, &suggested, cx);
+            return;
+        }
+        self.report_project_operation(cx, |view, _| {
+            let editor = view
+                .editor
+                .as_mut()
+                .map_err(|_| crate::gpui_roll::open_project_first())?;
+            editor.save()?;
+            view.autosave.reset();
+            Ok(())
+        });
+    }
+
+    pub(super) fn new_empty_project(&mut self, cx: &mut Context<Self>) {
+        self.ask_project_name(NameAction::Create, "", cx);
+    }
+
+    fn ask_project_name(&mut self, action: NameAction, initial: &str, cx: &mut Context<Self>) {
+        let title = match action {
+            NameAction::Create => auris_i18n::Key::CmdNewProject.get(ui_language()),
+            NameAction::SaveAs => Key::CmdSaveAs.get(ui_language()),
+            NameAction::Rename(_) => auris_i18n::Key::MobileRenameProject.get(ui_language()),
+        };
+        self.request_text(
+            title,
+            initial,
+            move |view, name, cx| {
+                view.report_project_operation(cx, |view, cx| {
+                    view.apply_project_name(action, name, cx)
+                });
+            },
+            cx,
+        );
+    }
+
+    fn apply_project_name(
+        &mut self,
+        action: NameAction,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        match action {
+            NameAction::Create => {
+                self.prepare_project_switch()?;
+                let editor = self.project_library()?.create(name)?;
+                self.replace_project(Ok(editor));
+                self.close_projects(cx);
+            }
+            NameAction::SaveAs => {
+                self.agent.can_leave_project()?;
+                self.suspend_audio()?;
+                let library = self
+                    .projects
+                    .as_ref()
+                    .ok_or("Project storage is unavailable")?;
+                let editor = self
+                    .editor
+                    .as_mut()
+                    .map_err(|_| crate::gpui_roll::open_project_first())?;
+                let missing = library.save_as(editor, name)?;
+                self.autosave.reset();
+                self.disconnect_project_agent();
+                if self.panel == Panel::Agent {
+                    self.open_agent_history(cx);
+                }
+                self.close_projects(cx);
+                if missing != 0 {
+                    self.message = Some(
+                        format!("Saved with {missing} assets that could not be copied").into(),
+                    );
+                }
+            }
+            NameAction::Rename(id) => {
+                let library = self
+                    .projects
+                    .as_ref()
+                    .ok_or("Project storage is unavailable")?;
+                library.rename(&id, name, self.editor.as_mut().ok())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn report_project_operation(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Self, &mut Context<Self>) -> Result<()>,
+    ) {
+        self.message = None;
+        if let Err(error) = action(self, cx) {
+            self.message = Some(super::failure_text(error.as_ref()).into());
+        }
+        cx.notify();
+    }
+
+    pub(super) fn project_library(&self) -> Result<&crate::projects::ProjectLibrary> {
+        self.projects
+            .as_ref()
+            .ok_or_else(|| "Project storage is unavailable".into())
+    }
+
+    fn transfer_folder(&mut self, export: bool, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| view.start_folder_transfer(export, cx));
+    }
+
+    fn start_folder_transfer(&mut self, export: bool, cx: &mut Context<Self>) -> Result<()> {
+        let staging = tempfile::tempdir()?;
+        let import_folder = staging.path().join("Incoming");
+        let job = if export {
+            let editor = self
+                .editor
+                .as_mut()
+                .map_err(|_| crate::gpui_roll::open_project_first())?;
+            Some(editor.prepare_project_copy(staging.path())?)
+        } else {
+            std::fs::create_dir(&import_folder)?;
+            None
+        };
+        self.document_transfer = Some("Transferring project…");
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let completed = async {
+                let (folder, missing) = if let Some(job) = job {
+                    executor
+                        .spawn(async move {
+                            let report = job
+                                .write_copy(&AtomicBool::new(false))
+                                .map_err(|error| error.to_string())?
+                                .ok_or("Project export was cancelled")?;
+                            let folder = report
+                                .document
+                                .parent()
+                                .ok_or("The saved project has no folder")?
+                                .to_owned();
+                            Ok::<_, String>((folder, report.uncollected.len()))
+                        })
+                        .await?
+                } else {
+                    (import_folder, 0)
+                };
+                let reply = crate::gpui_project_picker::request(&folder, export)?;
+                crate::gpui_project_picker::picked_folder(&executor, reply)
+                    .await
+                    .map(|accepted| accepted.then_some((folder, missing)))
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| {
+                view.document_transfer = None;
+                view.report_project_operation(cx, |view, cx| {
+                    if let Some((folder, missing)) = completed? {
+                        view.finish_folder_transfer(export, folder, missing, cx)?;
+                    }
+                    Ok(())
+                });
+            });
+            drop(staging);
+        })
+        .detach();
+        Ok(())
+    }
+
+    fn finish_folder_transfer(
+        &mut self,
+        export: bool,
+        folder: PathBuf,
+        missing: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if export {
+            self.message = Some(if missing == 0 {
+                "Project folder exported".into()
+            } else {
+                format!("Exported with {missing} assets that could not be copied").into()
+            });
+        } else {
+            self.message = self.open_project_folder(&folder, cx)?.map(Into::into);
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_project_folder(
+        &mut self,
+        folder: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<String>> {
+        self.prepare_project_switch()?;
+        let editor = self.project_library()?.install_import(folder)?;
+        let notice = editor.opening_notice();
+        self.replace_project(Ok(editor));
+        self.close_projects(cx);
+        Ok(notice)
+    }
+
+    pub(super) fn prepare_project_switch(&mut self) -> Result<()> {
+        self.agent.can_leave_project()?;
+        self.suspend_audio()?;
+        if let Ok(editor) = &mut self.editor {
+            if editor.needs_save_as() {
+                return Err(
+                    "Save or discard the recovered project before switching projects".into(),
+                );
+            }
+            editor.save()?;
+        }
+        Ok(())
+    }
+
+    fn disconnect_project_agent(&mut self) {
+        // A pending approval belongs to its old document, even though track and clip ids may
+        // happen to be the same after a switch or Save As.
+        self.agent_poll.take();
+        self.close_agent_file_preview();
+        if let Ok(editor) = &mut self.editor {
+            self.agent.stop(editor);
+        }
+        self.agent = crate::gpui_agent::AgentPanel::new(
+            self.projects
+                .as_ref()
+                .map(crate::projects::ProjectLibrary::agent_settings_path),
+            self.projects
+                .as_ref()
+                .map(crate::projects::ProjectLibrary::voices_directory),
+        );
+    }
+
+    pub(super) fn replace_project(&mut self, editor: Result<Editor>) {
+        self.autosave.reset();
+        self.chord_analysis.clear();
+        self.drum_analysis.reset();
+        self.timbre_colours = Default::default();
+        self.timbre_finder = Default::default();
+        self.hum_analysis.cancel();
+        self.singer.cancel();
+        self.recovery.dialog = RecoveryDialog::Hidden;
+        self.disconnect_project_agent();
+        self.audio_export.cancel();
+        self.video_export.close_dialog();
+        self.versions = Default::default();
+        self.envelope_drag = None;
+        self.performance_added.clear();
+        self.parameter_scroll = crate::gpui::ScrollHandle::new();
+        self.pad_list = None;
+        self.pad_choke = None;
+        self.sample_layers = None;
+        if editor.is_ok() {
+            self.startup_open = false;
+            self.close_workshop();
+        }
+        self.editor = editor;
+        self.playhead = None;
+        self.count_in_beats = 0;
+        self.transport_open = false;
+        self.panel = if self.editor.as_ref().is_ok_and(Editor::opens_in_arrangement) {
+            Panel::Arrangement
+        } else {
+            Panel::Roll
+        };
+        self.soundfonts = Default::default();
+        self.lane_page = None;
+        self.grid.reset_score();
+        self.event_list = Default::default();
+        self.curve_lane = Default::default();
+        self.arrangement = Default::default();
+        self.spectrograms.clear();
+        self.signal_flow = None;
+        self.master_mixer = false;
+        self.effect_in_editor = None;
+        self.parameter_preview = None;
+        self.parameter_choice = None;
+        self.part = Default::default();
+    }
+
+    fn delete_project(&mut self, id: &str, open: bool) -> Result<()> {
+        if open {
+            self.prepare_project_switch()?;
+        }
+        self.project_library()?.delete(id)?;
+        self.project_browser.selected = None;
+        self.project_browser.confirm_delete = false;
+        if open {
+            self.replace_project(Err("No project is open".into()));
+            self.project_library()?.set_active("")?;
+        }
+        Ok(())
+    }
+}
+
+fn copy_name(document: &Path) -> String {
+    document.file_stem().map_or_else(
+        || "Copy".to_owned(),
+        |name| format!("{} Copy", name.to_string_lossy()),
+    )
+}
+
+fn proposed_name(document: &Path) -> String {
+    document.file_stem().map_or_else(
+        || "Recovered Project".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}

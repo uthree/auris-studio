@@ -32,6 +32,7 @@ use crate::gestures::PointerGestures;
 use crate::keymap::{InputSettings, Keymap};
 use crate::settings_window::{SettingsTab, SettingsWindow};
 use crate::theme::{Metrics, Theme};
+use crate::ui::AUDITION_VELOCITY;
 use crate::ui::context_menu::ContextMenu;
 use crate::ui::menu_bar::OpenMenu;
 use crate::ui::piano_roll::RollTool;
@@ -40,31 +41,10 @@ use crate::ui::score_layer::{ScoreLayer, ScorePreview};
 use crate::ui::timeline::{PitchView, TimeSurface, TimelineView};
 use crate::voice_setup_window::VoiceSetupWindow;
 
-/// What a press or a sweep at one position should do to whatever is already sounding.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Audition {
-    /// Nothing is written here; release what is sounding.
-    Silence,
-    /// The same chord is already sounding; leave it alone.
-    Hold,
-    /// A different chord; strike it.
-    Strike,
-}
-
-/// Which of the three a set of pitches calls for, given what is sounding now.
-///
-/// Extracted from the handler because [`Audition::Hold`] is the case that is easy to lose and
-/// impossible to miss once it is gone: a sweep along the lane asks this on every pointer move, and
-/// without it a chord four bars wide is struck again every few pixels.
-pub fn audition_for(sounding: Option<&[u8]>, pitches: &[u8]) -> Audition {
-    if pitches.is_empty() {
-        Audition::Silence
-    } else if sounding == Some(pitches) {
-        Audition::Hold
-    } else {
-        Audition::Strike
-    }
-}
+#[path = "chord_audition.rs"]
+mod chord_audition;
+use chord_audition::CHORD_VELOCITY;
+pub use chord_audition::{Audition, audition_for};
 
 /// The key context the window names, given what is claiming the keyboard.
 ///
@@ -134,16 +114,6 @@ pub(crate) fn external_change_action(modified: bool, dirty: bool, offered: bool)
         (true, true, true) => ExternalChange::Nothing,
     }
 }
-
-/// How hard an auditioned note is struck.
-const NOTE_VELOCITY: f32 = 0.8;
-
-/// How hard each note of an auditioned chord is struck.
-///
-/// Softer than one note, because four or five voices sum. A piano would not need this — striking
-/// a chord is striking each key — but four synth voices at the same velocity as one are four
-/// times the signal, and the point is to identify the chord rather than to be startled by it.
-const CHORD_VELOCITY: f32 = 0.55;
 
 /// A surface a selection rectangle can be swept across.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -346,16 +316,7 @@ pub enum ClipEdge {
     End,
 }
 
-/// Which of a sung note's pitch ornaments a handle drag is shaping.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum OrnamentHandle {
-    /// The rise into the note — its handle is the corner of the scoop.
-    Scoop,
-    /// The drop off the note's end — its handle is the corner of the fall.
-    Fall,
-    /// The sway across the note — its handle is the crest of the first full cycle.
-    Vibrato,
-}
+pub use crate::ui::roll_singing::OrnamentHandle;
 
 /// Something the user is currently dragging.
 #[derive(Clone, Debug)]
@@ -1212,18 +1173,7 @@ pub enum ExportOutcome {
     Failed,
 }
 
-/// Which audio export the setup dialog will start.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum AudioExportTarget {
-    /// The complete arrangement as one WAV file.
-    Mix,
-    /// The marked cycle region as one WAV file.
-    Cycle,
-    /// Each audible non-bus track as a separate WAV file.
-    Stems,
-    /// Each section of the structure lane as a separate file, for delivering sound effects.
-    Sections,
-}
+pub(crate) use crate::ui::audio_export_ui::AudioExportTarget;
 
 /// Choices being edited before an audio export starts.
 ///
@@ -1333,19 +1283,7 @@ pub struct AutoSing {
     pub checked: u64,
 }
 
-/// One track's failed render, held until its input changes or the person asks to retry.
-pub struct SingerFailure {
-    /// The editable note responsible for a lyric failure, when known.
-    pub note: Option<(ClipId, usize)>,
-    /// The last document revision checked against this failure's input.
-    pub revision: u64,
-    /// The score and voice that failed.
-    pub fingerprint: u64,
-    /// Saving an untitled project supplies the folder a previous attempt lacked.
-    pub folder: Option<std::path::PathBuf>,
-    /// The diagnostic shown beside this track's synthesis controls.
-    pub message: String,
-}
+pub(crate) use crate::ui::singer_schedule::SingerFailure;
 
 /// A sung pitch contour: one run of (tick, fractional MIDI pitch) points per voiced span.
 ///
@@ -1353,15 +1291,7 @@ pub struct SingerFailure {
 /// and in fractional pitch so a bend curve reads as the slide it is.
 pub type PitchContour = Vec<Vec<(Ticks, f32)>>;
 
-/// One phoneme's stretch of the timeline, as the model will sing it.
-pub struct PhonemeSpan {
-    /// First tick of the span.
-    pub from: Ticks,
-    /// One past the span's last tick.
-    pub to: Ticks,
-    /// The symbol the model is given for these frames.
-    pub symbol: String,
-}
+use crate::ui::roll_singing::PhonemeSpan;
 
 /// A singer track's sung pitch and phoneme cuts, folded for drawing.
 ///
@@ -1599,6 +1529,7 @@ pub struct AurisApp {
     pub(crate) soundfont_download: Option<crate::startup_soundfonts::SoundFontDownload>,
     /// Audio-export choices being edited before the destination picker opens.
     pub(crate) export_dialog: Option<ExportDialog>,
+    pub(crate) clip_processor: Option<crate::ui::audio_process_ui::ClipProcessor>,
     /// Keeps the focused group of export settings visible in short windows.
     pub(crate) export_scroll: gpui::ScrollHandle,
     pub(crate) export: Option<ExportState>,
@@ -2272,6 +2203,7 @@ impl AurisApp {
             disk_watch_task_generation: 0,
             soundfont_download: None,
             export_dialog: None,
+            clip_processor: None,
             export_scroll: gpui::ScrollHandle::new(),
             export: None,
             sung_badges: std::collections::HashMap::new(),
@@ -3148,12 +3080,12 @@ impl AurisApp {
 
     /// Sounds one note on the selected track, replacing anything already sounding.
     pub(crate) fn audition(&mut self, pitch: u8) {
-        self.audition_at(pitch, NOTE_VELOCITY);
+        self.audition_at(pitch, AUDITION_VELOCITY);
     }
 
     /// Sounds one specifically grabbed piano-roll note at the ordinary audition level.
     pub(crate) fn audition_note(&mut self, index: usize, pitch: u8) {
-        self.audition_note_at(index, pitch, NOTE_VELOCITY);
+        self.audition_note_at(index, pitch, AUDITION_VELOCITY);
     }
 
     /// Sounds one note as hard as it is written, which is what the velocity tool wants to hear.
@@ -3184,7 +3116,7 @@ impl AurisApp {
             {
                 let pitch = note.pitch;
                 if !self.is_auditioning(pitch) {
-                    self.sound(track, vec![pitch], NOTE_VELOCITY, Some(*index));
+                    self.sound(track, vec![pitch], AUDITION_VELOCITY, Some(*index));
                 }
             }
             return;

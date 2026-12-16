@@ -205,11 +205,10 @@ impl AurisApp {
                     .text_xs()
                     .text_center()
                     .text_color(theme.text_muted)
-                    .child(if step % grid.steps_per_beat == 0 {
-                        (step / grid.steps_per_beat + 1).to_string()
-                    } else {
-                        String::new()
-                    }),
+                    .child(super::part_recipe::rhythm_heading(
+                        step,
+                        grid.steps_per_beat,
+                    )),
             );
         }
         matrix = matrix.child(header);
@@ -274,7 +273,7 @@ impl AurisApp {
                 let cell = if row.editable {
                     button(
                         ("rhythm-cell", row_index * steps + step),
-                        if active { "●" } else { "" },
+                        super::part_recipe::rhythm_mark(active),
                         ButtonStyle::Normal,
                         active,
                         theme.accent,

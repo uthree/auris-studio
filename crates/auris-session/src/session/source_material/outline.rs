@@ -18,14 +18,20 @@ const MAX_LYRIC_CHARS: usize = 400;
 /// The most tracks an outline lists.
 const MAX_TRACKS: usize = 64;
 
+// The arrangement ends just before the exclusive end tick, including at meter changes.
+pub(super) fn bar_count(project: &Project, end: Ticks) -> u32 {
+    if end > Ticks::ZERO {
+        project.signatures.bar_of(end - Ticks(1))
+    } else {
+        0
+    }
+}
+
 /// A song's form and tracks, without its notes.
 pub fn outline(project: &Project) -> Value {
     let signatures = &project.signatures;
     let end = project.end_tick();
-    let last_bar = match end > Ticks::ZERO {
-        true => signatures.bar_of(end - Ticks(1)),
-        false => 0,
-    };
+    let last_bar = bar_count(project, end);
     let bar = |tick: Ticks| signatures.bar_of(tick);
     let bars_between = |from: Ticks, to: Ticks| {
         let first = bar(from);

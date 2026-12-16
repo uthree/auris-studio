@@ -15,7 +15,7 @@ use auris_session::prelude::*;
 use auris_session::session::{MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT};
 use auris_session::{DeliveryShaping, RecoverySnapshot, SingerTakeState};
 
-use crate::ui::missing_assets::{MissingStatus, missing_status, notice_lines, wants_notice};
+use crate::ui::missing_assets::{missing_status, notice_lines, wants_notice};
 use crate::ui::silent_export::PendingExport;
 use gpui::{Context, Window};
 
@@ -25,11 +25,7 @@ use crate::app::{
 use crate::i18n::{edit_key, error_text};
 use crate::ui::drop::{DropAction, DropKind, DropOutcome, Dropped, drop_action};
 
-/// How long the document must hold still before an edited singer track is re-sung.
-///
-/// Long enough that a run of keystrokes or a chain of drags coalesces into one render,
-/// short enough that the voice answers while the edit is still on the editor's mind.
-pub(crate) const AUTO_SING_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(800);
+pub(crate) use super::singer_schedule::AUTO_SING_DEBOUNCE;
 
 /// How many preview renders the cache holds before it is emptied and started over.
 ///
@@ -265,10 +261,7 @@ impl AurisApp {
     /// for a bar and a half to cross a beat. Nothing about switching snapping off says the
     /// keyboard should stop being useful, so off means a beat here.
     pub(crate) fn step_ticks(&self) -> Ticks {
-        match self.project().grid {
-            grid if grid.raw() > 1 => grid,
-            _ => Ticks(TICKS_PER_QUARTER),
-        }
+        self.session.grid_step()
     }
 
     /// Walks the playhead one division along the grid.
@@ -478,11 +471,7 @@ impl AurisApp {
 
     /// Moves one of a track's outputs before or after the fader.
     pub(crate) fn toggle_output_pre_fader(&mut self, track: TrackId, to: Destination, tap: Tap) {
-        let moved = match tap {
-            Tap::PreFader => Tap::PostFader,
-            Tap::PostFader => Tap::PreFader,
-        };
-        if let Err(error) = self.session.set_output_tap(track, to, tap, moved) {
+        if let Err(error) = self.session.toggle_output_tap(track, to, tap) {
             self.set_failed_status(self.failure(Key::CmdMoveOutputTap, &error));
         }
     }
@@ -592,34 +581,9 @@ impl AurisApp {
         grab_track: TrackId,
         under_pointer: TrackId,
     ) {
-        let Some(target_lane) = self.project().track_index(under_pointer) else {
-            return;
-        };
-        let Some(grab_lane) = self.project().track_index(grab_track) else {
-            return;
-        };
-        let delta = target_lane as isize - grab_lane as isize;
-        if delta == 0 || origin_lanes.is_empty() {
-            return;
-        }
-
-        let mut moves = Vec::with_capacity(origin_lanes.len());
-        for (clip, track) in origin_lanes {
-            let Some(lane) = self.project().track_index(*track) else {
-                return;
-            };
-            let Some(destination) = lane
-                .checked_add_signed(delta)
-                .and_then(|lane| self.project().tracks.get(lane))
-                .map(|track| track.id)
-            else {
-                return;
-            };
-            if !self.session.clip_fits_track(*clip, destination) {
-                return;
-            }
-            moves.push((*clip, destination));
-        }
+        let moves = self
+            .session
+            .clip_lane_moves(origin_lanes, grab_track, under_pointer);
         if let Err(error) = self.session.move_clips_to_track(&moves) {
             self.set_failed_status(self.failure(Key::EditMoveClip, &error));
         }
@@ -643,14 +607,13 @@ impl AurisApp {
     /// that was clicked, because a mixed selection has no single answer to flip.
     pub(crate) fn toggle_clip_loop(&mut self, clip: ClipId) {
         let chosen = self.clips_for_command(clip);
-        let mut looped = 0usize;
-        self.session.begin_transaction(Edit::LoopClip);
-        for clip in &chosen {
-            if self.session.toggle_clip_loop(*clip).unwrap_or(false) {
-                looped += 1;
+        let looped = match self.session.toggle_clip_loops(&chosen) {
+            Ok(count) => count,
+            Err(error) => {
+                self.set_failed_status(self.failure(Key::MenuLoopClip, &error));
+                return;
             }
-        }
-        self.session.end_transaction();
+        };
         self.set_status(self.t(match looped * 2 >= chosen.len() {
             true => Key::ClipLooped,
             false => Key::ClipUnlooped,
@@ -996,6 +959,7 @@ impl AurisApp {
         // The observed editor closes on the next draw, before reused clip ids can be edited.
         self.rhythm_window = None;
         self.export_dialog = None;
+        self.clip_processor = None;
         // The tracks it names, and the export it would go on with, are the last document's.
         self.prompt.take_if(|prompt| {
             matches!(
@@ -1098,28 +1062,11 @@ impl AurisApp {
                             // an absent audio file is a silent track right now, and the version note
                             // matters the day a regenerate button is pressed, not before.
                             let foreign = this.session.saved_by_another_build().map(str::to_string);
-                            this.set_status(match (missing_status(&missing), foreign) {
-                                (MissingStatus::Nothing, Some(version)) if version.is_empty() => {
-                                    messages::opened_from_older_build(language, &shown)
-                                }
-                                (MissingStatus::Nothing, Some(version)) => {
-                                    messages::opened_from_build(language, &shown, &version)
-                                }
-                                (MissingStatus::Nothing, None) => {
-                                    messages::opened(language, &shown)
-                                }
-                                (MissingStatus::Audio(path), _) => {
-                                    messages::opened_missing_one(language, &shown, path)
-                                }
-                                (MissingStatus::SoundFont { file, tracks }, _) => {
-                                    messages::opened_missing_soundfont(
-                                        language, &shown, file, tracks,
-                                    )
-                                }
-                                (MissingStatus::Several(count), _) => {
-                                    messages::opened_missing_many(language, &shown, count)
-                                }
-                            });
+                            this.set_status(missing_status(&missing).opened(
+                                language,
+                                &shown,
+                                foreign.as_deref(),
+                            ));
                             this.show_missing_notice(&missing);
                             this.relink_plugins(cx);
                         }
@@ -1190,20 +1137,9 @@ impl AurisApp {
                                 this.resync_selection();
                                 this.reset_view();
                                 let language = this.language();
-                                this.set_status(match missing_status(&missing) {
-                                    MissingStatus::Nothing => messages::recovered(language, &name),
-                                    MissingStatus::Audio(path) => {
-                                        messages::recovered_missing_one(language, &name, path)
-                                    }
-                                    MissingStatus::SoundFont { file, tracks } => {
-                                        messages::recovered_missing_soundfont(
-                                            language, &name, file, tracks,
-                                        )
-                                    }
-                                    MissingStatus::Several(count) => {
-                                        messages::recovered_missing_many(language, &name, count)
-                                    }
-                                });
+                                this.set_status(
+                                    missing_status(&missing).recovered(language, &name),
+                                );
                                 this.show_missing_notice(&missing);
                                 this.relink_plugins(cx);
                                 cx.notify();
@@ -1497,6 +1433,71 @@ impl AurisApp {
         .detach();
     }
 
+    /// Imports a complete voice folder into this project and chooses it for the named track.
+    pub(crate) fn import_singer_voice_bank(&mut self, track: TrackId, cx: &mut Context<Self>) {
+        let Some(folder) = self.session.project_folder().map(Path::to_owned) else {
+            return;
+        };
+        let revision = self.session.revision();
+        let label = self.t(Key::SingerImportProjectFolder).to_string();
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = rfd::AsyncFileDialog::new()
+                .set_title(&label)
+                .pick_folder()
+                .await
+            else {
+                return;
+            };
+            let Some((id, cancelled, _)) = this
+                .update(cx, |this, _| {
+                    if this.session.project_folder() != Some(folder.as_path())
+                        || this.session.revision() != revision
+                    {
+                        return None;
+                    }
+                    this.start_background_command(label, false)
+                })
+                .ok()
+                .flatten()
+            else {
+                return;
+            };
+            let project = folder.clone();
+            let source = handle.path().to_owned();
+            let bank = cx
+                .background_executor()
+                .spawn(async move {
+                    auris_session::stage_project_voice_bank(&source, &project, &cancelled)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.finish_background_command(id)
+                    || this.session.project_folder() != Some(folder.as_path())
+                    || this.session.revision() != revision
+                {
+                    return;
+                }
+                match bank {
+                    Ok(Some(bank)) => this.load_singer_voice_selection(
+                        track,
+                        bank.entry().to_owned(),
+                        None,
+                        Some(bank),
+                        cx,
+                    ),
+                    Ok(None) => {
+                        this.set_status(this.t(Key::BackgroundCommandCancelled).to_string())
+                    }
+                    Err(error) => {
+                        this.set_failed_status(this.failure(Key::SingerImportProjectFolder, &error))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Moves the selected singer track to the next of its voice's speakers, round the list.
     ///
     /// A voice trained on several corpora carries one speaker per source; a single-speaker
@@ -1507,28 +1508,14 @@ impl AurisApp {
             self.set_failed_status(self.t(Key::ErrorNoSingerTrack).to_string());
             return;
         };
-        let speakers = match self.session.singer_speakers(track) {
-            Ok(speakers) => speakers,
+        match self.session.next_singer_speaker(track) {
+            Ok(Some(name)) => self.set_singer_speaker_for(track, name),
+            Ok(None) => self.set_failed_status(self.t(Key::ErrorOneSpeaker).to_string()),
             Err(error) => {
                 let line = self.failure(Key::CmdNextSpeaker, &error);
                 self.set_failed_status(line);
-                return;
             }
-        };
-        if speakers.len() < 2 {
-            self.set_failed_status(self.t(Key::ErrorOneSpeaker).to_string());
-            return;
         }
-        let current = self
-            .session
-            .singer_voice(track)
-            .ok()
-            .flatten()
-            .and_then(|voice| voice.speaker.clone())
-            .and_then(|name| speakers.iter().position(|known| *known == name))
-            .unwrap_or(0);
-        let next = (current + 1) % speakers.len();
-        self.set_singer_speaker_for(track, speakers[next].clone());
     }
 
     /// Chooses a named speaker for an explicit track from the inspector or the next-speaker action.
@@ -1583,6 +1570,17 @@ impl AurisApp {
         speaker: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.load_singer_voice_selection(track, path, speaker, None, cx);
+    }
+
+    fn load_singer_voice_selection(
+        &mut self,
+        track: TrackId,
+        path: PathBuf,
+        speaker: Option<String>,
+        bank: Option<auris_session::StagedVoiceBank>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(current) = self
             .session
             .singer_voice_info(track)
@@ -1606,7 +1604,11 @@ impl AurisApp {
         // The selected voice has not changed yet, so keep its reusable cache and metadata if this
         // load fails. Only retire work whose completion would now contradict the pending choice.
         self.invalidate_pending_sung_preview();
-        let job = self.session.begin_singer_voice_load(&path);
+        let job = if bank.is_some() || self.session.is_project_voice_bank(&path) {
+            self.session.begin_local_singer_voice_load(&path)
+        } else {
+            self.session.begin_singer_voice_load(&path)
+        };
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
@@ -1619,7 +1621,7 @@ impl AurisApp {
                 match loaded {
                     Ok(Some(result)) => match this.session.continue_singer_voice_load(result) {
                         Some(voice) => {
-                            this.finish_apply_singer_voice(track, &voice, speaker.as_deref())
+                            this.finish_apply_singer_voice(track, &voice, speaker.as_deref(), bank)
                         }
                         None => this.set_status(this.t(Key::BackgroundCommandChanged).to_string()),
                     },
@@ -1639,12 +1641,23 @@ impl AurisApp {
         track: TrackId,
         voice: &auris_session::SingerVoiceLoadResult,
         speaker: Option<&str>,
+        bank: Option<auris_session::StagedVoiceBank>,
     ) {
+        if bank
+            .as_ref()
+            .is_some_and(|bank| !self.session.is_project_voice_bank(bank.entry()))
+        {
+            self.set_status(self.t(Key::BackgroundCommandChanged).to_string());
+            return;
+        }
         match self
             .session
             .set_singer_voice_selection_from_load(track, voice, speaker)
         {
             Ok(()) => {
+                if let Some(bank) = bank {
+                    bank.publish();
+                }
                 self.select_track(track);
                 self.invalidate_sung_previews();
                 self.sung_failures.remove(&track);
@@ -1953,26 +1966,12 @@ impl AurisApp {
             let sung = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut model = model.lock().expect("no thread panics holding a voice");
-                    let rendered = model
-                        .sing_render_with(
-                            &plan.frames,
-                            &plan.score,
-                            plan.speaker,
-                            plan.seed,
-                            |done, total| {
-                                let fraction = done as f32 / total.max(1) as f32;
-                                worker_progress.store(fraction.to_bits(), Ordering::Relaxed);
-                                !worker_cancel.load(Ordering::Relaxed)
-                            },
-                        )
-                        .map_err(auris_session::SessionError::from);
-                    match rendered {
-                        Ok(render) => landing
-                            .run(render, &worker_cancel)
-                            .map_err(|error| (error.is_cancellation(), error)),
-                        Err(error) => Err((error.is_cancellation(), error)),
-                    }
+                    landing
+                        .render(&plan, &model, &worker_cancel, |done, total| {
+                            let fraction = done as f32 / total.max(1) as f32;
+                            worker_progress.store(fraction.to_bits(), Ordering::Relaxed);
+                        })
+                        .map_err(|error| (error.is_cancellation(), error))
                 })
                 .await;
 
@@ -2129,20 +2128,8 @@ impl AurisApp {
 
     /// Keeps an unrelated edit from repeatedly retrying an unavailable voice.
     fn refresh_singer_failures(&mut self) {
-        let revision = self.session.revision();
-        let folder = self.session.project_folder().map(Path::to_path_buf);
-        self.sung_failures.retain(|track, failure| {
-            if failure.folder != folder {
-                return false;
-            }
-            if failure.revision != revision {
-                if self.session.singer_input_fingerprint(*track).ok() != Some(failure.fingerprint) {
-                    return false;
-                }
-                failure.revision = revision;
-            }
-            true
-        });
+        self.sung_failures
+            .retain(|track, failure| failure.still_applies(&self.session, *track));
     }
 
     /// Reports a failure only if the track still describes the attempted performance.
@@ -2159,10 +2146,7 @@ impl AurisApp {
             return;
         }
         let message = self.failure(Key::CmdSing, error);
-        let failed_note = match error {
-            SessionError::SingerLyric { clip, note, .. } => Some((*clip, *note)),
-            _ => None,
-        };
+        let failed_note = SingerFailure::lyric_note(error);
         if let Some((clip, index)) = failed_note
             && let Some((start, pitch)) = self.project().midi_clip(clip).and_then(|(_, clip)| {
                 clip.notes
@@ -2248,11 +2232,7 @@ impl AurisApp {
             .project()
             .tracks
             .iter()
-            .filter(|track| {
-                track.kind.as_singer().is_some_and(|singer| {
-                    singer.voice.is_some() && singer.clips.iter().any(|clip| !clip.notes.is_empty())
-                })
-            })
+            .filter(|track| super::singer_schedule::eligible(track))
             .map(|track| track.id)
             .collect();
         self.sung_retry.retain(|track| voiced.contains(track));
@@ -2568,29 +2548,18 @@ impl AurisApp {
         model: Arc<std::sync::Mutex<auris_session::VoiceModel>>,
         cx: &mut Context<Self>,
     ) {
-        let frames = match self
-            .session
-            .preview_note_frames(track, key.pitch, &key.phonemes)
-        {
-            Ok(frames) => frames,
-            Err(_) => {
-                self.sung_preview_rendering = false;
-                self.sung_preview_wish = None;
-                return;
-            }
+        let Ok(render) =
+            self.session
+                .prepare_sung_preview(track, key.pitch, &key.phonemes, key.seed)
+        else {
+            self.sung_preview_rendering = false;
+            self.sung_preview_wish = None;
+            return;
         };
-        let score = self.session.preview_note_score(&frames, key.pitch);
-        let seed = key.seed;
         cx.spawn(async move |this, cx| {
             let sung = cx
                 .background_executor()
-                .spawn(async move {
-                    let mut model = model.lock().expect("no thread panics holding a voice");
-                    let rate = f64::from(model.info().sample_rate);
-                    model
-                        .sing_score(&frames, &score, speaker, seed)
-                        .map(|samples| (samples, rate))
-                })
+                .spawn(async move { render.run(model, speaker) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.finish_sung_preview(track, key, generation, sung.map_err(|_| ()));
@@ -2818,81 +2787,33 @@ impl AurisApp {
         // native-plugin setup on the GPUI thread.
         let job = self.session.begin_balance_levels_job();
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let mut next = Some(job);
-            while let Some(job) = next {
-                let worker_progress = Arc::clone(&progress);
-                let worker_cancelled = Arc::clone(&cancelled);
-                let measured = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let mut update = |fraction: f32| {
-                            worker_progress.store(fraction.to_bits(), Ordering::Relaxed);
-                        };
-                        job.run(
-                            &mut RenderProgress::reporting(&mut update)
-                                .cancelled_by(&worker_cancelled),
-                        )
-                    })
-                    .await;
-                let continued = this.update(cx, |this, cx| {
-                    if !this.background_command_is_current(id) {
-                        return None;
+        super::balance_ui::balance(
+            cx,
+            job,
+            cancelled,
+            progress,
+            move |view, _| {
+                view.background_command_is_current(id)
+                    .then_some(&mut view.session)
+            },
+            |view, result, _| {
+                view.background_command = None;
+                match result {
+                    Ok(report) => {
+                        view.set_status(super::balance_ui::summary(view.language(), &report))
                     }
-                    let step =
-                        measured.and_then(|result| this.session.continue_composed_balance(result));
-                    match &step {
-                        Ok(auris_session::ComposeBalanceStep::Pending(_)) => {}
-                        _ => {
-                            this.background_command = None;
-                        }
+                    Err(SessionError::StaleBalance) => {
+                        view.set_status(view.t(Key::BackgroundCommandChanged).to_string())
                     }
-                    cx.notify();
-                    Some(step)
-                });
-                match continued {
-                    Ok(Some(Ok(auris_session::ComposeBalanceStep::Pending(job)))) => {
-                        next = Some(job);
+                    Err(error) if error.is_cancellation() => {
+                        view.set_status(view.t(Key::BackgroundCommandCancelled).to_string())
                     }
-                    Ok(Some(Ok(auris_session::ComposeBalanceStep::Complete(report)))) => {
-                        let _ = this.update(cx, |this, cx| {
-                            let language = this.language();
-                            let parts = report.tracks.len();
-                            let lufs = report.now_lufs.unwrap_or(auris_session::TARGET_LUFS);
-                            let short = report.short_by_db();
-                            this.set_status(match short >= 1.0 {
-                                true => messages::mix_balanced_short(language, parts, lufs, short),
-                                false => messages::mix_balanced(language, parts, lufs),
-                            });
-                            cx.notify();
-                        });
-                        return;
+                    Err(error) => {
+                        view.set_failed_status(view.failure(Key::CmdBalanceLevels, &error))
                     }
-                    Ok(Some(Err(SessionError::StaleBalance))) => {
-                        let _ = this.update(cx, |this, cx| {
-                            this.set_status(this.t(Key::BackgroundCommandChanged).to_string());
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    Ok(Some(Err(error))) => {
-                        let _ = this.update(cx, |this, cx| {
-                            if error.is_cancellation() {
-                                this.set_status(
-                                    this.t(Key::BackgroundCommandCancelled).to_string(),
-                                );
-                            } else {
-                                this.set_failed_status(this.failure(Key::CmdBalanceLevels, &error));
-                            }
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    Ok(None) | Err(_) => return,
                 }
-            }
-        })
-        .detach();
+            },
+        );
     }
 
     /// Prompts for an audio file and drops it onto a new audio track.
@@ -3531,20 +3452,11 @@ impl AurisApp {
     /// built. What people are usually after when they open this is exactly that number — it is
     /// the first thing any bug report needs.
     pub(crate) fn show_about(&mut self) {
-        let status = self.session.audio_status();
-        let lines = [
-            format!("Auris Studio {}", env!("CARGO_PKG_VERSION")),
-            // What the engine actually opened, and where the preferences live. Both are the
-            // first things anybody is asked for when something is wrong, and both were only
-            // findable by hunting through Settings and the file system.
-            messages::audio_status(
-                self.language(),
-                &status.device,
-                status.sample_rate,
-                status.channels,
-            ),
-            auris_session::config_dir().display().to_string(),
-        ];
+        let lines = super::about::lines(
+            self.language(),
+            Some(&self.session),
+            Some(&auris_session::config_dir()),
+        );
         self.open_prompt(crate::ui::prompt::Prompt::notice(
             self.t(Key::CmdAbout),
             lines
@@ -3746,19 +3658,8 @@ impl AurisApp {
             return;
         }
         self.cancel_auto_sing();
-        if matches!(target, AudioExportTarget::Cycle)
-            && self
-                .project()
-                .loop_region
-                .is_none_or(|(start, end)| end.max_zero() <= start.max_zero())
-        {
-            self.set_failed_status(self.t(Key::NoCycleToExport));
-            return;
-        }
-        if matches!(target, AudioExportTarget::Stems)
-            && auris_session::stem_tracks(self.project()).is_empty()
-        {
-            self.set_failed_status(self.t(Key::ErrorNothingToStem));
+        if let Some(reason) = target.unavailable(self.project()) {
+            self.set_failed_status(self.t(reason));
             return;
         }
         if matches!(target, AudioExportTarget::Sections)
@@ -4106,25 +4007,14 @@ impl AurisApp {
             .session
             .render_job_at(export.sample_rate.map(f64::from));
         let guard = self.session.export_guard();
-        // Set before the cycle region is converted, because `loop_options` turns ticks into
-        // frames against the rate the render will run at. A region measured at the project's
-        // rate and rendered at another would start and end in the wrong places.
-        let whole = OfflineOptions {
-            sample_rate: export.sample_rate.map(f64::from),
-            ..OfflineOptions::whole_project()
-        };
-        let options = if cycle {
-            // Refused before the dialog opens: a save sheet for a region that does not exist
-            // would collect a filename for nothing.
-            match job.loop_options(whole) {
-                Some(options) => options,
-                None => {
-                    self.set_failed_status(self.t(Key::NoCycleToExport));
-                    return;
-                }
-            }
+        let target = if cycle {
+            AudioExportTarget::Cycle
         } else {
-            whole
+            AudioExportTarget::Mix
+        };
+        let Some(options) = target.options(&job, export) else {
+            self.set_failed_status(self.t(Key::NoCycleToExport));
+            return;
         };
         // What the file will be labelled, which `render_to_audio` corrects if the render turns out
         // to run at another rate.
@@ -4138,21 +4028,11 @@ impl AurisApp {
         };
         // Which command failed, when one does — and a different suggested name, so a cycle
         // bounced next to a full export does not offer to overwrite it.
-        let command = if cycle {
-            Key::CmdExportCycle
-        } else {
-            Key::CmdExportWav
-        };
+        let command = target.command();
         self.choosing_export = true;
         let name = self.session.document_title();
+        let suggested = target.file_name(&name, export.format);
         let extension = export.format.extension();
-        let suggested = if cycle {
-            format!("{name} (cycle).{extension}")
-        } else if intro_loop {
-            format!("{name} (loop).{extension}")
-        } else {
-            format!("{name}.{extension}")
-        };
         let language = self.language();
         let filter = match export.format {
             AudioExportFormat::Wav => Key::FilterWav,
@@ -4237,12 +4117,8 @@ impl AurisApp {
                 let language = this.language();
                 let message = match rendered {
                     Ok((seconds, peak_db)) => {
-                        let text = messages::exported(
-                            language,
-                            path.display().to_string(),
-                            Seconds(seconds).format_clock(),
-                            peak_db,
-                        );
+                        let text = super::export_report::ExportReport::Audio { seconds, peak_db }
+                            .saved(language, &path.display().to_string());
                         this.set_status(text.clone());
                         Ok(text)
                     }

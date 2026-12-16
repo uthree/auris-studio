@@ -37,6 +37,19 @@ pub struct ChoiceCard {
 }
 
 impl ChoiceCard {
+    /// Toggle one option of a multiple-choice card, returning whether it changed.
+    pub fn toggle_pick(&self, picked: &mut Vec<usize>, option: usize) -> bool {
+        if !self.multiple || option >= self.options.len() {
+            return false;
+        }
+        if let Some(index) = picked.iter().position(|&picked| picked == option) {
+            picked.remove(index);
+        } else {
+            picked.push(option);
+        }
+        true
+    }
+
     /// Reject a card a person could not answer sensibly: too few or too many options, empty or
     /// oversized text, or two options with the same label (which the answer could not tell apart).
     pub fn validate(&self) -> Result<(), String> {

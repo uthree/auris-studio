@@ -10,17 +10,22 @@ mod lyric_repair;
 mod provider_status;
 pub mod tool_calls;
 mod tool_failures;
-pub use discovery::{ModelConnection, discover_models_background};
+pub use discovery::{ModelConnection, discover_models_background, list_selected_models};
 pub use provider_status::{
     ProviderStatus, ProviderUpdate, UpdateCommand, check_providers_background,
     update_provider_background,
 };
 mod attachments;
-pub use attachments::{AttachmentKind, attachment_kind, validate_attachments};
+pub use attachments::{
+    AUDIO_REFERENCE_CEILING, AttachmentKind, attachment_kind, validate_attachments,
+};
+pub use reference_preview::{AttachmentPreview, decode_preview_picture, load_attachment_preview};
 pub mod approval_review;
 mod completion;
 pub mod input_suggestion;
 pub mod issue_diagnosis;
+mod json_reply;
+mod reference_preview;
 pub mod song_authoring;
 pub mod song_ideas;
 pub mod timbre_names;
@@ -46,6 +51,7 @@ use rig_core::message::ToolResultContent;
 use rig_core::providers::ollama;
 use rig_core::providers::openai::{OpenAIConfig, Route};
 use rig_core::streaming::{Item, StreamEvent};
+use rig_core::wire::Secret;
 
 /// Which API dialect the model is spoken to in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +61,8 @@ enum Provider {
     /// The OpenAI chat-completions dialect — OpenAI itself, or anything compatible
     /// (LM Studio, vLLM, OpenRouter, a proxied Ollama) behind `--url`.
     OpenAi,
+    /// A signed-in user's ChatGPT plan, via the public Responses endpoint.
+    ChatGpt,
 }
 
 /// Everything the command line decided.
@@ -79,8 +87,10 @@ struct Options {
     url: Option<String>,
     /// The model to ask for, in the provider's own naming.
     model: String,
-    /// The API key, already read out of the environment.
-    key: Option<String>,
+    /// The bearer key or relay credential, resolved before the worker starts.
+    key: Option<Secret>,
+    /// Keep all requests on the explicit relay URL and do not discover another endpoint.
+    relay: bool,
     /// The model-call budget for one prompt, counting every turn of the tool loop.
     max_turns: usize,
     /// Failed executions allowed for each tool and argument signature.
@@ -120,6 +130,7 @@ fn provider_named(name: &str) -> Result<Provider, String> {
     match name {
         "" | "ollama" => Ok(Provider::Ollama),
         "openai" => Ok(Provider::OpenAi),
+        "chatgpt" => Err("Sign in with ChatGPT to use this connection.".into()),
         other => Err(format!(
             "the provider is 'ollama' or 'openai' (any OpenAI-compatible API), not '{other}'"
         )),
@@ -242,7 +253,7 @@ fn parse_args(
         })?),
         None => match provider {
             Provider::OpenAi if url.as_deref().is_none_or(is_openai) => env("OPENAI_API_KEY"),
-            Provider::OpenAi | Provider::Ollama => None,
+            Provider::OpenAi | Provider::Ollama | Provider::ChatGpt => None,
         },
     };
 
@@ -291,13 +302,35 @@ fn parse_args(
         provider,
         url,
         model,
-        key,
+        key: key.map(Secret::from),
+        relay: false,
         max_turns,
         tool_failure_limit: prefs.tool_failure_limit(),
         prompt,
         attachments,
         json,
     }))
+}
+
+/// Validate an explicitly configured relay. Remote URLs and authenticated URLs use HTTPS.
+pub fn relay_url(value: &str, authenticated: bool) -> Result<reqwest::Url, String> {
+    let endpoint = reqwest::Url::parse(value).map_err(|_| "Enter the relay's HTTPS base URL.")?;
+    let host = endpoint.host_str().unwrap_or_default();
+    let loopback = matches!(host, "localhost" | "[::1]")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !(endpoint.scheme() == "https"
+        || (endpoint.scheme() == "http" && loopback && !authenticated))
+        || host.is_empty()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return Err("Use HTTPS for the relay, without credentials, query parameters or a fragment in the URL.".into());
+    }
+    Ok(endpoint)
 }
 
 /// Whether `url` is OpenAI's own API, over HTTPS, so that the conventional key may go there.
@@ -345,6 +378,15 @@ const MUSICAL_DESIGN_INSTRUCTIONS: &str = include_str!("prompts/musical-design.m
 /// model carries the phase it is in and not the other two.
 pub fn default_system_prompt() -> String {
     include_str!("prompts/core.md").to_owned()
+}
+
+/// Store only the user's override so resetting follows future changes to the default.
+pub fn system_prompt_override(text: &str) -> String {
+    if text.trim().is_empty() || text == include_str!("prompts/core.md") {
+        String::new()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// Resolves the user's replacement prompt, preserving its text exactly unless blank.
@@ -402,6 +444,9 @@ pub use worker::{
     load_history_background,
 };
 mod backends;
+// Rig's streaming client trait fixes the HTTP error type, including its response details.
+#[allow(clippy::result_large_err)]
+mod chatgpt;
 mod compact_reply;
 mod compaction;
 mod host;
@@ -465,7 +510,7 @@ async fn search_internet(args: &InternetSearchArgs) -> Result<String, String> {
     let key = std::env::var("BRAVE_SEARCH_API_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty());
-    let client = reqwest::Client::builder()
+    let client = http_client_builder()
         .timeout(INTERNET_SEARCH_PATIENCE)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("auris-agent/", env!("CARGO_PKG_VERSION")))
@@ -566,7 +611,30 @@ fn armed(
         .map(|bridge| bridge.withheld().to_vec())
         .unwrap_or_default();
     for mut definition in host::ToolHost::definitions_for(hearing && bridge.is_some(), &withheld) {
+        if definition.name == toolbox::live_agent::transcription_import::NAME {
+            // The versioned performance schema includes every controller, map and
+            // lyric shape. Keep the full validation contract in tool_help.
+            let fields = definition.parameters["properties"]
+                .as_object_mut()
+                .expect("draft fields");
+            for field in ["transcription", "multitrack"] {
+                fields.insert(field.into(), serde_json::json!({"type":"object"}));
+            }
+            if cfg!(target_os = "android") {
+                fields.remove("path");
+            }
+            definition.description = "Preview then import an external piano transcription or multitrack draft. Read tool_help for draft fields. Multitrack apply requires expected_revision and preview_digest from preview.".into();
+        }
         let operation_help = match definition.name.as_str() {
+            "mixer_graph" if compact_reads => Some(
+                "Read or edit mixer routing, effects, faders and sends. Read first. Fetch tool_help for mixer_graph operation arguments and stable node IDs.",
+            ),
+            "edit_clip" if compact_reads => Some(
+                "Edit one MIDI or audio clip by stable clip ID in absolute ticks. Fetch tool_help for edit_clip operation arguments.",
+            ),
+            "edit_timeline" if compact_reads => Some(
+                "Read or edit tempo, meter and style in absolute ticks. Read first. Fetch tool_help for edit_timeline operation arguments.",
+            ),
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
             ),
@@ -594,15 +662,20 @@ fn armed(
         if let Some(description) = operation_help {
             // Keep operation names in the native model's fixed context and the full contracts
             // in tool_help. The host still validates every call against the full contracts.
+            let tag = if definition.name == "mixer_graph" {
+                "action"
+            } else {
+                "kind"
+            };
             let kinds = definition.parameters["properties"]["operation"]["oneOf"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|schema| schema["properties"]["kind"]["const"].as_str())
+                .filter_map(|schema| schema["properties"][tag]["const"].as_str())
                 .collect::<Vec<_>>();
             definition.parameters["properties"]["operation"] = serde_json::json!({
-                "type":"object", "required":["kind"],
-                "properties":{"kind":{"type":"string","enum":kinds}}
+                "type":"object", "required":[tag],
+                "properties":{(tag):{"type":"string","enum":kinds}}
             });
             definition.description = description.into();
         }
@@ -750,6 +823,7 @@ fn build_with(
 ) -> Result<Agent, String> {
     let key = options.key.clone().unwrap_or_default();
     match options.provider {
+        Provider::ChatGpt => chatgpt::builder(options).map(armed),
         Provider::Ollama => {
             let config = ollama::OllamaConfig::new().with_api_key(key);
             let config = options
@@ -792,7 +866,11 @@ fn build_with(
             if let Some(url) = &options.url {
                 config = config.with_base_url(url);
             }
-            let client = config.client();
+            let client = if options.relay {
+                config.connect(relay_client()?)
+            } else {
+                config.client()
+            };
             let mut builder = AgentBuilder::new(client.completion(&options.model));
             let mut params = serde_json::json!({});
             if options.effort != ReasoningEffort::Default {
@@ -809,6 +887,25 @@ fn build_with(
             Ok(armed(builder))
         }
     }
+}
+
+fn http_client_builder() -> reqwest::ClientBuilder {
+    let client = reqwest::Client::builder();
+    #[cfg(target_os = "android")]
+    let client = client.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+    );
+    client
+}
+
+fn relay_client() -> Result<rig::http_client::ReqwestClient, String> {
+    http_client_builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map(Into::into)
+        .map_err(|error| error.to_string())
 }
 
 /// How long `models` waits for the provider before calling it unreachable.
@@ -833,6 +930,13 @@ const MODEL_DETAIL_PATIENCE: std::time::Duration = std::time::Duration::from_sec
 /// fills its model picker from it; the context length rides along because the panel's context
 /// gauge has no other way to know how big the window it is filling is.
 async fn list_models(options: &Options) -> Result<String, String> {
+    list_models_with_client(options, reqwest::Client::new()).await
+}
+
+async fn list_models_with_client(
+    options: &Options,
+    http: reqwest::Client,
+) -> Result<String, String> {
     let key = options.key.clone().unwrap_or_default();
     let models: Vec<serde_json::Value> = match options.provider {
         // Ollama is asked in its own words rather than through the SDK's lister, which keeps
@@ -843,13 +947,12 @@ async fn list_models(options: &Options) -> Result<String, String> {
                 .clone()
                 .unwrap_or_else(|| "http://localhost:11434".to_string());
             let base = base.trim_end_matches('/');
-            let http = reqwest::Client::new();
             let ask = |request: reqwest::RequestBuilder| {
                 let key = key.clone();
                 async move {
                     let request = match key.is_empty() {
                         true => request,
-                        false => request.bearer_auth(key),
+                        false => request.bearer_auth(key.expose()),
                     };
                     request
                         .send()
@@ -881,8 +984,8 @@ async fn list_models(options: &Options) -> Result<String, String> {
                 if window.is_none() {
                     let http = http.clone();
                     let base = base.to_string();
-                    let key = key.clone();
                     let name = name.to_string();
+                    let key = key.clone();
                     details.spawn(async move {
                         let request = http
                             .post(format!("{base}/api/show"))
@@ -890,7 +993,7 @@ async fn list_models(options: &Options) -> Result<String, String> {
                         let request = if key.is_empty() {
                             request
                         } else {
-                            request.bearer_auth(key)
+                            request.bearer_auth(key.expose())
                         };
                         let shown = tokio::time::timeout(MODEL_DETAIL_PATIENCE, async {
                             request
@@ -930,15 +1033,16 @@ async fn list_models(options: &Options) -> Result<String, String> {
             }
             models
         }
+        Provider::ChatGpt => return Err("Use the signed-in ChatGPT model catalog.".into()),
         Provider::OpenAi => {
             let base = options
                 .url
                 .as_deref()
                 .unwrap_or("https://api.openai.com/v1")
                 .trim_end_matches('/');
-            let mut request = reqwest::Client::new().get(format!("{base}/models"));
+            let mut request = http.get(format!("{base}/models"));
             if !key.is_empty() {
-                request = request.bearer_auth(key);
+                request = request.bearer_auth(key.expose());
             }
             let list: serde_json::Value = request
                 .send()
@@ -1032,7 +1136,7 @@ fn audio_media_type(path: &std::path::Path) -> Result<rig_core::message::AudioMe
 }
 
 /// Largest image or unconverted audio payload. Larger audio sources are prepared separately.
-const ATTACHMENT_CEILING: u64 = 25 * 1024 * 1024;
+pub const ATTACHMENT_CEILING: u64 = 25 * 1024 * 1024;
 
 /// Reference files retained by one model request. The aggregate byte ceiling below is authoritative;
 /// this count separately rejects a long list of empty files before opening any of them.
@@ -1134,6 +1238,13 @@ fn framed_message_with_limits(
 /// says it in this program's own words, at the moment the attachment is asked for.
 fn check_attachments(provider: Provider, audio: &[String]) -> Result<(), String> {
     match provider {
+        Provider::ChatGpt
+            if audio.iter().any(|path| {
+                attachment_kind(std::path::Path::new(path)) == Some(AttachmentKind::Audio)
+            }) =>
+        {
+            Err("The ChatGPT Responses connection does not accept audio attachments.".into())
+        }
         Provider::Ollama
             if audio.iter().any(|path| {
                 attachment_kind(std::path::Path::new(path)) == Some(AttachmentKind::Audio)
@@ -1245,17 +1356,19 @@ impl AgentHook for Reporter {
 
 /// Independent model, context and tool-failure budgets for one user turn.
 #[derive(Clone, Copy)]
-struct TurnLimits {
+struct TurnLimits<'a> {
     patience: std::time::Duration,
+    chatgpt_token: Option<&'a str>,
     max_turns: usize,
     context_tokens: Option<u32>,
     output_tokens: u32,
     tool_failures: usize,
 }
 
-impl From<&Options> for TurnLimits {
-    fn from(options: &Options) -> Self {
+impl<'a> From<&'a Options> for TurnLimits<'a> {
+    fn from(options: &'a Options) -> Self {
         Self {
+            chatgpt_token: chatgpt::token(options),
             max_turns: options.max_turns,
             context_tokens: options.context_limit(),
             patience: if options.provider == Provider::Ollama {
@@ -1269,14 +1382,29 @@ impl From<&Options> for TurnLimits {
     }
 }
 
+#[derive(Debug)]
+struct TurnFailure {
+    message: String,
+    retryable: bool,
+}
+
+impl From<String> for TurnFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            retryable: true,
+        }
+    }
+}
+
 /// Runs one prompt and returns the transcript for the next conversation turn.
 async fn converse_with_bridge(
     agent: &Agent,
     prompt: Message,
     mut history: Vec<Message>,
-    limits: TurnLimits,
+    limits: TurnLimits<'_>,
     bridge: Option<Bridge>,
-) -> Result<(String, Vec<Message>, rig::completion::Usage, u64), String> {
+) -> Result<(String, Vec<Message>, rig::completion::Usage, u64), TurnFailure> {
     let mut guard = runtime::Guard::new(agent, limits.context_tokens, limits.output_tokens).await?;
     guard.failure_limit = limits.tool_failures;
     let _visual_turn = worker::VisualTurn::new(bridge.clone());
@@ -1306,13 +1434,18 @@ async fn converse_with_bridge(
     let mut reasoning_delta_seen = false;
     let mut context_tokens = 0;
     loop {
+        // Preserve the provider's retry decision across the inactivity timeout.
         let item = runtime::await_active(
-            async { stream.next().await.transpose() },
+            async { Ok::<_, String>(stream.next().await) },
             activity.clone(),
             limits.patience,
         )
         .await?
-        .ok_or_else(|| "model stream ended without a final response".to_string())?;
+        .ok_or_else(|| "model stream ended without a final response".to_string())?
+        .map_err(|error| match limits.chatgpt_token {
+            Some(token) => chatgpt::turn_failure(error, token),
+            None => TurnFailure::from(error.to_string()),
+        })?;
         *activity.lock().unwrap() = (std::time::Instant::now(), 0);
         match item {
             MultiTurnStreamItem::StreamAssistantItem(Item::Event(StreamEvent::Text {
@@ -1418,8 +1551,10 @@ async fn json_conversation(
         "provider": match options.provider {
             Provider::Ollama => "ollama",
             Provider::OpenAi => "openai",
+            Provider::ChatGpt => "chatgpt",
         },
         "model": options.model,
+        "context_window": options.context_limit(),
     }));
     let mut history = memory.messages();
     while let Some(line) = bridge.receive().await {
@@ -1444,14 +1579,16 @@ async fn json_conversation(
             bridge.emit(serde_json::json!({"event":"compacting"}));
             let result = compaction::compact(options, &mut memory).await;
             history = memory.messages();
-            if result.is_ok()
-                && let Some(generation) = history_generation.as_mut()
-                && let Err(error) = bridge.save_history(generation, &memory)
-            {
-                bridge.emit(
-                    serde_json::json!({"event":"notice", "message":format!("Summary was not saved: {error}")}),
-                );
-            }
+            // A mobile worker exits after manual compaction. A summary that only
+            // reached its temporary memory cannot be reported as saved.
+            let result = result.and_then(|text| {
+                if let Some(generation) = history_generation.as_mut() {
+                    bridge
+                        .save_history(generation, &memory)
+                        .map_err(|error| format!("Summary was not saved: {error}"))?;
+                }
+                Ok(text)
+            });
             let (ok, text) = match result {
                 Ok(text) => (true, text),
                 Err(error) => (false, error),
@@ -1539,7 +1676,7 @@ async fn json_conversation(
                     "output_tokens": usage.output_tokens,
                 }));
             }
-            Err(message) => {
+            Err(TurnFailure { message, retryable }) => {
                 // Rig may wrap a limit diagnostic before the outer cancellation branch
                 // is polled. Preserve the shared diagnostic and do not start another turn.
                 if let Some(error) = bridge.tool_limit_error() {
@@ -1554,7 +1691,7 @@ async fn json_conversation(
                         serde_json::json!({"event":"notice","message":format!("Conversation history was not saved: {error}")}),
                     );
                 }
-                bridge.emit(serde_json::json!({ "event": "error", "message": message }));
+                bridge.emit(serde_json::json!({ "event": "error", "message": message, "retryable": retryable }));
             }
         }
     }
@@ -1575,6 +1712,7 @@ async fn converse(
         prompt,
         history,
         TurnLimits {
+            chatgpt_token: None,
             max_turns,
             context_tokens: context,
             patience: CONVERSATION_PATIENCE,
@@ -1584,6 +1722,7 @@ async fn converse(
         None,
     )
     .await
+    .map_err(|error| error.message)
 }
 
 #[cfg(test)]
@@ -1662,6 +1801,9 @@ mod tests {
         let mut defaults = prefs;
         defaults.system_prompt = " \n ".into();
         assert_eq!(system_prompt(&defaults), default_system_prompt());
+        assert!(system_prompt_override(&default_system_prompt()).is_empty());
+        assert!(system_prompt_override("  \n").is_empty());
+        assert_eq!(system_prompt_override("  line\n  two  "), "  line\n  two  ");
     }
 
     #[test]
@@ -1805,7 +1947,7 @@ mod tests {
         let Command::Run(options) = parse("--model m --api-key-env MY_KEY", &env).unwrap() else {
             panic!("a named key that exists runs");
         };
-        assert_eq!(options.key.as_deref(), Some("secret"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("secret"));
 
         let missing = parse("--model m --api-key-env NOT_SET", &env).unwrap_err();
         assert!(missing.contains("NOT_SET"), "{missing}");
@@ -1816,7 +1958,7 @@ mod tests {
         else {
             panic!("openai with the conventional key runs");
         };
-        assert_eq!(options.key.as_deref(), Some("sk-x"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("sk-x"));
         let Command::Run(options) = parse("--model m", &convention).unwrap() else {
             panic!("ollama ignores the OpenAI convention");
         };
@@ -1830,7 +1972,7 @@ mod tests {
         .unwrap() else {
             panic!("openai at its own address runs");
         };
-        assert_eq!(options.key.as_deref(), Some("sk-x"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("sk-x"));
         for url in [
             "http://192.168.1.20:8080/v1",
             "https://api.openai.com.example.net/v1",
@@ -1864,7 +2006,7 @@ mod tests {
         assert_eq!(options.provider, Provider::OpenAi);
         assert_eq!(options.model, "saved-model");
         assert_eq!(options.url.as_deref(), Some("http://saved:1234/v1"));
-        assert_eq!(options.key.as_deref(), Some("from-saved"));
+        assert_eq!(options.key.as_ref().map(Secret::expose), Some("from-saved"));
 
         // A flag beats the preference, field by field.
         let Command::Run(options) =
@@ -2319,14 +2461,25 @@ mod tests {
 
         let done = completion(r#"{"role":"assistant","content":"ready"}"#, "stop");
         let (url, seen) = mock_server(vec![done]);
-        let Command::Run(mut options) = parse(
-            &format!("--provider openai --model mock --url {url} --effort low"),
-            &no_env,
-        )
-        .unwrap() else {
-            panic!()
+        // Exercise the Android relay's actual preference conversion, then direct
+        // the request to the loopback fixture before constructing the client.
+        let mut prefs = auris_session::AgentPreferences {
+            provider: "openai".into(),
+            url: "https://relay.example.org/v1".into(),
+            model: "mock".into(),
+            effort: ReasoningEffort::Low,
+            fast_mode: true,
+            ..Default::default()
         };
-        options.fast_mode = true;
+        assert!(
+            !backends::Backend::relay_options(&prefs, None, false)
+                .unwrap()
+                .fast_mode
+        );
+        prefs.url = "https://api.openai.com/v1".into();
+        let mut options = backends::Backend::relay_options(&prefs, None, false).unwrap();
+        assert!(options.fast_mode);
+        options.url = Some(url);
         let agent = build_agent(&options).unwrap();
         converse_with_bridge(
             &agent,
@@ -2377,7 +2530,8 @@ mod tests {
                 None,
             )
             .await
-            .unwrap_err();
+            .unwrap_err()
+            .message;
             assert!(error.contains("8192-token output limit"), "{error}");
             assert!(error.contains("incomplete"), "{error}");
             assert_eq!(seen.lock().unwrap().len(), 1);
@@ -2501,7 +2655,7 @@ mod tests {
                 assert_eq!(answer.unwrap().0, "Recovered");
                 assert_eq!(seen.lock().unwrap().len(), failures + 2);
             } else {
-                assert!(answer.unwrap_err().contains("failed 2 times"));
+                assert!(answer.unwrap_err().message.contains("failed 2 times"));
                 assert_eq!(seen.lock().unwrap().len(), 3);
             }
         }
@@ -2652,7 +2806,8 @@ mod tests {
             fast_mode: false,
             url: Some(url),
             model: "mock".to_string(),
-            key: Some("test-key".to_string()),
+            key: Some(Secret::from("test-key")),
+            relay: false,
             max_turns: 5,
             tool_failure_limit: 5,
             prompt: None,
@@ -2696,6 +2851,29 @@ mod tests {
         assert!(requests[1].contains("open_document"));
     }
 
+    #[test]
+    fn relay_credentials_are_only_accepted_on_an_explicit_https_endpoint() {
+        for value in [
+            "",
+            "http://example.com/v1",
+            "https://a:b@example.com/v1",
+            "https://example.com/v1?key=cred",
+            "https://example.com/v1#other",
+        ] {
+            assert!(relay_url(value, true).is_err(), "{value}");
+            assert!(relay_url(value, false).is_err(), "{value}");
+        }
+        for value in [
+            "http://127.0.0.1:11444/v1",
+            "http://localhost/v1",
+            "http://[::1]/v1",
+        ] {
+            assert!(relay_url(value, true).is_err(), "{value}");
+            assert!(relay_url(value, false).is_ok(), "{value}");
+        }
+        assert!(relay_url("https://example.com/v1", true).is_ok());
+    }
+
     /// An attached file really crosses the wire: base64 in an `input_audio` content part,
     /// beside the words — the shape OpenAI's chat completions and every compatible server
     /// that takes audio expect.
@@ -2720,7 +2898,8 @@ mod tests {
             fast_mode: false,
             url: Some(url),
             model: "mock".to_string(),
-            key: Some("test-key".to_string()),
+            key: Some(Secret::from("test-key")),
+            relay: false,
             max_turns: 5,
             tool_failure_limit: 5,
             prompt: None,
@@ -2809,6 +2988,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ollama_lists_every_mixer_and_clip_action_while_help_keeps_the_fields() {
+        let Command::Run(options) = parse("--provider ollama --model mock", &no_env).unwrap()
+        else {
+            panic!()
+        };
+        let actual = build_agent(&options)
+            .unwrap()
+            .tool_definitions(None)
+            .await
+            .unwrap();
+        let catalog = host::ToolHost::definitions();
+        let mut saved = 0;
+        for (name, tag) in [
+            ("mixer_graph", "action"),
+            ("edit_clip", "kind"),
+            ("edit_timeline", "kind"),
+        ] {
+            let full = &catalog.iter().find(|d| d.name == name).unwrap().parameters;
+            let branches = full["properties"]["operation"]["oneOf"].as_array().unwrap();
+            let expected = branches
+                .iter()
+                .map(|b| b["properties"][tag]["const"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert!(expected.len() > 1);
+            let offered = actual.iter().find(|d| d.name == name).unwrap();
+            let op = &offered.parameters["properties"]["operation"];
+            assert_eq!(op["required"], serde_json::json!([tag]));
+            assert_eq!(op["properties"][tag]["enum"], serde_json::json!(expected));
+            assert!(offered.description.contains("tool_help"));
+            saved += full.to_string().len() - offered.parameters.to_string().len();
+        }
+        assert!(saved > 3000, "only {saved} schema bytes saved");
+    }
+
+    #[tokio::test]
     async fn rig_exposes_the_shared_canonical_live_catalog_and_internet_search() {
         let Command::Run(options) = parse("--provider openai --model mock", &no_env).unwrap()
         else {
@@ -2825,6 +3039,25 @@ mod tests {
                 .iter()
                 .find(|tool| tool.name == expected.name)
                 .unwrap();
+            if expected.name == toolbox::live_agent::transcription_import::NAME {
+                let fields = &tool.parameters["properties"];
+                assert_eq!(fields["multitrack"]["type"], "object");
+                assert_eq!(fields["transcription"]["type"], "object");
+                assert_eq!(fields.get("path").is_none(), cfg!(target_os = "android"));
+                assert!(tool.description.contains("tool_help"));
+                for key in [
+                    "preview",
+                    "preview_digest",
+                    "expected_revision",
+                    "name",
+                    "at_tick",
+                ] {
+                    assert_eq!(fields[key], expected.parameters["properties"][key]);
+                }
+                assert!(expected.parameters.to_string().contains("timeline_policy"));
+                assert!(tool.parameters.to_string().len() < expected.parameters.to_string().len());
+                continue;
+            }
             let operation_names = match expected.name.as_str() {
                 "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
                 "audio_assets" => Some(

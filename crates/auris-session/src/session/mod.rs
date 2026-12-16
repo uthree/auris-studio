@@ -57,6 +57,7 @@ mod calibrate;
 mod checkpoints;
 #[cfg(test)]
 mod choir_tests;
+mod clip_time;
 mod clipboard;
 mod clips;
 mod comments;
@@ -104,6 +105,7 @@ pub(crate) mod plugin_discovery;
 pub mod plugin_relink;
 pub mod plugin_state;
 mod plugin_trust;
+mod portable_plugin;
 mod punch;
 mod readiness;
 mod recognition;
@@ -124,6 +126,8 @@ pub use workspace::workspace_relative;
 #[cfg(test)]
 mod shared_font_tests;
 mod singer;
+mod voice_banks;
+pub use voice_banks::{StagedVoiceBank, stage_project_voice_bank};
 pub mod source_material;
 mod spectrogram;
 mod step_input;
@@ -151,6 +155,7 @@ pub use autosave::{
     RecoveryQuarantineCleanupJob, RecoveryResult, RecoverySnapshot, recovery_dir, should_autosave,
 };
 pub use checkpoints::{CheckpointJob, CheckpointOperation, CheckpointResult};
+pub use clip_time::CopiedClipTime;
 pub use clipboard::{Clipboard, CopiedClip, CopiedContent};
 pub use convert::{TrackConversion, TrackConversionJob};
 pub use drum_analysis::{
@@ -167,7 +172,8 @@ pub(crate) use levels::NEW_DOCUMENT_CEILING_DB;
 pub use levels::{
     BalanceReport, CEILING_DB, ComposeBalanceJob, ComposeBalancePhase, ComposeBalanceProgress,
     ComposeBalanceResult, ComposeBalanceStep, LIMITER_ALLOWANCE_DB, NORMALIZE_LIMITER_ALLOWANCE_DB,
-    NormalizeMixReport, TARGET_LUFS, TrackLevel, fader_for, faders_lift_db, master_gain_db,
+    NormalizeJob, NormalizeMeasurement, NormalizeMixReport, TARGET_LUFS, TrackLevel, fader_for,
+    faders_lift_db, master_gain_db,
 };
 pub use lyric_lines::SungLine;
 pub use lyrics::LyricsMeasure;
@@ -188,9 +194,10 @@ pub use recognition::{
 };
 pub use rhythm::{RhythmGrid, RhythmRow};
 pub use singer::{
-    MIN_PHONEME_SECONDS, PREVIEW_NOTE_SECONDS, SingPlan, SingerFramesExportJob,
+    MIN_PHONEME_SECONDS, PREVIEW_NOTE_SECONDS, PreparedDictionary, SingPlan, SingerFramesExportJob,
     SingerFramesExportResult, SingerLandingJob, SingerLandingResult, SingerTakeState,
-    SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, take_fingerprint,
+    SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, SungFrames, SungPreviewJob,
+    take_fingerprint,
 };
 pub use song_sources::PartSource;
 pub use song_timeline::{
@@ -278,6 +285,12 @@ pub struct SessionOptions {
     /// hundred milliseconds and saves it once at the end on purpose, and a background snapshot
     /// in the middle would be work it does not use. See [`should_autosave`] for the policy.
     pub autosave: bool,
+    /// Minimum time between recovery snapshots. The desktop uses [`AUTOSAVE_INTERVAL`].
+    pub autosave_interval: std::time::Duration,
+    /// Persistent recovery registry for frontends that supply their own application storage.
+    ///
+    /// `None` uses the platform's default recovery directory.
+    pub recovery_directory: Option<PathBuf>,
     /// Load the Japanese dictionary the application ships with, when one is installed.
     ///
     /// `false` in a test for [`Self::shipped_fonts`]'s reason: whether the dictionary is
@@ -286,11 +299,21 @@ pub struct SessionOptions {
     /// handed to [`Session::set_japanese_dictionary`](crate::Session::set_japanese_dictionary)
     /// always wins over the shipped one.
     pub shipped_dictionary: bool,
+    /// Preferred compiled Japanese dictionary. A missing or damaged copy falls back to the
+    /// installed dictionary when enabled and otherwise leaves kana input available.
+    pub japanese_dictionary: Option<PathBuf>,
     /// The user's own plugin folders and files, beside the standard ones for this platform.
     ///
     /// A document's CLAP or VST3 plugin is loaded only from a plugin folder; anything else stays
     /// silent until its folder is listed here. See [`Session::set_plugin_paths`].
     pub plugin_paths: Vec<PathBuf>,
+    /// Trusted native CLAP libraries provided by the frontend, including explicit user imports.
+    /// Project files do not configure this list. The CLAP ids are used when opening a
+    /// project that names another platform's copy of the same plugin.
+    pub bundled_clap_files: Vec<PathBuf>,
+    /// Trusted Android-native VST3 libraries supplied by the installed application package.
+    /// Their class IDs also resolve references to the same plugins on desktop systems.
+    pub bundled_vst3_files: Vec<PathBuf>,
     /// The performance presets this installation keeps. `None` keeps saved presets in memory
     /// for the session's lifetime only.
     ///
@@ -323,8 +346,13 @@ impl Default for SessionOptions {
             soundfont_library: Some(crate::settings::config_dir().join("soundfonts.json")),
             master_limiter: true,
             autosave: true,
+            autosave_interval: AUTOSAVE_INTERVAL,
+            recovery_directory: None,
             shipped_dictionary: true,
+            japanese_dictionary: None,
             plugin_paths: Vec::new(),
+            bundled_clap_files: Vec::new(),
+            bundled_vst3_files: Vec::new(),
             performance_presets: Some(crate::performance_presets::PerformancePresetBook::path()),
             voice_ranges: Some(crate::voice_ranges::VoiceRangeBook::path()),
             voice_timbres: Some(crate::voice_timbres::VoiceTimbreBook::path()),
@@ -348,6 +376,7 @@ impl SessionOptions {
             voice_timbres: None,
             autosave: false,
             shipped_dictionary: false,
+            japanese_dictionary: None,
             master_limiter: false,
             ..Self::default()
         }
@@ -588,6 +617,8 @@ pub struct Session {
     saved_edit_project: Project,
     /// Whether a recovery snapshot is kept as the document changes. See [`should_autosave`].
     autosave: bool,
+    autosave_interval: std::time::Duration,
+    recovery_directory: Option<PathBuf>,
     /// When the document was last written, by any means. The autosave clock runs from here.
     last_save: Instant,
     /// The file's modification time as of this session's last read or write of it — what
@@ -801,7 +832,34 @@ struct CachedFont {
     shared: bool,
 }
 
+/// Identity of the live song an agent request was approved for.
+/// A revision alone can repeat when a new session opens the same file.
+#[derive(Clone)]
+pub struct AgentDocument {
+    owner: std::sync::Weak<PluginRegistry>,
+    path: Option<PathBuf>,
+    revision: u64,
+}
+
+impl AgentDocument {
+    /// Check before accepting a tool call or publishing a worker result.
+    pub fn matches(&self, session: &Session) -> bool {
+        self.owner.ptr_eq(&Arc::downgrade(&session.registry))
+            && self.revision == session.revision()
+            && self.path.as_deref() == session.path()
+    }
+}
+
 impl Session {
+    /// Bind an agent operation to this session, save location and edit revision.
+    pub fn agent_document(&self) -> AgentDocument {
+        AgentDocument {
+            owner: Arc::downgrade(&self.registry),
+            path: self.path().map(Path::to_owned),
+            revision: self.revision(),
+        }
+    }
+
     /// Process-local identity used to invalidate evidence after reopening a document.
     pub fn document_instance(&self) -> &str {
         &self.sound_scope
@@ -820,7 +878,10 @@ impl Session {
     /// Never fails for want of audio hardware: the engine falls back to running silently, so a
     /// machine with no output device still edits and exports.
     pub fn new(options: SessionOptions) -> Result<Self, SessionError> {
-        let work_dir = autosave::create_session_workspace(options.autosave)?;
+        let work_dir = autosave::create_session_workspace(
+            options.autosave,
+            options.recovery_directory.as_deref(),
+        )?;
         let fonts = SoundFontBank::shared();
         let samples = SampleBank::shared();
         let registry = registry_with_samples(Arc::clone(&fonts), Arc::clone(&samples));
@@ -918,6 +979,8 @@ impl Session {
             work_dir,
             dirty: false,
             autosave: options.autosave,
+            autosave_interval: options.autosave_interval,
+            recovery_directory: options.recovery_directory,
             last_save: Instant::now(),
             disk_stamp: None,
             disk_fingerprint: None,
@@ -978,7 +1041,14 @@ impl Session {
             vst3: vst3::Vst3Plugins::default(),
             plugin_trust: plugin_trust::PluginTrust::new(&options.plugin_paths),
         };
+        session.hosted.load_bundled(&options.bundled_clap_files);
+        session.vst3.load_bundled(&options.bundled_vst3_files);
         session.install_library_fonts();
+        if let Some(path) = options.japanese_dictionary
+            && let Err(error) = session.set_japanese_dictionary(Some(&path))
+        {
+            log::warn!("Could not load the preferred Japanese dictionary: {error}");
+        }
         session.install_shipped_dictionary();
         session.rebuild_graph();
         Ok(session)

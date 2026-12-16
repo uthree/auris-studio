@@ -3,7 +3,7 @@
 //! The words a singer sings ride its notes; the words a *reader* reads ride the timeline, in
 //! [`Project::lyrics`](auris_core::Project::lyrics). The commands here edit that map directly,
 //! and two of them keep it in step with the notes on request: [`Session::annotate_lyrics_from_vocals`]
-//! reads every sung phrase back off a singer track, and the song composer and the agent's
+//! reads every sung phrase back off a singer track, and the song composer, manual reading entry and the agent's
 //! `write_lyrics` write the line they have just set as they set it. Nothing else does — a
 //! person who retypes a caption has retyped a caption, and no note changes.
 
@@ -32,6 +32,16 @@ pub struct SungLine {
 const LINE_BREAK: Ticks = Ticks(TICKS_PER_QUARTER);
 
 impl Session {
+    /// Edits the whole caption under the cursor, or starts one in a gap.
+    pub fn edit_caption_at(&mut self, at: Ticks, text: String) {
+        let start = self
+            .project
+            .lyrics
+            .change_at(at)
+            .filter(|change| self.project.lyrics.text_at(*change).is_some());
+        self.set_lyric_line(start.unwrap_or(at), Some(text));
+    }
+
     /// Writes the line from `at` onwards, or — with `None` — a silence from there.
     pub fn set_lyric_line(&mut self, at: Ticks, text: Option<String>) {
         self.record(Edit::SetLyricLine);
@@ -208,8 +218,40 @@ impl Session {
         lines.len()
     }
 
-    /// Re-syncs song-wide lyric captions when `track` already has written captions and a note edit
-    /// shifted a sung line's onset out from under its caption (e.g. adding a pickup).
+    /// Assigns sung syllables and writes the original spelling as timed captions
+    /// in one undo step. The caller may include this in a larger transaction.
+    pub fn write_captioned_lyrics(
+        &mut self,
+        clip: ClipId,
+        indices: &[usize],
+        text: &str,
+        reading: Option<&str>,
+    ) -> Result<(usize, Vec<SungLine>), crate::SessionError> {
+        let own = self.transaction.is_none();
+        if own {
+            self.begin_transaction(Edit::WriteLyrics);
+        }
+        let result = self
+            .write_lyrics_with_reading(clip, indices, text, reading)
+            .map(|filled| {
+                let mut order = indices.to_vec();
+                if let Some((_, target)) = self.project.midi_clip(clip) {
+                    order.retain(|&index| index < target.notes.len());
+                    order.sort_by_key(|&index| (target.notes[index].start, index));
+                    order.dedup();
+                }
+                order.truncate(filled);
+                let lines = self.written_lyric_lines(clip, &order, text, reading);
+                self.annotate_written_lines(&lines);
+                (filled, lines)
+            });
+        if own {
+            self.end_transaction();
+        }
+        result
+    }
+
+    /// Re-syncs song-wide lyric captions when a note edit shifts a sung line's onset.
     pub(crate) fn sync_missing_lyric_captions(&mut self, track: TrackId) -> usize {
         if self.project.lyrics.is_empty()
             || !self
@@ -536,6 +578,20 @@ mod tests {
             .add_singer_track("Vocal", auris_synth::Vocal::ID);
         assert_eq!(session.annotate_lyrics_from_vocals(None), 0);
         assert!(session.undo().is_none());
+    }
+
+    #[test]
+    fn editing_inside_a_caption_preserves_its_start_but_a_gap_starts_a_new_line() {
+        let mut s = session();
+        s.write_lyric_line(bar(1), bar(2), "first");
+        s.edit_caption_at(bar(1) + Ticks(120), "changed".into());
+        assert_eq!(s.project().lyrics.text_at(bar(1)), Some("changed"));
+        assert_eq!(s.project().lyrics.text_at(bar(2)), None);
+        s.edit_caption_at(bar(3), "next".into());
+        assert_eq!(s.project().lyrics.text_at(bar(2)), None);
+        assert_eq!(s.project().lyrics.text_at(bar(3)), Some("next"));
+        s.undo();
+        assert_eq!(s.project().lyrics.text_at(bar(3)), None);
     }
 
     #[test]

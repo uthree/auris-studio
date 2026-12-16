@@ -54,6 +54,7 @@ pub use audio_attachment::{AudioAttachmentCopy, copy_audio_attachment, prepare_a
 pub mod audio_input;
 pub mod conversation_attachments;
 pub mod conversations;
+pub mod delivery;
 pub mod diagnostics;
 pub mod execution_trace;
 mod export_inspection;
@@ -70,13 +71,15 @@ pub mod drum_maps;
 mod drum_worker;
 pub mod error;
 mod plugin_worker;
+mod worker_executable;
 pub use drum_maps::{DrumMapBook, DrumMapSoundFont, DrumMapSource, SavedDrumMap};
 pub use drum_worker::{handle_drum_probe_worker, run_drum_probe_isolated};
 pub use plugin_worker::{
     PluginDiscoveryJob, PluginFormat, PluginProbeJob, PluginProbeResult,
     handle_plugin_discovery_worker,
 };
-pub mod delivery;
+#[cfg(target_os = "android")]
+pub use worker_executable::configure_probe_worker;
 pub mod diff;
 pub mod guide;
 pub mod history;
@@ -157,7 +160,9 @@ pub use library::{
 };
 pub use param::ParamTarget;
 pub use registry::{DEFAULT_INSTRUMENT, default_registry, plugin_catalogue, registry_with_samples};
-pub use render::{ExportSummary, RenderJob, StemRenderFailure, StemSummary, stem_tracks};
+pub use render::{
+    ExportSummary, RenderJob, StemRenderFailure, StemSummary, stem_files, stem_tracks,
+};
 pub use session::InstalledPluginFiles;
 pub use session::NoteSelectionPreview;
 pub use session::SungLine;
@@ -168,21 +173,21 @@ pub use session::workspace_relative;
 pub use session::{
     AccompanyReport, Arm, AudioStatus, AutosaveJob, AutosaveResult, BalanceReport, CEILING_DB,
     Clipboard, CollectAssetsJob, CollectAssetsResult, ComposeBalanceJob, ComposeBalancePhase,
-    ComposeBalanceProgress, ComposeBalanceResult, ComposeBalanceStep, CopiedClip, CopiedContent,
-    DEFAULT_OCTAVE, DEFAULT_PARTS, DEFAULT_VELOCITY, DiscardRecoveryJob, DiskWatchJob,
-    DiskWatchResult, InputChannels, LAYOUT, LIMITER_ALLOWANCE_DB, LoadedFont, MIN_PHONEME_SECONDS,
-    MidiExportJob, MidiExportReport, MidiExportResult, MidiImportJob, MidiImportResult,
-    MixAnalysis, MusicalTyping, NORMALIZE_LIMITER_ALLOWANCE_DB, NormalizeMixReport, NoteRecordMode,
-    OCTAVE_RANGE, OpenProjectJob, OpenProjectResult, Played, PluginWindow, Quantize,
-    RECOVERY_DIR_VAR, RecordingReport, RecordingStatus, RecoveryCleanupJob, RecoveryJob,
-    RecoveryQuarantineCleanupJob, RecoveryResult, RecoverySnapshot, Release, SaveJob, SaveReport,
-    SaveResult, SectionLoudness, Session, SessionOptions, SingPlan, SingerFramesExportJob,
-    SingerFramesExportResult, SingerLandingJob, SingerLandingResult, SingerTakeState,
-    SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, StepInputState, Struck, SungFrames,
-    TARGET_LUFS, TYPING_BEND, TakeReport, TrackLevel, TrackLoudness, TypingRole, VELOCITY_STEP,
-    WHEEL_STEPS, decode_audio, fader_for, faders_lift_db, input_level_of, master_gain_db,
-    quantized, read_soundfont, read_soundfont_onto, recovery_dir, shadows_musical_typing,
-    take_fingerprint,
+    ComposeBalanceProgress, ComposeBalanceResult, ComposeBalanceStep, CopiedClip, CopiedClipTime,
+    CopiedContent, DEFAULT_OCTAVE, DEFAULT_PARTS, DEFAULT_VELOCITY, DiscardRecoveryJob,
+    DiskWatchJob, DiskWatchResult, InputChannels, LAYOUT, LIMITER_ALLOWANCE_DB, LoadedFont,
+    MIN_PHONEME_SECONDS, MidiExportJob, MidiExportReport, MidiExportResult, MidiImportJob,
+    MidiImportResult, MidiReport, MixAnalysis, MusicalTyping, NORMALIZE_LIMITER_ALLOWANCE_DB,
+    NormalizeMixReport, NoteRecordMode, OCTAVE_RANGE, OpenProjectJob, OpenProjectResult, Played,
+    PluginWindow, Quantize, RECOVERY_DIR_VAR, RecordingReport, RecordingStatus, RecoveryCleanupJob,
+    RecoveryJob, RecoveryQuarantineCleanupJob, RecoveryResult, RecoverySnapshot, Release, SaveJob,
+    SaveReport, SaveResult, SectionLoudness, Session, SessionOptions, SingPlan,
+    SingerFramesExportJob, SingerFramesExportResult, SingerLandingJob, SingerLandingResult,
+    SingerTakeState, SingerVoiceInfo, SingerVoiceLoadJob, SingerVoiceLoadResult, StepInputState,
+    Struck, SungFrames, TARGET_LUFS, TYPING_BEND, TakeReport, TrackLevel, TrackLoudness,
+    TypingRole, VELOCITY_STEP, WHEEL_STEPS, decode_audio, fader_for, faders_lift_db,
+    input_level_of, master_gain_db, quantized, read_soundfont, read_soundfont_onto, recovery_dir,
+    shadows_musical_typing, take_fingerprint,
 };
 pub use session::{
     AudioAnalysisJob, AudioChordSummary, AudioTranscriptionReport, ChordAnalysisJob,
@@ -204,6 +209,7 @@ pub use session::{
 };
 pub use session::{ENVELOPE_PITCHES, SoundEnvelope};
 pub use session::{RecordQuantize, record_quantized};
+pub use session::{StagedVoiceBank, stage_project_voice_bank};
 pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;
 pub use delivery::{
@@ -253,7 +259,7 @@ pub use voice_setup::{
     VoicevoxConnection, VoicevoxSetup, VoicevoxSpeakerChoice, VoicevoxStyle,
     check_leapsinger_setup, check_voicevox_connection, fetch_voicevox_catalog,
     read_leapsinger_setup, write_diffsinger_config, write_leapsinger_manifest,
-    write_voicevox_connection,
+    write_voicevox_connection, write_voicevox_connection_in,
 };
 pub use voicevox_engine::{
     DEFAULT_VOICEVOX_URL, VoicevoxEngineError, VoicevoxEngineState, VoicevoxEngineStatus,
@@ -296,6 +302,8 @@ pub fn supported_audio_extensions() -> &'static [&'static str] {
 pub fn supported_soundfont_extensions() -> &'static [&'static str] {
     auris_io::soundfont_extensions()
 }
+
+pub use auris_io::MAX_SOUNDFONT_FILE_BYTES;
 
 /// Standard MIDI File extensions, for a file-picker filter.
 pub fn midi_extensions() -> &'static [&'static str] {
@@ -408,8 +416,8 @@ pub mod prelude {
     pub use auris_engine::{AudioDeviceInfo, MeterBank, OfflineOptions, RenderProgress};
     pub use auris_gpu::WaveformPeaks;
     pub use auris_io::{
-        AudioExportFormat, AudioExportSettings, Mp3Bitrate, SoundFontPreset, WavBitDepth,
-        WavExportSettings,
+        AudioExportFormat, AudioExportSettings, Mp3Bitrate, SoundFontPreset, VorbisQuality,
+        WavBitDepth, WavExportSettings,
     };
     pub use auris_sampler::{
         DRUM_SAMPLER_ID, KeyRange, MAX_SAMPLE_ZONES, SAMPLER_ID, SAMPLER_LOOP_KEY, SampleZone,

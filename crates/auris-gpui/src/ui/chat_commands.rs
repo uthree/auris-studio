@@ -3,28 +3,12 @@ use super::agent_chat::{ModelOption, model_search};
 use crate::{app::AurisApp, theme::Theme};
 use auris_agent::PhaseCommand;
 use auris_i18n::{Key, Language};
-use auris_session::agent_policy::OPERATIONS;
 use gpui::{AnyElement, IntoElement, MouseButton, MouseDownEvent, div, prelude::*};
 
-/// The conversation whose local commands are being offered.
-#[derive(Clone, Copy)]
-pub(crate) enum Scope {
-    Agent,
-    Workshop,
-}
-
-impl Scope {
-    fn supports(self, command: &str) -> bool {
-        matches!(self, Self::Agent) || matches!(command, "/model" | "/effort" | "/help")
-    }
-}
-
-/// One completion keeps the model's provider route in its replacement text.
-pub(crate) struct SlashMatch {
-    pub(crate) fill: String,
-    pub(crate) label: String,
-    pub(crate) description: Key,
-}
+pub(crate) use phase_menu::Scope;
+#[path = "phase_menu.rs"]
+mod phase_menu;
+pub(crate) use phase_menu::SlashMatch;
 
 /// Selection and dismissal belong to each composer, independently of its conversation.
 #[derive(Default)]
@@ -186,61 +170,16 @@ pub(crate) fn help(scope: Scope, language: Language) -> String {
         .join("\n")
 }
 
-/// What a production command says it does, beside its name.
-fn phase_key(command: PhaseCommand) -> Key {
-    match command {
-        PhaseCommand::Compose => Key::AgentSlashCompose,
-        PhaseCommand::Draft => Key::AgentSlashDraft,
-        PhaseCommand::Mix => Key::AgentSlashMix,
-        PhaseCommand::Review => Key::AgentSlashReview,
-        PhaseCommand::Sfx => Key::AgentSlashSfx,
-    }
-}
+use phase_menu::commands as catalogue;
 
-/// Every command a scope offers: the local controls, then the composition commands, which go
-/// to the model as an assignment and so exist only where a model is driven from this panel.
-fn catalogue(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)> {
-    let phases = matches!(scope, Scope::Agent)
-        .then_some(PhaseCommand::ALL)
-        .into_iter()
-        .flatten()
-        .map(|command| {
-            (
-                command.name(),
-                command.needs_instruction(),
-                phase_key(command),
-            )
-        });
-    SLASH_COMMANDS
-        .iter()
-        .copied()
-        .filter(move |(name, _, _)| scope.supports(name))
-        .chain(phases)
-}
+#[path = "control_words.rs"]
+pub(crate) mod control_words;
 
-/// The composition command that was typed without the brief it needs, if any.
-pub(crate) fn missing_brief(text: &str) -> Option<&'static str> {
-    PhaseCommand::parse(text)
-        .filter(|(command, instruction)| command.needs_instruction() && instruction.is_empty())
-        .map(|(command, _)| command.name())
-}
+#[path = "phase_turn.rs"]
+pub(crate) mod phase_turn;
+pub(crate) use phase_turn::missing_brief;
 
-const SLASH_COMMANDS: &[(&str, bool, Key)] = &[
-    ("/mode", true, Key::AgentSlashMode),
-    ("/model", true, Key::AgentSlashModel),
-    ("/effort", true, Key::AgentSlashEffort),
-    ("/permissions", false, Key::AgentSlashPermissions),
-    ("/allow", true, Key::AgentSlashAllow),
-    ("/deny", true, Key::AgentSlashDeny),
-    ("/default", true, Key::AgentSlashDefault),
-    ("/compact", false, Key::AgentSlashCompact),
-    ("/help", false, Key::AgentSlashHelp),
-    ("/read-only", false, Key::AgentSlashMode),
-    ("/edit", false, Key::AgentSlashMode),
-    ("/plan", false, Key::AgentSlashMode),
-    ("/auto-review", false, Key::AgentSlashMode),
-    ("/bypass", false, Key::AgentSlashMode),
-];
+use phase_menu::SLASH_COMMANDS;
 
 /// Whether the text is handled locally before model and project-reload checks.
 pub(crate) fn is_control_command(text: &str) -> bool {
@@ -255,11 +194,7 @@ pub(crate) fn slash_matches(value: &str, models: &[ModelOption], scope: Scope) -
     let Some((command, argument)) = value.split_once(' ') else {
         return catalogue(scope)
             .filter(|(name, _, _)| name.starts_with(value))
-            .map(|(name, takes_argument, description)| SlashMatch {
-                fill: format!("{name}{}", if takes_argument { " " } else { "" }),
-                label: name.to_string(),
-                description,
-            })
+            .map(phase_menu::completion)
             .collect();
     };
     if !scope.supports(command) {
@@ -276,49 +211,7 @@ pub(crate) fn slash_matches(value: &str, models: &[ModelOption], scope: Scope) -
             })
             .collect();
     }
-    let (values, description): (Vec<&str>, Key) = match command {
-        "/mode" => (
-            vec!["read-only", "edit", "plan", "auto_review", "bypass"],
-            Key::AgentSlashMode,
-        ),
-        "/effort" => (
-            vec![
-                "default", "none", "minimal", "low", "medium", "high", "xhigh", "max",
-            ],
-            Key::AgentSlashEffort,
-        ),
-        "/allow" => (
-            std::iter::once("*")
-                .chain(std::iter::once("edit_project.*"))
-                .chain(OPERATIONS.iter().copied())
-                .collect(),
-            Key::AgentSlashAllow,
-        ),
-        "/deny" => (
-            std::iter::once("*")
-                .chain(std::iter::once("edit_project.*"))
-                .chain(OPERATIONS.iter().copied())
-                .collect(),
-            Key::AgentSlashDeny,
-        ),
-        "/default" => (
-            std::iter::once("*")
-                .chain(std::iter::once("edit_project.*"))
-                .chain(OPERATIONS.iter().copied())
-                .collect(),
-            Key::AgentSlashDefault,
-        ),
-        _ => return Vec::new(),
-    };
-    values
-        .into_iter()
-        .filter(|candidate| candidate.starts_with(argument))
-        .map(|candidate| SlashMatch {
-            fill: format!("{command} {candidate}"),
-            label: candidate.to_string(),
-            description,
-        })
-        .collect()
+    phase_menu::arguments(command, argument)
 }
 
 #[cfg(test)]

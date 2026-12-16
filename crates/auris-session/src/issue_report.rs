@@ -109,6 +109,11 @@ impl Draft {
         self.approved[kind.index()].is_some()
     }
 
+    /// Whether the draft includes a removable AI assessment.
+    pub fn has_analysis(&self) -> bool {
+        self.analysis.is_some()
+    }
+
     /// Invalidate diagnostic output after edits or cancellation; source context stays local.
     pub fn clear_analysis(&mut self) {
         self.analysis = None;

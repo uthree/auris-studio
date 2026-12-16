@@ -188,6 +188,8 @@ pub enum MenuCommand {
     },
     /// Choose a voice file for one explicit singer track.
     ChooseSingerVoice(TrackId),
+    /// Import a complete local voice folder into the project.
+    ImportSingerVoiceBank(TrackId),
     /// Open Find Voices for one explicit singer track.
     FindVoices(TrackId),
     /// Apply one installed voice to the explicit singer track.
@@ -409,6 +411,8 @@ pub enum MenuCommand {
     },
     /// Ask what tempo an audio clip's material was recorded at.
     ClipSourceTempo(ClipId),
+    /// Open the audio clip processor.
+    ProcessClip(ClipId),
     /// Show or hide one of the piano roll's curve strips.
     ShowCurveLane {
         /// Which strip.
@@ -929,24 +933,14 @@ impl AurisApp {
     /// Splits the addressed selection as one edit and selects all right-hand arrivals.
     fn split_clips_for_command(&mut self, clip: ClipId, at: Ticks) {
         let chosen = self.clips_for_command(clip);
-        self.session.begin_transaction(Edit::SplitClip);
-        let mut rights = std::collections::BTreeSet::new();
-        let mut failure = None;
-        for chosen_clip in chosen {
-            match self.session.split_clip(chosen_clip, at) {
-                Ok(right) => {
-                    rights.insert(right);
-                }
-                Err(error) => failure = Some(error),
+        match self.session.split_clips(&chosen, at) {
+            Ok(rights) if !rights.is_empty() => {
+                self.select_clips(rights.into_iter().collect(), None);
+                self.selected_notes.clear();
+                self.set_status(self.t(Key::SplitClipStatus));
             }
-        }
-        self.session.end_transaction();
-        if !rights.is_empty() {
-            self.select_clips(rights, None);
-            self.selected_notes.clear();
-            self.set_status(self.t(Key::SplitClipStatus));
-        } else if let Some(error) = failure {
-            self.set_failed_status(self.failure(Key::MenuSplitAtPlayhead, &error));
+            Ok(_) => {}
+            Err(error) => self.set_failed_status(self.failure(Key::MenuSplitAtPlayhead, &error)),
         }
     }
 
@@ -1090,6 +1084,7 @@ impl AurisApp {
                 self.select_track(track);
                 self.choose_singer_voice(cx);
             }
+            MenuCommand::ImportSingerVoiceBank(track) => self.import_singer_voice_bank(track, cx),
             MenuCommand::FindVoices(track) => {
                 self.select_track(track);
                 self.open_voice_map(cx);
@@ -1297,6 +1292,7 @@ impl AurisApp {
                 self.session.end_transaction();
             }
             MenuCommand::ClipSourceTempo(clip) => self.prompt_for_clip_source_tempo(clip),
+            MenuCommand::ProcessClip(clip) => self.open_clip_processor(clip),
             MenuCommand::ShowCurveLane { which, shown } => {
                 self.panels.set_curve_lane(which, shown);
                 self.remember_layout();
@@ -1313,24 +1309,7 @@ impl AurisApp {
             MenuCommand::NewMixerTrack { kind, at } => self.add_mixer_track(kind, at, cx),
             MenuCommand::ArrangeMixerGraph => self.arrange_mixer_nodes(cx),
             MenuCommand::ToggleTrackOutput(track, to) => {
-                let outputs = self
-                    .project()
-                    .track(track)
-                    .map(|track| track.outputs.clone())
-                    .unwrap_or_default();
-                // Every output to that destination goes, whichever point it is taken from: the
-                // row stands for the destination, and a check that stayed ticked after it was
-                // cleared would read as a click that did nothing.
-                let result = if outputs.iter().any(|output| output.to == to) {
-                    let kept: Vec<_> = outputs
-                        .into_iter()
-                        .filter(|output| output.to != to)
-                        .collect();
-                    self.session.set_track_outputs(track, &kept)
-                } else {
-                    self.session.add_track_output(track, to)
-                };
-                if let Err(error) = result {
+                if let Err(error) = self.session.toggle_track_output(track, to) {
                     self.set_failed_status(self.failure(Key::MixerGraph, &error));
                 }
             }
@@ -1340,30 +1319,13 @@ impl AurisApp {
             }
 
             MenuCommand::DuplicateClip(clip) => {
-                let mut copies = std::collections::BTreeSet::new();
-                let mut failure = None;
-                // One click, one step. `duplicate_clip` records a step per call, so duplicating a
-                // selection of three left three of them: one Undo took back the last copy and left
-                // the other two sitting there, which is a document the user never asked for. The
-                // copies that succeeded stay copied even when a later one fails — same as every
-                // other command here that works through a selection — and now one Undo reverses
-                // the whole click rather than the tail of it.
-                self.session.begin_transaction(Edit::DuplicateClip);
-                for source in self.clips_for_command(clip) {
-                    match self.session.duplicate_clip(source) {
-                        Ok(copy) => {
-                            copies.insert(copy);
-                        }
-                        Err(error) => failure = Some(error),
-                    }
-                }
-                self.session.end_transaction();
-                match failure {
-                    Some(error) => self.set_failed_status(self.failure(Key::MenuDuplicate, &error)),
-                    None => {
+                let sources = self.clips_for_command(clip);
+                match self.session.duplicate_clips(&sources) {
+                    Err(error) => self.set_failed_status(self.failure(Key::MenuDuplicate, &error)),
+                    Ok(copies) => {
                         // The copies become the selection, so dragging straight afterwards moves
                         // the new material rather than the original.
-                        self.select_clips(copies, None);
+                        self.select_clips(copies.into_iter().collect(), None);
                         self.selected_notes.clear();
                         self.set_status(self.t(Key::DuplicatedClip));
                     }
@@ -1427,28 +1389,16 @@ impl AurisApp {
             MenuCommand::ToggleClipMute(clip) => {
                 let muted = self.clip_is_muted(clip);
                 let chosen = self.clips_for_command(clip);
-                self.session.begin_transaction(Edit::MuteClip);
-                for chosen_clip in chosen {
-                    let _ = self.session.set_clip_muted(chosen_clip, !muted);
+                if let Err(error) = self.session.set_clips_muted(&chosen, !muted) {
+                    self.set_failed_status(self.failure(Key::MenuMuteClip, &error));
                 }
-                self.session.end_transaction();
             }
             MenuCommand::SplitClipAtPlayhead(clip) => {
                 let at = self.playhead_ticks();
                 self.split_clips_for_command(clip, at);
             }
             MenuCommand::JoinClips(clip) => self.join_clips_for_command(clip),
-            MenuCommand::LoopOverClip(clip) => {
-                // The *sounding* extent, repeats included: cycling over a looped clip and
-                // hearing only its first bar would be a cycle region nobody could explain.
-                if let (Some(start), Some(length)) = (
-                    self.session.clip_start(clip),
-                    self.session.clip_sounding_length(clip),
-                ) {
-                    self.session.set_loop_region(start, start + length);
-                    self.session.set_loop_enabled(true);
-                }
-            }
+            MenuCommand::LoopOverClip(clip) => self.session.cycle_over_clip(clip),
             MenuCommand::ToggleClipLoop(clip) => self.toggle_clip_loop(clip),
             MenuCommand::NextTake(clip) => match self.session.next_take(clip) {
                 Ok(take) => {
@@ -1662,18 +1612,9 @@ impl AurisApp {
             }
             MenuCommand::AccompanyClip(clip) => {
                 let seed = self.session.fresh_seed();
-                match self.session.accompany(clip, &DEFAULT_PARTS, seed) {
-                    Ok(report) => {
-                        // The melody stays selected. What was added is around it, and pointing the
-                        // editors at a bass line somebody did not ask to look at would be the
-                        // application deciding it knows better than the person who was mid-phrase.
-                        self.set_status(messages::accompaniment_written(
-                            self.language(),
-                            &report.key.to_text(),
-                            report.parts.len(),
-                            report.chords,
-                        ));
-                    }
+                let language = self.language();
+                match crate::ui::part_recipe::accompany(&mut self.session, clip, seed, language) {
+                    Ok(message) => self.set_status(message),
                     Err(error) => self.set_failed_status(self.failure(Key::MenuAccompany, &error)),
                 }
             }
@@ -1869,33 +1810,14 @@ impl AurisApp {
 
             // The same pair as the cycle's, and switching punch on as a side effect for the same
             // reason: somebody who has just said where the punch-in goes has said they want one.
-            MenuCommand::SetPunchStart(tick) => {
-                let end = self.session.punch_region().map_or(tick, |(_, end)| end);
-                self.session.set_punch_region(tick, end.max(tick));
-                self.session.set_punch_enabled(true);
-            }
-            MenuCommand::SetPunchEnd(tick) => {
-                let start = self
-                    .session
-                    .punch_region()
-                    .map_or(Ticks::ZERO, |(start, _)| start);
-                self.session.set_punch_region(start.min(tick), tick);
-                self.session.set_punch_enabled(true);
-            }
+            MenuCommand::SetPunchStart(tick) => self.session.set_punch_start(tick),
+            MenuCommand::SetPunchEnd(tick) => self.session.set_punch_end(tick),
             MenuCommand::TogglePunch => self.toggle_punch(),
             // The two are usually the same bars — loop to find the bad one, punch to replace it —
             // and dragging the second region to match the first by hand is a minute's work for a
             // thing the application already knows.
-            MenuCommand::PunchFromCycle => {
-                if let Some((start, end)) = self.project().loop_region {
-                    self.session.set_punch_region(start, end);
-                    self.session.set_punch_enabled(true);
-                }
-            }
-            MenuCommand::ClearPunch => {
-                self.session.set_punch_enabled(false);
-                self.session.set_punch_region(Ticks::ZERO, Ticks::ZERO);
-            }
+            MenuCommand::PunchFromCycle => self.session.punch_from_cycle(),
+            MenuCommand::ClearPunch => self.session.clear_punch(),
         }
         cx.notify();
     }
@@ -1952,6 +1874,32 @@ mod tests {
             );
             assert!(!this.clip_is_muted(first));
             assert!(!this.clip_is_muted(second));
+        });
+    }
+
+    #[gpui::test]
+    fn clip_split_from_an_outside_clip_still_cuts_the_other_selected_source(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx, first, second) = two_selected_clips(cx);
+        app.update(cx, |this, _| {
+            let at = Ticks(CLIP_LENGTH.raw() / 2);
+            this.session.resize_clip_window(first, at).unwrap();
+            let can_split = crate::ui::track_edits::can_split;
+            assert!(!can_split(this.project(), &[first], at));
+            assert!(can_split(
+                this.project(),
+                &this.clips_for_command(first),
+                at
+            ));
+            this.split_clips_for_command(first, at);
+            assert_eq!(this.selected_clips.len(), 1);
+            assert_eq!(this.clip_extent(first), Some((Ticks::ZERO, at)));
+            assert_eq!(this.clip_extent(second), Some((Ticks::ZERO, at)));
+            assert_eq!(
+                this.clip_extent(*this.selected_clips.first().unwrap()),
+                Some((at, CLIP_LENGTH))
+            );
         });
     }
 

@@ -14,6 +14,7 @@
 //! is between what the user asked for and what has to be true afterwards: [`Session::open`] is
 //! here, and the two-pass search it ends with is there.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +37,9 @@ use crate::versions::{Author, Entry, Reason};
 
 use super::assets::{MissingAsset, PreparedAssets, prepare_project_assets};
 use super::physical_sounds::{GM_PROGRAMS, native_sound};
+use super::voice_banks::{
+    StagedVoiceBank, copy_project_voice_bank, is_managed_entry, staged_reference,
+};
 use super::{CachedFont, MidiReport, SaveReport, Session};
 
 /// Decodes an audio file to `sample_rate`, without a session and without touching a document.
@@ -57,6 +61,17 @@ pub fn decode_audio(path: &Path, sample_rate: f64) -> Result<AudioBuffer, Sessio
 /// The second field is where [`read_soundfont_onto`] placed the file, when it did: the path the
 /// library is to list instead of the one the font was picked from.
 pub struct LoadedFont(pub(crate) Arc<SoundFont>, pub(crate) Option<PathBuf>);
+
+impl LoadedFont {
+    /// Places a validated import on the library shelf before the session adopts it.
+    ///
+    /// Use with a private staging file that has stayed unchanged since it was read. Placement
+    /// can copy or compare large files and belongs on the same worker as the parse.
+    pub fn place_on_shelf(self, shelf: &Path, staging_file: &Path) -> Result<Self, SessionError> {
+        let placed = crate::library::soundfonts::place(shelf, staging_file)?;
+        Ok(Self(self.0, Some(placed)))
+    }
+}
 
 /// Reads a SoundFont into memory, without a session and without touching a document.
 ///
@@ -152,6 +167,7 @@ pub struct OpenProjectJob {
     revision: u64,
     path: PathBuf,
     render_rate: f64,
+    plugin_paths: Vec<PathBuf>,
 }
 
 /// A complete project and its decoded files waiting for a short session-thread handoff.
@@ -161,6 +177,8 @@ pub struct OpenProjectResult {
     path: PathBuf,
     project: Project,
     assets: PreparedAssets,
+    plugin_paths: Vec<PathBuf>,
+    portable_plugins: super::portable_plugin::PortablePluginBindings,
 }
 
 /// An archive copy plan captured without moving any bytes on the session thread.
@@ -199,14 +217,15 @@ pub struct SaveJob {
     collect_assets: bool,
     audio: Vec<(SourceId, Option<PathBuf>)>,
     fonts: Vec<(SoundFontId, Option<PathBuf>)>,
-    voices: Vec<VoiceConnectionCopy>,
+    voices: Vec<VoiceAssetCopy>,
+    voice_banks: Vec<VoiceAssetCopy>,
     /// The folder the document lived in, whose workspace Save As carries to the new one.
     workspace_from: Option<PathBuf>,
     /// Who the version this save keeps is credited to.
     pub(super) author: crate::versions::Author,
 }
 
-struct VoiceConnectionCopy {
+struct VoiceAssetCopy {
     track: TrackId,
     from: PathBuf,
     stored: AssetPath,
@@ -220,6 +239,7 @@ pub struct SaveResult {
     document: PathBuf,
     project: Project,
     uncollected: Vec<PathBuf>,
+    voice_banks: Vec<StagedVoiceBank>,
     /// The document this save replaces, kept as a baseline version should no version hold it.
     replaced: Option<Project>,
     /// The folder whose history a Save As carries to the new one.
@@ -295,12 +315,19 @@ impl OpenProjectJob {
         else {
             return Ok(None);
         };
+        let trust = super::plugin_trust::PluginTrust::new(&self.plugin_paths);
+        let portable_plugins = super::portable_plugin::resolve(&project, &trust, cancelled);
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         Ok(Some(OpenProjectResult {
             owner: self.owner,
             revision: self.revision,
             path: self.path,
             project,
             assets,
+            plugin_paths: self.plugin_paths,
+            portable_plugins,
         }))
     }
 }
@@ -429,6 +456,109 @@ impl MidiExportJob {
 }
 
 impl SaveJob {
+    /// Track, voice and relative entry for each managed bank this snapshot would copy.
+    /// Multiple tracks may share one bank. External libraries are never collected here.
+    pub fn voice_bank_entries(&self) -> Vec<(String, String, AssetPath)> {
+        self.voice_entries(&self.voice_banks)
+    }
+
+    /// Track, voice and file for each project-local VOICEVOX connection in this copy.
+    pub fn voice_connection_entries(&self) -> Vec<(String, String, AssetPath)> {
+        self.voice_entries(&self.voices)
+    }
+
+    /// Keep relative voice references without copying connection files into a shared folder.
+    pub fn without_voice_connections(mut self) -> Self {
+        for asset in self.voices.drain(..) {
+            if let Some(voice) = self
+                .project
+                .track_mut(asset.track)
+                .and_then(|track| track.kind.as_singer_mut())
+                .and_then(|singer| singer.voice.as_mut())
+            {
+                voice.path = asset.stored;
+            }
+        }
+        self
+    }
+
+    fn voice_entries(&self, assets: &[VoiceAssetCopy]) -> Vec<(String, String, AssetPath)> {
+        assets
+            .iter()
+            .filter_map(|asset| {
+                let track = self.project.track(asset.track)?;
+                let voice = track.kind.as_singer()?.voice.as_ref()?;
+                Some((track.name.clone(), voice.name.clone(), asset.stored.clone()))
+            })
+            .collect()
+    }
+
+    /// Read local license and attribution documents for the managed banks in this copy.
+    /// Run on a worker. Keys are project-relative paths; unreadable documents have no text.
+    /// This is a bounded preview, not an assessment of redistribution rights.
+    pub fn voice_bank_notices(&self) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+        let Some(folder) = self.workspace_from.as_deref() else {
+            return Default::default();
+        };
+        super::voice_banks::notices(
+            folder,
+            self.voice_banks.iter().map(|asset| asset.from.as_path()),
+        )
+    }
+
+    /// Like [Self::write_copy], but keep managed offline voices as relative references.
+    /// Rendered audio, connection files and the workspace still follow Save As rules.
+    pub fn write_copy_without_voice_banks(
+        mut self,
+        cancelled: &AtomicBool,
+    ) -> Result<Option<SaveReport>, SessionError> {
+        for asset in self.voice_banks.drain(..) {
+            if let Some(voice) = self
+                .project
+                .track_mut(asset.track)
+                .and_then(|track| track.kind.as_singer_mut())
+                .and_then(|singer| singer.voice.as_mut())
+            {
+                voice.path = asset.stored;
+            }
+        }
+        self.write_copy(cancelled)
+    }
+
+    /// Writes a new project folder for sharing without changing the source session's path.
+    ///
+    /// Use a Save As job aimed at a fresh destination. Audio and project-owned SoundFonts are
+    /// collected under the new project folder with the same rules as Save As, along with
+    /// project-owned voice banks.
+    pub fn write_copy(self, cancelled: &AtomicBool) -> Result<Option<SaveReport>, SessionError> {
+        if !self.collect_assets
+            || self.policy != SaveAsPolicy::RefuseReplacement
+            || self.original_path.as_deref() == Some(self.document.as_path())
+        {
+            return Err(SessionError::WouldReplace(self.document));
+        }
+        let Some(SaveResult {
+            document,
+            uncollected,
+            voice_banks,
+            staged_document,
+            _lock,
+            ..
+        }) = self.run(cancelled)?
+        else {
+            return Ok(None);
+        };
+        staged_document.publish()?;
+        for bank in voice_banks {
+            bank.publish();
+        }
+        drop(_lock);
+        Ok(Some(SaveReport {
+            document,
+            uncollected,
+        }))
+    }
+
     /// Performs the slow half of saving while holding the cross-process project lock.
     ///
     /// The visible document is never replaced here. Cancellation or dropping the returned result
@@ -487,6 +617,7 @@ impl SaveJob {
 
         let destination = folder.join(auris_io::AUDIO_DIR);
         let mut uncollected = Vec::new();
+        let mut voice_banks = Vec::new();
         if self.collect_assets {
             for (id, from) in self.audio {
                 let Some(from) = from else { continue };
@@ -531,7 +662,7 @@ impl SaveJob {
                     }
                 }
             }
-            for VoiceConnectionCopy {
+            for VoiceAssetCopy {
                 track,
                 from,
                 stored,
@@ -579,6 +710,41 @@ impl SaveJob {
                     }
                 }
             }
+            let mut copied_banks = HashMap::new();
+            for VoiceAssetCopy { track, from, .. } in self.voice_banks {
+                let path = match copied_banks.entry(from) {
+                    std::collections::hash_map::Entry::Occupied(copied) => copied.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(candidate) => {
+                        let from = candidate.key();
+                        let path = match copy_project_voice_bank(from, &folder, cancelled) {
+                            Ok(Some(bank)) => {
+                                let path = staged_reference(&bank);
+                                voice_banks.push(bank);
+                                Some(path)
+                            }
+                            Ok(None) => return Ok(None),
+                            Err(error) => {
+                                log::warn!(
+                                    "could not collect voice bank {}: {error}",
+                                    from.display()
+                                );
+                                uncollected.push(from.clone());
+                                None
+                            }
+                        };
+                        candidate.insert(path)
+                    }
+                };
+                if let Some(path) = path
+                    && let Some(voice) = self
+                        .project
+                        .track_mut(track)
+                        .and_then(|track| track.kind.as_singer_mut())
+                        .and_then(|singer| singer.voice.as_mut())
+                {
+                    voice.path = path.clone();
+                }
+            }
         }
         if self.collect_assets
             && let Some(from) = &self.workspace_from
@@ -603,6 +769,7 @@ impl SaveJob {
             document: self.document,
             project: self.project,
             uncollected,
+            voice_banks,
             replaced,
             history_from,
             author: self.author,
@@ -984,6 +1151,7 @@ impl Session {
         self.publish_monitors();
         self.close_input_if_idle();
         self.adopt_project(project);
+        self.refresh_portable_plugins();
 
         let missing = self.reload_assets();
         // After the search, not before it. A project saved on another machine names the shipped
@@ -1013,6 +1181,7 @@ impl Session {
             revision: self.revision,
             path: document_path(path),
             render_rate: self.engine.sample_rate(),
+            plugin_paths: self.plugin_trust.extra().to_vec(),
         }
     }
 
@@ -1044,6 +1213,11 @@ impl Session {
         self.publish_monitors();
         self.close_input_if_idle();
         self.adopt_project(result.project);
+        if self.plugin_trust.extra() == result.plugin_paths {
+            self.set_portable_plugin_bindings(result.portable_plugins);
+        } else {
+            self.refresh_portable_plugins();
+        }
         let missing = self.install_prepared_assets(result.assets);
         self.install_library_fonts();
         let missing = self.missing_assets(missing);
@@ -1077,6 +1251,42 @@ impl Session {
         Ok(())
     }
 
+    /// Renames a saved document within its current project folder.
+    ///
+    /// Assets and the undo history stay with the open session. The caller saves any pending
+    /// edits first. Another document at the destination is never replaced.
+    pub fn rename_saved_document(&mut self, destination: &Path) -> Result<(), SessionError> {
+        let source = self.path.clone().ok_or(SessionError::NoPath)?;
+        let destination = document_path(destination);
+        if source == destination {
+            return Ok(());
+        }
+        if source.parent() != destination.parent() {
+            let error = std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a project name must stay inside its current folder",
+            );
+            return Err(IoError::from_fs(&destination, error).into());
+        }
+        if self.dirty || self.transaction.is_some() {
+            return Err(SessionError::EditInProgress);
+        }
+        let _lock = project_write_lock(&source)?;
+        if load_project(&source)? != self.saved_project {
+            return Err(SessionError::ExternalChanges(source));
+        }
+        if destination
+            .try_exists()
+            .map_err(|error| IoError::from_fs(&destination, error))?
+        {
+            return Err(SessionError::WouldReplace(destination));
+        }
+        std::fs::rename(&source, &destination).map_err(|error| IoError::from_fs(&source, error))?;
+        self.path = Some(destination);
+        self.mark_saved();
+        Ok(())
+    }
+
     /// Saves to a new location, creating the project folder and collecting the audio into it.
     ///
     /// `chosen` is whatever a save dialog returned; the document lands at the path this returns,
@@ -1088,8 +1298,8 @@ impl Session {
     /// project that uses it, and a copy per project would cost gigabytes to save a path;
     /// [`Self::collect_assets`] is how someone archiving a project asks for those too. A font
     /// already *inside* the folder is a file this project owns like any other, and travels.
-    /// Project-local VOICEVOX connections also travel; other local voicebanks keep their
-    /// original absolute entry path so their companion files remain available.
+    /// Project-local VOICEVOX connections and imported project voice banks also travel.
+    /// Shared library banks keep their absolute entry path.
     pub fn save_as(&mut self, chosen: &Path) -> Result<SaveReport, SessionError> {
         let result = self
             .begin_save_as(chosen)?
@@ -1157,6 +1367,9 @@ impl Session {
             .collect();
         let mut project = self.project.clone();
         let mut voices = Vec::new();
+        let mut voice_banks = Vec::new();
+        let original_folder = self.project_folder();
+        let same_folder = auris_io::project_folder(&document) == original_folder;
         for track in &mut project.tracks {
             let Some(voice) = track
                 .kind
@@ -1174,13 +1387,19 @@ impl Session {
             if auris_singer::BackendKind::from_path(&original)
                 == Some(auris_singer::BackendKind::Voicevox)
             {
-                voices.push(VoiceConnectionCopy {
+                voices.push(VoiceAssetCopy {
                     track: track.id,
                     from: original.clone(),
                     stored: voice.path.clone(),
                 });
-            } else if auris_io::project_folder(&document) == self.project_folder() {
+            } else if same_folder {
                 continue;
+            } else if original_folder.is_some_and(|folder| is_managed_entry(&original, folder)) {
+                voice_banks.push(VoiceAssetCopy {
+                    track: track.id,
+                    from: original.clone(),
+                    stored: voice.path.clone(),
+                });
             }
             // Resolve against the old folder before moving. This also leaves a useful
             // reference behind when copying a connection fails.
@@ -1199,6 +1418,7 @@ impl Session {
             audio,
             fonts,
             voices,
+            voice_banks,
             workspace_from: self.project_folder().map(Path::to_path_buf),
             author: self.version_author(),
         })
@@ -1234,6 +1454,7 @@ impl Session {
             audio: Vec::new(),
             fonts: Vec::new(),
             voices: Vec::new(),
+            voice_banks: Vec::new(),
             workspace_from: None,
             author: self.version_author(),
         })
@@ -1257,6 +1478,7 @@ impl Session {
             document,
             project,
             uncollected,
+            voice_banks,
             replaced,
             history_from,
             author,
@@ -1268,6 +1490,9 @@ impl Session {
         } = result;
         if let Err(error) = staged_document.publish() {
             return Some(Err(error.into()));
+        }
+        for bank in voice_banks {
+            bank.publish();
         }
         drop(_lock);
         // The history follows the document: carried to a new folder first, then the document
@@ -1341,6 +1566,7 @@ impl Session {
         self.hosted.clear();
         self.vst3.clear();
         self.adopt_project(project);
+        self.refresh_portable_plugins();
         let missing = self.reload_assets();
         self.install_library_fonts();
         let missing = self.missing_assets(missing);
@@ -3645,6 +3871,43 @@ mod tests {
     }
 
     #[test]
+    fn shared_copy_can_omit_voicevox_connections_without_losing_style_or_source() {
+        let scratch = Scratch::new("share-voicevox");
+        let mut live = session();
+        live.save_as(&scratch.join("First.auris")).unwrap();
+        let original = scratch.join("First/test.voicevox.json");
+        write_voicevox_connection(&original);
+        let track = live.add_singer_track("Vocal");
+        live.set_singer_voice(track, Some(&original)).unwrap();
+        live.set_singer_speaker(track, Some("Ritsu")).unwrap();
+        let job = live.begin_save_as(&scratch.join("Share.auris")).unwrap();
+        assert!(job.voice_bank_entries().is_empty());
+        let entries = job.voice_connection_entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].2, AssetPath::inside("test.voicevox.json"));
+        let saved = job
+            .without_voice_connections()
+            .write_copy_without_voice_banks(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        assert!(saved.uncollected.is_empty());
+        assert!(original.is_file());
+        assert!(
+            !saved
+                .document
+                .parent()
+                .unwrap()
+                .join("test.voicevox.json")
+                .exists()
+        );
+        let mut reopened = session();
+        reopened.open(&saved.document).unwrap();
+        let voice = reopened.singer_voice(track).unwrap().unwrap();
+        assert_eq!(voice.path, AssetPath::inside("test.voicevox.json"));
+        assert_eq!(voice.speaker.as_deref(), Some("Ritsu"));
+    }
+
+    #[test]
     fn save_as_copies_a_project_local_voicevox_connection_and_reopens_it() {
         let scratch = Scratch::new("save-as-voicevox");
         let mut live = session();
@@ -3809,6 +4072,132 @@ mod tests {
         assert_eq!(
             live.singer_voice(track).unwrap().unwrap().path,
             AssetPath::external(scratch.join("First/Voice/dsconfig.yaml"))
+        );
+    }
+
+    #[test]
+    fn project_voice_bank_travels_with_all_files_and_keeps_its_relative_entry() {
+        let scratch = Scratch::new("project-voice-bank");
+        let mut live = session();
+        let first = live.save_as(&scratch.join("First.auris")).unwrap().document;
+        let source = scratch.join("Example");
+        std::fs::create_dir_all(source.join("dsvocoder")).unwrap();
+        std::fs::write(source.join("dsconfig.yaml"), b"manifest").unwrap();
+        std::fs::write(source.join("dsvocoder/vocoder.onnx.data"), b"weights").unwrap();
+        std::fs::write(source.join("LICENSE-ja.txt"), "\u{feff}規約\r\n第二行").unwrap();
+        std::fs::write(source.join("dsvocoder/README.md"), "Attribution").unwrap();
+        std::fs::write(source.join("NOTICE"), [0xff]).unwrap();
+        std::fs::write(source.join("COPYING"), vec![b'a'; 256 * 1024 + 1]).unwrap();
+        let not_cancelled = AtomicBool::new(false);
+        let bank =
+            crate::stage_project_voice_bank(&source, first.parent().unwrap(), &not_cancelled)
+                .unwrap()
+                .unwrap();
+        let entry = bank.publish();
+        let reference = AssetPath::inside(entry.strip_prefix(first.parent().unwrap()).unwrap());
+        for title in ["Lead", "Harmony"] {
+            let track = live.add_singer_track(title);
+            live.project
+                .track_mut(track)
+                .unwrap()
+                .kind
+                .as_singer_mut()
+                .unwrap()
+                .voice = Some(auris_core::SingerVoice {
+                path: reference.clone(),
+                name: "Example".into(),
+                consonants: None,
+                levels: None,
+                speaker: Some("Singer".into()),
+            });
+        }
+        assert_eq!(live.project_voice_banks()[0].1, entry);
+        live.save_in_place().unwrap();
+        let job = live.begin_save_as(&scratch.join("Share.auris")).unwrap();
+        assert_eq!(
+            job.voice_bank_entries(),
+            vec![
+                ("Lead".into(), "Example".into(), reference.clone()),
+                ("Harmony".into(), "Example".into(), reference.clone()),
+            ]
+        );
+        let notices = job.voice_bank_notices();
+        let library = source.parent().unwrap();
+        assert_eq!(
+            live.voice_notice_reader(&entry, library).unwrap()(),
+            notices
+        );
+        let local = live
+            .voice_notice_reader(&source.join("dsconfig.yaml"), library)
+            .unwrap()();
+        assert_eq!(
+            local[Path::new("Example/LICENSE-ja.txt")].as_deref(),
+            Some("規約\n第二行")
+        );
+        assert!(
+            live.voice_notice_reader(&source.join("dsconfig.yaml"), &source)
+                .is_none()
+        );
+        assert!(
+            live.voice_notice_reader(&source.join("test.voicevox.json"), library)
+                .is_none()
+        );
+        assert_eq!(notices.len(), 4);
+        let root = reference.resolve(Some(Path::new(""))).unwrap();
+        let root = root.parent().unwrap();
+        assert_eq!(
+            notices[&root.join("LICENSE-ja.txt")].as_deref(),
+            Some("規約\n第二行")
+        );
+        assert_eq!(
+            notices[&root.join("dsvocoder/README.md")].as_deref(),
+            Some("Attribution")
+        );
+        assert_eq!(notices[&root.join("NOTICE")], None);
+        assert_eq!(notices[&root.join("COPYING")], None);
+        let shared = job
+            .write_copy_without_voice_banks(&not_cancelled)
+            .unwrap()
+            .unwrap();
+        assert!(shared.uncollected.is_empty());
+        assert!(!shared.document.parent().unwrap().join("Voices").exists());
+        let mut recipient = session();
+        recipient.open(&shared.document).unwrap();
+        for track in &recipient.project.tracks {
+            let voice = recipient.singer_voice(track.id).unwrap().unwrap();
+            assert_eq!(voice.path, reference);
+            assert_eq!(voice.name, "Example");
+            assert_eq!(voice.speaker.as_deref(), Some("Singer"));
+        }
+        assert_eq!(live.project_voice_banks()[0].1, entry);
+        let copied = live
+            .begin_save_as(&scratch.join("Second.auris"))
+            .unwrap()
+            .write_copy(&not_cancelled)
+            .unwrap()
+            .unwrap();
+        assert!(copied.uncollected.is_empty());
+        assert_eq!(live.path(), Some(first.as_path()));
+        let mut reopened = session();
+        reopened.open(&copied.document).unwrap();
+        for track in &reopened.project.tracks {
+            let voice = reopened.singer_voice(track.id).unwrap().unwrap();
+            assert_eq!(voice.path, reference);
+            assert_eq!(voice.speaker.as_deref(), Some("Singer"));
+        }
+        let bank = reference.resolve(copied.document.parent()).unwrap();
+        assert_eq!(std::fs::read(bank).unwrap(), b"manifest");
+        let parent = copied.document.parent().unwrap();
+        assert_eq!(directory_entries(&parent.join("Voices")).len(), 1);
+        let companion = reference.resolve(Some(parent)).unwrap();
+        assert_eq!(
+            std::fs::read(
+                companion
+                    .with_file_name("dsvocoder")
+                    .join("vocoder.onnx.data")
+            )
+            .unwrap(),
+            b"weights"
         );
     }
 

@@ -9,3 +9,16 @@ repository.workspace = true
 
 [dependencies]
 ort.workspace = true
+thiserror.workspace = true
+
+# The pinned ort release ships these feature sets for mobile. The x86-64
+# archive uses AVX in its global initializers, which some Android emulators
+# cannot execute. Let those builds load a compatible shared runtime on demand.
+[target.'cfg(all(target_os = "android", target_arch = "aarch64"))'.dependencies]
+ort = { workspace = true, features = ["nnapi"] }
+
+[target.'cfg(all(target_os = "android", target_arch = "x86_64"))'.dependencies]
+ort = { workspace = true, features = ["load-dynamic", "nnapi"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+ort = { workspace = true, features = ["coreml"] }

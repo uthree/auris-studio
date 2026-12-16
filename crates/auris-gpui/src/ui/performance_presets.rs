@@ -16,54 +16,11 @@ use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::prompt::{Prompt, PromptTarget};
 
-/// The name of an instrument family in the interface.
-pub fn family_key(family: PresetFamily) -> Key {
-    match family {
-        PresetFamily::Keys => Key::PresetFamilyKeys,
-        PresetFamily::Guitar => Key::PresetFamilyGuitar,
-        PresetFamily::Bass => Key::PresetFamilyBass,
-        PresetFamily::Drums => Key::PresetFamilyDrums,
-        PresetFamily::Strings => Key::PresetFamilyStrings,
-        PresetFamily::Brass => Key::PresetFamilyBrass,
-        PresetFamily::Woodwinds => Key::PresetFamilyWoodwinds,
-        PresetFamily::Synth => Key::PresetFamilySynth,
-        PresetFamily::Other => Key::PresetFamilyOther,
-    }
-}
-
-/// The translated name of a built-in preset, by its stable identifier.
-pub fn builtin_key(name: &str) -> Option<Key> {
-    Some(match name {
-        "piano_ballad" => Key::PresetPianoBallad,
-        "piano_pop_comp" => Key::PresetPianoPopComp,
-        "electric_piano_soul" => Key::PresetElectricPianoSoul,
-        "acoustic_strum" => Key::PresetAcousticStrum,
-        "rock_rhythm_guitar" => Key::PresetRockRhythmGuitar,
-        "funk_cutting_guitar" => Key::PresetFunkCuttingGuitar,
-        "lead_guitar" => Key::PresetLeadGuitar,
-        "finger_bass" => Key::PresetFingerBass,
-        "funk_bass" => Key::PresetFunkBass,
-        "synth_bass_tight" => Key::PresetSynthBassTight,
-        "pop_drums" => Key::PresetPopDrums,
-        "funk_drums" => Key::PresetFunkDrums,
-        "machine_drums" => Key::PresetMachineDrums,
-        "string_legato" => Key::PresetStringLegato,
-        "brass_section" => Key::PresetBrassSection,
-        "woodwind_solo" => Key::PresetWoodwindSolo,
-        "synth_lead" => Key::PresetSynthLead,
-        "synth_pad" => Key::PresetSynthPad,
-        "chiptune" => Key::PresetChiptune,
-        _ => return None,
-    })
-}
-
+pub use super::preset_picker::family_key;
 impl AurisApp {
     /// What a preset is called here: a built-in in the interface's language, a kept one as typed.
     fn preset_label(&self, listed: &ListedPreset) -> String {
-        match builtin_key(&listed.preset.name).filter(|_| listed.builtin) {
-            Some(key) => self.t(key).to_string(),
-            None => listed.preset.name.clone(),
-        }
+        super::preset_picker::label(listed, self.language())
     }
 
     /// The family the clip's instrument suggests.
@@ -76,17 +33,7 @@ impl AurisApp {
 
     /// The preset the clip's stack is exactly what applying would give, if any.
     fn matching_preset(&self, clip: ClipId, stack: &[NoteTransform]) -> Option<ListedPreset> {
-        if stack.is_empty() {
-            return None;
-        }
-        self.session
-            .performance_presets()
-            .into_iter()
-            .find(|listed| {
-                self.session
-                    .performance_preset_stack(clip, &listed.preset)
-                    .is_ok_and(|(candidate, _)| candidate == stack)
-            })
+        super::preset_picker::matching(&self.session, clip, stack)
     }
 
     /// The row naming the clip's preset, opening the preset menu.
@@ -225,6 +172,7 @@ impl AurisApp {
 mod tests {
     use super::*;
     use crate::harness::{choose, click, paint, with_a_clip};
+    use crate::ui::preset_picker::builtin_key;
     use auris_session::prelude::builtin_performance_presets;
     use gpui::TestAppContext;
 

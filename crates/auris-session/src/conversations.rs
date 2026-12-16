@@ -166,6 +166,14 @@ impl ConversationStore {
     /// The small identity file follows autosave recovery; conversation contents stay outside
     /// the temporary workspace so a normal workspace cleanup cannot interrupt a final save.
     pub fn for_unsaved_document(workspace: &Path) -> Result<Self, String> {
+        Self::for_unsaved_document_in(
+            workspace,
+            &crate::settings::config_dir().join("agent-recovery"),
+        )
+    }
+
+    /// Resolve an unsaved document's persistent store below an application-owned directory.
+    pub fn for_unsaved_document_in(workspace: &Path, root: &Path) -> Result<Self, String> {
         let marker = workspace.join(RECOVERY_ID);
         let id: String = if marker.exists() {
             read_json(&marker)?
@@ -177,11 +185,7 @@ impl ConversationStore {
         if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
             return Err("Invalid conversation recovery identity".into());
         }
-        Ok(Self::at(
-            crate::settings::config_dir()
-                .join("agent-recovery")
-                .join(id),
-        ))
+        Ok(Self::at(root.join(id)))
     }
 
     /// Carry an unsaved conversation's identity into a promoted or recovered workspace.
@@ -241,6 +245,20 @@ impl ConversationStore {
         let _lock = self.lock()?;
         self.info(id)?;
         crate::conversation_attachments::capture(&self.folder(id)?, paths)
+    }
+
+    /// Build a portable attachment reference without disk access. Before reading it on a
+    /// worker, call [`Self::owns_attachment`] to check the actual file and directory links.
+    pub fn archived_attachment_path(&self, id: &str, relative: &Path) -> Option<PathBuf> {
+        let folder = self.folder(id).ok()?;
+        let resolved = crate::conversation_attachments::resolve(&folder, relative);
+        (relative.is_relative() && resolved == folder.join(relative)).then_some(resolved)
+    }
+
+    /// Check whether a reference belongs to this conversation's private file archive.
+    pub fn owns_attachment(&self, id: &str, path: &Path) -> bool {
+        self.folder(id)
+            .is_ok_and(|folder| crate::conversation_attachments::owns(&folder, path))
     }
 
     fn info(&self, id: &str) -> Result<ConversationInfo, String> {
@@ -415,6 +433,87 @@ impl ConversationStore {
         Ok(())
     }
 
+    /// Import the old single-conversation memory exactly once, preserving the source file.
+    /// Legacy files contain completed turns and a summary, but no tool execution details.
+    pub fn migrate_legacy(&self, path: &Path) -> Result<(), String> {
+        let _lock = self.lock()?;
+        let marker = self.root.join("legacy-imported.json");
+        if marker.exists() || !path.exists() {
+            return Ok(());
+        }
+        let memory: serde_json::Value = read_json(path)?;
+        let turns = memory["turns"]
+            .as_array()
+            .ok_or("Cannot read legacy conversation turns")?;
+        if turns
+            .iter()
+            .any(|turn| !turn["user"].is_string() || !turn["answer"].is_string())
+            || memory
+                .get("summary")
+                .is_some_and(|summary| !summary.is_string())
+        {
+            return Err("Cannot read legacy conversation text".into());
+        }
+        let id = "legacy";
+        let folder = self.folder(id)?;
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        // A deterministic identity makes retrying after a crash idempotent.
+        if !folder.join("meta.json").exists() {
+            let mut transcript = ConversationTranscript::default();
+            if let Some(text) = memory["summary"].as_str().filter(|s| !s.is_empty()) {
+                transcript.messages.push(ConversationMessage {
+                    id: 0,
+                    model: String::new(),
+                    content: ConversationContent::Context { text: text.into() },
+                });
+            }
+            for turn in memory["turns"].as_array().into_iter().flatten() {
+                for (key, user) in [("user", true), ("answer", false)] {
+                    if let Some(text) = turn[key].as_str() {
+                        transcript.messages.push(ConversationMessage {
+                            id: transcript.messages.len() as u64,
+                            model: String::new(),
+                            content: if user {
+                                ConversationContent::User {
+                                    text: text.into(),
+                                    attachments: Vec::new(),
+                                }
+                            } else {
+                                ConversationContent::Assistant { text: text.into() }
+                            },
+                        });
+                    }
+                }
+            }
+            let title = transcript
+                .messages
+                .iter()
+                .find_map(|m| match &m.content {
+                    ConversationContent::User { text, .. } => Some(preview(text, 60)),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let now = now_millis();
+            let info = ConversationInfo {
+                id: id.into(),
+                title,
+                created_at: now,
+                updated_at: now,
+                preview: turns
+                    .last()
+                    .and_then(|turn| turn["answer"].as_str())
+                    .map(|text| preview(text, 100))
+                    .unwrap_or_default(),
+                archived: false,
+                deleted: false,
+            };
+            write_json(&folder.join("memory.json"), &memory)?;
+            write_json(&folder.join("transcript.json"), &transcript)?;
+            write_json(&folder.join("meta.json"), &info)?;
+        }
+        write_json(&marker, &true)
+    }
+
     /// Copy a recovery or Save As store into a new project without moving its source.
     pub fn copy_to(&self, destination: &Self) -> Result<(), String> {
         if self == destination {
@@ -494,6 +593,13 @@ fn map_attachments(transcript: &mut ConversationTranscript, map: impl Fn(&Path) 
                 *path = map(path);
             }
         }
+    }
+    for path in transcript
+        .queued
+        .iter_mut()
+        .flat_map(|message| &mut message.attachments)
+    {
+        *path = map(path);
     }
 }
 
@@ -713,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn sent_attachments_survive_original_deletion_and_save_as() {
+    fn sent_and_queued_attachments_survive_original_deletion_and_save_as() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("reference.txt");
         std::fs::write(&source, "Original reference").unwrap();
@@ -722,6 +828,11 @@ mod tests {
         let attachments = store
             .capture_attachments(&conversation.info.id, std::slice::from_ref(&source))
             .unwrap();
+        conversation.transcript.queued.push(QueuedMessage {
+            text: "Refer to this again".into(),
+            attachments: attachments.clone(),
+            ..Default::default()
+        });
         conversation.transcript.messages.push(ConversationMessage {
             id: 0,
             model: String::new(),
@@ -741,6 +852,9 @@ mod tests {
         else {
             panic!("user message")
         };
+        assert_eq!(&loaded.transcript.queued[0].attachments, attachments);
+        assert!(destination.owns_attachment(&conversation.info.id, &attachments[0]));
+        assert!(!destination.owns_attachment("another-conversation", &attachments[0]));
         assert!(attachments[0].starts_with(destination.root()));
         assert_eq!(
             std::fs::read_to_string(&attachments[0]).unwrap(),
@@ -918,5 +1032,41 @@ mod tests {
             ConversationStore::for_unsaved_document(other.path()).unwrap(),
             store
         );
+    }
+
+    #[test]
+    fn legacy_import_is_idempotent_and_survives_deletion_and_project_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::for_project(dir.path());
+        let legacy = dir.path().join(".auris-conversation.json");
+        std::fs::write(
+            &legacy,
+            br#"{"summary":"Earlier context","turns":[{"user":"Bass","answer":"Added"}]}"#,
+        )
+        .unwrap();
+        store.migrate_legacy(&legacy).unwrap();
+        store.migrate_legacy(&legacy).unwrap();
+        let loaded = store.load("legacy").unwrap();
+        assert_eq!(loaded.transcript.messages.len(), 3);
+        assert_eq!(loaded.info.title, "Bass");
+        let dest_dir = tempfile::tempdir().unwrap();
+        let dest = ConversationStore::for_project(dest_dir.path());
+        store.copy_to(&dest).unwrap();
+        assert_eq!(dest.load("legacy").unwrap(), loaded);
+        store.delete("legacy").unwrap();
+        store.migrate_legacy(&legacy).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn malformed_legacy_history_is_preserved_without_creating_a_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::for_project(dir.path());
+        let legacy = dir.path().join(".auris-conversation.json");
+        std::fs::write(&legacy, br#"{"turns":[{"user":"request"}]}"#).unwrap();
+        assert!(store.migrate_legacy(&legacy).is_err());
+        assert!(store.list().unwrap().is_empty());
+        assert!(legacy.exists());
     }
 }

@@ -51,7 +51,7 @@ const MAX_IMPORT_CHANNELS: usize = 64;
 /// Import currently retains the complete file because clips share their decoded source. Refusing
 /// an impractically large source is preferable to letting a compressed file exhaust the process;
 /// longer material needs to be split or converted before import until sources become streamed.
-const MAX_IMPORT_SAMPLES: usize = (512 * 1024 * 1024) / std::mem::size_of::<f32>();
+pub const MAX_IMPORT_SAMPLES: usize = (512 * 1024 * 1024) / std::mem::size_of::<f32>();
 
 /// Largest FFT input block we are willing to build in exchange for a whole-frame delay.
 ///
@@ -483,6 +483,18 @@ fn integer_resample_rate(sample_rate: f64, which: &str) -> Result<usize> {
 /// its tail cut off to compensate), and when the delay is not exactly half of one output chunk
 /// the trim copies the wrong number of frames and corrupts one sample at the seam.
 pub fn resample_buffer(buffer: &AudioBuffer, target_sample_rate: f64) -> Result<AudioBuffer> {
+    resample_buffer_cancellable(buffer, target_sample_rate, || false)
+}
+
+/// Converts a sample rate, returning no partial output if the caller cancels between FFT blocks.
+pub fn resample_buffer_cancellable(
+    buffer: &AudioBuffer,
+    target_sample_rate: f64,
+    cancelled: impl Fn() -> bool,
+) -> Result<AudioBuffer> {
+    if cancelled() {
+        return Err(IoError::ExportCancelled);
+    }
     let source_sample_rate = buffer.sample_rate();
     // The synchronous resampler works from an integer ratio. Every real sample rate is a whole
     // number of hertz, so rounding here is exact in practice and keeps the ratio rational.
@@ -599,6 +611,9 @@ pub fn resample_buffer(buffer: &AudioBuffer, target_sample_rate: f64) -> Result<
         let mut consumed = 0usize;
         let mut produced = 0usize;
         while produced < delay + output_frames {
+            if cancelled() {
+                return Err(IoError::ExportCancelled);
+            }
             // Once the input is exhausted `partial_len` goes to zero and the resampler is fed
             // silence, which is what flushes the tail of the anti-alias filter back out.
             let take = (input_frames - consumed).min(resampler.input_frames_next());

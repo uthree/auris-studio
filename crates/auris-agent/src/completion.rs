@@ -55,6 +55,61 @@ pub(crate) fn start(
     max_tokens: u64,
     timeout: Duration,
 ) -> Result<CompletionJob, String> {
+    launch(
+        CompletionRoute::Configured(Box::new(prefs)),
+        instructions,
+        input,
+        max_tokens,
+        timeout,
+    )
+}
+
+pub(crate) fn start_relay(
+    prefs: auris_session::AgentPreferences,
+    credential: Option<String>,
+    instructions: String,
+    input: String,
+    max_tokens: u64,
+    timeout: Duration,
+) -> Result<CompletionJob, String> {
+    let backends::Backend::Rig(options) = backends::Backend::for_relay(&prefs, credential)? else {
+        return Err("Expected an OpenAI-compatible relay".into());
+    };
+    launch(
+        CompletionRoute::Relay(options),
+        instructions,
+        input,
+        max_tokens,
+        timeout,
+    )
+}
+
+pub(crate) enum CompletionRoute {
+    Configured(Box<auris_session::AgentPreferences>),
+    Relay(Options),
+}
+
+impl CompletionRoute {
+    pub(crate) async fn complete(
+        self,
+        instructions: &str,
+        input: &str,
+        max_tokens: u64,
+    ) -> Result<String, String> {
+        match self {
+            Self::Configured(prefs) => prompt(&prefs, instructions, input, max_tokens).await,
+            Self::Relay(options) => prompt_rig(options, instructions, input, max_tokens).await,
+        }
+    }
+}
+
+fn launch(
+    route: CompletionRoute,
+    instructions: String,
+    input: String,
+    max_tokens: u64,
+    timeout: Duration,
+) -> Result<CompletionJob, String> {
     let (sender, receiver) = mpsc::channel();
     let (cancel, cancelled) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -69,7 +124,7 @@ pub(crate) fn start(
                     tokio::select! {
                         biased;
                         _ = cancelled => Err("Text-only request cancelled".into()),
-                        result = tokio::time::timeout(timeout, prompt(&prefs, &instructions, &input, max_tokens)) =>
+                        result = tokio::time::timeout(timeout, route.complete(&instructions, &input, max_tokens)) =>
                             result.map_err(|_| "Text-only request timed out".to_string())?,
                     }
                 })
@@ -98,27 +153,38 @@ pub(crate) async fn prompt(
         "opencode" => backends::opencode::complete(&prefs, input).await,
         "antigravity" => backends::antigravity::complete(&prefs, input).await,
         "" | "rig" => {
-            let Command::Run(mut options) =
+            let Command::Run(options) =
                 parse_command(&[], &|name| std::env::var(name).ok(), &prefs)?
             else {
                 return Err("Expected text-only model settings".into());
             };
-            // The same capability checks as a conversation: a model that cannot think must
-            // not be sent the panel's reasoning effort here either.
-            crate::runtime::preflight(&mut options).await?;
-            let agent = build_with(&options, |builder| {
-                builder
-                    .preamble(instructions)
-                    .max_tokens(max_tokens)
-                    .build()
-            })?;
-            agent
-                .prompt(input)
-                .add_hook(CompleteResponse)
-                .await
-                .map_err(|error| error.to_string())
-                .map(|response| response.output().to_owned())
+            prompt_rig(options, instructions, input, max_tokens).await
         }
         _ => Err("Unknown text-only agent backend".into()),
     }
+}
+
+async fn prompt_rig(
+    mut options: Options,
+    instructions: &str,
+    input: &str,
+    max_tokens: u64,
+) -> Result<String, String> {
+    // A model that cannot think must not be sent the panel's reasoning effort here either.
+    crate::runtime::preflight(&mut options).await?;
+    let agent = build_with(&options, |builder| {
+        builder
+            .preamble(instructions)
+            .max_tokens(max_tokens)
+            .build()
+    })?;
+    if let Some(token) = chatgpt::token(&options) {
+        return chatgpt::complete_text(&agent, input, token).await;
+    }
+    agent
+        .prompt(input)
+        .add_hook(CompleteResponse)
+        .await
+        .map_err(|error| error.to_string())
+        .map(|response| response.output().to_owned())
 }

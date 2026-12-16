@@ -2,16 +2,15 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::{DrumKitAnalysis, DrumProbeRequest, SessionError, probe_drum_request};
 
 const WORKER_ARG: &str = "--drum-probe-worker";
 const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
-static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
 
 fn failure(error: impl std::fmt::Display) -> SessionError {
     SessionError::DrumAnalysis(error.to_string())
@@ -66,31 +65,6 @@ pub fn handle_drum_probe_worker() -> Option<i32> {
     Some(if written.is_ok() { 0 } else { 1 })
 }
 
-struct JobDirectory(PathBuf);
-
-impl JobDirectory {
-    fn new() -> Result<Self, SessionError> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(failure)?
-            .as_nanos();
-        let serial = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "auris-drum-probe-{}-{stamp}-{serial}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).map_err(failure)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for JobDirectory {
-    fn drop(&mut self) {
-        // Only the directory this job successfully created, never a caller-supplied path.
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 struct Worker(Child);
 
 impl Drop for Worker {
@@ -100,7 +74,7 @@ impl Drop for Worker {
     }
 }
 
-/// Probes in a child copy of the current executable, with cancellation and a wall-clock limit.
+/// Probes in a separate executable, with cancellation and a wall-clock limit.
 ///
 /// Every Auris frontend calls [`handle_drum_probe_worker`] at startup. A native plugin that
 /// hangs or crashes is confined to this child. Call from a background task in a GUI; the
@@ -117,15 +91,18 @@ pub fn run_drum_probe_isolated(
     let timeout = timeout.min(Duration::from_secs(
         u64::from(request.options.timeout_seconds) + 10,
     ));
-    let directory = JobDirectory::new()?;
-    let input = directory.0.join("request.json");
-    let output = directory.0.join("response.json");
+    let directory = tempfile::Builder::new()
+        .prefix("auris-drum-probe-")
+        .tempdir()
+        .map_err(failure)?;
+    let input = directory.path().join("request.json");
+    let output = directory.path().join("response.json");
     let bytes = serde_json::to_vec(request).map_err(failure)?;
     if bytes.len() as u64 > MAX_MESSAGE_BYTES {
         return Err(failure("drum probe state exceeds 64 MiB"));
     }
     fs::write(&input, bytes).map_err(failure)?;
-    let mut command = Command::new(std::env::current_exe().map_err(failure)?);
+    let mut command = crate::worker_executable::command().map_err(failure)?;
     command
         .arg(WORKER_ARG)
         .arg(&input)
@@ -133,11 +110,6 @@ pub fn run_drum_probe_isolated(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     let mut worker = Worker(command.spawn().map_err(failure)?);
     let started = Instant::now();
     loop {

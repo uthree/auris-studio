@@ -1,9 +1,9 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use auris_core::plugin::{PluginCategory, PluginKind};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,6 @@ const MAX_PLUGIN_CLASSES: usize = 4_096;
 const MAX_PLUGIN_METADATA_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PLUGIN_FIELD_BYTES: usize = 4_096;
 const MAX_ERROR_BYTES: usize = 16 * 1024;
-static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_PLUGIN_PROBES: AtomicUsize = AtomicUsize::new(0);
 const MAX_ACTIVE_PLUGIN_PROBES: usize = 4;
 
@@ -585,30 +584,6 @@ pub fn handle_plugin_discovery_worker() -> Option<i32> {
     Some(if written.is_ok() { 0 } else { 1 })
 }
 
-struct JobDirectory(PathBuf);
-
-impl JobDirectory {
-    fn new() -> Result<Self, SessionError> {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(failure)?
-            .as_nanos();
-        let serial = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "auris-plugin-worker-{}-{stamp}-{serial}",
-            std::process::id()
-        ));
-        fs::create_dir(&path).map_err(failure)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for JobDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 struct Worker(Child);
 
 impl Drop for Worker {
@@ -628,16 +603,19 @@ fn run_worker(
         return Err(failure("plugin discovery cancelled"));
     }
     let timeout = timeout.max(Duration::from_millis(100)).min(longest);
-    let directory = JobDirectory::new()?;
-    let input = directory.0.join("request.json");
-    let output = directory.0.join("response.json");
+    let directory = tempfile::Builder::new()
+        .prefix("auris-plugin-worker-")
+        .tempdir()
+        .map_err(failure)?;
+    let input = directory.path().join("request.json");
+    let output = directory.path().join("response.json");
     let bytes = serde_json::to_vec(&request).map_err(failure)?;
     if bytes.len() as u64 > MAX_MESSAGE_BYTES {
         return Err(failure("plugin worker request exceeds 32 MiB"));
     }
     fs::write(&input, bytes).map_err(failure)?;
 
-    let mut command = Command::new(std::env::current_exe().map_err(failure)?);
+    let mut command = crate::worker_executable::command().map_err(failure)?;
     command
         .arg(WORKER_ARG)
         .arg(&input)
@@ -645,11 +623,6 @@ fn run_worker(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     let mut worker = Worker(command.spawn().map_err(failure)?);
     let started = Instant::now();
     loop {
