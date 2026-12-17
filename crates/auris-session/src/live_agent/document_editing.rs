@@ -156,6 +156,9 @@ pub struct CurveValue {
     pub value: f32,
 }
 
+mod patterns;
+pub use patterns::Pattern;
+
 /// Read or atomically modify one authored clip curve.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -165,6 +168,31 @@ pub enum CurveOperation {
         /// Zero-based point offset.
         #[serde(default)]
         offset: usize,
+    },
+    /// List local and built-in pattern summaries.
+    ListPatterns,
+    /// Keep a new cross-project pattern without overwriting existing names.
+    SavePattern {
+        /// Unique name up to 64 characters.
+        name: String,
+        /// Shape for this lane and optional CC lanes.
+        pattern: Pattern,
+    },
+    /// Stamp a pattern into note windows in one undo step.
+    ApplyPattern {
+        /// Saved or built-in name.
+        name: String,
+        /// Storage indices from read_notes. Omit for all notes.
+        notes: Option<Vec<usize>>,
+        /// Minimum note length filter in ticks.
+        min_ticks: Option<i64>,
+        /// Primary value multiplier. Negative inverts bend.
+        depth: Option<f32>,
+        /// Fraction of note duration in (0,1].
+        duration: Option<f32>,
+        /// Permit channel-wide changes during chords.
+        #[serde(default)]
+        allow_chords: bool,
     },
     /// Merge supplied positions, preserving other points.
     Merge {
@@ -183,7 +211,7 @@ pub enum CurveOperation {
 impl CurveOperation {
     /// Whether this operation only reads the document.
     pub fn is_read_only(&self) -> bool {
-        matches!(self, Self::Read { .. })
+        matches!(self, Self::Read { .. } | Self::ListPatterns)
     }
 }
 
@@ -575,6 +603,9 @@ impl Session {
             .project()
             .midi_clip(clip)
             .ok_or("Unknown MIDI clip ID")?;
+        if matches!(operation, CurveOperation::ListPatterns) {
+            return patterns::list(self.agent_document_revision()?);
+        }
         if let CurveOperation::Read { offset } = operation {
             let lanes = authored_curves(midi);
             let all = midi.curve(curve);
@@ -594,6 +625,28 @@ impl Session {
             return Err(
                 "Document changed or revision missing; read the lane before editing".into(),
             );
+        }
+        match operation {
+            CurveOperation::SavePattern { name, pattern } => {
+                pattern.validate(curve)?;
+                return patterns::save(name, pattern);
+            }
+            CurveOperation::ApplyPattern { ref name, .. } => {
+                let plan = patterns::load(name)?.expand(midi, curve, &operation)?;
+                let count = plan.len();
+                self.begin_transaction(Edit::ExternalChanges);
+                for (lane, remove, insert) in plan {
+                    for at in remove {
+                        self.remove_curve_point(clip, lane, Ticks(at));
+                    }
+                    for (at, value) in insert {
+                        self.set_curve_point(clip, lane, Ticks(at), value);
+                    }
+                }
+                self.end_transaction();
+                return Ok(serde_json::json!({"clip":clip.0,"pattern":name,"lanes":count,"revision":self.agent_document_revision()?}).to_string());
+            }
+            _ => {}
         }
         let replace = matches!(
             operation,
@@ -636,7 +689,7 @@ impl Session {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Session, TrackId, ClipId) {
+    pub(super) fn fixture() -> (Session, TrackId, ClipId) {
         let mut session = Session::new(crate::SessionOptions::headless()).unwrap();
         let track = session.add_default_instrument_track("Lead").unwrap();
         let clip = session

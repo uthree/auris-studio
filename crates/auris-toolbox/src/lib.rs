@@ -152,6 +152,7 @@ Performance edits use inspect_performance/set_performance and preserve authored 
 edit_clip moves/copies/splits/resizes by stable ID and absolute ticks; resizing preserves stored MIDI notes.
 FreezeRecipe drops a recipe; BakePerformance explicitly writes performance into the score and curves.
 edit_clip_curve reads/merges/replaces/clears authored bend or MIDI controllers; sustain is controller 64.
+For repeated gestures use edit_clip_curve operation kind list_patterns then apply_pattern with name bend_hold, notes [0,3], depth 2. Omit notes for all, optionally filter with min_ticks. Channel-wide: avoid chords. save_pattern keeps a named local pattern with description, normalized points [[0,0],[0.5,-1],[1,0]] and optional controllers keyed by CC number.
 Writes require the revision returned by the lane read. Controller values are 0..1; bend uses semitones.
 edit_glissando draws a scale-step run on an instrument clip as one line (song bar/beat and MIDI pitch points, steps white/black/chromatic/key or pitch classes); its notes sound but read_notes shows them only after bake.
 edit_timeline reads or edits tempo/meter points without moving existing notes.
