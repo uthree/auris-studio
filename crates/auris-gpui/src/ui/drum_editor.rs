@@ -23,14 +23,16 @@ use crate::gestures::{EmptyPress, empty_press};
 use crate::theme::{Metrics, Theme};
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::paint;
-use crate::ui::piano_roll::{NEIGHBOUR_ALPHA, RollTool, paint_track_extent};
+use crate::ui::piano_roll::{
+    NEIGHBOUR_ALPHA, PERFORMANCE_OVERLAY_ALPHA, PERFORMANCE_OVERLAY_STROKE, RollTool,
+    paint_track_extent,
+};
 use crate::ui::prompt::{Prompt, PromptTarget};
 use crate::ui::widgets::{ButtonStyle, button};
 
 const ROW_HEIGHT: f32 = 28.0;
 const LABEL_WIDTH: f32 = 220.0;
 const HIT_WIDTH: f32 = 12.0;
-const PERFORMANCE_OVERLAY_ALPHA: f32 = 0.28;
 
 /// Which lanes the drum editor presents.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -1197,7 +1199,7 @@ impl AurisApp {
                                                     + view.tick_to_x(clip_start + note.start);
                                                 let y = bounds.origin.y
                                                     + px(row as f32 * ROW_HEIGHT - scroll + 4.0);
-                                                paint::rounded_rect(
+                                                paint::rounded_outline(
                                                     window,
                                                     Bounds {
                                                         origin: point(x + px(1.0), y),
@@ -1207,6 +1209,7 @@ impl AurisApp {
                                                         ),
                                                     },
                                                     px(3.0),
+                                                    px(PERFORMANCE_OVERLAY_STROKE),
                                                     Theme::translucent(
                                                         theme.accent,
                                                         PERFORMANCE_OVERLAY_ALPHA,
