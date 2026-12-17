@@ -979,9 +979,15 @@ pub enum Command {
         compare_to: Option<String>,
     },
 
-    /// Search instruments by name words, resemblance to a returned sound (like), 0..1 targets on the sound map's axes (brightness, attack speed, held sustain level, noise) and measured envelope ranges; with none of them it browses. Translate impressions into targets yourself. Inspect returned axes, envelope and relative distance, then render a musical phrase before adopting. Copy returned sound IDs into set_instrument. Retry indexing results later without refreshing. Shared by desktop Agent and MCP.
+    /// Search instruments by name words, resemblance to a returned sound (like) or a monophonic
+    /// instrument audio file (audio), 0..1 targets on the sound map's axes (brightness, attack
+    /// speed, held sustain level, noise) and measured envelope ranges; with none of them it
+    /// browses. Translate impressions into targets yourself. Inspect returned axes, envelope and
+    /// relative distance, then render a musical phrase before adopting. Copy returned sound IDs
+    /// into set_instrument. Retry indexing results later without refreshing. Shared by desktop
+    /// Agent and MCP.
     SearchInstruments {
-        /// Name words, like, targets and envelope ranges; all optional.
+        /// Name words, like, audio, targets and envelope ranges; all optional.
         request: crate::SoundSearch,
         /// Rescan only on the first page; invalidates existing acoustic measurements.
         #[serde(default)]
@@ -1193,6 +1199,14 @@ impl Command {
                     && analysis
                         .as_ref()
                         .is_none_or(|request| inside(&request.manifest_path))
+            }
+            Self::SearchInstruments { request, .. } => request.audio.as_deref().is_some_and(inside),
+            Self::SearchInstrumentsBatch { requests, .. } => {
+                requests.iter().any(|request| request.audio.is_some())
+                    && requests
+                        .iter()
+                        .filter_map(|request| request.audio.as_deref())
+                        .all(inside)
             }
             _ => false,
         }

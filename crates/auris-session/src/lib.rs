@@ -211,6 +211,10 @@ pub use delivery::{
 };
 pub use session::cue::{CueKind, CueReport, CueRequest};
 pub use session::sfx_design::{SfxDesign, sfx_categories};
+pub use session::{
+    AudioTimbreQuery, MAX_QUERY_SECONDS, PatchOrigin, TimbreCluster, TimbreMap, TimbreMapControl,
+    TimbreMapJob, TimbrePreviewJob, TimbreSound, TimbreSource,
+};
 pub use session::{BrokenPluginLink, PluginRelink, PluginRelinkJob, PluginRelinkPlan, PluginSite};
 pub use session::{
     DrumKitAnalysis, DrumProbeFont, DrumProbeRequest, DrumProbeSample, DrumScanOptions,
@@ -219,10 +223,6 @@ pub use session::{
 pub use session::{InstrumentParamChange, InstrumentParamEdit};
 pub use session::{MissingAsset, MissingAssetKind, PreparedAudioSource, prepare_audio_source};
 pub use session::{MusicalClipAnalysis, RenderedSpectrogramJob, SpectrogramJob};
-pub use session::{
-    PatchOrigin, TimbreCluster, TimbreMap, TimbreMapControl, TimbreMapJob, TimbrePreviewJob,
-    TimbreSound, TimbreSource,
-};
 pub use session::{
     SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice, WorkshopDraft,
 };
