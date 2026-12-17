@@ -432,6 +432,9 @@ pub enum Command {
     ArrangementShape {},
     /// Workshop candidates only: tell the user, in one short line, what you are working on now. The candidate's card shows it while you work until the next one replaces it; elsewhere it is not shown. Call it when you start each new step, before that step's first tool call, in the language of the assignment. Keep it short, about 30 characters, since the card has room for two lines. Name the concrete musical work, such as "Fitting the chorus lyrics to the melody" or "Thinning the strings under the second verse", never a generic "Working" or a tool name. Changes nothing.
     ReportStatus {
+        /// Workshop only. Persist a substitution, approximation or unmet request on the candidate card.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<crate::workshop::ProductionIssue>,
         /// The line, 1-80 characters.
         #[schemars(length(min = 1, max = 80))]
         status: String,
@@ -1980,7 +1983,10 @@ impl Session {
                         .map(|report| report.to_string())
                 }
             }
-            Command::ReportStatus { status } => report_status(&status)
+            Command::ReportStatus { issue: Some(_), .. } => {
+                Err("Production reports require a Workshop candidate".into())
+            }
+            Command::ReportStatus { status, .. } => report_status(&status)
                 .map(|status| serde_json::json!({ "shown": status }).to_string()),
             Command::Inspect {} => {
                 let project = self.project();
@@ -2834,6 +2840,7 @@ mod tests {
         let mut session = session();
         let before = session.project().clone();
         let command = |status: &str| Command::ReportStatus {
+            issue: None,
             status: status.into(),
         };
         assert!(!command("x").is_mutating());
@@ -2917,6 +2924,7 @@ mod tests {
         let status = answer(
             session
                 .agent_command(Command::ReportStatus {
+                    issue: None,
                     status: "Writing".into(),
                 })
                 .unwrap(),

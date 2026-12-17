@@ -2127,6 +2127,53 @@ impl AurisApp {
             }
             card = card.child(tools);
         }
+        let failures = candidate.sound_failures();
+        if !candidate.issues.is_empty() || !failures.is_empty() {
+            let mut report = div()
+                .debug_selector(move || format!("song-production-report-{index}"))
+                .flex()
+                .flex_col()
+                .gap(spacing.xs)
+                .text_size(theme.atelier.typography.size_sm)
+                .child(self.t(Key::WorkshopProductionReport));
+            for (n, issue) in candidate.issues.iter().enumerate() {
+                let label = self.t(if issue.unmet {
+                    Key::WorkshopUnmet
+                } else {
+                    Key::WorkshopChange
+                });
+                let text = format!(
+                    "{label} · {} → {} ({})",
+                    issue.requested, issue.actual, issue.reason
+                );
+                report = report.child(
+                    div()
+                        .text_color(if issue.unmet {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(agent_components::selectable_text(
+                            gpui::SharedString::from(format!("production-report-{id}-{n}")),
+                            text,
+                            window,
+                            cx,
+                        )),
+                );
+            }
+            if !failures.is_empty() {
+                let summary = failures
+                    .into_iter()
+                    .map(|(action, count)| format!("{action} ×{count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                report = report.child(div().text_color(theme.text_muted).child(format!(
+                    "{} · {summary}",
+                    self.t(Key::WorkshopAttemptErrors)
+                )));
+            }
+            card = card.child(report);
+        }
         // Keep the last production error available to recovery without showing it as a failure
         // of the attempt currently in progress.
         for (source, error) in [
@@ -3018,6 +3065,7 @@ mod tests {
                             parent: None,
                             ready: false,
                             error: None,
+                            issues: Vec::new(),
                             recoveries: 0,
                             tools: Default::default(),
                             feedback: None,
@@ -3522,6 +3570,7 @@ mod tests {
                             parent: None,
                             ready: true,
                             error: None,
+                            issues: Vec::new(),
                             recoveries: 0,
                             tools: Default::default(),
                             feedback: None,
@@ -3604,6 +3653,7 @@ mod tests {
                     parent: None,
                     ready: false,
                     error: None,
+                    issues: Vec::new(),
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
@@ -3698,6 +3748,7 @@ mod tests {
                         parent: None,
                         ready: false,
                         error: (id < 2).then(|| "Previous attempt failed".into()),
+                        issues: Vec::new(),
                         recoveries: 0,
                         tools: Default::default(),
                         feedback: None,
@@ -3713,6 +3764,14 @@ mod tests {
                     })
                     .collect(),
             });
+            snapshot.document.rounds[0].candidates[1].record_issue(
+                auris_session::workshop::ProductionIssue {
+                    requested: "Lead".into(),
+                    actual: "Guide".into(),
+                    reason: "Unavailable".into(),
+                    unmet: true,
+                },
+            );
             snapshot.progress.insert(0, "melody".into());
             snapshot.document.rounds[0].candidates[0].tools.insert(
                 "edit_notes".into(),
@@ -3735,6 +3794,8 @@ mod tests {
             assert_eq!(b.origin.y, c.origin.y);
             assert!(a.right() < b.left() && b.right() < c.left());
             assert!(a.size.width >= gpui::px(300.0));
+            assert!(cx.debug_bounds("song-production-report-1").is_some());
+            assert!(cx.debug_bounds("song-production-report-0").is_none());
             assert!(cx.debug_bounds("song-candidate-activity-0").is_some());
             assert!(cx.debug_bounds("song-candidate-tools-0").is_some());
             assert!(cx.debug_bounds("song-tools-body-0").is_none());
@@ -4043,6 +4104,7 @@ mod tests {
                     parent: None,
                     ready: false,
                     error: None,
+                    issues: Vec::new(),
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
@@ -4237,6 +4299,7 @@ mod tests {
                     parent: None,
                     ready: false,
                     error: None,
+                    issues: Vec::new(),
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
@@ -4886,6 +4949,7 @@ mod tests {
                     parent: None,
                     ready: true,
                     error: None,
+                    issues: Vec::new(),
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,
@@ -4963,6 +5027,7 @@ mod tests {
                     parent: None,
                     ready: false,
                     error: Some("Stopped".into()),
+                    issues: Vec::new(),
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,

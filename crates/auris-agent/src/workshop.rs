@@ -564,6 +564,7 @@ enum JobEvent {
     Tokens(u64, u64, u64),
     Progress(u64, String),
     Status(u64, String),
+    Issue(u64, auris_session::workshop::ProductionIssue),
     Preview(u64, Result<Preview, String>),
     Recovering(u64, u32, String),
     Done(u64, Result<Arc<SongCandidate>, String>),
@@ -965,6 +966,7 @@ impl Owner {
                                     direction,
                                     ready: false,
                                     error: None,
+                                    issues: Vec::new(),
                                     recoveries: 0,
                                     tools: Default::default(),
                                     feedback: None,
@@ -1109,6 +1111,19 @@ impl Owner {
                         }
                         self.snapshot.progress.insert(id, stage);
                         self.publish(false);
+                    }
+                    JobEvent::Issue(id, issue) if self.jobs.contains_key(&id) => {
+                        if let Some(candidate) = self
+                            .snapshot
+                            .document
+                            .rounds
+                            .iter_mut()
+                            .flat_map(|r| &mut r.candidates)
+                            .find(|c| c.id == id)
+                        {
+                            candidate.record_issue(issue);
+                            self.publish(true);
+                        }
                     }
                     JobEvent::Status(id, status) if self.jobs.contains_key(&id) => {
                         self.snapshot.status.insert(id, status);
@@ -2170,6 +2185,7 @@ pub fn compose_trial(
         direction,
         ready: false,
         error: None,
+        issues: Vec::new(),
         recoveries: 0,
         tools: Default::default(),
         feedback: None,
@@ -2415,6 +2431,7 @@ fn compose_guided(
     let has_sources = !candidate.direction.sources.is_empty() || has_inputs;
     let base_assignment = json!({"assignment":candidate.direction.instructions,
     "budget":budget_brief(prefs.tool_call_limit()),
+    "production_report":"When a requested instrument, voice, effect, technique or other requirement is unavailable, substituted, approximated or omitted, include issue:{requested,actual,reason,unmet} in report_status. Use the user language and short single lines. Set unmet true for missing requirements. Include the part in requested. Repeat the same requested key to update after recovery. Do not include logs, paths or secrets.",
     "status":"The user watches this candidate's card and sees only your report_status lines while you work. Always batch report_status in the same tool turn alongside your actual editing calls (never spend a turn calling report_status alone), with one short line in the assignment's language naming the concrete musical work.",
     "sources":(!candidate.direction.sources.is_empty()).then(|| json!({
         "candidates":candidate.direction.sources,
@@ -2743,6 +2760,18 @@ fn compose_guided(
                     let result = auris_session::live_agent::report_status(
                         event["command"]["status"].as_str().unwrap_or_default(),
                     );
+                    let result = result.and_then(|status| {
+                        if let Some(value) = event["command"].get("issue").filter(|v| !v.is_null())
+                        {
+                            let issue: auris_session::workshop::ProductionIssue =
+                                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                            issue.validate()?;
+                            sender
+                                .send(JobEvent::Issue(candidate.id, issue))
+                                .map_err(|e| e.to_string())?;
+                        }
+                        Ok(status)
+                    });
                     if let Ok(status) = &result {
                         let _ = sender.send(JobEvent::Status(candidate.id, status.clone()));
                     }
@@ -4896,12 +4925,49 @@ mod tests {
         assert!(listed.contains("\"in_current\":false"), "{listed}");
     }
 
+    #[test]
+    fn workshop_production_report_retains_changes_and_attempts() {
+        use auris_session::workshop::ProductionIssue;
+        let mut candidate = assignment();
+        let old = serde_json::to_value(&candidate).unwrap();
+        assert!(old.get("issues").is_none());
+        candidate = serde_json::from_value(old).unwrap();
+        let mut issue = ProductionIssue {
+            requested: "Lead / guitar".into(),
+            actual: "Guide".into(),
+            reason: "Unavailable".into(),
+            unmet: true,
+        };
+        issue.validate().unwrap();
+        candidate.record_issue(issue.clone());
+        issue.actual = "Physical guitar".into();
+        issue.unmet = false;
+        candidate.record_issue(issue);
+        candidate
+            .tools
+            .entry("edit_project.set_instrument".into())
+            .or_default()
+            .failed = 2;
+        candidate
+            .tools
+            .entry("read_notes".into())
+            .or_default()
+            .failed = 1;
+        candidate.ready = true;
+        let saved: Candidate =
+            serde_json::from_value(serde_json::to_value(candidate).unwrap()).unwrap();
+        assert_eq!(saved.issues.len(), 1);
+        assert_eq!(saved.issues[0].actual, "Physical guitar");
+        assert_eq!(saved.sound_failures(), vec![("set_instrument", 2)]);
+    }
+
     fn assignment() -> Candidate {
         Candidate {
             id: 1,
             parent: None,
             ready: false,
             error: None,
+            issues: Vec::new(),
             recoveries: 0,
             tools: Default::default(),
             feedback: None,
