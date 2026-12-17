@@ -220,19 +220,20 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.session
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks(3840)))
                 .unwrap();
             this.open_clip_in_editor(clip);
-            this.show_techniques(clip, &[crate::ui::techniques::Technique::Pitch]);
+            this.add_performance_slot(clip, PerformanceKind::Pitch);
+            this.session.clip_performance_slots(clip).unwrap()[0].id
         });
         resize(&app, cx, size(px(1920.0), px(3000.0)));
         click("score-performed", cx);
-        click("perform-pitch-details", cx);
         paint(&app, cx);
-        let at = cx.debug_bounds("perform-dial-28").unwrap().center();
+        assert_eq!(slot, PerformanceSlotId(1));
+        let at = cx.debug_bounds("perf-slot-1-param-9").unwrap().center();
         let end = point(at.x + px(60.0), at.y);
         press(cx, at);
         drag_to(cx, end);
@@ -240,7 +241,7 @@ mod tests {
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             let source = this.session.midi_clip(clip).unwrap();
-            assert!(PitchDial::Brightness.fraction(&source.transforms) > 0.0);
+            assert!(PitchDial::Brightness.fraction(&source.active_transforms()) > 0.0);
             assert!(source.controllers.is_empty());
             assert_eq!(source.notes.len(), 1);
             assert!(source.has_generated_curve(ClipCurve::BRIGHTNESS));
@@ -248,7 +249,7 @@ mod tests {
         app.update(cx, |this, _| this.undo());
         app.read_with(cx, |this, _| {
             assert_eq!(
-                PitchDial::Brightness.fraction(this.session.clip_transforms(clip).unwrap()),
+                PitchDial::Brightness.fraction(&this.session.clip_transforms(clip).unwrap()),
                 0.0
             )
         });
@@ -257,19 +258,25 @@ mod tests {
     #[gpui::test]
     fn pitch_controls_refresh_the_read_only_curve_during_drag_and_undo(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.session
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks(1920)))
                 .unwrap();
             this.open_clip_in_editor(clip);
-            this.show_techniques(clip, &[crate::ui::techniques::Technique::Pitch]);
+            this.add_performance_slot(clip, PerformanceKind::Pitch);
+            let slot = this.session.clip_performance_slots(clip).unwrap()[0].id;
+            // Start from zero vibrato so undo returns to an empty generated bend curve.
+            let _ = this
+                .session
+                .set_performance_param(clip, slot, ParamId(2), 0.0);
+            slot
         });
         resize(&app, cx, size(px(1920.0), px(2200.0)));
         click("score-performed", cx);
-        click("perform-pitch-details", cx);
         paint(&app, cx);
-        let at = cx.debug_bounds("perform-dial-20").unwrap().center();
+        assert_eq!(slot, PerformanceSlotId(1));
+        let at = cx.debug_bounds("perf-slot-1-param-0").unwrap().center();
         let end = point(at.x + px(60.0), at.y);
         press(cx, at);
         drag_to(cx, end);

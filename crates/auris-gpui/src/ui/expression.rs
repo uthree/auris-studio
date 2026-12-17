@@ -95,7 +95,7 @@ impl AurisApp {
                 settings.group.to_string(),
                 Self::opens_menu(cx, move |this, at| {
                     let settings = expression_settings(
-                        this.session.clip_transforms(clip).unwrap_or(&[]),
+                        &this.session.clip_transforms(clip).unwrap_or_default(),
                         clip.0,
                     );
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformEnsembleGroup));
@@ -131,26 +131,34 @@ mod tests {
     #[gpui::test]
     fn independent_controls_update_the_performance_layer(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.session
                 .add_note(clip, Note::new(60, Ticks(480), Ticks(120)))
                 .unwrap();
             this.open_clip_in_editor(clip);
+            this.add_performance_slot(clip, PerformanceKind::Expression);
+            this.session.clip_performance_slots(clip).unwrap()[0].id
         });
         resize(&app, cx, size(px(1920.0), px(2200.0)));
         click("score-performed", cx);
-        click("perform-expression-details", cx);
         paint(&app, cx);
-        // No wander yet, so there is nothing for the balance to split and no row for it.
-        assert!(cx.debug_bounds("perform-dial-12").is_none());
+        // Added slot starts expanded with its inline timing, velocity, and delay sliders.
+        assert_eq!(slot, PerformanceSlotId(1));
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+        assert!(cx.debug_bounds("perf-slot-1-param-4").is_some());
         app.update(cx, |this, _| {
-            this.set_perform_dial(clip, PerformDial::Humanize, 0.5);
-            this.set_perform_dial(clip, PerformDial::ExpressionBalance, 1.0);
-            this.set_perform_dial(clip, PerformDial::PerformanceDelay, 0.75);
+            let _ = this
+                .session
+                .set_performance_param(clip, slot, ParamId(0), 0.0);
+            let _ = this
+                .session
+                .set_performance_param(clip, slot, ParamId(1), 0.5);
+            let _ = this
+                .session
+                .set_performance_param(clip, slot, ParamId(4), 25.0);
         });
         paint(&app, cx);
-        assert!(cx.debug_bounds("perform-dial-12").is_some());
         // All velocity + delay: delay moves the note and only its strength wanders.
         app.read_with(cx, |this, _| {
             assert!(this.score_preview_notes().unwrap()[0].start > Ticks(480));

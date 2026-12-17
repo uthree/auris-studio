@@ -222,18 +222,22 @@ impl Session {
         let track = self.project().track(track).ok_or("Unknown track ID")?;
         let melodic = track.kind.as_instrument().is_some() && !track.kind.is_drum();
         let Some(voice) = voice else {
-            return Ok((target.transforms.clone(), melodic));
+            return Ok((target.active_transforms(), melodic));
         };
         if !track.kind.is_drum() || voice.trim().is_empty() {
             return Err("drum_voice requires a drum clip and an exact nonempty writer name".into());
         }
-        let scoped = target.transforms.iter().find_map(|stage| match stage {
-            NoteTransform::ForDrumVoice {
-                voice: held,
-                transforms,
-            } if held == voice => Some(transforms.clone()),
-            _ => None,
-        });
+        let scoped = target
+            .transforms
+            .iter()
+            .filter(|slot| slot.enabled)
+            .find_map(|slot| match &slot.transform {
+                NoteTransform::ForDrumVoice {
+                    voice: held,
+                    transforms,
+                } if held == voice => Some(transforms.clone()),
+                _ => None,
+            });
         let known = scoped.is_some()
             || target.notes.iter().any(|note| note.drum_voice == voice)
             || target
@@ -288,8 +292,8 @@ impl Session {
                     .iter()
                     .flat_map(|r| r.drum_voices.iter().map(|v| v.name.as_str())),
             )
-            .chain(target.transforms.iter().filter_map(|s| match s {
-                NoteTransform::ForDrumVoice { voice, .. } => Some(voice.as_str()),
+            .chain(target.transforms.iter().filter_map(|s| match &s.transform {
+                NoteTransform::ForDrumVoice { voice, .. } if s.enabled => Some(voice.as_str()),
                 _ => None,
             }))
             .collect();
@@ -841,7 +845,8 @@ pub(crate) fn mixed_swing(project: &auris_core::Project) -> Option<String> {
             let feel = clip
                 .transforms
                 .iter()
-                .find_map(|stage| match stage {
+                .filter(|slot| slot.enabled)
+                .find_map(|slot| match &slot.transform {
                     NoteTransform::Swing {
                         percent,
                         subdivision,

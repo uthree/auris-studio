@@ -118,8 +118,10 @@ impl AurisApp {
         family: PresetFamily,
         presets: &[ListedPreset],
     ) -> ContextMenu {
-        let current =
-            self.matching_preset(clip, self.session.clip_transforms(clip).unwrap_or_default());
+        let current = self.matching_preset(
+            clip,
+            &self.session.clip_transforms(clip).unwrap_or_default(),
+        );
         for listed in presets
             .iter()
             .filter(|listed| listed.preset.family == family)
@@ -283,7 +285,7 @@ mod tests {
                 .0;
             assert_eq!(stack, expected.as_slice());
             assert_eq!(
-                app.matching_preset(clip, stack)
+                app.matching_preset(clip, &stack)
                     .map(|listed| listed.preset.name),
                 Some(first.name.clone())
             );
@@ -312,7 +314,7 @@ mod tests {
             assert!(!kept.builtin);
             assert_eq!(kept.preset.family, PresetFamily::Other);
             assert_eq!(
-                this.matching_preset(clip, this.session.clip_transforms(clip).unwrap())
+                this.matching_preset(clip, &this.session.clip_transforms(clip).unwrap())
                     .map(|listed| listed.builtin),
                 Some(true),
                 "the built-in is still what the clip holds"

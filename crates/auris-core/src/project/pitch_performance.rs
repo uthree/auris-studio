@@ -112,11 +112,12 @@ impl MidiClip {
 
     /// Whether this curve has an enabled non-destructive generator.
     pub fn has_generated_curve(&self, which: ClipCurve) -> bool {
+        let active = self.active_transforms();
         if which == ClipCurve::SUSTAIN {
-            return pedal_stage(&self.transforms).is_some();
+            return pedal_stage(&active).is_some();
         }
         let mut stages = Vec::new();
-        settings(&self.transforms, None, &mut stages);
+        settings(&active, None, &mut stages);
         stages.iter().any(|(s, _)| match which {
             ClipCurve::Bend => {
                 s.scoop > 0.0
@@ -156,8 +157,9 @@ impl MidiClip {
         offset: Ticks,
         span: Ticks,
     ) -> Vec<CurvePoint> {
+        let active = self.active_transforms();
         let mut stages = Vec::new();
-        settings(&self.transforms, None, &mut stages);
+        settings(&active, None, &mut stages);
         if !self.has_generated_curve(which) {
             return self.curve(which).to_vec();
         }
@@ -167,7 +169,7 @@ impl MidiClip {
         let base = self.start + offset;
         let mut notes: Vec<Note> = performed_notes(
             self.source_notes(),
-            &self.transforms,
+            &active,
             PerformanceContext {
                 bpm: tempo.bpm_at(self.start),
                 pass,
@@ -340,13 +342,14 @@ impl MidiClip {
         span: Ticks,
     ) -> Vec<CurvePoint> {
         let authored = self.curve(ClipCurve::SUSTAIN);
-        let Some((index, amount)) = pedal_stage(&self.transforms) else {
+        let active = self.active_transforms();
+        let Some((index, amount)) = pedal_stage(&active) else {
             return authored.to_vec();
         };
         let bpm = tempo.bpm_at(self.start);
         let notes: Vec<Note> = performed_notes(
             self.source_notes(),
-            &self.transforms[..index],
+            &active[..index],
             PerformanceContext {
                 bpm,
                 pass,
@@ -520,7 +523,7 @@ mod tests {
     fn clip(notes: Vec<Note>, style: PitchPerformance) -> MidiClip {
         MidiClip {
             notes,
-            transforms: vec![NoteTransform::Pitch { settings: style }],
+            transforms: crate::slots_from_transforms([NoteTransform::Pitch { settings: style }]),
             ..MidiClip::new(ClipId(1), "Lead", Ticks::ZERO, Ticks(7680))
         }
     }
@@ -714,7 +717,7 @@ mod tests {
                 ..PitchPerformance::default()
             },
         );
-        clip.transforms.push(NoteTransform::Expression {
+        clip.push_transform(NoteTransform::Expression {
             settings: super::super::Expression {
                 timing: 1.0,
                 velocity: 1.0,
@@ -724,9 +727,9 @@ mod tests {
         });
         let note = clip.sounding_notes(120.0).next().unwrap();
         assert_eq!(curve_at(&points(&clip), note.start), -1.0);
-        clip.transforms = vec![NoteTransform::Pitch {
+        clip.set_transforms([NoteTransform::Pitch {
             settings: PitchPerformance::default(),
-        }];
+        }]);
         clip.bend = vec![CurvePoint {
             at: Ticks(50),
             value: 0.7,
@@ -854,7 +857,7 @@ mod tests {
                 Note::new(53, Ticks(1920), Ticks(480)),
                 Note::new(69, Ticks(1920), Ticks(480)),
             ],
-            transforms: vec![NoteTransform::Pedal { amount: 1.0 }],
+            transforms: crate::slots_from_transforms([NoteTransform::Pedal { amount: 1.0 }]),
             ..MidiClip::new(ClipId(1), "Piano", Ticks::ZERO, Ticks(7680))
         };
         assert!(clip.performance_curves().any(|c| c == ClipCurve::SUSTAIN));

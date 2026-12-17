@@ -392,8 +392,7 @@ mod tests {
         project
             .midi_clip_mut(clip)
             .unwrap()
-            .transforms
-            .push(NoteTransform::Gate { amount: 0.5 });
+            .push_transform(NoteTransform::Gate { amount: 0.5 });
         let layer = project.add_layer_track(source, "Octave", "test").unwrap();
         let shape = &mut project
             .track_mut(layer)

@@ -502,15 +502,16 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
     let held_pitch = actual
         .transforms
         .iter()
-        .find_map(|stage| match stage {
+        .find_map(|slot| match &slot.transform {
             NoteTransform::Pitch { settings } => Some(settings),
             _ => None,
         })
         .unwrap();
     assert_eq!(held_pitch.vibrato, 0.4);
+    let active = actual.active_transforms();
     let performed = auris_core::performed_notes(
         actual.playable_notes().collect(),
-        &actual.transforms,
+        &active,
         auris_core::PerformanceContext {
             bpm: 120.0,
             pass: 0,
@@ -743,7 +744,7 @@ fn interpretation_reads_back_in_canonical_order_and_resets_cleanly() {
         .clone();
     let kinds: Vec<_> = stack
         .iter()
-        .map(|stage| serde_json::to_value(stage).unwrap()["kind"].clone())
+        .map(|slot| serde_json::to_value(&slot.transform).unwrap()["kind"].clone())
         .collect();
     assert_eq!(
         kinds,
@@ -753,8 +754,8 @@ fn interpretation_reads_back_in_canonical_order_and_resets_cleanly() {
     assert!(edit(&mut session, clip, json!({"voicing":1.5}), None).is_err());
     edit(&mut session, clip, json!({"voicing":0,"contour":0}), None).unwrap();
     let stack = &session.project().midi_clip(clip).unwrap().1.transforms;
-    assert!(stack.iter().any(|stage| matches!(
-        stage,
+    assert!(stack.iter().any(|slot| matches!(
+        &slot.transform,
         NoteTransform::Interpretation { settings }
             if settings.contour == 0.0 && settings.voicing == 0.0 && settings.articulate == 0.25
     )));
@@ -773,7 +774,7 @@ fn interpretation_reads_back_in_canonical_order_and_resets_cleanly() {
             .1
             .transforms
             .iter()
-            .any(|stage| matches!(stage, NoteTransform::Interpretation { .. }))
+            .any(|slot| matches!(&slot.transform, NoteTransform::Interpretation { .. }))
     );
 }
 
@@ -819,7 +820,7 @@ fn the_harmonic_pedal_and_the_players_touch_read_back_and_validate() {
             .1
             .transforms
             .iter()
-            .any(|stage| matches!(stage, NoteTransform::Pedal { .. }))
+            .any(|slot| matches!(&slot.transform, NoteTransform::Pedal { .. }))
     );
 }
 
@@ -907,7 +908,7 @@ fn shape_scales_contour_swell_and_accent_together() {
     .unwrap();
     let shaped = edit(&mut session, clip, json!({"shape":0.8}), None).unwrap();
     assert_eq!(shaped["settings"]["shape"], 0.8);
-    let parts = ShapeParts::of(session.clip_transforms(clip).unwrap());
+    let parts = ShapeParts::of(&session.clip_transforms(clip).unwrap());
     assert_eq!((parts.contour, parts.swell, parts.accent), (0.8, 0.4, -0.4));
     assert!(edit(&mut session, clip, json!({"shape":0.5,"contour":0.1}), None).is_err());
 }

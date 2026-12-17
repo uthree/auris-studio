@@ -611,15 +611,14 @@ mod tests {
             .note_clips_mut()
             .unwrap()[0];
         clip.loop_end = Ticks(5000);
-        clip.transforms
-            .push(super::super::NoteTransform::Expression {
-                settings: super::super::Expression {
-                    timing: 0.4,
-                    velocity: 0.4,
-                    seed: 13,
-                    ..super::super::Expression::default()
-                },
-            });
+        clip.push_transform(super::super::NoteTransform::Expression {
+            settings: super::super::Expression {
+                timing: 0.4,
+                velocity: 0.4,
+                seed: 13,
+                ..super::super::Expression::default()
+            },
+        });
         clip.recipe = Some(super::super::ClipRecipe::new(
             super::super::ClipPreset::Lead,
             3,
@@ -652,7 +651,7 @@ mod tests {
             clip.notes[0].phonemes = vec!["l".into(), "a".into()];
             clip.notes[0].phoneme_seconds = vec![0.05, 0.2];
             clip.recipe = Some(ClipRecipe::new(ClipPreset::Lead, 42));
-            clip.transforms = vec![
+            clip.set_transforms([
                 NoteTransform::Gate { amount: 0.8 },
                 NoteTransform::Expression {
                     settings: super::super::Expression {
@@ -670,7 +669,7 @@ mod tests {
                         ..PitchPerformance::default()
                     },
                 },
-            ];
+            ]);
             clip.bend = vec![super::super::CurvePoint {
                 at: Ticks::ZERO,
                 value: 0.5,
