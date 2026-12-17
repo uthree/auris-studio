@@ -240,7 +240,7 @@ impl SettingsWindow {
                         })),
                 )
             });
-        let mut engine = FormField::new(self.t(Key::VoiceSetupVoicevox))
+        let mut engine = FormField::new(self.t(Key::VoiceSetupEngine))
             .description(self.t(Key::VoicevoxEngineNote))
             .note(state)
             .child(

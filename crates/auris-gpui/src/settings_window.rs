@@ -39,6 +39,7 @@ mod dropdown;
 mod midi;
 mod personalization;
 mod search;
+mod singing;
 mod toolbar;
 mod voicevox_engine;
 
@@ -56,6 +57,8 @@ pub enum SettingsTab {
     Keys,
     /// MIDI keyboards and how notes are recorded from them.
     Midi,
+    /// Singing synthesis backends, local voice models and lyric dictionary.
+    Singing,
     /// Language-model connection and generation settings.
     Agent,
     /// Locally recorded song choices and their corrections.
@@ -118,6 +121,10 @@ pub struct SettingsWindow {
     singer_acceleration: Acceleration,
     /// Extra folders searched for singer voices.
     voice_paths: Vec<std::path::PathBuf>,
+    /// Last voice library revision observed from the main window.
+    voice_library_revision: u64,
+    /// Registered VOICEVOX connection names found across the voice folders.
+    voicevox_connections: Vec<String>,
     /// How a bounce is written.
     export: ExportPreferences,
     /// What a click creates and what deletes.
@@ -203,6 +210,7 @@ impl SettingsWindow {
         japanese_dictionary: Option<std::path::PathBuf>,
         singer_acceleration: Acceleration,
         voice_paths: Vec<std::path::PathBuf>,
+        voice_library_revision: u64,
         export: ExportPreferences,
         panels: PanelLayout,
         agent: AgentPreferences,
@@ -218,6 +226,7 @@ impl SettingsWindow {
                 let main = main.read(cx);
                 let panels = main.panels.clone();
                 let voice_paths = main.settings.voice_paths.clone();
+                let voice_library_revision = main.voice_library_revision;
                 let auto_update = main.settings.auto_update;
                 let ports = midi::MidiPorts::of(&main.session);
                 let mut changed = false;
@@ -229,8 +238,12 @@ impl SettingsWindow {
                     this.panels = panels;
                     changed = true;
                 }
-                if this.voice_paths != voice_paths {
+                if this.voice_paths != voice_paths
+                    || this.voice_library_revision != voice_library_revision
+                {
                     this.voice_paths = voice_paths;
+                    this.voice_library_revision = voice_library_revision;
+                    this.voicevox_connections = singing::voicevox_connections(&this.voice_paths);
                     changed = true;
                 }
                 if this.auto_update != auto_update {
@@ -289,7 +302,9 @@ impl SettingsWindow {
             toolbar,
             japanese_dictionary,
             singer_acceleration,
+            voicevox_connections: singing::voicevox_connections(&voice_paths),
             voice_paths,
+            voice_library_revision,
             export,
             pointer,
             capturing: None,
@@ -637,6 +652,12 @@ impl SettingsWindow {
                 SettingsTab::Midi,
             ))
             .child(page(
+                "tab-singing",
+                Key::TabSinging,
+                IconName::Mic,
+                SettingsTab::Singing,
+            ))
+            .child(page(
                 "tab-agent",
                 Key::AgentPanel,
                 IconName::Sparkles,
@@ -678,6 +699,7 @@ impl SettingsWindow {
             SettingsTab::Personalization => (Key::PreferenceHeading, Key::PreferenceHelp),
             SettingsTab::Keys => (Key::TabKeys, Key::SettingsKeysHelp),
             SettingsTab::Midi => (Key::TabMidi, Key::SettingsMidiHelp),
+            SettingsTab::Singing => (Key::TabSinging, Key::SettingsSingingHelp),
         };
         Some(
             div()
@@ -730,7 +752,7 @@ impl SettingsWindow {
         editor_focused
     }
 
-    /// Appearance, language, editing behaviour and singer preferences.
+    /// Appearance, language and editing behaviour.
     fn render_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
         let current = self.language_preference;
@@ -751,23 +773,6 @@ impl SettingsWindow {
             language_choices,
             &current,
             |this, value, cx| this.apply_language(value, cx),
-            cx,
-        );
-        let acceleration = self.singer_acceleration;
-        let acceleration_choices = vec![
-            (
-                Acceleration::Auto,
-                self.t(Key::SingerComputeAuto).to_owned(),
-                String::new(),
-            ),
-            (Acceleration::Gpu, "GPU".to_owned(), String::new()),
-            (Acceleration::Cpu, "CPU".to_owned(), String::new()),
-        ];
-        let acceleration_control = self.dropdown(
-            "singer-compute",
-            acceleration_choices,
-            &acceleration,
-            |this, value, cx| this.apply_singer_acceleration(value, cx),
             cx,
         );
         let switch = |id: &'static str,
@@ -804,67 +809,6 @@ impl SettingsWindow {
             self.snap_note_lengths,
             |this, on, cx| this.apply_snap_note_lengths(on, cx),
         );
-        let installed_dictionary = auris_session::library::installed_dictionary();
-        let dictionary = FormField::new(self.t(Key::JapaneseDictionaryHeading))
-            .description(self.t(Key::JapaneseDictionaryNote))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(theme.atelier.typography.size_sm)
-                    .text_color(match (&self.japanese_dictionary, &installed_dictionary) {
-                        (None, None) => theme.text_muted,
-                        _ => theme.text,
-                    })
-                    .truncate()
-                    // An empty setting is not an empty state: the shipped dictionary stands in,
-                    // and the row should say which one is answering.
-                    .child(match &self.japanese_dictionary {
-                        Some(folder) => folder.display().to_string(),
-                        None => match installed_dictionary {
-                            Some(_) => self.t(Key::ValueShippedDictionary).to_string(),
-                            None => self.t(Key::ValueNotSet).to_string(),
-                        },
-                    }),
-            )
-            .child(
-                Button::new("dictionary-choose", self.t(Key::MenuChoose))
-                    .size(ControlSize::Small)
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_japanese_dictionary(cx))),
-            )
-            .child(
-                Button::new("dictionary-clear", self.t(Key::MenuClear))
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.apply_japanese_dictionary(None, cx);
-                    })),
-            );
-        let setup = |id: &'static str, label: Key, tab: VoiceSetupTab| {
-            Button::new(id, self.t(label))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_voice_setup(tab, cx)))
-        };
-        let voice_setup = FormField::new(self.t(Key::VoiceSetupTitle)).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(theme.atelier.spacing.sm)
-                .child(setup(
-                    "settings-setup-voicevox",
-                    Key::BrowserSetupVoicevox,
-                    VoiceSetupTab::Voicevox,
-                ))
-                .child(setup(
-                    "settings-setup-diffsinger",
-                    Key::BrowserSetupDiffSinger,
-                    VoiceSetupTab::DiffSinger,
-                ))
-                .child(setup(
-                    "settings-setup-leapsinger",
-                    Key::BrowserSetupLeapSinger,
-                    VoiceSetupTab::LeapSinger,
-                )),
-        );
         let pointer_note = if self.pointer.create == PointerGesture::Click {
             // Only while it applies. A standing warning about a setting nobody has chosen is a
             // line every user reads once and no user acts on.
@@ -892,14 +836,12 @@ impl SettingsWindow {
             PointerGestures::set_delete,
             cx,
         );
-        let voice_paths = self.render_voice_paths(cx);
-        let [voicevox_engine, voicevox_when_needed] = self.render_voicevox_engine(cx);
 
         let language = self.matches_section(Section::Language);
         let project = [Section::Autosave, Section::AutoUpdate, Section::Snap]
             .iter()
             .any(|section| self.matches_section(*section));
-        let general = language || project || self.matches_section(Section::Dictionary);
+        let general = language || project;
         div()
             .flex()
             .flex_col()
@@ -925,9 +867,6 @@ impl SettingsWindow {
                         })
                         .when(self.matches_section(Section::Snap), |group| {
                             group.child(snap)
-                        })
-                        .when(self.matches_section(Section::Dictionary), |group| {
-                            group.child(dictionary)
                         }),
                 )
             })
@@ -937,24 +876,6 @@ impl SettingsWindow {
                         .description(pointer_note)
                         .child(pointer_create)
                         .child(pointer_delete),
-                )
-            })
-            .when(self.matches_section(Section::Singer), |view| {
-                view.child(
-                    FormGroup::new(self.t(Key::SingerComputeHeading))
-                        .child(
-                            FormField::new(self.t(Key::SingerComputeHeading))
-                                .description(self.t(Key::SingerComputeNote))
-                                .child(acceleration_control),
-                        )
-                        .child(
-                            FormField::new(self.t(Key::BrowserVoices))
-                                .description(self.t(Key::VoiceFoldersNote))
-                                .child(voice_paths),
-                        )
-                        .child(voice_setup)
-                        .child(voicevox_engine)
-                        .child(voicevox_when_needed),
                 )
             })
             .when(self.matches_section(Section::Panels), |view| {
@@ -2218,6 +2139,7 @@ impl Render for SettingsWindow {
                 SettingsTab::Audio => self.render_audio(cx),
                 SettingsTab::Keys => self.render_keys(cx),
                 SettingsTab::Midi => self.render_midi(cx),
+                SettingsTab::Singing => self.render_singing(cx),
                 SettingsTab::Agent => self.render_agent(cx),
                 SettingsTab::Personalization => self.render_personalization(cx),
             }
@@ -2405,6 +2327,8 @@ mod tests {
         for (id, expected) in [
             ("tab-general", SettingsTab::General),
             ("tab-audio", SettingsTab::Audio),
+            ("tab-midi", SettingsTab::Midi),
+            ("tab-singing", SettingsTab::Singing),
             ("tab-agent", SettingsTab::Agent),
             ("tab-personalization", SettingsTab::Personalization),
             ("tab-keys", SettingsTab::Keys),
@@ -2435,13 +2359,20 @@ mod tests {
         cx.run_until_parked();
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
         let cx = &mut gpui::VisualTestContext::from_window(handle.into(), cx);
-        cx.simulate_resize(gpui::size(px(560.0), px(900.0)));
+        cx.simulate_resize(gpui::size(px(560.0), px(960.0)));
         cx.run_until_parked();
 
+        // Singing settings live on their own tab, not on General.
+        assert!(cx.debug_bounds("settings-setup-voicevox").is_none());
+        assert!(cx.debug_bounds("settings-add-voice-path").is_none());
+
+        crate::harness::click("tab-singing", cx);
+        cx.run_until_parked();
         assert!(cx.debug_bounds("settings-add-voice-path").is_some());
         assert!(cx.debug_bounds("settings-setup-voicevox").is_some());
         assert!(cx.debug_bounds("settings-setup-diffsinger").is_some());
         assert!(cx.debug_bounds("settings-setup-leapsinger").is_some());
+        assert!(cx.debug_bounds("dictionary-choose").is_some());
 
         crate::harness::click("settings-search", cx);
         cx.simulate_input("LeapSinger");
