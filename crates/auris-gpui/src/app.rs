@@ -1801,6 +1801,8 @@ pub struct AurisApp {
     /// The voice shelf's rows, scanned once and kept — the [`Self::clap_files`] arrangement,
     /// cleared when a voice folder is added or forgotten or an Engine's singers change.
     pub(crate) voices: Option<Vec<auris_session::ShelfVoice>>,
+    /// Incremented whenever the voice library files or searched folders change.
+    pub(crate) voice_library_revision: u64,
     /// The singers each shelf VOICEVOX connection's Engine advertised, by connection file.
     pub(crate) voicevox_shelf_catalogs:
         std::collections::HashMap<std::path::PathBuf, crate::ui::voice_shelf::ShelfCatalog>,
@@ -2355,6 +2357,7 @@ impl AurisApp {
             plugin_discovery_truncated: false,
             plugin_discovery_error: None,
             voices: None,
+            voice_library_revision: 0,
             voicevox_shelf_catalogs: std::collections::HashMap::new(),
             voicevox_shelf_pending: false,
             clap_contents: std::collections::HashMap::new(),
@@ -3933,6 +3936,7 @@ impl AurisApp {
         let dictionary = self.settings.japanese_dictionary.clone();
         let singer_acceleration = self.settings.singer_acceleration;
         let voice_paths = self.settings.voice_paths.clone();
+        let voice_library_revision = self.voice_library_revision;
         let export = self.settings.export;
         let panels = self.panels.clone();
         let agent = self.settings.agent.clone();
@@ -3967,6 +3971,7 @@ impl AurisApp {
                         dictionary,
                         singer_acceleration,
                         voice_paths,
+                        voice_library_revision,
                         export,
                         panels,
                         agent,

@@ -87,7 +87,7 @@ uv run python /path/to/auris-studio/tools/leapsinger/prepare.py \
 }
 ```
 
-パスはこのエントリからの相対です。`variant`、`sample_rate`、`hop_size`、`num_mel_bins` のデフォルトは表示値です。**Settings → General → Voice Setup → Set Up LeapSinger…** で生成したエントリを開くか、フォルダーを選びます。名前と acoustic、vocoder、辞書のパスを編集し、full または DiffSinger レイアウトと対応する hop を選びます。full レイアウトの hop は256に固定です。保存時も既存の話者名と投影埋め込みを保持します。**Test Synthesis** はワーカー上で両モデルを読み、CPUで短い母音を検査します。**Register Voice** は ONNX の入出力契約を検証し、エントリを原子的に保存して音声ライブラリへフォルダーを追加し、キャッシュしたメタデータを更新します。競合する編集ではエントリを開き直します。自動レンダーを移植可能にするため、ファイルは音声フォルダー内に解決できなければなりません。棚はマニフェストの音声名を使うため、複数バンクが同じエントリファイル名を持てます。同じエントリは **Track → Choose Voice…**、CLI、モデルツールから選べます。
+パスはこのエントリからの相対です。`variant`、`sample_rate`、`hop_size`、`num_mel_bins` のデフォルトは表示値です。**設定 → 歌声合成 → LeapSingerを設定…** で生成したエントリを開くか、フォルダーを選びます。名前と acoustic、vocoder、辞書のパスを編集し、full または DiffSinger レイアウトと対応する hop を選びます。full レイアウトの hop は256に固定です。保存時も既存の話者名と投影埋め込みを保持します。**Test Synthesis** はワーカー上で両モデルを読み、CPUで短い母音を検査します。**Register Voice** は ONNX の入出力契約を検証し、エントリを原子的に保存して音声ライブラリへフォルダーを追加し、キャッシュしたメタデータを更新します。競合する編集ではエントリを開き直します。自動レンダーを移植可能にするため、ファイルは音声フォルダー内に解決できなければなりません。棚はマニフェストの音声名を使うため、複数バンクが同じエントリファイル名を持てます。同じエントリは **Track → Choose Voice…**、CLI、モデルツールから選べます。
 
 コードは MIT ライセンスですが、配布される音響チェックポイントと NHVSing 重みには独自の規約があります。リリースのクレジットと付属規約を音声と一緒に保持し、出力と再配布の制限に従います。[LeapSinger license notice](https://github.com/wavtechyukky/LeapSinger/blob/6c99e2b4194def02888ada33c20198a16bca2eb5/LICENSE) と [NHVSing weight terms](https://github.com/wavtechyukky/NHVSing#weight-licensing) を参照してください。
 
@@ -189,7 +189,7 @@ VOICEVOX Engine 0.25.2 は子音を前の休符の半分に切り詰めること
 
 接続の出力サンプルレートは、Engine の各フレームに対して整数個のサンプルに分割できなければなりません。標準93.75 fps Engine には24000または48000 Hzを使います。44100 Hzはこのグリッドを正確に表せないため、接続の読み込み時に拒否されます。これはプロジェクトの音声出力レートとは独立した、音声接続のレートです。
 
-設定の **Set Up VOICEVOX…** ボタンは、Engine URL と query／frame-decode style ID の接続エディターを開きます。同じ画面からローカル Engine 実行ファイルを選択・起動し、`/version` と `/singers` を確認し、Auris Studio の管理 Voices フォルダーに `*.voicevox.json` エントリを保存できます。保存後は、Engine が提供する歌唱スタイルがそれぞれ独立した声として **VOICEVOX** バッジとスタイルのアイコン付きで棚に並びます。選ぶとそのスタイルがエントリに保存されます。歌手一覧を自動で問い合わせるのは同じマシン上（ループバック）の Engine だけで、別マシンへの接続は保存済みのスタイルを表示します。
+**設定 → 歌声合成 → VOICEVOXを設定…** ボタンは、Engine URL と既定の歌声の接続エディターを開きます。同じ画面からローカル Engine を起動し、`/version` と `/singers` を確認し、Auris Studio の管理 Voices フォルダーに `*.voicevox.json` エントリを保存できます（Engine 実行ファイル自体は **設定 → 歌声合成 → VOICEVOX Engine** で選びます）。保存後は、Engine が提供する歌唱スタイルがそれぞれ独立した声として **VOICEVOX** バッジとスタイルのアイコン付きで棚に並びます。選ぶとそのスタイルがエントリに保存されます。歌手一覧を自動で問い合わせるのは同じマシン上（ループバック）の Engine だけで、別マシンへの接続は保存済みのスタイルを表示します。
 
 ### Engine の起動と終了
 

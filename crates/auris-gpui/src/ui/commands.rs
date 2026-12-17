@@ -1709,6 +1709,7 @@ impl AurisApp {
     /// Rescans the voice shelf and forgets artwork, because a voice file may have changed.
     pub(crate) fn forget_voice_shelf(&mut self) {
         self.voices = None;
+        self.voice_library_revision = self.voice_library_revision.wrapping_add(1);
         self.singer_portraits.invalidate();
         self.singer_icons.invalidate();
     }
