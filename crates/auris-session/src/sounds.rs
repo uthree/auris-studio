@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 mod factory;
 
+pub(crate) use factory::factory_sound_tags;
 pub use factory::{SoundFamily, factory_sound_families, factory_sounds};
 
 use crate::SessionError;

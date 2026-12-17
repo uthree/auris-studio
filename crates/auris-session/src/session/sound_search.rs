@@ -1968,8 +1968,13 @@ fn patch_sound(origin: super::PatchOrigin, patch: crate::SoundPreset) -> Sound {
         super::PatchOrigin::User => "User sounds",
         super::PatchOrigin::Factory => "Auris factory sounds",
     };
+    let extra = match origin {
+        super::PatchOrigin::Factory => crate::sounds::factory_sound_tags(&patch.name),
+        super::PatchOrigin::User => "",
+    };
     let tags = std::iter::once(patch.instrument_id.as_str())
         .chain(patch.effects.iter().map(|effect| effect.effect_id.as_str()))
+        .chain((!extra.is_empty()).then_some(extra))
         .collect::<Vec<_>>()
         .join(" ");
     let stamp = patch_stamp(&patch);
@@ -2979,6 +2984,33 @@ mod tests {
         let factory = search(isolated_job(&session), "", Some(SoundSource::Factory));
         assert!(factory["total"].as_u64().unwrap() > 0, "{factory}");
         assert_eq!(factory["libraries"][0]["source"], "factory");
+
+        let rock = search(
+            isolated_job(&session),
+            "rock drum",
+            Some(SoundSource::Factory),
+        );
+        assert!(
+            rock["sounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "Rock drum kit"),
+            "{rock}"
+        );
+        let pop = search(
+            isolated_job(&session),
+            "pop drum",
+            Some(SoundSource::Factory),
+        );
+        assert!(
+            pop["sounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "Tight pop kit"),
+            "{pop}"
+        );
     }
 
     #[test]
