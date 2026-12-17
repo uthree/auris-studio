@@ -204,6 +204,33 @@ impl Resonators {
         }
     }
 
+    /// Shifts every mode's frequency by `ratio`, silencing any mode that would reach Nyquist.
+    /// Called at note-on when a per-pad tuning control moves off unison; allocates nothing.
+    pub(super) fn retune(&mut self, ratio: f32, rate: f32) {
+        if !ratio.is_finite() || ratio <= 0.0 || (ratio - 1.0).abs() <= 1e-6 {
+            return;
+        }
+        let nyquist = rate * 0.45;
+        for mode in self.modes.iter_mut().take(self.count) {
+            let frequency = mode.frequency * ratio;
+            if frequency >= nyquist || frequency <= 0.0 {
+                mode.pickup = 0.0;
+                continue;
+            }
+            mode.frequency = frequency;
+            let angle = 2.0 * PI * frequency / rate;
+            mode.angle = angle;
+            (mode.sine, mode.cosine) = angle.sin_cos();
+        }
+    }
+
+    /// Scales the second-decay excitation level (room ring on struck heads).
+    pub(super) fn scale_second(&mut self, scale: f32) {
+        for mode in self.modes.iter_mut().take(self.count) {
+            mode.second_gain *= scale;
+        }
+    }
+
     /// `damping` multiplies every mode's loss and `decay` divides it; `glide` is the fractional
     /// pitch raise the strike starts with.
     pub(super) fn strike(
