@@ -299,6 +299,8 @@ mod tests {
     fn png_uses_a_fixed_scale_and_contains_the_score_without_touching_a_file() {
         let mut report = Inspection {
             revision: 7,
+            content_revision: String::new(),
+            document_instance: String::new(),
             measurements: serde_json::json!({"seconds":2.0}),
             columns: 2,
             frequencies: vec![1000.0; 64],
@@ -341,6 +343,8 @@ mod tests {
         };
         let report = Inspection {
             revision: 1,
+            content_revision: String::new(),
+            document_instance: String::new(),
             measurements: serde_json::json!({"seconds":2.0}),
             columns: 1,
             frequencies: vec![1000.0; 64],
@@ -388,6 +392,8 @@ mod tests {
             .collect();
         let report = Inspection {
             revision: 1,
+            content_revision: String::new(),
+            document_instance: String::new(),
             measurements: serde_json::json!({"seconds":8.0}),
             columns: 1,
             frequencies: frequencies.clone(),

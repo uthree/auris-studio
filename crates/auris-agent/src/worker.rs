@@ -484,15 +484,6 @@ impl Bridge {
         report: &auris_session::audio_inspection::Inspection,
     ) -> Result<(String, serde_json::Value), String> {
         let presentation = toolbox::audio_inspection::present(report)?;
-        self.observe_production(
-            "inspect_audio",
-            report.revision,
-            report.measurements["start_bar"]
-                .as_u64()
-                .zip(report.measurements["bars"].as_u64()),
-            report.measurements["track"].as_u64(),
-            report.measurements.clone(),
-        )?;
         let caption = format!(
             "Historical inspection snapshot, revision {}: start_bar={}, bars={}, duration={} seconds. This may predate edits; inspect again to evaluate changed sound. Image {}x{}: the upper panel shows mel power over {} Hz (high frequency at top, dark navy=-90 dB through purple and orange to pale yellow=0 dB) with frequencies labelled at its left; the lower panel shows authored notes (MIDI {} at top, {} at bottom) with note names at its left. Time runs left to right across the selected range, with bar numbers under the notes. Refer to the matching inspect_audio tool result for measurements and score data.",
             report.revision,
@@ -838,6 +829,11 @@ impl Worker {
         ceiling: Option<auris_session::production_record::Phase>,
     ) -> Result<(), String> {
         self.bridge.seed_phase_context(document, delivered, ceiling)
+    }
+
+    /// Whether this worker's model accepts audio input and is offered `listen`.
+    pub(crate) fn hearing(&self) -> bool {
+        self.bridge.hearing()
     }
 
     /// Cancel pending model and approval work without waiting for the worker thread.
@@ -1436,6 +1432,8 @@ mod tests {
             assert_eq!(edit["command"]["action"], "inspect_audio");
             let report = auris_session::audio_inspection::Inspection {
                 revision: 9,
+                content_revision: String::new(),
+                document_instance: String::new(),
                 measurements: serde_json::json!({"seconds":2.0,"silent":true}),
                 columns: 2,
                 frequencies: vec![1000.0; 64],
@@ -1657,6 +1655,8 @@ mod tests {
             let (_, image) = bridge
                 .accept_inspection(&auris_session::audio_inspection::Inspection {
                     revision,
+                    content_revision: String::new(),
+                    document_instance: String::new(),
                     measurements: serde_json::json!({"seconds":2.0}),
                     columns: 2,
                     frequencies: vec![1000.0; 64],

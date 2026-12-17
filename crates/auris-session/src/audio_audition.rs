@@ -195,6 +195,8 @@ struct Excerpt {
 pub struct ListeningJob {
     owner: Arc<()>,
     revision: u64,
+    content_revision: String,
+    document_instance: String,
     render: RenderJob,
     range: Range,
     solo_tracks: Vec<(TrackId, String)>,
@@ -525,6 +527,8 @@ impl Session {
         Ok(ListeningJob {
             owner: self.listening.owner.clone(),
             revision: self.revision(),
+            content_revision: self.agent_document_revision()?,
+            document_instance: self.document_instance().to_owned(),
             render: self.render_job_at(Some(f64::from(AUDITION_SAMPLE_RATE))),
             range,
             solo_tracks,
@@ -632,7 +636,9 @@ impl ListeningJob {
             .map(|(id, name)| json!({"track": id.0, "name": name}))
             .collect();
         let report = json!({
-            "audition_id":excerpt.id,"revision":excerpt.revision,"range":excerpt.range,
+            "audition_id":excerpt.id,"revision":excerpt.revision,
+            "content_revision":self.content_revision,"document_instance":self.document_instance,
+            "range":excerpt.range,
             "solo_tracks":solo_summary,
             "compare_to":self.previous.as_ref().map(|entry| &entry.id),
             "clips":entries,
