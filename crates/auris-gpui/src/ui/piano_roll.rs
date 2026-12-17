@@ -2643,21 +2643,22 @@ pub(super) fn paint_track_extent(
 /// from the clip in hand so which clip a selection belongs to still reads at a glance.
 pub(super) const NEIGHBOUR_ALPHA: f32 = 0.6;
 
-/// How solid the performed score is over its editable source.
+/// Opacity of the performed-note outline over its editable source.
 ///
-/// Lower than neighbouring clips' notes because this layer sits *over* opaque source notes. Where a
-/// transform moves or adds a note it remains legible against the lane; where the result overlaps
-/// its source it stays subordinate and leaves the editable note's velocity colour visible.
-const PERFORMANCE_OVERLAY_ALPHA: f32 = 0.28;
+/// Outlines carry no fill, so they stay near-opaque to read clearly over both the lane
+/// background and the solid editable notes underneath.
+pub(super) const PERFORMANCE_OVERLAY_ALPHA: f32 = 0.9;
 
-fn paint_flat_notes(
-    window: &mut Window,
+/// Stroke width of the performed-note outline over its editable source.
+pub(super) const PERFORMANCE_OVERLAY_STROKE: f32 = 1.5;
+
+fn for_each_visible_note(
     bounds: Bounds<Pixels>,
     clip_start: Ticks,
     notes: &[Note],
     view: &TimelineView,
     pitch_view: &PitchView,
-    colour: impl Fn(&Note) -> gpui::Hsla,
+    mut paint: impl FnMut(&Note, Bounds<Pixels>),
 ) {
     for note in notes {
         let x = bounds.origin.x + view.tick_to_x(clip_start + note.start);
@@ -2671,14 +2672,12 @@ fn paint_flat_notes(
         {
             continue;
         }
-        paint::rounded_rect(
-            window,
+        paint(
+            note,
             Bounds {
                 origin: point(x, y + px(1.0)),
                 size: size(width, px((pitch_view.row_height - 2.0).max(2.0))),
             },
-            Metrics::RADIUS_XS,
-            colour(note),
         );
     }
 }
@@ -2696,19 +2695,26 @@ fn paint_neighbour_notes(
     theme: &Theme,
 ) {
     for (clip_start, _, notes) in neighbours {
-        paint_flat_notes(
-            window,
+        for_each_visible_note(
             bounds,
             *clip_start,
             notes,
             view,
             pitch_view,
-            |note| Theme::translucent(theme.velocity_color(note.velocity), NEIGHBOUR_ALPHA),
+            |note, note_bounds| {
+                paint::rounded_rect(
+                    window,
+                    note_bounds,
+                    Metrics::RADIUS_XS,
+                    Theme::translucent(theme.velocity_color(note.velocity), NEIGHBOUR_ALPHA),
+                );
+            },
         );
     }
 }
 
-/// Draws the heard notes over their editable source without adding hit targets or edit chrome.
+/// Draws the heard notes as outlines over their editable source so solid fills always mark the
+/// stored notes that gestures act on.
 fn paint_performance_overlay(
     window: &mut Window,
     bounds: Bounds<Pixels>,
@@ -2718,9 +2724,23 @@ fn paint_performance_overlay(
     pitch_view: &PitchView,
     theme: &Theme,
 ) {
-    paint_flat_notes(window, bounds, clip_start, notes, view, pitch_view, |_| {
-        Theme::translucent(theme.accent, PERFORMANCE_OVERLAY_ALPHA)
-    });
+    let colour = Theme::translucent(theme.accent, PERFORMANCE_OVERLAY_ALPHA);
+    for_each_visible_note(
+        bounds,
+        clip_start,
+        notes,
+        view,
+        pitch_view,
+        |_, note_bounds| {
+            paint::rounded_outline(
+                window,
+                note_bounds,
+                Metrics::RADIUS_XS,
+                px(PERFORMANCE_OVERLAY_STROKE),
+                colour,
+            );
+        },
+    );
 }
 
 /// Distance from a note's ends to the velocity bar inside it.
