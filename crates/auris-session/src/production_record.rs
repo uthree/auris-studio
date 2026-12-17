@@ -355,20 +355,49 @@ impl Record {
         track: Option<u64>,
         result: Value,
     ) {
-        if state["session_revision"].as_u64() != Some(revision)
-            || !state["revision"].is_string()
-            || !state["document_instance"].is_string()
+        if state["session_revision"].as_u64() != Some(revision) {
+            return;
+        }
+        let (Some(content_revision), Some(instance)) = (
+            state["revision"].as_str(),
+            state["document_instance"].as_str(),
+        ) else {
+            return;
+        };
+        self.observe_with_identity(
+            content_revision,
+            instance,
+            revision,
+            tool,
+            range,
+            track,
+            result,
+        );
+    }
+
+    /// Retain a genuine tool response that carries its own session-captured content revision
+    /// and document instance, even when no `inspect_project` ran after the latest edit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_with_identity(
+        &mut self,
+        content_revision: &str,
+        instance: &str,
+        revision: u64,
+        tool: &str,
+        range: Option<(u64, u64)>,
+        track: Option<u64>,
+        result: Value,
+    ) {
+        if content_revision.is_empty()
+            || instance.is_empty()
             || serde_json::to_vec(&result).map_or(true, |b| b.len() > 16 * 1024)
         {
             return;
         }
         self.evidence.push(Evidence {
             tool: tool.into(),
-            revision: state["revision"].as_str().unwrap_or_default().into(),
-            instance: state["document_instance"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
+            revision: content_revision.into(),
+            instance: instance.into(),
             session_revision: revision,
             range,
             track,
@@ -401,7 +430,7 @@ impl Record {
             .map(|e| json!({"observation":e,"status":if current(e) {"current"} else {"stale"}}))
             .collect();
         let coverage: Vec<_> = state["verification_regions"].as_array().into_iter().flatten().map(|region| {
-            let measured = self.evidence.iter().any(|e| current(e) && e.tool == "inspect_audio" && e.track.is_none()
+            let measured = self.evidence.iter().any(|e| current(e) && matches!(e.tool.as_str(), "inspect_audio" | "listen") && e.track.is_none()
                 && region["kind"] != "loop_join" && e.range.is_some_and(|(start,bars)| {
                     region["start_bar"].as_u64().is_some_and(|s| start <= s)
                     && region["end_bar"].as_u64().is_some_and(|end| start.saturating_add(bars) >= end)
@@ -859,6 +888,38 @@ mod tests {
         let mut undone = state.clone();
         undone["session_revision"] = 6.into();
         assert_eq!(record.view(&undone)["evidence"][0]["status"], "stale");
+    }
+    #[test]
+    fn full_mix_listen_satisfies_coverage_while_solo_listen_does_not() {
+        let mut record = Record::default();
+        let state = json!({"revision":"r9","session_revision":9,"document_instance":"inst",
+            "verification_regions":[{"kind":"section","start_bar":1,"end_bar":5}]});
+        record.observe_with_identity(
+            "r9",
+            "inst",
+            9,
+            "listen",
+            Some((1, 4)),
+            Some(2),
+            json!({"audition_id":"a1"}),
+        );
+        assert_eq!(
+            record.view(&state)["coverage"][0]["measurement"],
+            "unverified",
+            "solo listening must not mark the full mix verified"
+        );
+        record.observe_with_identity(
+            "r9",
+            "inst",
+            9,
+            "listen",
+            Some((1, 4)),
+            None,
+            json!({"audition_id":"a2"}),
+        );
+        let view = record.view(&state);
+        assert_eq!(view["coverage"][0]["measurement"], "current");
+        assert_eq!(view["coverage"][0]["human_listening"], "unverified");
     }
     fn enter(record: &mut Record, phase: &str) -> Result<(), String> {
         record.update(

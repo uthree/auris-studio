@@ -296,15 +296,30 @@ impl Bridge {
         &self,
         tool: &str,
         revision: u64,
+        identity: Option<(&str, &str)>,
         range: Option<(u64, u64)>,
         track: Option<u64>,
         result: Value,
     ) -> Result<(), String> {
         self.with_production(
             |state| {
-                state
-                    .record
-                    .observe(&state.document, tool, revision, range, track, result);
+                if let Some((content_revision, instance)) =
+                    identity.filter(|(rev, inst)| !rev.is_empty() && !inst.is_empty())
+                {
+                    state.record.observe_with_identity(
+                        content_revision,
+                        instance,
+                        revision,
+                        tool,
+                        range,
+                        track,
+                        result,
+                    );
+                } else {
+                    state
+                        .record
+                        .observe(&state.document, tool, revision, range, track, result);
+                }
                 Ok(())
             },
             true,

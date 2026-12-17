@@ -2504,6 +2504,8 @@ fn compose_guided(
         };
         let epoch = Instant::now();
         let worker = crate::Worker::spawn_workshop(phase_prefs.clone(), epoch)?;
+        wait_for_worker_ready(&worker, cancel, &mut deadline, &mut log)?;
+        let hearing = worker.hearing();
         let mut opening = base_assignment.clone();
         let mut score_engaged = false;
         const HOST_SCORE_REASON: &str = "Starting score phase for a new song.";
@@ -2547,7 +2549,7 @@ fn compose_guided(
                     Phase::Score,
                     record.phase.as_ref().and_then(|state| state.writing_order),
                     &inspect_doc["style"],
-                    may_hear,
+                    hearing,
                     true,
                 )
                 .into();
@@ -2559,9 +2561,15 @@ fn compose_guided(
                 {
                     opening["installed_voices"] = voices;
                 }
-                opening["phase_scope"] = json!(
-                    "SCORE PHASE ONLY. production_record is already in the score phase, and current_project, phase_instructions, and installed_voices are supplied above (no need to call inspect_project, production_record read/enter_phase, or list_voices first). Complete ONLY the score phase (set style/tempo/meter in one edit_timeline set_style call, write all sections/key/chords in one set_harmony call, create foreground and plain guide tracks with setup_tracks, write melody/lyrics, synthesize vocals if vocal, register roles with production_record set_roles, and run melody_shape with score:true clean). Do NOT arrange backing tracks or mix — stop and reply briefly once the score phase is complete, and the host will immediately launch dedicated Arrangement and Mix workers in fresh sessions."
-                );
+                opening["phase_scope"] = if hearing {
+                    json!(
+                        "SCORE PHASE ONLY. production_record is already in the score phase, and current_project, phase_instructions, and installed_voices are supplied above (no need to call inspect_project, production_record read/enter_phase, or list_voices first). Complete ONLY the score phase (set style/tempo/meter in one edit_timeline set_style call, write all sections/key/chords in one set_harmony call, create foreground and plain guide tracks with setup_tracks, write melody/lyrics, synthesize vocals if vocal, register roles with production_record set_roles, run melody_shape with score:true clean, then call listen on full representative sections — 4 to 8 bars or named sections such as Verse and Chorus, not 1-2 bar snippets — fix any awkward contour, rhythm or sung diction by ear, and verify edits with compare_to). Do NOT arrange backing tracks or mix — stop and reply briefly once the score phase is complete, and the host will immediately launch dedicated Arrangement and Mix workers in fresh sessions."
+                    )
+                } else {
+                    json!(
+                        "SCORE PHASE ONLY. production_record is already in the score phase, and current_project, phase_instructions, and installed_voices are supplied above (no need to call inspect_project, production_record read/enter_phase, or list_voices first). Complete ONLY the score phase (set style/tempo/meter in one edit_timeline set_style call, write all sections/key/chords in one set_harmony call, create foreground and plain guide tracks with setup_tracks, write melody/lyrics, synthesize vocals if vocal, register roles with production_record set_roles, and run melody_shape with score:true clean). Do NOT arrange backing tracks or mix — stop and reply briefly once the score phase is complete, and the host will immediately launch dedicated Arrangement and Mix workers in fresh sessions."
+                    )
+                };
             }
             Some(phase @ (Phase::Arrangement | Phase::Mix)) => {
                 let mut record = carried_record.take().unwrap_or_default();
@@ -2596,7 +2604,7 @@ fn compose_guided(
                     phase,
                     None,
                     &inspect_doc["style"],
-                    may_hear,
+                    hearing,
                     phase == Phase::Arrangement,
                 )
                 .into();
@@ -2613,17 +2621,29 @@ fn compose_guided(
                                 .push(json!(listed.preset.name));
                         }
                         opening["performance_presets"] = serde_json::Value::Object(by_family);
-                        json!(
-                            "ARRANGEMENT PHASE ONLY. The score is complete and locked, and production_record is already in the arrangement phase (current_project and performance_presets are supplied above; no need to call inspect_project or enter_phase again). Complete ONLY the arrangement phase (delete the guide track, choose instruments, write section-by-section backing and drums, apply performance presets across tracks in ONE set_performance batch with edits:[{track,preset,...}], add sound-completing inserts like guitar_amp, check arrangement_shape and lint_project). Do NOT mix or call normalize_mix; finish with a short summary once the arrangement is complete so the host can hand off immediately to a fresh Mix worker."
-                        )
+                        if hearing {
+                            json!(
+                                "ARRANGEMENT PHASE ONLY. The score is complete and locked, and production_record is already in the arrangement phase (current_project and performance_presets are supplied above; no need to call inspect_project or enter_phase again). Complete ONLY the arrangement phase (delete the guide track, choose instruments, write section-by-section backing and drums, apply performance presets across tracks in ONE set_performance batch with edits:[{track,preset,...}], add sound-completing inserts like guitar_amp, check arrangement_shape and lint_project, then call listen on full contrasting sections — 4 to 8 bars: a quiet section, the chorus/drop transition, and the ending with include_tail:true — using tracks solo when diagnosing groove or clashes, fixing what sounds weak or harsh, and verifying with compare_to; no separate inspect_audio is needed on ranges listen already covers). Do NOT mix or call normalize_mix; finish with a short summary once the arrangement is complete so the host can hand off immediately to a fresh Mix worker."
+                            )
+                        } else {
+                            json!(
+                                "ARRANGEMENT PHASE ONLY. The score is complete and locked, and production_record is already in the arrangement phase (current_project and performance_presets are supplied above; no need to call inspect_project or enter_phase again). Complete ONLY the arrangement phase (delete the guide track, choose instruments, write section-by-section backing and drums, apply performance presets across tracks in ONE set_performance batch with edits:[{track,preset,...}], add sound-completing inserts like guitar_amp, check arrangement_shape and lint_project). Do NOT mix or call normalize_mix; finish with a short summary once the arrangement is complete so the host can hand off immediately to a fresh Mix worker."
+                            )
+                        }
                     }
                     Phase::Mix => {
                         if let Ok(mixer) = live_mixer_snapshot(&mut session) {
                             opening["current_mixer_graph"] = mixer;
                         }
-                        json!(
-                            "MIX PHASE ONLY. The score and arrangement are complete and locked, and production_record is already in the mix phase (current_project and current_mixer_graph are supplied above; no need to call inspect_project, enter_phase or mixer_graph read first). Balance levels and panning, add style effects and shared reverb/delay return buses, run mix_balance and resolve warnings, finish with normalize_mix, run lint_project with audio true, and measure the final mix with inspect_audio (or listen when offered). Finish with a short description in the user's language."
-                        )
+                        if hearing {
+                            json!(
+                                "MIX PHASE ONLY. The score and arrangement are complete and locked, and production_record is already in the mix phase (current_project and current_mixer_graph are supplied above; no need to call inspect_project, enter_phase or mixer_graph read first). Balance levels and panning, add style effects and shared reverb/delay return buses, run mix_balance and resolve warnings, run normalize_mix and lint_project with audio true, then call listen on full representative sections (the loudest chorus/drop 4 to 8 bars, a quieter section, and the ending with include_tail:true — not 1-2 bar snippets) to catch and fix balance, masking, harshness or space issues by ear, using tracks solo to isolate clashes, re-running normalize_mix after mix edits, and verifying improvements with compare_to (listen also records full-mix measurement coverage, so no duplicate inspect_audio is needed on ranges listen covers). Finish with a short description in the user's language."
+                            )
+                        } else {
+                            json!(
+                                "MIX PHASE ONLY. The score and arrangement are complete and locked, and production_record is already in the mix phase (current_project and current_mixer_graph are supplied above; no need to call inspect_project, enter_phase or mixer_graph read first). Balance levels and panning, add style effects and shared reverb/delay return buses, run mix_balance and resolve warnings, finish with normalize_mix, run lint_project with audio true, and measure the final mix with inspect_audio. Finish with a short description in the user's language."
+                            )
+                        }
                     }
                     Phase::Score => unreachable!(),
                 };
@@ -2983,6 +3003,50 @@ fn compose_guided(
     session
         .finish_workshop_candidate(&folder, idea(&candidate.direction), cancel)
         .map_err(Into::into)
+}
+
+/// Waits for a freshly spawned worker's startup preflight (`ready` event) so `worker.hearing()`
+/// reflects the model's real audio capability before opening phase instructions are assembled.
+fn wait_for_worker_ready(
+    worker: &crate::Worker,
+    cancel: &AtomicBool,
+    deadline: &mut ComposerDeadline,
+    log: &mut composer_log::Log,
+) -> Result<(), AttemptError> {
+    loop {
+        if cancel.load(Ordering::Acquire) {
+            log.note("cancelled", json!(null));
+            return Err("Cancelled".into());
+        }
+        if deadline.expired(Instant::now()) {
+            log.note("timed_out", json!(null));
+            return Err("Candidate worker timed out before becoming ready".into());
+        }
+        match worker.try_recv() {
+            Ok(event) => {
+                deadline.heard(Instant::now());
+                log.observe(&event);
+                match event["event"].as_str().unwrap_or_default() {
+                    "ready" => return Ok(()),
+                    "error" => {
+                        let message = event["message"]
+                            .as_str()
+                            .unwrap_or("Candidate failed")
+                            .to_owned();
+                        return Err(if crate::tool_calls::limit_from_error(&message).is_some() {
+                            AttemptError::permanent(message)
+                        } else {
+                            message.into()
+                        });
+                    }
+                    "ended" => return Err("Candidate ended before becoming ready".into()),
+                    _ => {}
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => return Err("Candidate worker stopped".into()),
+        }
+    }
 }
 
 /// The tool allowance as the composer is told it with its assignment.
@@ -5866,6 +5930,25 @@ mod tests {
         assert!(
             requests.iter().any(|r| r.contains("\"include_tail\"")),
             "expected listen schema from tool_help"
+        );
+        // Full-mix listen evidence was retained in production.json even without a preceding inspect_project.
+        let saved: auris_session::production_record::Record =
+            serde_json::from_slice(&std::fs::read(dir.path().join("1").join(RECORD)).unwrap())
+                .unwrap();
+        assert!(
+            saved
+                .evidence
+                .iter()
+                .any(|entry| entry.tool == "listen" && entry.track.is_none()),
+            "expected listen evidence in production.json: {:?}",
+            saved.evidence
+        );
+        // Hearing phase_scope prompts mention listen directly.
+        assert!(
+            requests
+                .iter()
+                .any(|r| r.contains("call listen on full representative sections")),
+            "expected hearing phase_scope to name listen"
         );
     }
 }
