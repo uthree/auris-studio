@@ -424,6 +424,10 @@ pub enum Drag {
         track: Option<TrackId>,
         /// The slot in hand. Its *position* moves during the gesture, so the id is what is held.
         slot: EffectSlotId,
+        /// Whether a click without reordering toggles inline expansion in the inspector.
+        toggle_on_click: bool,
+        /// Set once the slot has moved to a different position during this drag.
+        moved: bool,
     },
     /// Dragging one of a clip's edges.
     ClipResize {
@@ -699,6 +703,8 @@ pub enum Drag {
         clip: ClipId,
         /// Slot being moved.
         slot: PerformanceSlotId,
+        /// Set once the slot has moved to a different position during this drag.
+        moved: bool,
     },
     /// Dragging an inline performance slot parameter bar sideways.
     PerformanceParam {
@@ -2833,6 +2839,26 @@ impl AurisApp {
         if drag.edit().is_some() {
             // A gesture that changed nothing records no undo step and triggers no rebuild.
             self.session.end_transaction();
+        }
+        // A click on an inspector chain slot header that did not reorder the chain toggles
+        // its inline parameter disclosure.
+        match &drag {
+            Drag::EffectReorder {
+                slot,
+                toggle_on_click: true,
+                moved: false,
+                ..
+            } => {
+                self.toggle_effect_slot_expanded(*slot);
+            }
+            Drag::PerformanceReorder {
+                clip,
+                slot,
+                moved: false,
+            } => {
+                self.toggle_performance_slot_expanded(*clip, *slot);
+            }
+            _ => {}
         }
         // A press on empty arrangement begins a sweep, and a sweep that never travelled was a
         // click — which on a timeline means "play from here". Decided on release rather than on

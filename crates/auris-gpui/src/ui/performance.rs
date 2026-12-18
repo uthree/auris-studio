@@ -955,11 +955,14 @@ impl AurisApp {
             let header = div()
                 .debug_selector(move || format!("perf-slot-row-{}", slot_id.0))
                 .flex()
+                .flex_shrink_0()
+                .min_w_0()
                 .items_center()
                 .gap_1()
                 .h(crate::theme::Metrics::CONTROL_HEIGHT)
                 .px_1()
                 .rounded(crate::theme::Metrics::RADIUS_SM)
+                .cursor_pointer()
                 .when(expanded, |this| {
                     this.bg(theme.surface_sunken)
                         .border_1()
@@ -975,6 +978,7 @@ impl AurisApp {
                             this.begin_drag(Drag::PerformanceReorder {
                                 clip,
                                 slot: slot_id,
+                                moved: false,
                             });
                             cx.notify();
                         }
@@ -1084,10 +1088,25 @@ impl AurisApp {
                         )),
                 );
 
-            let mut slot_box = div().flex().flex_col().gap_1().child(header);
+            let mut slot_box = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_1()
+                .child(header);
             if let Some(body) = inline_body {
-                slot_box =
-                    slot_box.child(div().pl_2().pb_1().flex().flex_col().gap_1().children(body));
+                slot_box = slot_box.child(
+                    div()
+                        .pl_2()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .gap_1()
+                        .children(body),
+                );
             }
             rows.push(slot_box.into_any_element());
         }
@@ -1709,6 +1728,66 @@ mod tests {
             assert_eq!(this.session.midi_clip(clip).unwrap().notes, original);
             assert!(!this.session.clip_transforms(clip).unwrap().is_empty());
         });
+    }
+
+    #[gpui::test]
+    fn builtin_effects_expand_inline_on_add_click_and_drag_edit(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        let slot = app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(track);
+            this.select_clip(Some(clip));
+            this.add_effect_to(Some(track), "auris.fx.delay");
+            this.project().track(track).unwrap().mixer.effects[0].id
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(2400.0)));
+        paint(&app, cx);
+
+        // Adding a built-in effect expands it inline immediately without opening a popup window.
+        assert!(cx.debug_bounds("fx-inline-param-0").is_some());
+        app.read_with(cx, |this, _| {
+            assert!(this.plugin_window.is_none());
+            assert!(this.expanded_effect_slots.contains(&slot));
+        });
+
+        // Dragging an inline parameter slider edits the effect and undoes in one step.
+        let target = ParamTarget::Effect {
+            track: Some(track),
+            slot,
+            param: ParamId(0),
+        };
+        let descriptor = app.update(cx, |this, _| {
+            this.session.effect_descriptors(slot)[0].clone()
+        });
+        let before = app.read_with(cx, |this, _| this.session.param_value(target, &descriptor));
+        let center = cx.debug_bounds("fx-inline-param-0").unwrap().center();
+        drag(cx, center, point(center.x + px(40.0), center.y));
+        paint(&app, cx);
+        app.update(cx, |this, _| {
+            let after = this.session.param_value(target, &descriptor);
+            assert!(
+                (after - before).abs() > 1e-4,
+                "expected inline drag to move parameter"
+            );
+            this.session.undo();
+            let undone = this.session.param_value(target, &descriptor);
+            assert!((undone - before).abs() < 1e-4);
+        });
+
+        // Clicking the effect name collapses and re-expands the slot inline.
+        let slot_key = crate::ui::inspector::insert_element_key(Some(slot));
+        let name_sel: &'static str = Box::leak(format!("insert-name-{slot_key}").into_boxed_str());
+        click(name_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(!this.expanded_effect_slots.contains(&slot));
+        });
+        click(name_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.expanded_effect_slots.contains(&slot));
+        });
+        assert!(cx.debug_bounds("fx-inline-param-0").is_some());
     }
 
     #[test]

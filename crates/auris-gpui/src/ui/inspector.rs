@@ -674,12 +674,44 @@ impl AurisApp {
                 track: Some(track_id),
                 slot: slot_id,
             };
+            let is_hosted = self
+                .project()
+                .track(track_id)
+                .and_then(|t| t.mixer.effects.iter().find(|s| s.id == slot_id))
+                .is_some_and(EffectSlot::is_hosted);
             let expanded = self.expanded_effect_slots.contains(&slot_id);
             let inline_body = if expanded {
-                const INLINE_EFFECT_PARAM_LIMIT: usize = 24;
+                const HOSTED_INLINE_PARAM_LIMIT: usize = 24;
                 let descriptors = self.session.effect_descriptors(slot_id);
-                let shown = descriptors.len().min(INLINE_EFFECT_PARAM_LIMIT);
-                let mut body = self.param_controls(
+                let shown = if is_hosted {
+                    descriptors.len().min(HOSTED_INLINE_PARAM_LIMIT)
+                } else {
+                    descriptors.len()
+                };
+                let mut body = Vec::new();
+                if self.session.effect_wants_sidechain(Some(track_id), slot_id) {
+                    let source_name = self
+                        .session
+                        .effect_sidechain(Some(track_id), slot_id)
+                        .and_then(|id| self.project().track(id))
+                        .map(|entry| entry.name.clone())
+                        .unwrap_or_else(|| self.t(Key::ValueNotSet).to_string());
+                    body.push(
+                        crate::ui::widgets::picker_row(
+                            ("fx-inline-sidechain", slot_index),
+                            self.t(Key::MenuSidechain),
+                            source_name,
+                            crate::ui::widgets::RowColumn::Equal,
+                            crate::ui::widgets::PickerBehavior::Menu,
+                            &theme,
+                            Self::opens_menu(cx, move |this, at| {
+                                this.sidechain_menu(at, Some(track_id), slot_id)
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                body.extend(self.param_controls(
                     &descriptors[..shown],
                     move |param| ParamTarget::Effect {
                         track: Some(track_id),
@@ -688,9 +720,9 @@ impl AurisApp {
                     },
                     "fx-inline",
                     cx,
-                );
-                if descriptors.len() > INLINE_EFFECT_PARAM_LIMIT {
-                    let remaining = descriptors.len() - INLINE_EFFECT_PARAM_LIMIT;
+                ));
+                if descriptors.len() > shown {
+                    let remaining = descriptors.len() - shown;
                     let more_label = match self.language() {
                         auris_i18n::Language::Japanese => {
                             format!("すべてのパラメータを開く (+{remaining})")
@@ -723,11 +755,14 @@ impl AurisApp {
             let header = div()
                 .debug_selector(move || format!("insert-editor-row-{slot_index}"))
                 .flex()
+                .flex_shrink_0()
+                .min_w_0()
                 .items_center()
                 .gap_1()
                 .h(Metrics::CONTROL_HEIGHT)
                 .px_1()
                 .rounded(Metrics::RADIUS_SM)
+                .cursor_pointer()
                 .when(expanded, |this| {
                     this.bg(theme.surface_sunken)
                         .border_1()
@@ -742,11 +777,13 @@ impl AurisApp {
                     gpui::MouseButton::Left,
                     cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         // Row controls handle their press first; the parent can begin a
-                        // reorder only when no other drag has claimed the gesture.
+                        // reorder (or toggle expansion on click) when no other drag claimed it.
                         if this.drag.is_none() {
                             this.begin_drag(Drag::EffectReorder {
                                 track: Some(track_id),
                                 slot: slot_id,
+                                toggle_on_click: true,
+                                moved: false,
                             });
                             cx.notify();
                         }
@@ -824,6 +861,7 @@ impl AurisApp {
                 .child(
                     div()
                         .id(("insert-name", slot_index))
+                        .debug_selector(move || format!("insert-name-{slot_index}"))
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -834,10 +872,25 @@ impl AurisApp {
                 .child(self.plugin_editor_button(("insert-open", slot_index), subject, cx))
                 .child(self.plugin_menu_button(("insert-menu", slot_index), subject, name, cx));
 
-            let mut slot_box = div().flex().flex_col().gap_1().child(header);
+            let mut slot_box = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_1()
+                .child(header);
             if let Some(body) = inline_body {
-                slot_box =
-                    slot_box.child(div().pl_2().pb_1().flex().flex_col().gap_1().children(body));
+                slot_box = slot_box.child(
+                    div()
+                        .pl_2()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .gap_1()
+                        .children(body),
+                );
             }
             insert_controls.push(slot_box.into_any_element());
         }
@@ -1349,8 +1402,13 @@ impl AurisApp {
     /// a track strip can be on screen at once, and neither should have to move the selection to
     /// say which one it is.
     pub(crate) fn add_effect_to(&mut self, track: Option<TrackId>, effect_id: &str) {
-        if let Err(error) = self.session.add_effect(track, effect_id) {
-            self.set_failed_status(self.failure(Key::MenuAddEffect, &error));
+        match self.session.add_effect(track, effect_id) {
+            Ok(slot_id) => {
+                self.expanded_effect_slots.insert(slot_id);
+            }
+            Err(error) => {
+                self.set_failed_status(self.failure(Key::MenuAddEffect, &error));
+            }
         }
     }
 
@@ -1466,7 +1524,7 @@ impl AurisApp {
         over: Option<EffectSlotId>,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(Drag::EffectReorder { track, slot }) = self.drag else {
+        let Some(Drag::EffectReorder { track, slot, .. }) = self.drag else {
             return;
         };
         if over_track != track {
@@ -1475,6 +1533,9 @@ impl AurisApp {
         let Some(delta) = reorder_delta(&self.chain_slots(track), slot, over) else {
             return;
         };
+        if let Some(Drag::EffectReorder { moved, .. }) = self.drag.as_mut() {
+            *moved = true;
+        }
         self.move_effect(track, slot, delta);
         cx.notify();
     }
@@ -1552,7 +1613,7 @@ impl AurisApp {
         over: Option<PerformanceSlotId>,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(Drag::PerformanceReorder { clip, slot }) = self.drag else {
+        let Some(Drag::PerformanceReorder { clip, slot, .. }) = self.drag else {
             return;
         };
         if over_clip != clip {
@@ -1566,6 +1627,9 @@ impl AurisApp {
         let Some(delta) = reorder_delta(&chain, slot, over) else {
             return;
         };
+        if let Some(Drag::PerformanceReorder { moved, .. }) = self.drag.as_mut() {
+            *moved = true;
+        }
         self.move_performance_slot(clip, slot, delta);
         cx.notify();
     }
@@ -1577,6 +1641,7 @@ impl AurisApp {
             Some(Drag::PerformanceReorder {
                 clip: held_clip,
                 slot: held_slot,
+                ..
             }) if held_clip == clip && held_slot == slot
         )
     }
