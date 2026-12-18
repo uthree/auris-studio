@@ -96,6 +96,9 @@ pub struct Candidate {
     pub direction: Direction,
     /// True only after document, assets and audition have been saved.
     pub ready: bool,
+    /// Persistent production notes, retained even on successful completion.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<ProductionIssue>,
     /// Failure retained across reopening.
     pub error: Option<String>,
     /// Automatic recoveries consumed since the last explicit recovery request.
@@ -110,6 +113,69 @@ pub struct Candidate {
     /// What producing it has cost so far, across every attempt.
     #[serde(default)]
     pub production: Production,
+}
+
+/// A composer-reported deviation from the assignment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProductionIssue {
+    /// What the user requested, including the part where relevant.
+    pub requested: String,
+    /// What was used instead, or what remains missing.
+    pub actual: String,
+    /// Cause or relevant limitation.
+    pub reason: String,
+    /// True if the request remains unfulfilled.
+    pub unmet: bool,
+}
+
+impl ProductionIssue {
+    /// Keep reports compact and single-line on the candidate card.
+    pub fn validate(&self) -> Result<(), String> {
+        for field in [&self.requested, &self.actual, &self.reason] {
+            if field.trim().is_empty()
+                || field.chars().count() > 160
+                || field.chars().any(char::is_control)
+            {
+                return Err("Each issue field needs 1..160 printable characters".into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Candidate {
+    /// Failed sound-related calls are historical evidence, including recovered retries.
+    pub fn sound_failures(&self) -> Vec<(&str, u64)> {
+        self.tools
+            .iter()
+            .filter_map(|(tool, usage)| {
+                let action = tool.rsplit('.').next()?;
+                (usage.failed > 0
+                    && matches!(
+                        action,
+                        "setup_tracks"
+                            | "set_instrument"
+                            | "set_singer_voice"
+                            | "sing"
+                            | "effects"
+                            | "set_effect"
+                            | "search_instruments"
+                            | "search_instruments_batch"
+                    ))
+                .then_some((action, usage.failed))
+            })
+            .collect()
+    }
+
+    /// Keep the latest report for each requirement across retries.
+    pub fn record_issue(&mut self, issue: ProductionIssue) {
+        self.issues.retain(|old| old.requested != issue.requested);
+        self.issues.push(issue);
+        if self.issues.len() > 32 {
+            self.issues.remove(0);
+        }
+    }
 }
 
 /// The time and tokens a candidate's production has spent, summed over its attempts.
@@ -1229,6 +1295,7 @@ mod tests {
                     },
                     ready,
                     error: None,
+                    issues: Vec::new(),
                     recoveries: 0,
                     tools: Default::default(),
                     feedback: None,

@@ -80,6 +80,7 @@ fn candidate(id: u64, parent: Option<u64>, ready: bool) -> Candidate {
             inputs: Vec::new(),
         },
         error: None,
+        issues: Vec::new(),
         recoveries: 0,
         tools: Default::default(),
         feedback: None,
