@@ -11,10 +11,11 @@ Fast (often 170 to 200 BPM), dense and wide-ranged melodies, rhythmic hits (キ�
 
 ## Arrangement
 
-- Drums drive: a busy kick, sixteenth hats, a two-beat (kick and snare alternating on eighths) or four-on-the-floor chorus. Bass in eighths or sixteenths, locking with the kick. Distorted or bright guitars (`rock_rhythm_guitar`, `lead_guitar`), a synth lead or arpeggio (`synth_lead`, `synth_arp_tight`), strings for the chorus lift.
+- Drums drive: choose `Tight pop kit` (or `Rock drum kit` for heavier guitars) via `search_instruments` so crashes and kicks stay crisp at high tempo; write a busy kick, sixteenth hats, a two-beat (kick and snare alternating on eighths) or four-on-the-floor chorus. Bass in eighths or sixteenths, locking with the kick. Distorted or bright guitars (`rock_rhythm_guitar`, `lead_guitar`), a synth lead or arpeggio (`synth_lead`, `synth_arp_tight`), strings for the chorus lift.
 - Every part plays the キメ: write the hits on the same beats in drums, bass and chords, with rests around them.
 - Fills into every section, a riser or a snare roll before the chorus, and a full stop for a beat before the last chorus.
 - Distorted guitars are `auris.physical.electric_guitar` through `auris.fx.guitar_amp` (`drive_db` 24 to 34, `cabinet` 2). A growling synth bass takes `auris.fx.distortion` mode 0 with `mix` about 0.4, so its fundamental stays.
+- Turn off `finger_noise` (`0`) with `set_instrument_params` on distorted physical guitars and physical bass so fast rock-band passages stay clean through high-gain amps.
 - Look up Sounds that need an insert.
 
 ## Mix

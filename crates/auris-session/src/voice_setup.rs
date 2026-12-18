@@ -66,7 +66,7 @@ pub struct VoicevoxSetup {
 impl Default for VoicevoxSetup {
     fn default() -> Self {
         Self {
-            name: "VOICEVOX singer".into(),
+            name: "VOICEVOX".into(),
             url: "http://127.0.0.1:50021".into(),
             sample_rate: 24_000,
             frame_rate: 93.75,

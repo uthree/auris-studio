@@ -432,6 +432,9 @@ pub enum Command {
     ArrangementShape {},
     /// Workshop candidates only: tell the user, in one short line, what you are working on now. The candidate's card shows it while you work until the next one replaces it; elsewhere it is not shown. Call it when you start each new step, before that step's first tool call, in the language of the assignment. Keep it short, about 30 characters, since the card has room for two lines. Name the concrete musical work, such as "Fitting the chorus lyrics to the melody" or "Thinning the strings under the second verse", never a generic "Working" or a tool name. Changes nothing.
     ReportStatus {
+        /// Workshop only. Persist a substitution, approximation or unmet request on the candidate card.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<crate::workshop::ProductionIssue>,
         /// The line, 1-80 characters.
         #[schemars(length(min = 1, max = 80))]
         status: String,
@@ -955,7 +958,7 @@ pub enum Command {
         #[serde(default)]
         bands: crate::modulation::Bands,
     },
-    /// Hear the open song yourself: renders a section, explicit bar range, or the whole unsaved mix (up to ten minutes) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. Supply tracks to solo one or more tracks non-destructively (e.g. [vocal, guitar] to hear masking, [drums, bass] for groove) without changing mixer switches; set include_tail true to hear ending reverb/release decay. To hear an edit, call it again on the same bars/section/tracks with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision, exact WAV measurements, spectral bands and stereo image; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
+    /// Hear the open song yourself as 48 kHz stereo WAV audio with spectral, stereo and peak measurements: pass section or start_bar/bars (omit for the whole mix up to ten minutes), tracks to solo non-destructively, include_tail for endings, or compare_to an earlier audition_id for before/after A/B comparison. Offered only to a model that accepts audio. Supply tracks to solo one or more tracks non-destructively (e.g. [vocal, guitar] to hear masking, [drums, bass] for groove) without changing mixer switches; set include_tail true to hear ending reverb/release decay. To hear an edit, call it again on the same bars/section/tracks with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision, exact WAV measurements, spectral bands and stereo image; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
     Listen {
         /// A section label exactly as inspect_project lists it, such as サビ or Chorus.
         section: Option<String>,
@@ -979,9 +982,15 @@ pub enum Command {
         compare_to: Option<String>,
     },
 
-    /// Search instruments by name words, resemblance to a returned sound (like), 0..1 targets on the sound map's axes (brightness, attack speed, held sustain level, noise) and measured envelope ranges; with none of them it browses. Translate impressions into targets yourself. Inspect returned axes, envelope and relative distance, then render a musical phrase before adopting. Copy returned sound IDs into set_instrument. Retry indexing results later without refreshing. Shared by desktop Agent and MCP.
+    /// Search instruments by name words, resemblance to a returned sound (like) or a monophonic
+    /// instrument audio file (audio), 0..1 targets on the sound map's axes (brightness, attack
+    /// speed, held sustain level, noise) and measured envelope ranges; with none of them it
+    /// browses. Translate impressions into targets yourself. Inspect returned axes, envelope and
+    /// relative distance, then render a musical phrase before adopting. Copy returned sound IDs
+    /// into set_instrument. Retry indexing results later without refreshing. Shared by desktop
+    /// Agent and MCP.
     SearchInstruments {
-        /// Name words, like, targets and envelope ranges; all optional.
+        /// Name words, like, audio, targets and envelope ranges; all optional.
         request: crate::SoundSearch,
         /// Rescan only on the first page; invalidates existing acoustic measurements.
         #[serde(default)]
@@ -1193,6 +1202,14 @@ impl Command {
                     && analysis
                         .as_ref()
                         .is_none_or(|request| inside(&request.manifest_path))
+            }
+            Self::SearchInstruments { request, .. } => request.audio.as_deref().is_some_and(inside),
+            Self::SearchInstrumentsBatch { requests, .. } => {
+                requests.iter().any(|request| request.audio.is_some())
+                    && requests
+                        .iter()
+                        .filter_map(|request| request.audio.as_deref())
+                        .all(inside)
             }
             _ => false,
         }
@@ -1980,7 +1997,10 @@ impl Session {
                         .map(|report| report.to_string())
                 }
             }
-            Command::ReportStatus { status } => report_status(&status)
+            Command::ReportStatus { issue: Some(_), .. } => {
+                Err("Production reports require a Workshop candidate".into())
+            }
+            Command::ReportStatus { status, .. } => report_status(&status)
                 .map(|status| serde_json::json!({ "shown": status }).to_string()),
             Command::Inspect {} => {
                 let project = self.project();
@@ -2834,6 +2854,7 @@ mod tests {
         let mut session = session();
         let before = session.project().clone();
         let command = |status: &str| Command::ReportStatus {
+            issue: None,
             status: status.into(),
         };
         assert!(!command("x").is_mutating());
@@ -2917,6 +2938,7 @@ mod tests {
         let status = answer(
             session
                 .agent_command(Command::ReportStatus {
+                    issue: None,
                     status: "Writing".into(),
                 })
                 .unwrap(),

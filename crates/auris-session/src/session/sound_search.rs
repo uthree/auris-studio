@@ -17,7 +17,7 @@ pub(crate) mod native;
 
 /// One bounded sound search shared by saved-file and live-session frontends.
 ///
-/// With only `name` (or nothing) it pages through the catalogue by name. Any of `like`,
+/// With only `name` (or nothing) it pages through the catalogue by name. Any of `like`, `audio`,
 /// `targets` or `envelope` ranks measured sounds acoustically instead; the first such request
 /// starts a background measurement and answers `status: indexing` until it finishes.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
@@ -31,6 +31,11 @@ pub struct SoundSearch {
     /// full measured feature set. The reference itself is left out of the results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub like: Option<String>,
+    /// Path to a monophonic instrument audio file (workspace-relative such as `samples/flute.wav`
+    /// or an absolute local file path): rank measured sounds by acoustic resemblance to its
+    /// timbre. Cannot be combined with `like`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
     /// Targets on the sound map's axes, each 0..1. Translate impressions into them yourself:
     /// a soft pad is roughly `{"brightness":0.3,"attack":0.3,"sustain":0.8}`, a pluck
     /// `{"attack":1,"sustain":0.1}`.
@@ -56,6 +61,7 @@ impl Default for SoundSearch {
         Self {
             name: String::new(),
             like: None,
+            audio: None,
             targets: TimbreTargets::default(),
             envelope: Box::default(),
             limit: default_limit(),
@@ -68,7 +74,10 @@ impl Default for SoundSearch {
 impl SoundSearch {
     /// Whether the request ranks measured sounds rather than paging by name.
     fn is_acoustic(&self) -> bool {
-        self.like.is_some() || !self.targets.is_empty() || !self.envelope.is_empty()
+        self.like.is_some()
+            || self.audio.is_some()
+            || !self.targets.is_empty()
+            || !self.envelope.is_empty()
     }
 }
 /// Sound origins available to discovery clients.
@@ -880,6 +889,8 @@ pub struct SoundLibraryJob {
     native_snapshot: Option<NativeCatalog>,
     /// The user library file, read on the worker; `None` leaves user sounds out.
     user_sounds: Option<PathBuf>,
+    /// Project workspace folder used to resolve workspace-relative audio query paths.
+    workspace_folder: PathBuf,
     sample_rate: f64,
 }
 
@@ -1111,6 +1122,7 @@ impl Session {
             native_snapshot: None,
             // A unit test must never read the developer's own library.
             user_sounds: (!cfg!(test)).then(crate::SoundBook::path),
+            workspace_folder: self.workspace_folder(),
             sample_rate: self.sample_rate(),
         }
     }
@@ -1441,13 +1453,25 @@ impl SoundLibraryJob {
         if refresh && request.offset != 0 {
             return Err("Refresh only with offset 0".into());
         }
+        if request.like.is_some() && request.audio.is_some() {
+            return Err("Use either 'like' or 'audio', not both".into());
+        }
         if let Some(id) = &request.like {
             issued_sound(&self.key, id)
                 .map_err(|_| "Unknown or expired sound ID; search_instruments first")?;
         }
+        let audio_query = request
+            .audio
+            .as_deref()
+            .map(|value| {
+                let path =
+                    super::workspace::resolve_read_file_path_in(&self.workspace_folder, value)?;
+                super::AudioTimbreQuery::from_file(&path, None, cancelled)
+            })
+            .transpose()?;
         let catalog = self.catalog_with_cancel(refresh, cancelled)?;
         if request.is_acoustic() {
-            return self.search_acoustic(catalog, &request);
+            return self.search_acoustic(catalog, &request, audio_query);
         }
         let SoundSearch {
             name,
@@ -1496,16 +1520,19 @@ impl SoundLibraryJob {
         )))
     }
 
-    /// Ranks measured sounds by map-axis targets, envelope ranges and resemblance to `like`.
-    /// With `like` alone the order is pure full-feature distance.
+    /// Ranks measured sounds by map-axis targets, envelope ranges and resemblance to `like` or
+    /// `audio`. With `like` alone the order is pure full-feature distance; with `audio` alone it
+    /// ranks by pitch-aligned monophonic timbre mismatch.
     fn search_acoustic(
         self,
         catalog: Arc<Catalog>,
         request: &SoundSearch,
+        audio_query: Option<super::AudioTimbreQuery>,
     ) -> Result<String, String> {
         let SoundSearch {
             name,
             like,
+            audio: _,
             targets,
             envelope,
             limit,
@@ -1554,6 +1581,24 @@ impl SoundLibraryJob {
                 .transpose()?;
             let words: Vec<_> = name.split_whitespace().map(str::to_lowercase).collect();
             let axes = index.axes();
+            let audio_distances = audio_query
+                .as_ref()
+                .map(|query| {
+                    let axes_arr: Vec<[f64; 4]> = axes
+                        .iter()
+                        .zip(&index.characters)
+                        .map(|(a, c)| [a.brightness, a.attack, c.sustain.clamp(0.0, 1.0), a.noise])
+                        .collect();
+                    auris_dsp::timbre::audio_query_distances(
+                        &index.raw_rows,
+                        &axes_arr,
+                        &query.observations,
+                        query.observed_attack_axis(),
+                        query.observed_sustain_ratio(),
+                    )
+                    .map_err(str::to_string)
+                })
+                .transpose()?;
             let ranks_by_target = !targets.is_empty() || !envelope.is_empty();
             let mut ranked: Vec<_> = axes
                 .iter()
@@ -1573,9 +1618,8 @@ impl SoundLibraryJob {
                                 .as_ref()
                                 .map_or(1., |e| envelope.distance(&e.summary))
                         };
-                    let distance = match reference_row {
-                        None => target_distance,
-                        Some(row) => {
+                    let distance = match (reference_row, audio_distances.as_deref()) {
+                        (Some(row), _) => {
                             let squared = index.rows[i]
                                 .iter()
                                 .zip(&index.rows[row])
@@ -1588,6 +1632,16 @@ impl SoundLibraryJob {
                                 squared.sqrt()
                             }
                         }
+                        (None, Some(distances)) => {
+                            let mismatch = distances[i];
+                            if ranks_by_target {
+                                let d = mismatch.powi(2);
+                                0.7 * target_distance + 0.3 * d / (1. + d)
+                            } else {
+                                mismatch
+                            }
+                        }
+                        (None, None) => target_distance,
                     };
                     (i, distance)
                 })
@@ -1618,24 +1672,29 @@ impl SoundLibraryJob {
                     value
                 })
                 .collect();
-            return Ok(sound_page(with_native_status(
-                serde_json::json!({
-                    "status":"ready", "sounds":sounds, "total":total, "next_offset":(next<total).then_some(next),
-                    "reference":like, "reference_axes":reference_row.map(|row| axes[row]),
-                    "targets":targets, "envelope_targets":envelope,
-                    "indexed":index.sounds.len(), "skipped_count":index.skipped.len(), "limited":index.limited,
-                    "unmeasurable_count":catalog.sounds.iter().filter(|s| !measurable(s)).count(),
-                    "measurement":"axes are the sound map's: brightness and noise from six reference notes' spectra; attack (1 = 1 ms, 0 = 10 s, log scale) and sustain (held level, 1 = the peak, 0 = -60 dB) from the measured envelope. Envelope: C2/C4/C6 at velocity 100, held until settled (max 4 s), tail to -60 dB (max 4 s); attack to peak -1 dB, decay to sustain (or to -60 dB when decaying), sustain dB below peak, release RT60; *_estimated values are extrapolated. With `like` alone, distance is full-feature Euclidean distance. Distance is relative mismatch, not probability or listening assessment. Render a musical phrase before adopting."
-                }),
-                &catalog,
-            )));
+            let mut response = serde_json::json!({
+                "status":"ready", "sounds":sounds, "total":total, "next_offset":(next<total).then_some(next),
+                "reference":like, "reference_axes":reference_row.map(|row| axes[row]),
+                "targets":targets, "envelope_targets":envelope,
+                "indexed":index.sounds.len(), "skipped_count":index.skipped.len(), "limited":index.limited,
+                "unmeasurable_count":catalog.sounds.iter().filter(|s| !measurable(s)).count(),
+                "measurement":"axes are the sound map's: brightness and noise from six reference notes' spectra; attack (1 = 1 ms, 0 = 10 s, log scale) and sustain (held level, 1 = the peak, 0 = -60 dB) from the measured envelope. Envelope: C2/C4/C6 at velocity 100, held until settled (max 4 s), tail to -60 dB (max 4 s); attack to peak -1 dB, decay to sustain (or to -60 dB when decaying), sustain dB below peak, release RT60; *_estimated values are extrapolated. With `like` alone, distance is full-feature Euclidean distance; with `audio` alone, distance is pitch-aligned monophonic timbre mismatch. Distance is relative mismatch, not probability or listening assessment. Render a musical phrase before adopting."
+            });
+            if let Some(query) = &audio_query {
+                response["query_audio"] = query.summary_value();
+            }
+            return Ok(sound_page(with_native_status(response, &catalog)));
         }
         start_index(&catalog, &mut state, reference)?;
         let measurable_count = catalog.sounds.iter().filter(|s| measurable(s)).count();
-        Ok(with_native_status(serde_json::json!({"status":"indexing", "targets":targets,
+        let mut indexing = serde_json::json!({"status":"indexing", "targets":targets,
             "completed":catalog.completed.load(Ordering::Relaxed),
             "total":measurable_count.min(ACOUSTIC_SOUND_LIMIT), "limited":measurable_count>ACOUSTIC_SOUND_LIMIT,
-            "retry_after_seconds":5, "usage":"Acoustic analysis runs in the background once per library snapshot. Continue other work and retry the same request later; do not refresh while indexing."}), &catalog).to_string())
+            "retry_after_seconds":5, "usage":"Acoustic analysis runs in the background once per library snapshot. Continue other work and retry the same request later; do not refresh while indexing."});
+        if let Some(query) = &audio_query {
+            indexing["query_audio"] = query.summary_value();
+        }
+        Ok(with_native_status(indexing, &catalog).to_string())
     }
 
     #[cfg(test)]
@@ -1909,8 +1968,13 @@ fn patch_sound(origin: super::PatchOrigin, patch: crate::SoundPreset) -> Sound {
         super::PatchOrigin::User => "User sounds",
         super::PatchOrigin::Factory => "Auris factory sounds",
     };
+    let extra = match origin {
+        super::PatchOrigin::Factory => crate::sounds::factory_sound_tags(&patch.name),
+        super::PatchOrigin::User => "",
+    };
     let tags = std::iter::once(patch.instrument_id.as_str())
         .chain(patch.effects.iter().map(|effect| effect.effect_id.as_str()))
+        .chain((!extra.is_empty()).then_some(extra))
         .collect::<Vec<_>>()
         .join(" ");
     let stamp = patch_stamp(&patch);
@@ -2920,6 +2984,33 @@ mod tests {
         let factory = search(isolated_job(&session), "", Some(SoundSource::Factory));
         assert!(factory["total"].as_u64().unwrap() > 0, "{factory}");
         assert_eq!(factory["libraries"][0]["source"], "factory");
+
+        let rock = search(
+            isolated_job(&session),
+            "rock drum",
+            Some(SoundSource::Factory),
+        );
+        assert!(
+            rock["sounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "Rock drum kit"),
+            "{rock}"
+        );
+        let pop = search(
+            isolated_job(&session),
+            "pop drum",
+            Some(SoundSource::Factory),
+        );
+        assert!(
+            pop["sounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == "Tight pop kit"),
+            "{pop}"
+        );
     }
 
     #[test]
@@ -4011,5 +4102,124 @@ mod tests {
             .add_default_instrument_track("Character search result")
             .unwrap();
         session.use_library_sound(track, id, &[]).unwrap();
+    }
+
+    #[test]
+    fn audio_query_ranks_measured_sounds_from_workspace_and_rejects_invalid_combinations() {
+        let _serial = serial_test();
+        let scratch = Scratch::new("sound-audio-query");
+        let mut session = session();
+        session.save_as(&scratch.join("AudioQuery.auris")).unwrap();
+
+        let workspace_wav = session.resolve_workspace_path("samples/query.wav").unwrap();
+        std::fs::create_dir_all(workspace_wav.parent().unwrap()).unwrap();
+        let rate = 44_100.0;
+        let frames = (rate * 1.2) as usize;
+        let mut buffer = auris_core::AudioBuffer::stereo(frames, rate);
+        for i in 0..frames {
+            let t = i as f64 / rate;
+            let hz = if t < 0.55 { 440.0 } else { 523.25 };
+            let local_t = if t < 0.55 { t } else { t - 0.55 };
+            let env = (local_t / 0.015).min(1.0) * (-local_t / 0.35).exp();
+            let sample = (0.4 * (std::f64::consts::TAU * hz * local_t).sin() * env) as f32;
+            buffer.channel_mut(0)[i] = sample;
+            buffer.channel_mut(1)[i] = sample;
+        }
+        auris_io::write_wav(
+            &workspace_wav,
+            &buffer,
+            &auris_io::WavExportSettings::default(),
+        )
+        .unwrap();
+
+        // `like` and `audio` cannot be combined.
+        let both_err = isolated_job(&session)
+            .run(
+                SoundSearch {
+                    like: Some("s:fake".into()),
+                    audio: Some("samples/query.wav".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap_err();
+        assert!(both_err.contains("not both"), "{both_err}");
+
+        // Escaping the workspace or naming a missing file fails immediately.
+        assert!(
+            isolated_job(&session)
+                .run(
+                    SoundSearch {
+                        audio: Some("../escape.wav".into()),
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .is_err()
+        );
+        assert!(
+            isolated_job(&session)
+                .run(
+                    SoundSearch {
+                        audio: Some("samples/missing.wav".into()),
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .is_err()
+        );
+
+        let job = isolated_job(&session);
+        let catalog = job.catalog(false).unwrap();
+        let request = SoundSearch {
+            audio: Some("samples/query.wav".into()),
+            limit: 5,
+            ..Default::default()
+        };
+        let first: serde_json::Value =
+            serde_json::from_str(&job.run(request.clone(), false).unwrap()).unwrap();
+        assert_eq!(first["status"], "indexing");
+        assert!(first["query_audio"]["notes_measured"].as_u64().unwrap() >= 1);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while catalog.index.lock().unwrap().result.is_none() {
+            assert!(std::time::Instant::now() < deadline, "index did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let ready: serde_json::Value =
+            serde_json::from_str(&isolated_job(&session).run(request, false).unwrap()).unwrap();
+        assert_eq!(ready["status"], "ready");
+        assert_eq!(ready["query_audio"]["label"], "query.wav");
+        let sounds = ready["sounds"].as_array().unwrap();
+        assert_eq!(sounds.len(), 5);
+        assert!(
+            sounds
+                .windows(2)
+                .all(|w| w[0]["distance"].as_f64().unwrap() <= w[1]["distance"].as_f64().unwrap())
+        );
+
+        // Absolute local file paths work as well, and returned IDs are adoptable.
+        let abs_ready: serde_json::Value = serde_json::from_str(
+            &isolated_job(&session)
+                .run(
+                    SoundSearch {
+                        audio: Some(workspace_wav.to_string_lossy().into_owned()),
+                        limit: 3,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(abs_ready["status"], "ready");
+        assert_eq!(abs_ready["sounds"][0]["id"], sounds[0]["id"]);
+        let track = session
+            .add_default_instrument_track("Audio query match")
+            .unwrap();
+        session
+            .use_library_sound(track, sounds[0]["id"].as_str().unwrap(), &[])
+            .unwrap();
     }
 }

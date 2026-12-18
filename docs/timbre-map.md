@@ -26,10 +26,12 @@ The window has three columns with one job each, stacked in the same order in a n
   brightness, attack speed and sustain ([coordinates](#map-coordinates)); turn it by dragging,
   with the view presets, or with the rotation buttons from the keyboard. The legend under it names the colour
   groups, and **Name and classify with AI** sits with the legend it names.
-* **Sounds.** The search field filters by name (every word must occur in it), **Filter by
-  envelope** adds measured ranges, and every condition in force — an envelope range, or "Similar
-  Sounds" for a chosen sound — is a chip that comes off on its own. The list reaches coincident
-  points the map cannot separate.
+* **Sounds.** The search field filters by name (every word must occur in it), **Find Similar to
+  Audio…** chooses a monophonic instrument recording (WAV, FLAC, MP3 or OGG, up to 30 s) to rank
+  the library by timbre resemblance, **Filter by envelope** adds measured ranges, and every
+  condition in force — an audio query (with its own audition button), an envelope range, or
+  "Similar Sounds" for a chosen sound — is a chip that comes off on its own. The list reaches
+  coincident points the map cannot separate.
 * **The selected sound.** Its group, audition keyboard, **Use on Selected Track**, **Find Similar
   Sounds**, **Attach to conversation**, category correction, and its measured envelope.
 
@@ -143,13 +145,17 @@ request shape and every field is optional:
 * `name`: words that must all occur in the name, library or tags. Alone it pages by name;
   with nothing at all it browses.
 * `like`: a sound ID from an earlier result; orders by full-feature distance to it.
+* `audio`: a workspace-relative path (such as `samples/flute.wav`) or an absolute local file path
+  to a monophonic instrument recording; orders by timbre resemblance to its notes. Cannot be
+  combined with `like`.
 * `targets`: 0..1 values on the map's axes (`brightness`, `attack`, `sustain`) plus `noise`.
 * `envelope`: ranges on the measured envelope, in ms and dB.
 * `source`, `library`, `limit` and `offset`.
 
-Any of `like`, `targets` or `envelope` ranks measured sounds; the first such request starts the
+Any of `like`, `audio`, `targets` or `envelope` ranks measured sounds; the first such request starts the
 measurement in the background and answers `status: indexing`, and the agent retries the same
-request later without refresh. Each result carries the sound's axes and its measured envelope.
+request later without refresh. Each result carries the sound's axes and its measured envelope, and
+an `audio` search also returns `query_audio` summarizing the detected notes, pitch range and axes.
 An impression such as "soft" is translated into targets by the agent. Returned exact IDs work with existing sound selection and Undo. Agents should render
 candidates in their intended musical phrase before adopting them and preserve existing sound
 choices unless asked to change them.
@@ -238,9 +244,25 @@ groups, never a sound's map coordinates. The computation needs no pretrained wei
 runtime or network service. Plot rendering uses Atelier's GPU path when available and its CPU
 fallback otherwise.
 
-Implementation: `auris_dsp::timbre` extracts and groups features; `auris_session::SoundAxes`
+### Audio file queries
+
+An audio query assumes a monophonic (single-note, no chords) instrument performance, decoded up to
+30 seconds. Auris segments individual notes with the instrument YIN tracker (falling back to
+energy segmentation for inharmonic or out-of-range sounds), aligns each note's onset back to its
+rising edge without pulling in the preceding note's release tail, and extracts the same 93-feature
+attack/body MFCC and onset-relative spectral descriptors as the library index.
+
+Release MFCCs and duration-dependent scalars are left out because performed notes do not share the
+reference trigger's fixed 600 ms hold. Each query note is compared against the catalog's C3, C4
+and C5 planes by linear pitch interpolation, projected onto the segment between each sound's soft
+(0.45) and loud (0.85) velocities in the standardized feature space, and aggregated across notes
+with a trimmed weighted mean plus observed attack and 0.6 s sustain consistency. The query's own
+estimated position is also drawn as an accent cross on the 3D map.
+
+Implementation: `auris_dsp::timbre` extracts and groups features and scores audio queries;
+`auris_session::AudioTimbreQuery` decodes and segments recordings; `auris_session::SoundAxes`
 places a sound on the map; `Session::timbre_map_job`
-snapshots sources for a worker, `TimbreMap::nearest` answers similarity queries, and
-`Session::use_timbre_sound` adopts a result. Numeric tests cover level/polarity invariance,
+snapshots sources for a worker, `TimbreMap::nearest` and `TimbreMap::nearest_to_audio` answer
+similarity queries, and `Session::use_timbre_sound` adopts a result. Numeric tests cover level/polarity invariance,
 silence and invalid PCM, coordinate ranges and fallbacks, deterministic grouping,
 and degenerate catalogues. A desktop harness test checks read-only browsing and undoable adoption.

@@ -520,12 +520,51 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 &[
                     ("Natural drum kit", &[]),
                     (
+                        "Rock drum kit",
+                        &[
+                            ("hardness", 0.78),
+                            ("damping", 0.45),
+                            ("decay", 0.95),
+                            ("cymbal_decay", 0.34),
+                            ("cymbal_level", 3.0),
+                            ("kick_tune", 5.0),
+                            ("kick_decay", 0.85),
+                            ("kick_click", 0.55),
+                            ("snare_tune", 1.5),
+                            ("snare_wires", 1.45),
+                            ("room", 0.3),
+                            ("drive", 0.38),
+                            ("level", -6.3),
+                        ],
+                    ),
+                    (
+                        "Tight pop kit",
+                        &[
+                            ("hardness", 0.82),
+                            ("damping", 0.55),
+                            ("decay", 0.85),
+                            ("cymbal_decay", 0.26),
+                            ("cymbal_level", 1.5),
+                            ("kick_tune", 6.5),
+                            ("kick_decay", 0.65),
+                            ("kick_click", 0.65),
+                            ("snare_tune", 3.5),
+                            ("snare_wires", 1.6),
+                            ("room", 0.15),
+                            ("drive", 0.28),
+                            ("level", -4.2),
+                        ],
+                    ),
+                    (
                         "Dry drum kit",
                         &[
-                            ("hardness", 0.75),
-                            ("damping", 0.85),
-                            ("decay", 0.6),
-                            ("level", 3.3),
+                            ("hardness", 0.72),
+                            ("damping", 0.6),
+                            ("decay", 0.8),
+                            ("cymbal_decay", 0.45),
+                            ("kick_decay", 0.75),
+                            ("room", 0.1),
+                            ("level", 2.7),
                         ],
                     ),
                     (
@@ -549,6 +588,18 @@ pub fn factory_sounds() -> Vec<SoundPreset> {
         .iter()
         .flat_map(|family| family.presets.iter().cloned())
         .collect()
+}
+
+/// Extra discovery keywords attached to factory patches in the sound search catalog.
+pub(crate) fn factory_sound_tags(name: &str) -> &'static str {
+    match name {
+        "Natural drum kit" => "drum drums acoustic jazz studio overhead organic",
+        "Rock drum kit" => "drum drums rock band punchy tight acoustic kit",
+        "Tight pop kit" => "drum drums pop jpop anime fast tight modern punchy kit",
+        "Dry drum kit" => "drum drums dry funk indie tight studio",
+        "Resonant drum kit" => "drum drums ballad ambient arena live resonant big",
+        _ => "",
+    }
 }
 
 #[cfg(test)]

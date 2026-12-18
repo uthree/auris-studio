@@ -14,6 +14,7 @@ pub(super) enum Section {
     AutoUpdate,
     Snap,
     Dictionary,
+    Voicevox,
     Singer,
     Panels,
     Toolbar,
@@ -29,7 +30,7 @@ pub(super) enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 22] = [
         Self::Agent,
         Self::Personalization,
         Self::Appearance,
@@ -39,6 +40,7 @@ impl Section {
         Self::AutoUpdate,
         Self::Snap,
         Self::Dictionary,
+        Self::Voicevox,
         Self::Singer,
         Self::Panels,
         Self::Toolbar,
@@ -61,6 +63,7 @@ impl Section {
                 SettingsTab::Audio
             }
             Self::MidiInputs | Self::MidiRecording => SettingsTab::Midi,
+            Self::Voicevox | Self::Singer | Self::Dictionary => SettingsTab::Singing,
             _ => SettingsTab::General,
         }
     }
@@ -157,23 +160,47 @@ impl Section {
             Self::Autosave => &[Key::Autosave, Key::AutosaveNote],
             Self::AutoUpdate => &[Key::AutoUpdate, Key::AutoUpdateNote],
             Self::Snap => &[Key::SnapNoteLengths, Key::SnapNoteLengthsNote],
-            Self::Dictionary => &[Key::JapaneseDictionaryHeading, Key::JapaneseDictionaryNote],
-            Self::Singer => &[
-                Key::SingerComputeHeading,
-                Key::SingerComputeNote,
-                Key::SingerComputeAuto,
-                Key::BrowserVoices,
-                Key::BrowserAddVoiceFolder,
-                Key::VoiceFoldersNote,
+            Self::Dictionary => &[
+                Key::TabSinging,
+                Key::SingingLyricsGroup,
+                Key::JapaneseDictionaryHeading,
+                Key::JapaneseDictionaryNote,
+            ],
+            Self::Voicevox => &[
+                Key::TabSinging,
+                Key::SettingsSingingHelp,
                 Key::VoiceSetupTitle,
                 Key::VoiceSetupVoicevox,
+                Key::VoiceSetupEngine,
                 Key::VoicevoxEngineNote,
                 Key::VoicevoxEngineStartWhenNeeded,
+                Key::VoicevoxEngineStartWhenNeededNote,
                 Key::VoicevoxEngineStart,
                 Key::VoicevoxEngineStop,
                 Key::VoicevoxEngineRestart,
+                Key::VoicevoxConnectionHeading,
+                Key::VoicevoxConnectionNote,
+                Key::BrowserSetupVoicevox,
+            ],
+            Self::Singer => &[
+                Key::TabSinging,
+                Key::SettingsSingingHelp,
+                Key::SingingModelsGroup,
+                Key::SingerComputeHeading,
+                Key::SingerComputeDevice,
+                Key::SingerComputeNote,
+                Key::SingerComputeAuto,
+                Key::BrowserVoices,
+                Key::VoiceFoldersHeading,
+                Key::BrowserAddVoiceFolder,
+                Key::VoiceFoldersNote,
+                Key::SingingLocalBackends,
+                Key::SingingLocalBackendsNote,
+                Key::VoiceSetupTitle,
                 Key::VoiceSetupDiffSinger,
                 Key::VoiceSetupLeapSinger,
+                Key::BrowserSetupDiffSinger,
+                Key::BrowserSetupLeapSinger,
             ],
             Self::Panels => &[
                 Key::PanelPositions,
@@ -296,6 +323,7 @@ impl SettingsWindow {
             SettingsTab::General,
             SettingsTab::Audio,
             SettingsTab::Midi,
+            SettingsTab::Singing,
             SettingsTab::Agent,
             SettingsTab::Personalization,
             SettingsTab::Keys,
@@ -313,6 +341,7 @@ impl SettingsWindow {
                 SettingsTab::Audio => Key::TabAudio,
                 SettingsTab::Keys => Key::TabKeys,
                 SettingsTab::Midi => Key::TabMidi,
+                SettingsTab::Singing => Key::TabSinging,
                 SettingsTab::Agent => Key::AgentPanel,
                 SettingsTab::Personalization => Key::PreferenceHeading,
             };
@@ -322,6 +351,7 @@ impl SettingsWindow {
                 SettingsTab::Audio => self.render_audio(cx),
                 SettingsTab::Keys => self.render_keys(cx),
                 SettingsTab::Midi => self.render_midi(cx),
+                SettingsTab::Singing => self.render_singing(cx),
                 SettingsTab::Agent => self.render_agent(cx),
                 SettingsTab::Personalization => self.render_personalization(cx),
             });

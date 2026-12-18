@@ -335,12 +335,19 @@ impl AurisApp {
                 } else {
                     "https://github.com/uthree/auris-studio/blob/main/docs/singing-backends.md"
                 };
-                guidance = guidance.child(setup_link(
-                    "setup-singing-instructions",
-                    self.t(Key::SetupSingingInstructions),
-                    instructions,
-                    &theme,
-                ));
+                guidance = guidance
+                    .child(setup_link(
+                        "setup-singing-instructions",
+                        self.t(Key::SetupSingingInstructions),
+                        instructions,
+                        &theme,
+                    ))
+                    .child(div().flex().child(self.setup_action(
+                        "setup-singing-settings",
+                        Key::SetupOpenSinging,
+                        Destination::Settings(SettingsTab::Singing),
+                        cx,
+                    )));
                 actions = actions
                     .child(self.setup_action(
                         "setup-voicevox",

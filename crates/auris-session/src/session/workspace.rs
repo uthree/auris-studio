@@ -82,6 +82,52 @@ fn resolve_existing_prefix(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// Resolves a workspace-relative path under `root`, creating `root` if missing.
+pub(crate) fn resolve_workspace_path_in(root: &Path, value: &str) -> Result<PathBuf, String> {
+    let relative = workspace_relative(value).ok_or(
+        "Workspace paths are relative, use / between folders and never contain '..', '.', ':' or empty parts",
+    )?;
+    fs::create_dir_all(root).map_err(|e| e.to_string())?;
+    let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = root.join(&relative);
+    if !resolve_existing_prefix(&path)?.starts_with(&canonical_root) {
+        return Err("Workspace path leaves the project workspace through a link".into());
+    }
+    Ok(path)
+}
+
+/// Resolves a read-only agent file path against `workspace_root` without creating directories.
+///
+/// Relative paths stay strictly inside `workspace_root`; absolute paths must be local (never UNC
+/// or `//` network paths).
+pub(crate) fn resolve_read_file_path_in(
+    workspace_root: &Path,
+    value: &str,
+) -> Result<PathBuf, String> {
+    if let Some(relative) = workspace_relative(value) {
+        let canonical_root = workspace_root
+            .canonicalize()
+            .map_err(|_| format!("Workspace audio file not found: {value}"))?;
+        let path = workspace_root.join(&relative);
+        let canonical_path = path
+            .canonicalize()
+            .map_err(|_| format!("Workspace audio file not found: {value}"))?;
+        if !canonical_path.starts_with(&canonical_root) {
+            return Err("Workspace path leaves the project workspace through a link".into());
+        }
+        Ok(canonical_path)
+    } else {
+        let path = PathBuf::from(value);
+        if !path.is_absolute() || value.starts_with("\\\\") || value.starts_with("//") {
+            return Err(
+                "Use a path relative to the project workspace (samples/flute.wav) or an absolute local file path"
+                    .into(),
+            );
+        }
+        Ok(path)
+    }
+}
+
 /// Copies every regular file under `from` into the same place under `to`.
 ///
 /// Links are skipped rather than followed, so a workspace cannot smuggle a file from elsewhere
@@ -160,17 +206,8 @@ impl Session {
     /// Refuses a path that leaves the workspace lexically or through a link. The file itself need
     /// not exist; its folders are not created here.
     pub fn resolve_workspace_path(&self, value: &str) -> Result<PathBuf, String> {
-        let relative = workspace_relative(value).ok_or(
-            "Workspace paths are relative, use / between folders and never contain '..', '.', ':' or empty parts",
-        )?;
         let root = self.workspace_folder();
-        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let canonical_root = root.canonicalize().map_err(|e| e.to_string())?;
-        let path = root.join(&relative);
-        if !resolve_existing_prefix(&path)?.starts_with(&canonical_root) {
-            return Err("Workspace path leaves the project workspace through a link".into());
-        }
-        Ok(path)
+        resolve_workspace_path_in(&root, value)
     }
 
     /// The workspace-relative form of an absolute path inside the workspace, `/`-separated.
