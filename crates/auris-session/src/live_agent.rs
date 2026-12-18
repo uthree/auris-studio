@@ -629,7 +629,7 @@ pub enum Command {
         operation: document_editing::ClipOperation,
     },
     /// Read or edit authored pitch bend or normalized MIDI controllers, including sustain CC64. Derived performance curves are preserved. Read the lane first; mutations require its revision. Every read also returns authored_curves: exactly the lanes this clip carries, with their point counts, so one read tells you which controllers exist. read_notes reports the same inventory.
-    /// For repeated gestures use edit_clip_curve operation kind list_patterns then apply_pattern with name bend_hold, notes [0,3], depth 2. Omit notes for all, optionally filter with min_ticks. Channel-wide: avoid chords. save_pattern keeps a named local pattern with description, normalized points [[0,0],[0.5,-1],[1,0]] and optional controllers keyed by CC number.
+    /// For repeated gestures use edit_clip_curve operation kind list_patterns then apply_pattern with name bend_hold, notes `[0,3]`, depth 2. Omit notes for all, optionally filter with min_ticks. Channel-wide: avoid chords. save_pattern keeps a named local pattern with description, normalized points `[[0,0],[0.5,-1],[1,0]]` and optional controllers keyed by CC number.
     EditClipCurve {
         /// Stable MIDI clip ID.
         clip: u64,
