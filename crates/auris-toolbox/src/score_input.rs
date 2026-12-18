@@ -95,6 +95,9 @@ fn note_count(edits: &[NoteEdit]) -> usize {
                 update,
                 ..
             } => add.len() + remove.len() + update.len(),
+            NoteEdit::Shape { settings, .. } => {
+                settings.select.indices.as_ref().map_or(1, Vec::len)
+            }
         })
         .sum()
 }

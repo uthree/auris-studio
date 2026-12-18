@@ -87,6 +87,17 @@ impl ToolHost {
                 let concise = toolbox::concise_description(&tool.description);
                 let sentence = concise.split(". ").next().unwrap_or_default();
                 tool.description = sentence.to_owned();
+                if tool.name=="edit_notes" {
+                    // Keep patch/replace discoverable in full. Shape has a separate detailed help page.
+                    if let Some(edits)=tool.parameters.pointer_mut("/properties/input/oneOf/0/properties/edits/items/oneOf").and_then(|v|v.as_array_mut()){
+                        for edit in edits{
+                            if edit["properties"]["kind"]["const"]=="shape"{
+                                edit["properties"]["settings"]=serde_json::json!({"type":"object"});
+                                tool.description="Edit notes by bar/beat or shape velocity, gate, timing and groove. Use tool_help operation shape for filters and preview.".into();
+                            }
+                        }
+                    }
+                }
                 tool
             })
             .collect()
@@ -400,6 +411,28 @@ fn attach_style_guidance(args: &Value, result: &mut Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn note_shape_keeps_detailed_filters_in_help() {
+        let native = ToolHost::definitions()
+            .into_iter()
+            .find(|t| t.name == "edit_notes")
+            .unwrap();
+        assert!(native.description.contains("tool_help"));
+        assert!(!native.parameters.to_string().contains("groove_from"));
+        let reply = toolbox::runtime::call_live_reference(
+            "tool_help",
+            serde_json::json!({"name":"edit_notes","operation":"shape"}),
+        )
+        .unwrap()
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert!(value["parameters"].to_string().contains("groove_from"));
+        assert!(
+            toolbox::live_agent::command("edit_notes", &value["examples"][0])
+                .unwrap()
+                .is_some()
+        );
+    }
 
     #[test]
     fn choosing_a_style_returns_its_pages_and_other_timeline_edits_do_not() {
