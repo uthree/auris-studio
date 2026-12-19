@@ -1790,6 +1790,73 @@ mod tests {
         assert!(cx.debug_bounds("fx-inline-param-0").is_some());
     }
 
+    #[gpui::test]
+    fn builtin_instrument_expands_inline_and_edits_parameters(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(track);
+            this.select_clip(Some(clip));
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(2400.0)));
+        paint(&app, cx);
+
+        // Built-in instrument starts collapsed; clicking expand shows its parameters inline.
+        assert!(cx.debug_bounds("inst-inline-param-0").is_none());
+        click("inst-expand", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("inst-inline-param-0").is_some());
+        app.read_with(cx, |this, _| {
+            assert!(this.plugin_window.is_none());
+            assert!(this.expanded_instruments.contains(&track));
+        });
+
+        // Dragging an inline continuous parameter edits the instrument and undoes in one step.
+        let descriptor = app.update(cx, |this, _| {
+            this.session
+                .instrument_controls(track)
+                .iter()
+                .find(|d| {
+                    crate::ui::plugin_editor::control_for(d)
+                        == crate::ui::plugin_editor::ParamControl::Slider
+                })
+                .expect("synth has at least one continuous parameter")
+                .clone()
+        });
+        let target = ParamTarget::Instrument {
+            track,
+            param: descriptor.id,
+        };
+        let before = app.read_with(cx, |this, _| this.session.param_value(target, &descriptor));
+        let param_sel: &'static str =
+            Box::leak(format!("inst-inline-param-{}", descriptor.id.0).into_boxed_str());
+        let center = cx.debug_bounds(param_sel).unwrap().center();
+        drag(cx, center, point(center.x + px(40.0), center.y));
+        paint(&app, cx);
+        app.update(cx, |this, _| {
+            let after = this.session.param_value(target, &descriptor);
+            assert!(
+                (after - before).abs() > 1e-4,
+                "expected inline drag to move instrument parameter"
+            );
+            this.session.undo();
+            let undone = this.session.param_value(target, &descriptor);
+            assert!((undone - before).abs() < 1e-4);
+        });
+
+        // Clicking the instrument name collapses and re-expands the inline controls.
+        click("inst-name", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(!this.expanded_instruments.contains(&track));
+        });
+        click("inst-name", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.expanded_instruments.contains(&track));
+        });
+    }
+
     #[test]
     fn a_dial_reads_back_what_it_was_set_to() {
         let stack = with_dial(&[], PerformDial::Humanize, 0.35, 7);

@@ -1766,6 +1766,8 @@ pub struct AurisApp {
     pub(crate) expanded_effect_slots: std::collections::HashSet<EffectSlotId>,
     /// Performance slots currently expanded inline in the inspector.
     pub(crate) expanded_performance_slots: std::collections::HashSet<(ClipId, PerformanceSlotId)>,
+    /// Tracks whose instrument parameters are currently expanded inline in the inspector.
+    pub(crate) expanded_instruments: std::collections::HashSet<TrackId>,
     /// The same, for the log's lines.
     pub(crate) log_scroll: gpui::ScrollHandle,
     /// Where the history panel is scrolled to.
@@ -2364,6 +2366,7 @@ impl AurisApp {
             inspector_collapsed: [false; 5],
             expanded_effect_slots: std::collections::HashSet::new(),
             expanded_performance_slots: std::collections::HashSet::new(),
+            expanded_instruments: std::collections::HashSet::new(),
             log_scroll: gpui::ScrollHandle::new(),
             history_scroll: gpui::ScrollHandle::new(),
             history: Default::default(),

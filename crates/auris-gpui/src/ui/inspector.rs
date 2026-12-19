@@ -570,27 +570,144 @@ impl AurisApp {
                 name.clone()
             };
             let subject = PluginSubject::Instrument(track_id);
-            sound_rows.push(
-                div()
-                    .debug_selector(|| "instrument-editor-row".into())
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("inst-name")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .child(shown)
-                            .tooltip(crate::ui::tooltip::text_tip(name.clone())),
-                    )
-                    .child(self.plugin_editor_button("inst-open", subject, cx))
-                    .child(self.plugin_menu_button("inst-menu", subject, name, cx))
-                    .into_any_element(),
-            );
+            let is_hosted = self
+                .project()
+                .track(track_id)
+                .and_then(|t| t.kind.as_instrument())
+                .is_some_and(|inner| inner.file.is_some());
+            let expanded = self.expanded_instruments.contains(&track_id);
+            let inline_body = if expanded {
+                const HOSTED_INLINE_PARAM_LIMIT: usize = 24;
+                let descriptors = self.session.instrument_controls(track_id);
+                let shown_count = if is_hosted {
+                    descriptors.len().min(HOSTED_INLINE_PARAM_LIMIT)
+                } else {
+                    descriptors.len()
+                };
+                let mut body = self.param_controls(
+                    &descriptors[..shown_count],
+                    move |param| ParamTarget::Instrument {
+                        track: track_id,
+                        param,
+                    },
+                    "inst-inline",
+                    cx,
+                );
+                if descriptors.len() > shown_count {
+                    let remaining = descriptors.len() - shown_count;
+                    let more_label = match self.language() {
+                        auris_i18n::Language::Japanese => {
+                            format!("すべてのパラメータを開く (+{remaining})")
+                        }
+                        auris_i18n::Language::English => {
+                            format!("Open all parameters (+{remaining})")
+                        }
+                    };
+                    body.push(
+                        crate::ui::widgets::button(
+                            "inst-inline-all",
+                            more_label,
+                            crate::ui::widgets::ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_plugin_window(subject);
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                (!body.is_empty()).then_some(body)
+            } else {
+                None
+            };
+
+            let header = div()
+                .debug_selector(|| "instrument-editor-row".into())
+                .flex()
+                .flex_shrink_0()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .h(Metrics::CONTROL_HEIGHT)
+                .px_1()
+                .rounded(Metrics::RADIUS_SM)
+                .when(expanded, |this| {
+                    this.bg(theme.surface_sunken)
+                        .border_1()
+                        .border_color(theme.accent)
+                })
+                .child(
+                    div()
+                        .id("inst-expand")
+                        .debug_selector(|| "inst-expand".into())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(gpui::px(18.0))
+                        .h(gpui::px(18.0))
+                        .rounded(Metrics::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_raised))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_instrument_expanded(track_id);
+                            cx.notify();
+                        }))
+                        .child(crate::ui::icons::icon(
+                            if expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            },
+                            gpui::px(12.0),
+                            theme.text_muted,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("inst-name")
+                        .debug_selector(|| "inst-name".into())
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .truncate()
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_instrument_expanded(track_id);
+                            cx.notify();
+                        }))
+                        .child(shown)
+                        .tooltip(crate::ui::tooltip::text_tip(name.clone())),
+                )
+                .child(self.plugin_editor_button("inst-open", subject, cx))
+                .child(self.plugin_menu_button("inst-menu", subject, name, cx));
+
+            let mut inst_box = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_1()
+                .child(header);
+            if let Some(body) = inline_body {
+                inst_box = inst_box.child(
+                    div()
+                        .pl_2()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .gap_1()
+                        .children(body),
+                );
+            }
+            sound_rows.push(inst_box.into_any_element());
             sound_rows.push(
                 crate::ui::widgets::bounded_button_enabled(
                     "save-user-sound",
@@ -1188,6 +1305,7 @@ impl AurisApp {
                         cx.notify();
                     }),
                 )
+                .debug_selector(move || format!("{id_prefix}-param-{param_id}"))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     Self::opens_menu(cx, move |this, at| {
@@ -1209,6 +1327,7 @@ impl AurisApp {
                         this.param_choice_menu(at, target, &owned)
                     }),
                 )
+                .debug_selector(move || format!("{id_prefix}-param-{param_id}"))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     Self::opens_menu(cx, move |this, at| {
@@ -1555,6 +1674,13 @@ impl AurisApp {
     pub(crate) fn toggle_effect_slot_expanded(&mut self, slot: EffectSlotId) {
         if !self.expanded_effect_slots.remove(&slot) {
             self.expanded_effect_slots.insert(slot);
+        }
+    }
+
+    /// Toggles whether a track's instrument parameters are expanded inline in the inspector.
+    pub(crate) fn toggle_instrument_expanded(&mut self, track: TrackId) {
+        if !self.expanded_instruments.remove(&track) {
+            self.expanded_instruments.insert(track);
         }
     }
 
