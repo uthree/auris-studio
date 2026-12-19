@@ -567,6 +567,24 @@ fn armed(
         .unwrap_or_default();
     for mut definition in host::ToolHost::definitions_for(hearing && bridge.is_some(), &withheld) {
         let operation_help = match definition.name.as_str() {
+            "edit_clip_curve" => Some(
+                "Read or edit clip bend and CC lanes. Use tool_help with operation for arguments and revision rules.",
+            ),
+            "automation" => Some(
+                "Read or edit parameter automation in native units. Use tool_help with operation for exact arguments.",
+            ),
+            "edit_clip" => Some(
+                "Move, copy, loop, split or edit a clip by stable ID. Use tool_help with operation for arguments.",
+            ),
+            "edit_recipe" => {
+                Some("Inspect or edit clip recipes. Use tool_help with operation for arguments.")
+            }
+            "edit_timeline" => Some(
+                "Read or change tempo, meter and song style. Use tool_help with operation for arguments.",
+            ),
+            "mixer_graph" => Some(
+                "Read or edit the mixer graph by stable node ID. Use tool_help with operation set to the action for exact arguments.",
+            ),
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
             ),
@@ -594,17 +612,26 @@ fn armed(
         if let Some(description) = operation_help {
             // Keep operation names in the native model's fixed context and the full contracts
             // in tool_help. The host still validates every call against the full contracts.
-            let kinds = definition.parameters["properties"]["operation"]["oneOf"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|schema| schema["properties"]["kind"]["const"].as_str())
-                .collect::<Vec<_>>();
-            definition.parameters["properties"]["operation"] = serde_json::json!({
-                "type":"object", "required":["kind"],
-                "properties":{"kind":{"type":"string","enum":kinds}}
+            let tag = if definition.name == "mixer_graph" {
+                "action"
+            } else {
+                "kind"
+            };
+            let variants = &definition.parameters["properties"]["operation"]["oneOf"];
+            let kinds = variants.as_array().and_then(|branches| {
+                branches
+                    .iter()
+                    .map(|schema| schema["properties"][tag]["const"].as_str())
+                    .collect::<Option<Vec<_>>>()
             });
-            definition.description = description.into();
+            // Mixed or untagged operations keep the original schema.
+            if let Some(kinds) = kinds.filter(|v| !v.is_empty()) {
+                definition.parameters["properties"]["operation"] = serde_json::json!({
+                    "type":"object", "required":[tag],
+                    "properties":{(tag):{"type":"string","enum":kinds}}
+                });
+                definition.description = description.into();
+            }
         }
         let selectable = compact_reads && compact_reply::supports(&definition.name);
         if selectable {
@@ -2825,6 +2852,34 @@ mod tests {
                 .iter()
                 .find(|tool| tool.name == expected.name)
                 .unwrap();
+            if matches!(
+                expected.name.as_str(),
+                "mixer_graph"
+                    | "edit_clip_curve"
+                    | "edit_clip"
+                    | "edit_recipe"
+                    | "edit_timeline"
+                    | "automation"
+            ) {
+                let tag = if expected.name == "mixer_graph" {
+                    "action"
+                } else {
+                    "kind"
+                };
+                let mut full = expected.parameters;
+                let original = &mut full["properties"]["operation"];
+                let names: Vec<_> = original["oneOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| b["properties"][tag]["const"].as_str().unwrap())
+                    .collect();
+                assert!(!names.is_empty());
+                *original = serde_json::json!({"type":"object","required":[tag],"properties":{(tag):{"type":"string","enum":names}}});
+                assert_eq!(tool.parameters, full, "{}", expected.name);
+                assert!(tool.description.contains("tool_help"));
+                continue;
+            }
             let operation_names = match expected.name.as_str() {
                 "sound_design" => Some(&["analyze", "inspect_join", "preview_instrument"][..]),
                 "audio_assets" => Some(

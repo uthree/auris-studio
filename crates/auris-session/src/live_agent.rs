@@ -3,6 +3,7 @@
 use crate::{Session, prelude::*};
 pub mod automation;
 pub mod comments;
+pub mod curve_generator;
 pub mod document_editing;
 pub mod file_jobs;
 pub mod glissando;

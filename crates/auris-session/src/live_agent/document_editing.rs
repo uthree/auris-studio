@@ -160,6 +160,11 @@ pub struct CurveValue {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CurveOperation {
+    /// Sample a ramp, periodic wave or seeded walk on an unoccupied span.
+    Generate {
+        /// Tick window and native value endpoints.
+        shape: super::curve_generator::Generator,
+    },
     /// Read up to 128 points.
     Read {
         /// Zero-based point offset.
@@ -600,6 +605,22 @@ impl Session {
             CurveOperation::Replace { .. } | CurveOperation::Clear
         );
         let points = match operation {
+            CurveOperation::Generate { shape } => {
+                if midi
+                    .curve(curve)
+                    .iter()
+                    .any(|p| (shape.start_tick..=shape.end_tick).contains(&p.at.raw()))
+                {
+                    return Err("Choose a free span on the clip lane".into());
+                }
+                shape
+                    .sample(midi.length.raw(), curve.range(), |tick| {
+                        midi.curve_at(curve, Ticks(tick))
+                    })?
+                    .into_iter()
+                    .map(|(at_tick, value)| CurveValue { at_tick, value })
+                    .collect()
+            }
             CurveOperation::Merge { points } | CurveOperation::Replace { points } => points,
             _ => Vec::new(),
         };
@@ -696,6 +717,18 @@ mod tests {
         assert_eq!(session.project(), &before);
     }
 
+    #[test]
+    fn generated_clip_bend_resets_outside_the_window() {
+        let (mut s, _, clip) = fixture();
+        let op=serde_json::from_str(r#"{"kind":"generate","shape":{"start_tick":20,"end_tick":980,"from":0,"to":2,"wave":"triangle","cycles":2}}"#).unwrap();
+        let rev = s.agent_document_revision().unwrap();
+        s.agent_clip_curve(clip.0, CurveTarget::Bend, op, Some(rev))
+            .unwrap();
+        let midi = s.project().midi_clip(clip).unwrap().1;
+        let bend = auris_core::project::ClipCurve::Bend;
+        assert_eq!(midi.curve_at(bend, Ticks(260)), 2.);
+        assert_eq!(midi.curve_at(bend, Ticks(981)), 0.);
+    }
     #[test]
     fn a_join_glues_clips_on_one_track_and_is_one_undo_step() {
         let (mut session, track, clip) = fixture();
