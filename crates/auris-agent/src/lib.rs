@@ -1692,9 +1692,8 @@ mod tests {
     }
 
     #[test]
-    fn the_common_core_keeps_safety_contracts_and_leaves_music_to_the_phases() {
+    fn the_common_core_keeps_safety_and_auris_craft_without_phase_rules() {
         let core = default_system_prompt();
-        // The musical guidance arrives with each phase's instructions, not in the core.
         assert!(!core.contains(MUSICAL_DESIGN_INSTRUCTIONS));
         assert!(
             core.len() < 4500,
@@ -1702,15 +1701,18 @@ mod tests {
             core.len()
         );
         for contract in [
-            "inspect_project",
             "read_notes",
             "expected_revision",
             "0..1",
-            "production_record",
+            "guitar_amp",
+            "set_performance",
+            "normalize_mix",
             "Human listening",
-            "enter_phase",
         ] {
             assert!(core.contains(contract), "Missing {contract}");
+        }
+        for removed in ["enter_phase", "production_record", "phase_instructions"] {
+            assert!(!core.contains(removed), "Unexpected phase rule {removed}");
         }
     }
     use super::*;
