@@ -2012,13 +2012,14 @@ fn keep_record_value(
 }
 
 fn save_checkpoint(session: &mut Session, folder: &std::path::Path) -> Result<(), AttemptError> {
+    let folder = std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
     let path = folder.join(CHECKPOINT_DOCUMENT);
     if session.path() == Some(path.as_path()) {
         session
             .save(&path)
             .map_err(|e| AttemptError::permanent(format!("Checkpoint save failed: {e}")))?;
     } else {
-        std::fs::create_dir_all(folder).map_err(|e| AttemptError::permanent(e.to_string()))?;
+        std::fs::create_dir_all(&folder).map_err(|e| AttemptError::permanent(e.to_string()))?;
         let report = session
             .save_as(&folder.join("checkpoint.auris"))
             .map_err(|e| AttemptError::permanent(format!("Checkpoint save failed: {e}")))?;
@@ -2153,6 +2154,21 @@ pub enum Guidance {
     /// and the documentation are denied, so no phase instructions reach it; a song reported
     /// finished is taken as it is, with what lint and the structure checks find only logged.
     Bare,
+    /// Minimal FreeHand-style harness: no musical rules, genre guides, phases, locks or
+    /// send-backs, with only [`auris_toolbox::workshop::FREEHAND_COMPOSER`], the user's raw
+    /// request, initial project/voice snapshots, a live resource meter on tool replies, and
+    /// an audio-listening note when the model can hear.
+    Freehand,
+}
+
+impl Guidance {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Bare => "bare",
+            Self::Freehand => "freehand",
+        }
+    }
 }
 
 /// Composes one candidate from a direction, outside any conversation: development tooling for
@@ -2193,7 +2209,7 @@ pub fn compose_trial(
     };
     candidate.direction.instructions = match guidance {
         Guidance::Full => composition_assignment(&candidate, document),
-        Guidance::Bare => bare_assignment(document),
+        Guidance::Bare | Guidance::Freehand => bare_assignment(document),
     };
     let (sender, receiver) = mpsc::channel();
     let cancel = AtomicBool::new(false);
@@ -2282,7 +2298,8 @@ fn compose(
     )
 }
 
-/// The user's messages, alone, as a [`Guidance::Bare`] composer's assignment.
+/// The user's messages, alone, as a [`Guidance::Bare`] or [`Guidance::Freehand`] composer's
+/// assignment.
 fn bare_assignment(document: &Document) -> String {
     let request: Vec<&str> = document
         .model_messages()
@@ -2292,6 +2309,41 @@ fn bare_assignment(document: &Document) -> String {
         .collect();
     json!({"assignment": request, "conversation_summary": conversation_summary(document)})
         .to_string()
+}
+
+/// Attaches a compact FreeHand-style resource and song-size meter to a tool reply without adding
+/// musical rules or warnings.
+fn attach_freehand_meter(
+    text: &str,
+    calls: usize,
+    limit: usize,
+    elapsed_s: u64,
+    session: &Session,
+) -> String {
+    let project = session.project();
+    let end = project.end_tick();
+    let bars = if end.raw() == 0 {
+        0
+    } else {
+        project
+            .signatures
+            .bar_beat_at(auris_session::prelude::Ticks(end.raw().saturating_sub(1)))
+            .0
+    };
+    let meter = json!({
+        "calls": calls,
+        "limit": limit,
+        "elapsed_s": elapsed_s,
+        "tracks": project.tracks.len(),
+        "bars": bars,
+    });
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(serde_json::Value::Object(mut fields)) => {
+            fields.insert("meter".into(), meter);
+            serde_json::Value::Object(fields).to_string()
+        }
+        _ => format!("{text}\n\nmeter: {meter}"),
+    }
 }
 
 #[expect(
@@ -2407,6 +2459,14 @@ fn compose_guided(
             ]);
             auris_toolbox::workshop::BARE_COMPOSER.into()
         }
+        Guidance::Freehand => {
+            prefs.policy.deny.extend([
+                auris_toolbox::live_agent::production_record::NAME.into(),
+                auris_toolbox::search_documentation::NAME.into(),
+                "edit_project.report_status".into(),
+            ]);
+            auris_toolbox::workshop::FREEHAND_COMPOSER.into()
+        }
     };
     let kept = folder.join(CHECKPOINT_RECORD);
     let mut carried_record = if checkpoint_exists && kept.is_file() {
@@ -2429,22 +2489,40 @@ fn compose_guided(
     let _ = sender.send(JobEvent::Progress(candidate.id, "planning".into()));
     let has_inputs = !candidate.direction.inputs.is_empty();
     let has_sources = !candidate.direction.sources.is_empty() || has_inputs;
-    let base_assignment = json!({"assignment":candidate.direction.instructions,
-    "budget":budget_brief(prefs.tool_call_limit()),
-    "production_report":"When a requested instrument, voice, effect, technique or other requirement is unavailable, substituted, approximated or omitted, include issue:{requested,actual,reason,unmet} in report_status. Use the user language and short single lines. Set unmet true for missing requirements. Include the part in requested. Repeat the same requested key to update after recovery. Do not include logs, paths or secrets.",
-    "status":"The user watches this candidate's card and sees only your report_status lines while you work. Always batch report_status in the same tool turn alongside your actual editing calls (never spend a turn calling report_status alone), with one short line in the assignment's language naming the concrete musical work.",
-    "sources":(!candidate.direction.sources.is_empty()).then(|| json!({
-        "candidates":candidate.direction.sources,
-        "instruction":"These earlier versions are loaded read-only. To bring material back, call source_material list, then restore the named clips exactly; never rewrite remembered notes. Re-sing restored singer clips."
-    })),
-    "input_projects":has_inputs.then(|| json!({
-        "sources":candidate.direction.inputs,
-        "instruction":auris_toolbox::workshop::INPUT_PROJECTS,
-    })),
-    "recovery":candidate.error.as_ref().map(|error| json!({
-        "last_error":error,
-        "instruction":"Inspect the restored score and current resources. Continue only unfinished work; do not duplicate successful edits. Correct the cause of the last failure before completing."
-    }))});
+    let base_assignment = if guidance == Guidance::Freehand {
+        json!({
+            "assignment": candidate.direction.instructions,
+            "sources": (!candidate.direction.sources.is_empty()).then(|| json!({
+                "candidates": candidate.direction.sources,
+                "instruction": "These earlier versions are loaded read-only. Use source_material to inspect or restore clips."
+            })),
+            "input_projects": has_inputs.then(|| json!({
+                "sources": candidate.direction.inputs,
+                "instruction": auris_toolbox::workshop::INPUT_PROJECTS,
+            })),
+            "recovery": candidate.error.as_ref().map(|error| json!({
+                "last_error": error,
+                "instruction": "Inspect the restored score and continue only unfinished work."
+            })),
+        })
+    } else {
+        json!({"assignment":candidate.direction.instructions,
+        "budget":budget_brief(prefs.tool_call_limit()),
+        "production_report":"When a requested instrument, voice, effect, technique or other requirement is unavailable, substituted, approximated or omitted, include issue:{requested,actual,reason,unmet} in report_status. Use the user language and short single lines. Set unmet true for missing requirements. Include the part in requested. Repeat the same requested key to update after recovery. Do not include logs, paths or secrets.",
+        "status":"The user watches this candidate's card and sees only your report_status lines while you work. Always batch report_status in the same tool turn alongside your actual editing calls (never spend a turn calling report_status alone), with one short line in the assignment's language naming the concrete musical work.",
+        "sources":(!candidate.direction.sources.is_empty()).then(|| json!({
+            "candidates":candidate.direction.sources,
+            "instruction":"These earlier versions are loaded read-only. To bring material back, call source_material list, then restore the named clips exactly; never rewrite remembered notes. Re-sing restored singer clips."
+        })),
+        "input_projects":has_inputs.then(|| json!({
+            "sources":candidate.direction.inputs,
+            "instruction":auris_toolbox::workshop::INPUT_PROJECTS,
+        })),
+        "recovery":candidate.error.as_ref().map(|error| json!({
+            "last_error":error,
+            "instruction":"Inspect the restored score and current resources. Continue only unfinished work; do not duplicate successful edits. Correct the cause of the last failure before completing."
+        }))})
+    };
     // Earlier versions named by the director, beside this candidate's own folder.
     for &source in &candidate.direction.sources {
         let path = folder
@@ -2475,7 +2553,7 @@ fn compose_guided(
     let mut log = composer_log::Log::open(&folder);
     log.note(
         "assignment",
-        json!({"message":base_assignment,"backend":prefs.backend,"model":prefs.model}),
+        json!({"message":base_assignment,"backend":prefs.backend,"model":prefs.model,"guidance":guidance.label()}),
     );
     let mut deadline = ComposerDeadline::for_preferences(Instant::now(), &prefs);
     let mut denials = 0;
@@ -2669,6 +2747,27 @@ fn compose_guided(
                 if let Some(record) = carried_record.take() {
                     worker.seed_production_record(record)?;
                 }
+                if guidance == Guidance::Freehand {
+                    if let Ok(inspect_doc) = live_inspect_snapshot(&mut session) {
+                        opening["current_project"] = inspect_doc;
+                    }
+                    if let Ok(voices) = live_voices_snapshot(&mut session, &settings)
+                        && voices["voices"]
+                            .as_array()
+                            .is_some_and(|list| !list.is_empty())
+                    {
+                        opening["installed_voices"] = voices;
+                    }
+                    opening["environment"] = json!({
+                        "tool_calls_limit": phase_prefs.tool_call_limit(),
+                        "hearing": hearing,
+                    });
+                    if hearing {
+                        opening["audio_listening"] = json!(
+                            "You can hear your own music via listen. Before finishing, call listen on your song so you hear the actual instruments, vocals and mix, and fix anything that sounds off or unfinished by ear."
+                        );
+                    }
+                }
             }
         }
         if step_index > 0 {
@@ -2686,6 +2785,8 @@ fn compose_guided(
         let _ = sender.send(JobEvent::ModelWait(candidate.id, requested_at, true));
         let mut lint_sends = 0;
         let mut normalized_in_phase = false;
+        let mut freehand_calls: usize = 0;
+        let freehand_started = Instant::now();
         let phase_completion = loop {
             if cancel.load(Ordering::Acquire) {
                 if checkpoint_dirty {
@@ -2872,6 +2973,20 @@ fn compose_guided(
                         }
                         Ok(text) if action == "listen" => {
                             json!({"event":"edit_result","ok":true,"audition":serde_json::from_str::<serde_json::Value>(&text).map_err(|e|e.to_string())?})
+                        }
+                        Ok(text)
+                            if guidance == Guidance::Freehand
+                                && action != "modulation_spectrum" =>
+                        {
+                            freehand_calls += 1;
+                            let metered = attach_freehand_meter(
+                                &text,
+                                freehand_calls,
+                                phase_prefs.tool_call_limit(),
+                                freehand_started.elapsed().as_secs(),
+                                &session,
+                            );
+                            json!({"event":"edit_result","ok":true,"text":metered})
                         }
                         result => {
                             json!({"event":"edit_result","ok":result.is_ok(),"text":result.unwrap_or_else(|e|e)})
@@ -4302,6 +4417,48 @@ mod tests {
         ] {
             assert!(!bare.contains(guidance), "{guidance}");
         }
+    }
+
+    #[test]
+    fn the_freehand_composer_prompt_stays_minimal_and_rule_free() {
+        let prompt = auris_toolbox::workshop::FREEHAND_COMPOSER;
+        for forbidden in [
+            "enter_phase",
+            "production_record",
+            "search_documentation",
+            "generate_phrase",
+            "report_status",
+            "melody_shape",
+            "motif",
+            "pickup",
+            "pre-chorus",
+        ] {
+            assert!(!prompt.contains(forbidden), "{forbidden}");
+        }
+        assert!(prompt.split_whitespace().count() <= 260);
+    }
+
+    #[test]
+    fn freehand_meter_attaches_cleanly_to_json_and_plain_replies() {
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("Lead").unwrap();
+        session
+            .add_midi_clip(
+                track,
+                "A",
+                auris_session::prelude::Ticks::ZERO,
+                auris_session::prelude::Ticks::QUARTER * 16,
+            )
+            .unwrap();
+        let json_reply = attach_freehand_meter(r#"{"ok":true}"#, 5, 120, 18, &session);
+        let parsed: serde_json::Value = serde_json::from_str(&json_reply).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(
+            parsed["meter"],
+            json!({"calls": 5, "limit": 120, "elapsed_s": 18, "tracks": 1, "bars": 4})
+        );
+        let plain = attach_freehand_meter("done", 2, 100, 3, &session);
+        assert!(plain.starts_with("done\n\nmeter: "));
     }
 
     #[test]

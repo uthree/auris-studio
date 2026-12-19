@@ -372,7 +372,7 @@ impl ToolHost {
             if let Some(style) = value.get("style") {
                 self.bridge.observed_style(style.clone())?;
             }
-            if attach_style_guidance(&args, &mut value) {
+            if attach_style_guidance_if_allowed(self.bridge.withheld(), &args, &mut value) {
                 reply["text"] = value.to_string().into();
             }
         } else if reply["ok"] == true && name == "inspect_project" {
@@ -390,6 +390,18 @@ impl ToolHost {
         }
         Ok(reply)
     }
+}
+
+/// Add the chosen style's pages to an `edit_timeline` result when the call was `set_style`
+/// and documentation has not been withheld from this composer.
+fn attach_style_guidance_if_allowed(withheld: &[String], args: &Value, result: &mut Value) -> bool {
+    if withheld
+        .iter()
+        .any(|tool| tool == toolbox::search_documentation::NAME)
+    {
+        return false;
+    }
+    attach_style_guidance(args, result)
 }
 
 /// Add the chosen style's pages to an `edit_timeline` result when the call was `set_style`, and
@@ -411,6 +423,24 @@ fn attach_style_guidance(args: &Value, result: &mut Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_guidance_is_suppressed_when_documentation_is_withheld() {
+        let args = json!({"operation": {"kind": "set_style"}});
+        let base = json!({"style": {"genre": "rock", "usage": "cue"}});
+
+        let mut allowed = base.clone();
+        assert!(attach_style_guidance_if_allowed(&[], &args, &mut allowed));
+        assert!(allowed["style_guidance"].is_string());
+
+        let mut withheld = base;
+        assert!(!attach_style_guidance_if_allowed(
+            &[toolbox::search_documentation::NAME.into()],
+            &args,
+            &mut withheld,
+        ));
+        assert!(withheld.get("style_guidance").is_none());
+    }
     #[test]
     fn note_shape_keeps_detailed_filters_in_help() {
         let native = ToolHost::definitions()
