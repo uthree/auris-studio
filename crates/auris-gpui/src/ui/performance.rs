@@ -25,7 +25,7 @@ use crate::ui::context_menu::{ContextMenu, MenuCommand, subdivision_key};
 use crate::ui::expression::{expression_settings, with_expression_settings};
 use crate::ui::strum::{strum_settings, with_strum_settings};
 use crate::ui::widgets::{
-    ButtonStyle, SLIDER_PERCENT_STEP, SliderFill, SliderKeyboardEvent, button, disclosure, divider,
+    ButtonStyle, SLIDER_PERCENT_STEP, SliderFill, SliderKeyboardEvent, button, disclosure,
     value_slider,
 };
 
@@ -813,8 +813,10 @@ impl AurisApp {
                 Key::PerformGhostPattern,
                 self.t(ghost_pattern_key(settings.pattern)).to_string(),
                 Self::opens_menu(cx, move |this, at| {
-                    let settings =
-                        ghost_settings(this.session.clip_transforms(clip).unwrap_or(&[]), clip.0);
+                    let settings = ghost_settings(
+                        &this.session.clip_transforms(clip).unwrap_or_default(),
+                        clip.0,
+                    );
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformGhostPattern));
                     for pattern in [
                         GhostPattern::Sixteenths,
@@ -848,8 +850,10 @@ impl AurisApp {
                     |pitch| format!("MIDI {pitch}"),
                 ),
                 Self::opens_menu(cx, move |this, at| {
-                    let settings =
-                        ghost_settings(this.session.clip_transforms(clip).unwrap_or(&[]), clip.0);
+                    let settings = ghost_settings(
+                        &this.session.clip_transforms(clip).unwrap_or_default(),
+                        clip.0,
+                    );
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformGhostTarget)).toggle(
                         this.t(Key::PerformGhostChord),
                         MenuCommand::SetGhostSettings {
@@ -894,8 +898,10 @@ impl AurisApp {
                 theme.accent_soft,
                 theme,
                 cx.listener(move |this, _, _, cx| {
-                    let mut settings =
-                        ghost_settings(this.session.clip_transforms(clip).unwrap_or(&[]), clip.0);
+                    let mut settings = ghost_settings(
+                        &this.session.clip_transforms(clip).unwrap_or_default(),
+                        clip.0,
+                    );
                     settings.preserve_rests = !settings.preserve_rests;
                     this.run_menu_command(MenuCommand::SetGhostSettings { clip, settings }, cx);
                 }),
@@ -909,75 +915,221 @@ impl AurisApp {
 
     /// The selected clip's performance section, or nothing when no MIDI clip is selected.
     ///
-    /// Returns rows rather than a panel, the way [`Self::part_rows`] does and for the same
-    /// reason.
+    /// Built on the same ordered chain-slot and inline-disclosure pattern as track effects so
+    /// score processors can be added, bypassed, reordered, and edited in place.
     pub(crate) fn perform_rows(&mut self, cx: &mut gpui::Context<Self>) -> Vec<AnyElement> {
         let Some(clip) = self.selected_clip else {
             return Vec::new();
         };
-        let Ok(stack) = self.session.clip_transforms(clip) else {
+        let Ok(slots) = self.session.clip_performance_slots(clip) else {
             return Vec::new();
         };
-        let stack = stack.to_vec();
+        let slots = slots.to_vec();
+        let active_stack: Vec<NoteTransform> = slots
+            .iter()
+            .filter(|slot| slot.enabled)
+            .map(|slot| slot.transform.clone())
+            .collect();
         let theme = self.theme.clone();
-        let straight = self.t(Key::PartStraight);
-        let family = self.clip_preset_family(clip);
 
-        let mut rows: Vec<AnyElement> = vec![self.perform_preset_row(clip, &stack, cx)];
+        let mut rows: Vec<AnyElement> = vec![self.perform_preset_row(clip, &active_stack, cx)];
 
-        for dial in PERFORM_DIALS {
-            let dial = *dial;
-            if !offers_dial(family, &stack, dial) {
-                continue;
-            }
-            let fraction = dial_fraction(&stack, dial);
-            rows.push(
-                value_slider(
-                    ("perform-dial", dial_element_key(dial)),
-                    self.t(dial.label()),
-                    dial_text(&stack, dial, straight),
-                    fraction,
-                    theme.accent,
-                    SliderFill::FromStart,
-                    perform_keyboard_step(dial),
-                    &theme,
-                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                        this.begin_drag(Drag::PerformDial {
-                            clip,
-                            dial,
-                            start_fraction: fraction,
-                            start_x: event.position.x,
-                        });
+        for slot in &slots {
+            let slot_id = slot.id;
+            let enabled = slot.enabled;
+            let name = self.performance_slot_label(slot);
+            let menu_name = name.clone();
+            let menu_name_btn = name.clone();
+            let slot_key = ((clip.0 as usize) << 16) ^ (slot_id.0 as usize);
+            let expanded = self.expanded_performance_slots.contains(&(clip, slot_id));
+            let kind = slot.kind();
+            let inline_body = if expanded {
+                kind.map(|kind| {
+                    let descriptors = slot.param_descriptors();
+                    self.performance_param_controls(clip, slot_id, kind, &descriptors, cx)
+                })
+            } else {
+                None
+            };
+
+            let header = div()
+                .debug_selector(move || format!("perf-slot-row-{}", slot_id.0))
+                .flex()
+                .flex_shrink_0()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .h(crate::theme::Metrics::CONTROL_HEIGHT)
+                .px_1()
+                .rounded(crate::theme::Metrics::RADIUS_SM)
+                .cursor_pointer()
+                .when(expanded, |this| {
+                    this.bg(theme.surface_sunken)
+                        .border_1()
+                        .border_color(theme.accent)
+                })
+                .when(self.dragging_performance(clip, slot_id), |this| {
+                    this.bg(theme.surface_raised).opacity(0.8)
+                })
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        if this.drag.is_none() {
+                            this.begin_drag(Drag::PerformanceReorder {
+                                clip,
+                                slot: slot_id,
+                                moved: false,
+                            });
+                            cx.notify();
+                        }
                     }),
-                    cx.listener(move |this, event: &SliderKeyboardEvent, _, cx| {
-                        this.set_perform_dial(clip, dial, event.fraction);
+                )
+                .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
+                    this.drag_performance_onto(clip, Some(slot_id), cx);
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let menu = this.performance_slot_menu(
+                            event.position,
+                            clip,
+                            slot_id,
+                            menu_name.clone(),
+                        );
+                        this.open_menu(menu);
+                        cx.stop_propagation();
                         cx.notify();
                     }),
                 )
-                .debug_selector(move || format!("perform-dial-{}", dial_element_key(dial)))
-                .into_any_element(),
-            );
-        }
-
-        if swing_percent(&stack) > SWING_MIN {
-            rows.push(
-                self.picker_row(
-                    "perform-swing-grid",
-                    Key::PartSubdivision,
-                    self.t(subdivision_key(swing_grid(&stack))).to_string(),
-                    Self::opens_menu(cx, move |this, at| this.perform_swing_grid_menu(at, clip)),
+                .child(
+                    div()
+                        .id(("perf-expand", slot_key))
+                        .debug_selector(move || format!("perf-expand-{}", slot_id.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(gpui::px(18.0))
+                        .h(gpui::px(18.0))
+                        .rounded(crate::theme::Metrics::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_raised))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_performance_slot_expanded(clip, slot_id);
+                            cx.notify();
+                        }))
+                        .child(crate::ui::icons::icon(
+                            if expanded {
+                                crate::ui::icons::Icon::ChevronDown
+                            } else {
+                                crate::ui::icons::Icon::ChevronRight
+                            },
+                            gpui::px(12.0),
+                            theme.text_muted,
+                        )),
                 )
-                .into_any_element(),
-            );
+                .child(
+                    button(
+                        ("perf-enabled", slot_key),
+                        self.t(if enabled { Key::ValueOn } else { Key::ValueOff }),
+                        ButtonStyle::Ghost,
+                        enabled,
+                        theme.accent_soft,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_performance_slot(clip, slot_id);
+                            cx.notify();
+                        }),
+                    )
+                    .flex_shrink_0()
+                    .tooltip(self.tip(
+                        if enabled {
+                            Key::MenuEnabled
+                        } else {
+                            Key::PluginBypassed
+                        },
+                        "",
+                    )),
+                )
+                .child(
+                    div()
+                        .id(("perf-name", slot_key))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(name.clone())
+                        .tooltip(crate::ui::tooltip::text_tip(name)),
+                )
+                .child(
+                    div()
+                        .id(("perf-menu", slot_key))
+                        .debug_selector(move || format!("perf-menu-{}", slot_id.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(gpui::px(20.0))
+                        .h(gpui::px(20.0))
+                        .rounded(crate::theme::Metrics::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_raised))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(Self::opens_menu(cx, move |this, at| {
+                            this.performance_slot_menu(at, clip, slot_id, menu_name_btn.clone())
+                        }))
+                        .child(crate::ui::icons::icon(
+                            crate::ui::icons::Icon::More,
+                            gpui::px(12.0),
+                            theme.text_muted,
+                        )),
+                );
+
+            let mut slot_box = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_1()
+                .child(header);
+            if let Some(body) = inline_body {
+                slot_box = slot_box.child(
+                    div()
+                        .pl_2()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .gap_1()
+                        .children(body),
+                );
+            }
+            rows.push(slot_box.into_any_element());
         }
 
+        // Empty trailing slot mirroring the effect chain's "+ Effect" row, also serving as the
+        // drop target for moving a slot to the end of the chain.
         rows.push(
-            self.group_heading(Key::PerformTechniques)
+            div()
+                .debug_selector(|| "inspector-performance-add".into())
+                .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
+                    this.drag_performance_onto(clip, None, cx);
+                }))
+                .child(crate::ui::widgets::icon_label(
+                    ("perf-empty", clip.0 as usize),
+                    crate::ui::icons::Icon::Plus,
+                    self.t(Key::PerformHeading),
+                    &theme,
+                    Self::opens_menu(cx, move |this, at| this.performance_picker_menu(at, clip)),
+                ))
                 .into_any_element(),
         );
-        rows.extend(self.technique_rows(clip, &stack, cx));
 
-        if !stack.is_empty() {
+        if !slots.is_empty() {
             rows.push(
                 div()
                     .flex()
@@ -997,8 +1149,6 @@ impl AurisApp {
             );
         }
 
-        rows.push(divider(&theme).into_any_element());
-        rows.extend(self.expression_detail_rows(clip, &stack, cx));
         rows
     }
 
@@ -1014,7 +1164,7 @@ impl AurisApp {
         let current = self
             .session
             .clip_transforms(clip)
-            .map(swing_grid)
+            .map(|stack| swing_grid(&stack))
             .unwrap_or(DEFAULT_SWING_GRID);
         let mut menu = ContextMenu::new(anchor, self.t(Key::PartSubdivision));
         for subdivision in [Subdivision::Eighth, Subdivision::Sixteenth] {
@@ -1038,9 +1188,9 @@ impl AurisApp {
         let next = if dial == PerformDial::Shape {
             // A kit has no line for the contour to read, so its shape starts from the swell.
             let line = stage_suits(self.clip_preset_family(clip), ResetStage::Interpretation);
-            with_shape(stack, fraction, clip.0, line)
+            with_shape(&stack, fraction, clip.0, line)
         } else {
-            with_dial(stack, dial, fraction, clip.0)
+            with_dial(&stack, dial, fraction, clip.0)
         };
         let _ = self.session.set_clip_transforms(clip, next);
     }
@@ -1065,7 +1215,7 @@ impl AurisApp {
         let Ok(stack) = self.session.clip_transforms(clip) else {
             return;
         };
-        let next = with_swing_grid(stack, subdivision);
+        let next = with_swing_grid(&stack, subdivision);
         let _ = self.session.set_clip_transforms(clip, next);
     }
 
@@ -1073,7 +1223,7 @@ impl AurisApp {
         let current = self
             .session
             .clip_transforms(clip)
-            .map(stroke_direction)
+            .map(|stack| stroke_direction(&stack))
             .unwrap_or(StrokeDirection::LowToHigh);
         let mut menu = ContextMenu::new(anchor, self.t(Key::PerformDirection));
         for direction in [
@@ -1099,9 +1249,9 @@ impl AurisApp {
         let Ok(stack) = self.session.clip_transforms(clip) else {
             return;
         };
-        let mut settings = strum_settings(stack);
+        let mut settings = strum_settings(&stack);
         settings.direction = direction;
-        let next = with_strum_settings(stack, settings);
+        let next = with_strum_settings(&stack, settings);
         let _ = self.session.set_clip_transforms(clip, next);
     }
 }
@@ -1348,59 +1498,64 @@ mod tests {
 
     #[gpui::test]
     fn performance_detail_sections_show_their_disclosure_state(cx: &mut TestAppContext) {
-        let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
-        app.update(cx, |this, _| {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        let (s1, s2, fx1, fx2) = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
-            this.open_clip_in_editor(clip);
-            this.show_techniques(
-                clip,
-                &[
-                    crate::ui::techniques::Technique::Ghost,
-                    crate::ui::techniques::Technique::Strum,
-                    crate::ui::techniques::Technique::Pitch,
-                ],
-            );
+            this.select_track(track);
+            this.select_clip(Some(clip));
+            let s1 = this
+                .session
+                .add_performance_slot(clip, PerformanceKind::Ghost)
+                .unwrap();
+            let s2 = this
+                .session
+                .add_performance_slot(clip, PerformanceKind::Strum)
+                .unwrap();
+            let fx1 = this
+                .session
+                .add_effect(Some(track), "auris.fx.delay")
+                .unwrap();
+            let fx2 = this
+                .session
+                .add_effect(Some(track), "auris.fx.reverb")
+                .unwrap();
+            (s1, s2, fx1, fx2)
         });
         crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(3000.0)));
-        click("score-performed", cx);
         paint(&app, cx);
 
-        for (section, indicator) in [
-            (
-                "perform-ghost-details",
-                "perform-ghost-details-disclosure-collapsed",
-            ),
-            (
-                "perform-strum-details",
-                "perform-strum-details-disclosure-collapsed",
-            ),
-            (
-                "perform-expression-details",
-                "perform-expression-details-disclosure-collapsed",
-            ),
-            (
-                "perform-pitch-details",
-                "perform-pitch-details-disclosure-collapsed",
-            ),
-        ] {
-            assert!(
-                cx.debug_bounds(indicator).is_some(),
-                "{section} should point right while its rows are hidden"
-            );
-        }
-
-        click("perform-ghost-details", cx);
+        // Slots start collapsed until expanded; multiple slots can be expanded at once.
+        assert_eq!((s1, s2), (PerformanceSlotId(1), PerformanceSlotId(2)));
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_none());
+        assert!(cx.debug_bounds("perf-slot-2-param-0").is_none());
+        click("perf-expand-1", cx);
+        click("perf-expand-2", cx);
         paint(&app, cx);
-        assert!(
-            cx.debug_bounds("perform-ghost-details-disclosure-expanded")
-                .is_some()
-        );
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+        assert!(cx.debug_bounds("perf-slot-2-param-0").is_some());
+
+        // Effect slots also support expanding multiple slots inline at once.
+        let fx1_key = crate::ui::inspector::insert_element_key(Some(fx1));
+        let fx2_key = crate::ui::inspector::insert_element_key(Some(fx2));
+        let fx1_sel: &'static str = Box::leak(format!("fx-expand-{fx1_key}").into_boxed_str());
+        let fx2_sel: &'static str = Box::leak(format!("fx-expand-{fx2_key}").into_boxed_str());
+        assert!(cx.debug_bounds("fx-inline-param-0").is_none());
+        click(fx1_sel, cx);
+        click(fx2_sel, cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("fx-inline-param-0").is_some());
+        app.read_with(cx, |this, _| {
+            assert!(this.expanded_effect_slots.contains(&fx1));
+            assert!(this.expanded_effect_slots.contains(&fx2));
+            assert!(this.expanded_performance_slots.contains(&(clip, s1)));
+            assert!(this.expanded_performance_slots.contains(&(clip, s2)));
+        });
     }
 
     #[gpui::test]
     fn ghost_detail_controls_update_preview_without_changing_the_source(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = with_a_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             for start in [0, 960, 1920, 2880] {
                 this.session
@@ -1408,22 +1563,23 @@ mod tests {
                     .unwrap();
             }
             this.open_clip_in_editor(clip);
-            this.set_perform_dial(clip, PerformDial::GhostLevel, 0.5);
+            this.add_performance_slot(clip, PerformanceKind::Ghost);
+            this.session.clip_performance_slots(clip).unwrap()[0].id
         });
         crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(1800.0)));
         click("score-performed", cx);
-        click("perform-ghost-details", cx);
         paint(&app, cx);
         let before = app.read_with(cx, |this, _| {
             this.session.midi_clip(clip).unwrap().notes.clone()
         });
-        let at = cx.debug_bounds("perform-dial-7").unwrap().center();
+        assert_eq!(slot, PerformanceSlotId(1));
+        let at = cx.debug_bounds("perf-slot-1-param-0").unwrap().center();
         crate::harness::press(cx, at);
         crate::harness::drag_to(cx, point(at.x + px(120.0), at.y));
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert_eq!(
-                ghost_settings(this.session.clip_transforms(clip).unwrap(), 0).density,
+                ghost_settings(&this.session.clip_transforms(clip).unwrap(), 0).density,
                 1.0
             );
             assert_eq!(this.score_preview_notes().unwrap().len(), 7);
@@ -1434,7 +1590,7 @@ mod tests {
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert_eq!(
-                ghost_settings(this.session.clip_transforms(clip).unwrap(), 0).density,
+                ghost_settings(&this.session.clip_transforms(clip).unwrap(), 0).density,
                 0.5
             )
         });
@@ -1463,7 +1619,7 @@ mod tests {
     #[gpui::test]
     fn articulation_controls_edit_the_stack_and_freeze_is_undoable(cx: &mut TestAppContext) {
         let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
-        let original = app.update(cx, |this, _| {
+        let (original, strum_slot, ghost_slot) = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             for start in [0, 480, 960, 1440, 1920, 2400, 2880, 3360] {
                 for pitch in [60, 64, 67] {
@@ -1474,53 +1630,95 @@ mod tests {
             }
             this.select_track(track);
             this.select_clip(Some(clip));
-            this.show_techniques(
-                clip,
-                &[
-                    crate::ui::techniques::Technique::Strum,
-                    crate::ui::techniques::Technique::Ghost,
-                ],
-            );
-            this.session.midi_clip(clip).unwrap().notes.clone()
+            this.add_performance_slot(clip, PerformanceKind::Strum);
+            this.add_performance_slot(clip, PerformanceKind::Ghost);
+            let slots = this.session.clip_performance_slots(clip).unwrap();
+            (
+                this.session.midi_clip(clip).unwrap().notes.clone(),
+                slots[0].id,
+                slots[1].id,
+            )
         });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(2200.0)));
         paint(&app, cx);
-        for (selector, dial) in [
-            ("perform-dial-3", PerformDial::Stroke),
-            ("perform-dial-5", PerformDial::GhostLevel),
+        assert_eq!(
+            (strum_slot, ghost_slot),
+            (PerformanceSlotId(1), PerformanceSlotId(2))
+        );
+        for (slot, param, selector) in [
+            (strum_slot, ParamId(0), "perf-slot-1-param-0"),
+            (ghost_slot, ParamId(1), "perf-slot-2-param-1"),
         ] {
+            let before = app.read_with(cx, |this, _| {
+                this.session
+                    .performance_param_value(clip, slot, param)
+                    .unwrap()
+            });
             let center = cx
                 .debug_bounds(selector)
-                .expect("articulation slider is drawn")
+                .expect("inline performance slider is drawn")
                 .center();
             drag(cx, center, point(center.x + px(40.0), center.y));
             app.update(cx, |this, _| {
-                assert!(dial_fraction(this.session.clip_transforms(clip).unwrap(), dial) > 0.0);
+                let after = this
+                    .session
+                    .performance_param_value(clip, slot, param)
+                    .unwrap();
+                assert!(after > before);
                 assert_eq!(this.session.midi_clip(clip).unwrap().notes, original);
                 this.session.undo();
-                assert_eq!(
-                    dial_fraction(this.session.clip_transforms(clip).unwrap(), dial),
-                    0.0
-                );
+                let undone = this
+                    .session
+                    .performance_param_value(clip, slot, param)
+                    .unwrap();
+                assert!((undone - before).abs() < 1e-4);
                 this.session.redo();
             });
             paint(&app, cx);
         }
-        click("perform-stroke-direction", cx);
+        let dir_bounds = cx.debug_bounds("perf-slot-1-param-1").unwrap();
+        let dir_at = point(dir_bounds.right() - px(12.0), dir_bounds.center().y);
+        crate::harness::press(cx, dir_at);
+        crate::harness::release(cx, dir_at);
         paint(&app, cx);
         choose(
             &app,
             cx,
-            &MenuCommand::SetPerformStrokeDirection {
+            &MenuCommand::SetPerformanceParam {
                 clip,
-                direction: StrokeDirection::HighToLow,
+                slot: strum_slot,
+                param: ParamId(1), // direction = HighToLow
+                value: 1.0,
             },
         );
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert_eq!(
-                stroke_direction(this.session.clip_transforms(clip).unwrap()),
+                stroke_direction(&this.session.clip_transforms(clip).unwrap()),
                 StrokeDirection::HighToLow
             );
+        });
+        // Reordering swaps ghost before strum via the slot's action menu.
+        click("perf-menu-2", cx);
+        paint(&app, cx);
+        choose(
+            &app,
+            cx,
+            &MenuCommand::MovePerformanceSlot {
+                clip,
+                slot: ghost_slot,
+                delta: -1,
+            },
+        );
+        app.read_with(cx, |this, _| {
+            let ids: Vec<_> = this
+                .session
+                .clip_performance_slots(clip)
+                .unwrap()
+                .iter()
+                .map(|s| s.id)
+                .collect();
+            assert_eq!(ids, vec![ghost_slot, strum_slot]);
         });
         click("perform-freeze", cx);
         app.update(cx, |this, _| {
@@ -1529,6 +1727,133 @@ mod tests {
             this.session.undo();
             assert_eq!(this.session.midi_clip(clip).unwrap().notes, original);
             assert!(!this.session.clip_transforms(clip).unwrap().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn builtin_effects_expand_inline_on_add_click_and_drag_edit(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        let slot = app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(track);
+            this.select_clip(Some(clip));
+            this.add_effect_to(Some(track), "auris.fx.delay");
+            this.project().track(track).unwrap().mixer.effects[0].id
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(2400.0)));
+        paint(&app, cx);
+
+        // Adding a built-in effect expands it inline immediately without opening a popup window.
+        assert!(cx.debug_bounds("fx-inline-param-0").is_some());
+        app.read_with(cx, |this, _| {
+            assert!(this.plugin_window.is_none());
+            assert!(this.expanded_effect_slots.contains(&slot));
+        });
+
+        // Dragging an inline parameter slider edits the effect and undoes in one step.
+        let target = ParamTarget::Effect {
+            track: Some(track),
+            slot,
+            param: ParamId(0),
+        };
+        let descriptor = app.update(cx, |this, _| {
+            this.session.effect_descriptors(slot)[0].clone()
+        });
+        let before = app.read_with(cx, |this, _| this.session.param_value(target, &descriptor));
+        let center = cx.debug_bounds("fx-inline-param-0").unwrap().center();
+        drag(cx, center, point(center.x + px(40.0), center.y));
+        paint(&app, cx);
+        app.update(cx, |this, _| {
+            let after = this.session.param_value(target, &descriptor);
+            assert!(
+                (after - before).abs() > 1e-4,
+                "expected inline drag to move parameter"
+            );
+            this.session.undo();
+            let undone = this.session.param_value(target, &descriptor);
+            assert!((undone - before).abs() < 1e-4);
+        });
+
+        // Clicking the effect name collapses and re-expands the slot inline.
+        let slot_key = crate::ui::inspector::insert_element_key(Some(slot));
+        let name_sel: &'static str = Box::leak(format!("insert-name-{slot_key}").into_boxed_str());
+        click(name_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(!this.expanded_effect_slots.contains(&slot));
+        });
+        click(name_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.expanded_effect_slots.contains(&slot));
+        });
+        assert!(cx.debug_bounds("fx-inline-param-0").is_some());
+    }
+
+    #[gpui::test]
+    fn builtin_instrument_expands_inline_and_edits_parameters(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(track);
+            this.select_clip(Some(clip));
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(2400.0)));
+        paint(&app, cx);
+
+        // Built-in instrument starts collapsed; clicking expand shows its parameters inline.
+        assert!(cx.debug_bounds("inst-inline-param-0").is_none());
+        click("inst-expand", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("inst-inline-param-0").is_some());
+        app.read_with(cx, |this, _| {
+            assert!(this.plugin_window.is_none());
+            assert!(this.expanded_instruments.contains(&track));
+        });
+
+        // Dragging an inline continuous parameter edits the instrument and undoes in one step.
+        let descriptor = app.update(cx, |this, _| {
+            this.session
+                .instrument_controls(track)
+                .iter()
+                .find(|d| {
+                    crate::ui::plugin_editor::control_for(d)
+                        == crate::ui::plugin_editor::ParamControl::Slider
+                })
+                .expect("synth has at least one continuous parameter")
+                .clone()
+        });
+        let target = ParamTarget::Instrument {
+            track,
+            param: descriptor.id,
+        };
+        let before = app.read_with(cx, |this, _| this.session.param_value(target, &descriptor));
+        let param_sel: &'static str =
+            Box::leak(format!("inst-inline-param-{}", descriptor.id.0).into_boxed_str());
+        let center = cx.debug_bounds(param_sel).unwrap().center();
+        drag(cx, center, point(center.x + px(40.0), center.y));
+        paint(&app, cx);
+        app.update(cx, |this, _| {
+            let after = this.session.param_value(target, &descriptor);
+            assert!(
+                (after - before).abs() > 1e-4,
+                "expected inline drag to move instrument parameter"
+            );
+            this.session.undo();
+            let undone = this.session.param_value(target, &descriptor);
+            assert!((undone - before).abs() < 1e-4);
+        });
+
+        // Clicking the instrument name collapses and re-expands the inline controls.
+        click("inst-name", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(!this.expanded_instruments.contains(&track));
+        });
+        click("inst-name", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.expanded_instruments.contains(&track));
         });
     }
 

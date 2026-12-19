@@ -171,7 +171,7 @@ mod tests {
     fn run(notes: Vec<Note>, settings: GhostNotes, length: i64) -> Vec<Note> {
         let clip = MidiClip {
             notes,
-            transforms: vec![NoteTransform::Ghost { settings }],
+            transforms: crate::slots_from_transforms([NoteTransform::Ghost { settings }]),
             ..MidiClip::new(ClipId(1), "Ghost", Ticks::ZERO, Ticks(length))
         };
         clip.sounding_notes_with_meter(120.0, SignatureMap::default())

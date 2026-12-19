@@ -560,7 +560,7 @@ mod clip_tests {
         let mut clip = MidiClip::new(crate::ClipId(1), "Run", Ticks::ZERO, Ticks::from_beats(4.0));
         clip.glissandi.push(run_up_an_octave());
         let plain: Vec<_> = clip.sounding_notes(120.0).collect();
-        clip.transforms.push(NoteTransform::Gate { amount: 0.5 });
+        clip.push_transform(NoteTransform::Gate { amount: 0.5 });
         let gated: Vec<_> = clip.sounding_notes(120.0).collect();
         assert_eq!(gated.len(), plain.len());
         assert!(gated.iter().zip(&plain).all(|(g, p)| g.length < p.length));

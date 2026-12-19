@@ -424,6 +424,10 @@ pub enum Drag {
         track: Option<TrackId>,
         /// The slot in hand. Its *position* moves during the gesture, so the id is what is held.
         slot: EffectSlotId,
+        /// Whether a click without reordering toggles inline expansion in the inspector.
+        toggle_on_click: bool,
+        /// Set once the slot has moved to a different position during this drag.
+        moved: bool,
     },
     /// Dragging one of a clip's edges.
     ClipResize {
@@ -693,6 +697,30 @@ pub enum Drag {
         /// to the pointer on the first move.
         grab_offset: Ticks,
     },
+    /// Dragging a performance slot up or down a clip's performance chain.
+    PerformanceReorder {
+        /// Clip holding the chain.
+        clip: ClipId,
+        /// Slot being moved.
+        slot: PerformanceSlotId,
+        /// Set once the slot has moved to a different position during this drag.
+        moved: bool,
+    },
+    /// Dragging an inline performance slot parameter bar sideways.
+    PerformanceParam {
+        /// Clip holding the chain.
+        clip: ClipId,
+        /// Slot whose parameter is being adjusted.
+        slot: PerformanceSlotId,
+        /// Parameter index within that slot.
+        param: ParamId,
+        /// Parameter value at the start of the drag.
+        start_value: f32,
+        /// Pointer x when the drag began.
+        start_x: Pixels,
+        /// Whether Shift was held when `start_x` was anchored.
+        fine: bool,
+    },
     /// Dragging a comment along its track's lane or around the piano roll.
     Comment {
         /// What holds it.
@@ -766,6 +794,7 @@ pub enum Drag {
     /// Separate from [`Drag::PartDial`] because the two write different things: a part dial
     /// rewrites a generated clip's notes, and this one edits the transform stack the notes are
     /// performed through — on any MIDI clip, played or written.
+    #[allow(dead_code)]
     PerformDial {
         /// Clip whose stack is being edited.
         clip: ClipId,
@@ -923,7 +952,9 @@ impl Drag {
                 Some(Edit::GenerateClip)
             }
             // One step for the sweep, named for the clip whose performance it shapes.
-            Drag::PerformDial { clip, .. } => Some(Edit::SetClipTransforms(*clip)),
+            Drag::PerformDial { clip, .. }
+            | Drag::PerformanceReorder { clip, .. }
+            | Drag::PerformanceParam { clip, .. } => Some(Edit::SetClipTransforms(*clip)),
             // One step for the sweep, as every other slider is.
             Drag::LayerDial { .. } => Some(Edit::SetLayerShape),
             // undo stack until Write is pressed.
@@ -1731,6 +1762,12 @@ pub struct AurisApp {
     pub(crate) inspector_scroll: gpui::ScrollHandle,
     /// Collapsed inspector groups, retained when the selected object changes.
     pub(crate) inspector_collapsed: [bool; 5],
+    /// Effect slots currently expanded inline in the inspector.
+    pub(crate) expanded_effect_slots: std::collections::HashSet<EffectSlotId>,
+    /// Performance slots currently expanded inline in the inspector.
+    pub(crate) expanded_performance_slots: std::collections::HashSet<(ClipId, PerformanceSlotId)>,
+    /// Tracks whose instrument parameters are currently expanded inline in the inspector.
+    pub(crate) expanded_instruments: std::collections::HashSet<TrackId>,
     /// The same, for the log's lines.
     pub(crate) log_scroll: gpui::ScrollHandle,
     /// Where the history panel is scrolled to.
@@ -2327,6 +2364,9 @@ impl AurisApp {
             library_scroll: gpui::ScrollHandle::new(),
             inspector_scroll: gpui::ScrollHandle::new(),
             inspector_collapsed: [false; 5],
+            expanded_effect_slots: std::collections::HashSet::new(),
+            expanded_performance_slots: std::collections::HashSet::new(),
+            expanded_instruments: std::collections::HashSet::new(),
             log_scroll: gpui::ScrollHandle::new(),
             history_scroll: gpui::ScrollHandle::new(),
             history: Default::default(),
@@ -2802,6 +2842,26 @@ impl AurisApp {
         if drag.edit().is_some() {
             // A gesture that changed nothing records no undo step and triggers no rebuild.
             self.session.end_transaction();
+        }
+        // A click on an inspector chain slot header that did not reorder the chain toggles
+        // its inline parameter disclosure.
+        match &drag {
+            Drag::EffectReorder {
+                slot,
+                toggle_on_click: true,
+                moved: false,
+                ..
+            } => {
+                self.toggle_effect_slot_expanded(*slot);
+            }
+            Drag::PerformanceReorder {
+                clip,
+                slot,
+                moved: false,
+            } => {
+                self.toggle_performance_slot_expanded(*clip, *slot);
+            }
+            _ => {}
         }
         // A press on empty arrangement begins a sweep, and a sweep that never travelled was a
         // click — which on a timeline means "play from here". Decided on release rather than on

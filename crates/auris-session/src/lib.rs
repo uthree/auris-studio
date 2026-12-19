@@ -358,7 +358,10 @@ pub mod prelude {
     pub use auris_core::{Comment, CommentId, JoinRefusal};
     pub use auris_core::{Expression, Interpretation, PitchPerformance, Strum, StrumClock};
     pub use auris_core::{Glissando, GlissandoId, PitchClasses};
-    pub use auris_core::{PerformancePreset, PresetFamily, builtin_performance_presets};
+    pub use auris_core::{
+        PerformanceKind, PerformancePreset, PerformanceSlot, PerformanceSlotId, PresetFamily,
+        builtin_performance_presets,
+    };
     pub use auris_core::{Tuning, TuningError, TuningPreset};
     /// Offline source analysis, prepared through [`Session::spectrogram_job`].
     pub use auris_dsp::Spectrogram;

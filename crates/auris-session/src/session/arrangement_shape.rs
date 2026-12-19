@@ -1119,7 +1119,10 @@ mod tests {
                 ..Default::default()
             },
         };
-        project.midi_clip_mut(clip).unwrap().transforms = vec![performance(5)];
+        project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms([performance(5)]);
         let right = project.duplicate_track(left).unwrap();
         assert!(guitar_doubles(&project).is_empty());
         project.track_mut(left).unwrap().mixer.pan = -0.55;
@@ -1130,9 +1133,15 @@ mod tests {
         project.track_mut(right).unwrap().mixer.mute = true;
         assert!(guitar_doubles(&project).is_empty());
         project.track_mut(right).unwrap().mixer.mute = false;
-        project.midi_clip_mut(clip).unwrap().transforms = vec![performance(6)];
+        project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms([performance(6)]);
         assert!(guitar_doubles(&project).is_empty());
-        project.midi_clip_mut(clip).unwrap().transforms = vec![performance(5)];
+        project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms([performance(5)]);
         project.midi_clip_mut(clip).unwrap().notes[0].velocity = 0.23;
         assert!(guitar_doubles(&project).is_empty());
     }

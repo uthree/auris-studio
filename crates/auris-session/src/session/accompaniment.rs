@@ -500,7 +500,7 @@ impl Job {
                     )?;
                     clip.notes = notes;
                     adaptations.push(adaptation);
-                    clip.transforms = auris_compose::clip_performance(preset, recipe.seed);
+                    clip.set_transforms(auris_compose::clip_performance(preset, recipe.seed));
                     recipe.text_digest = auris_core::notes_digest(&clip.notes);
                     clip.recipe = Some(recipe);
                     candidates.push((track.id, clip));

@@ -94,7 +94,7 @@ impl AurisApp {
                 self.t(clock_key(settings.clock)).to_string(),
                 Self::opens_menu(cx, move |this, at| {
                     let settings =
-                        strum_settings(this.session.clip_transforms(clip).unwrap_or(&[]));
+                        strum_settings(&this.session.clip_transforms(clip).unwrap_or_default());
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformStrumClock));
                     for clock in [
                         StrumClock::Attacks,
@@ -129,7 +129,7 @@ impl AurisApp {
                 },
                 Self::opens_menu(cx, move |this, at| {
                     let settings =
-                        strum_settings(this.session.clip_transforms(clip).unwrap_or(&[]));
+                        strum_settings(&this.session.clip_transforms(clip).unwrap_or_default());
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformStrumUpNotes));
                     for up_notes in [0, 1, 2, 3, 4] {
                         menu = menu.toggle(
@@ -166,7 +166,7 @@ mod tests {
     #[gpui::test]
     fn partial_upstroke_and_clock_pickers_refresh_the_read_only_preview(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = with_a_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             for start in [0, 240] {
                 for pitch in [48, 60, 64, 67] {
@@ -176,23 +176,26 @@ mod tests {
                 }
             }
             this.open_clip_in_editor(clip);
-            this.set_perform_dial(clip, PerformDial::Stroke, 0.2);
+            this.add_performance_slot(clip, PerformanceKind::Strum);
+            this.session.clip_performance_slots(clip).unwrap()[0].id
         });
         resize(&app, cx, size(px(1920.0), px(1800.0)));
         click("score-performed", cx);
-        click("perform-strum-details", cx);
         paint(&app, cx);
-        click("perform-strum-up-notes", cx);
+        assert_eq!(slot, PerformanceSlotId(1));
+        let b7 = cx.debug_bounds("perf-slot-1-param-7").unwrap();
+        let p7 = gpui::point(b7.right() - px(12.0), b7.center().y);
+        crate::harness::press(cx, p7);
+        crate::harness::release(cx, p7);
         paint(&app, cx);
         choose(
             &app,
             cx,
-            &MenuCommand::SetStrumSettings {
+            &MenuCommand::SetPerformanceParam {
                 clip,
-                settings: Strum {
-                    up_notes: 2,
-                    ..Strum::default()
-                },
+                slot,
+                param: ParamId(7), // up_notes = 2
+                value: 2.0,
             },
         );
         paint(&app, cx);
@@ -200,18 +203,19 @@ mod tests {
             assert_eq!(this.score_preview_notes().unwrap().len(), 6);
             assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 8);
         });
-        click("perform-strum-clock", cx);
+        let b6 = cx.debug_bounds("perf-slot-1-param-6").unwrap();
+        let p6 = gpui::point(b6.right() - px(12.0), b6.center().y);
+        crate::harness::press(cx, p6);
+        crate::harness::release(cx, p6);
         paint(&app, cx);
         choose(
             &app,
             cx,
-            &MenuCommand::SetStrumSettings {
+            &MenuCommand::SetPerformanceParam {
                 clip,
-                settings: Strum {
-                    up_notes: 2,
-                    clock: StrumClock::Eighths,
-                    ..Strum::default()
-                },
+                slot,
+                param: ParamId(6), // clock = Eighths (1)
+                value: 1.0,
             },
         );
         paint(&app, cx);

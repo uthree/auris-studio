@@ -294,7 +294,7 @@ impl Session {
         } else {
             // The feel the preset starts with — the lean and the wander a recipe used to bake
             // into the notes arrive as the performance stack instead, where the panel edits them.
-            candidate.transforms = auris_compose::clip_performance(recipe.preset, recipe.seed);
+            candidate.set_transforms(auris_compose::clip_performance(recipe.preset, recipe.seed));
             candidate.recipe = Some(recipe);
         }
         candidate.looped_note_instances()?;
@@ -594,10 +594,17 @@ impl Session {
         {
             midi.transforms.clone()
         } else {
-            auris_compose::clip_performance(recipe.preset, recipe.seed)
+            auris_core::slots_from_transforms(auris_compose::clip_performance(
+                recipe.preset,
+                recipe.seed,
+            ))
         };
         if let Some(previous) = &midi.recipe {
-            retake_performance(&mut transforms, previous, &recipe);
+            let mut inner: Vec<_> = transforms.iter().map(|s| s.transform.clone()).collect();
+            retake_performance(&mut inner, previous, &recipe);
+            for (slot, updated) in transforms.iter_mut().zip(inner) {
+                slot.transform = updated;
+            }
         }
         if midi.notes == notes
             && midi.recipe.as_ref() == Some(&recipe)
@@ -1483,7 +1490,7 @@ mod tests {
             .generate_clip(track, Ticks::ZERO, BAR * 4, recipe)
             .unwrap();
         let midi = session.project.midi_clip_mut(clip).unwrap();
-        midi.transforms = performance;
+        midi.set_transforms(performance);
         let kick = midi
             .notes
             .iter_mut()
@@ -1570,7 +1577,11 @@ mod tests {
         let clip = session
             .generate_clip(track, Ticks::ZERO, BAR * 4, recipe)
             .unwrap();
-        session.project.midi_clip_mut(clip).unwrap().transforms = performance;
+        session
+            .project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms(performance);
         let before = session.midi_clip(clip).unwrap().clone();
         session.reroll_clip(clip).unwrap();
         let after = session.midi_clip(clip).unwrap();
@@ -1661,8 +1672,8 @@ mod tests {
         // The feel the recipe used to bake: a lead leans and wanders, and the wander is seeded
         // by the take so the two are named by one number.
         assert!(
-            slow.transforms.iter().any(|transform| matches!(
-                transform,
+            slow.transforms.iter().any(|slot| matches!(
+                &slot.transform,
                 NoteTransform::Expression { settings } if settings.seed == 7
             )),
             "a lead arrived unperformed: {:?}",
@@ -1924,8 +1935,8 @@ mod tests {
                 preset.name()
             );
             // The wobble follows the take: one number names both.
-            for transform in &after.transforms {
-                if let NoteTransform::Expression { settings } = transform {
+            for slot in &after.transforms {
+                if let NoteTransform::Expression { settings } = &slot.transform {
                     assert_eq!(
                         settings.seed,
                         2,

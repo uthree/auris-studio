@@ -28,6 +28,7 @@ pub mod drum_pads;
 pub mod drums;
 pub mod envelope;
 pub mod event_list;
+#[allow(dead_code)]
 pub(crate) mod expression;
 pub(crate) mod glissando;
 pub mod history_panel;
@@ -48,12 +49,14 @@ pub(crate) mod note_snap;
 pub mod paint;
 pub mod palette;
 pub mod part;
+#[allow(dead_code)]
 pub mod performance;
 pub mod performance_presets;
 pub(crate) mod physical_bodies;
 pub(crate) mod physical_model;
 pub(crate) mod physical_stage;
 pub mod piano_roll;
+#[allow(dead_code)]
 pub(crate) mod pitch_performance;
 pub mod plugin_editor;
 pub mod plugin_window;
@@ -77,9 +80,11 @@ pub(crate) mod singer_portrait;
 pub(crate) mod song_workshop;
 pub(crate) mod spectrogram;
 pub mod status_bar;
+#[allow(dead_code)]
 pub(crate) mod strum;
 pub(crate) mod synth_edit;
 pub(crate) mod synth_view;
+#[allow(dead_code)]
 pub mod techniques;
 pub mod text_area;
 pub mod text_field;
