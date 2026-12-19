@@ -19,6 +19,8 @@
 
 #![warn(missing_docs)]
 
+mod live;
+
 use auris_toolbox as toolbox;
 
 use rmcp::model::{
@@ -113,7 +115,7 @@ impl ServerHandler for AurisMcp {
 
 /// Invalid arguments are recoverable model mistakes; unknown tools and server errors retain
 /// their protocol error codes.
-fn recover_argument_error(
+pub(crate) fn recover_argument_error(
     result: Result<rmcp::model::CallToolResponse, ErrorData>,
     name: &str,
     known: bool,
@@ -274,12 +276,66 @@ fn finished(outcome: Result<String, String>) -> Result<CallToolResult, ErrorData
     })
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CliOptions {
+    live: bool,
+    bridge_file: Option<std::path::PathBuf>,
+    show_help: bool,
+    show_version: bool,
+}
+
+fn parse_cli_args(
+    args: impl IntoIterator<Item = std::ffi::OsString>,
+    env_mode: Option<&str>,
+) -> Result<CliOptions, String> {
+    let mut opts = CliOptions {
+        live: matches!(env_mode.map(str::trim), Some(mode) if mode.eq_ignore_ascii_case("live")),
+        ..CliOptions::default()
+    };
+    let mut iter = args.into_iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy();
+        match s.as_ref() {
+            "--live" => opts.live = true,
+            "--saved" => opts.live = false,
+            "--bridge-file" => {
+                let Some(path) = iter.next() else {
+                    return Err("--bridge-file requires a path argument".into());
+                };
+                opts.bridge_file = Some(std::path::PathBuf::from(path));
+                opts.live = true;
+            }
+            "-h" | "--help" => opts.show_help = true,
+            "-V" | "--version" => opts.show_version = true,
+            other => {
+                return Err(format!(
+                    "Unknown argument '{other}'. Run `auris-mcp --help` for usage."
+                ));
+            }
+        }
+    }
+    Ok(opts)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(code) = auris_session::handle_drum_probe_worker() {
         std::process::exit(code);
     }
     if let Some(code) = auris_session::handle_plugin_discovery_worker() {
         std::process::exit(code);
+    }
+    let env_mode = std::env::var("AURIS_MCP_MODE").ok();
+    let opts = parse_cli_args(std::env::args_os(), env_mode.as_deref())?;
+    if opts.show_help {
+        eprintln!(
+            "auris-mcp {}\n\nUsage:\n  auris-mcp                     Serve saved-project tools over stdio MCP\n  auris-mcp --live              Proxy stdio MCP to the currently open Auris Studio window\n  auris-mcp --live --bridge-file <PATH>\n                                Connect using an explicit live-bridge.json discovery file\n\nEnvironment:\n  AURIS_MCP_MODE=live           Default to --live mode\n  AURIS_LIVE_BRIDGE_FILE        Override the live-bridge.json path\n  AURIS_MCP_TOOL_GROUPS         Restrict tool groups (manual,mix,transcription,vocals,composition,all)",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+    if opts.show_version {
+        eprintln!("auris-mcp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
     }
     // Stderr, and only stderr: stdout is the protocol channel, and one stray line on it is a
     // broken connection.
@@ -291,8 +347,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Err(std::env::VarError::NotPresent) => toolbox::ToolGroups::default(),
             Err(e) => return Err(e.into()),
         };
-        let service = AurisMcp { groups }.serve(rmcp::transport::stdio()).await?;
-        service.waiting().await?;
+        if opts.live {
+            let client = match opts.bridge_file {
+                Some(path) => toolbox::live_bridge::BridgeClient::with_endpoint_file(path),
+                None => toolbox::live_bridge::BridgeClient::new(),
+            };
+            let service = live::LiveAurisMcp::new(client, groups)
+                .serve(rmcp::transport::stdio())
+                .await?;
+            service.waiting().await?;
+        } else {
+            let service = AurisMcp { groups }.serve(rmcp::transport::stdio()).await?;
+            service.waiting().await?;
+        }
         Ok(())
     })
 }
@@ -712,5 +779,37 @@ mod tests {
         }
         client.cancel().await.unwrap();
         server.await.unwrap();
+    }
+
+    #[test]
+    fn cli_args_switch_between_saved_and_live_modes() {
+        let args = |items: &[&str]| {
+            items
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        let default_opts = parse_cli_args(args(&["auris-mcp"]), None).unwrap();
+        assert!(!default_opts.live);
+        assert!(default_opts.bridge_file.is_none());
+
+        let env_live = parse_cli_args(args(&["auris-mcp"]), Some("live")).unwrap();
+        assert!(env_live.live);
+
+        let override_saved = parse_cli_args(args(&["auris-mcp", "--saved"]), Some("live")).unwrap();
+        assert!(!override_saved.live);
+
+        let flag_live = parse_cli_args(
+            args(&["auris-mcp", "--live", "--bridge-file", "C:/tmp/b.json"]),
+            None,
+        )
+        .unwrap();
+        assert!(flag_live.live);
+        assert_eq!(
+            flag_live.bridge_file,
+            Some(std::path::PathBuf::from("C:/tmp/b.json"))
+        );
+
+        assert!(parse_cli_args(args(&["auris-mcp", "--bogus"]), None).is_err());
     }
 }

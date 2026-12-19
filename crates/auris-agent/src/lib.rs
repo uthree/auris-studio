@@ -25,8 +25,19 @@ pub mod song_authoring;
 pub mod song_ideas;
 pub mod timbre_names;
 pub mod workshop;
+/// Shared loopback protocol for external MCP clients (`auris-mcp --live`).
+pub use toolbox::live_bridge;
 /// The chat's composition commands, which the desktop turns into assignments.
 pub use toolbox::phase_commands::PhaseCommand;
+
+/// Generates a 256-bit random hex bearer token for the desktop's local live bridge.
+pub fn live_bridge_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
 
 use std::io::Read;
 use std::path::PathBuf;

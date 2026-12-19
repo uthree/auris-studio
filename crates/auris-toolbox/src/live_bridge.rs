@@ -1,0 +1,703 @@
+//! Loopback bridge contract between a running Auris Studio desktop window and external MCP
+//! clients (such as `auris-mcp --live`).
+//!
+//! The desktop application binds an ephemeral loopback port (`127.0.0.1:0`), generates a random
+//! session token and publishes both in a per-user discovery file (`live-bridge.json`). External
+//! clients read that file on every call so Auris Studio can be launched, closed or restarted
+//! without restarting the MCP server.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Wire protocol version for the live desktop bridge.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Environment variable overriding the default `live-bridge.json` discovery file path.
+pub const BRIDGE_FILE_ENV: &str = "AURIS_LIVE_BRIDGE_FILE";
+
+/// Discovery file name inside [`auris_session::config_dir`].
+pub const BRIDGE_FILE_NAME: &str = "live-bridge.json";
+
+/// Maximum accepted wire message size in bytes (128 MiB, large enough for multi-clip `listen` WAVs).
+pub const MAX_WIRE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Default connect timeout for talking to the local desktop bridge.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Default read timeout for a single live tool request (allows offline synthesis, renders and mix passes).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// Concise FreeHand + Auris craft instructions for external MCP clients driving a live desktop window.
+pub const LIVE_MCP_INSTRUCTIONS: &str = "Control the currently open Auris Studio desktop window live over MCP. Respond in the user's language.
+Every mutating tool edits the open document immediately in the window as one ordinary Undo step and leaves it unsaved until the user saves. You can watch and coordinate with the user's editor: call live_windows to see open project tabs, live_context to see the current selection, playhead and transport state, and live_transport to play, stop or seek on the user's speakers.
+When multiple project tabs are open, pass the optional window field (tab id, path or title) to target a specific tab; omit it to act on the active tab.
+
+Use inspect_project for stable numeric track and clip IDs; copy clip IDs into read_notes and edit_notes (a track ID cannot address a clip). Pass expected_revision from read_notes into edit_notes. Musical positions are 1-based song bar, 1-based fractional beat (1, 1.5, 2.25) and length_beats; velocity is normalized 0..1. Call tool_help after any argument error or before an unfamiliar tool; use search_documentation on demand for Auris specifics.
+
+Auris craft notes:
+- Instruments: search_instruments picks exact sound_id values. Built-in auris.physical.electric_guitar is a dry pickup signal — insert auris.fx.guitar_amp on it for electric rock/pop tones and set finger_noise: 0 (with set_instrument_params) unless string-scrape texture is wanted. For drums, match the kit to the genre (auris.synth.drumkit, auris.synth.chip_drums, or soundfont drumkits) and use set_performance presets (lead_guitar, strummed_guitar, bass, drums, piano, strings) for natural expression instead of uniform quantized hits.
+- Vocals: install/select a singing voice with list_voices and set_singer_voice; for Japanese lyrics, run analyze_lyrics first so moras/readings fit note counts (っ is a rest; long vowels share or tie notes), write_lyrics, then sing to synthesize audio.
+- Mixing: use mixer_graph for track gains, stereo panning, insert EQ/compression/amp and shared reverb/delay return buses (never put heavy 100% wet reverb inline on every track). Check levels with mix_balance and lint_project(audio: true), then finish with normalize_mix.
+- Listening: when your client supports audio blocks, call listen to hear key sections and refine by ear before finishing; you can also call live_transport play so the user can audition the live window directly.";
+
+/// Tools from [`crate::live_agent::definitions`] that belong strictly to the in-window side panel
+/// and are therefore omitted from external stdio MCP live sessions.
+const PANEL_ONLY_TOOLS: &[&str] = &[
+    "production_record",
+    "export_audio_attachment",
+    "offer_choices",
+    "suggest_issue_report",
+    "report_status",
+    "run_script",
+    "list_instruments",
+];
+
+/// Connection record published by a running Auris Studio desktop instance.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeEndpoint {
+    /// Wire protocol version (must match [`PROTOCOL_VERSION`]).
+    pub version: u32,
+    /// Process ID of the running Auris Studio application.
+    pub pid: u32,
+    /// Ephemeral loopback TCP port on `127.0.0.1`.
+    pub port: u16,
+    /// Random per-instance authentication token.
+    pub token: String,
+    /// Auris Studio application version string.
+    pub app_version: String,
+}
+
+impl BridgeEndpoint {
+    /// Default discovery file path, honoring [`BRIDGE_FILE_ENV`] when set and non-empty.
+    pub fn default_path() -> PathBuf {
+        if let Some(overridden) = std::env::var_os(BRIDGE_FILE_ENV)
+            && !overridden.is_empty()
+        {
+            return PathBuf::from(overridden);
+        }
+        auris_session::config_dir().join(BRIDGE_FILE_NAME)
+    }
+
+    /// Loopback socket address for this endpoint.
+    pub fn addr(&self) -> SocketAddr {
+        SocketAddr::from(([127, 0, 0, 1], self.port))
+    }
+
+    /// Atomically writes the endpoint discovery file with restrictive permissions on Unix.
+    pub fn write_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let bytes = serde_json::to_vec_pretty(self)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            replace_file(&tmp, path)
+        })();
+        if write_result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        write_result
+    }
+
+    /// Reads and validates an endpoint discovery file.
+    pub fn read_from(path: &Path) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "Auris Studio is not running (no active live bridge). Launch Auris Studio with a project open and retry.".to_string()
+            } else {
+                format!("Could not read Auris live bridge discovery file {}: {error}", path.display())
+            }
+        })?;
+        let endpoint: Self = serde_json::from_str(&text)
+            .map_err(|error| format!("Invalid Auris live bridge discovery file: {error}"))?;
+        if endpoint.version != PROTOCOL_VERSION {
+            return Err(format!(
+                "Auris live bridge protocol mismatch: desktop uses v{}, client expects v{}",
+                endpoint.version, PROTOCOL_VERSION
+            ));
+        }
+        if endpoint.port == 0 || endpoint.token.is_empty() {
+            return Err("Invalid Auris live bridge endpoint (missing port or token)".into());
+        }
+        Ok(endpoint)
+    }
+
+    /// Removes the discovery file only if it still points to this exact process and token.
+    pub fn remove_if_owned(&self, path: &Path) {
+        if let Ok(current) = Self::read_from(path)
+            && current.pid == self.pid
+            && constant_time_eq(current.token.as_bytes(), self.token.as_bytes())
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Summary of one open project tab in Auris Studio.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveWindowInfo {
+    /// Stable identifier for this open tab within the running Auris Studio instance.
+    pub window_id: String,
+    /// Human-readable tab/project title.
+    pub title: String,
+    /// Saved `.auris` project path on disk, if the document has been saved or opened from disk.
+    pub project_path: Option<String>,
+    /// Whether the document has unsaved edits.
+    pub dirty: bool,
+    /// Whether this tab is the active/frontmost project tab.
+    pub active: bool,
+    /// Whether the tab is currently displaying the start-screen project chooser rather than an
+    /// active arrangement.
+    pub choosing_project: bool,
+    /// Whether the transport is currently playing.
+    pub playing: bool,
+    /// Current playhead position in 1-based song bars.
+    pub playhead_bar: f64,
+    /// Current playhead position in ticks.
+    pub playhead_tick: i64,
+    /// Tempo at the playhead in BPM.
+    pub tempo_bpm: f64,
+    /// Current document revision number.
+    pub revision: u64,
+    /// Number of tracks in the project.
+    pub track_count: usize,
+}
+
+/// Detailed live editor context for a single open project tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveEditorContext {
+    /// Basic window/tab summary.
+    pub window: LiveWindowInfo,
+    /// Currently selected track ID, if any.
+    pub selected_track: Option<u64>,
+    /// Currently selected track name, if any.
+    pub selected_track_name: Option<String>,
+    /// Primary selected clip ID, if any.
+    pub selected_clip: Option<u64>,
+    /// Primary selected clip name, if any.
+    pub selected_clip_name: Option<String>,
+    /// All currently selected clip IDs.
+    pub selected_clips: Vec<u64>,
+    /// Number of notes currently selected in the piano roll / drum editor.
+    pub selected_notes_count: usize,
+    /// Whether the user is currently mid-drag in the editor.
+    pub user_dragging: bool,
+    /// Whether Undo is currently available.
+    pub can_undo: bool,
+    /// Whether Redo is currently available.
+    pub can_redo: bool,
+}
+
+/// Realtime transport action sent to the live desktop window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TransportAction {
+    /// Start playback in the live Auris Studio window, optionally seeking to a 1-based bar first.
+    Play {
+        /// Optional 1-based song bar to start playback from (e.g. `1` or `9.5`).
+        #[serde(default)]
+        from_bar: Option<f64>,
+    },
+    /// Stop playback in the live Auris Studio window.
+    Stop,
+    /// Move the playhead to a 1-based song bar and reveal it in the window.
+    Seek {
+        /// 1-based song bar (must be >= 1.0).
+        bar: f64,
+    },
+}
+
+/// Arguments for the `live_windows` MCP tool.
+#[derive(Clone, Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveWindowsArgs {}
+
+/// Arguments for the `live_context` MCP tool.
+#[derive(Clone, Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveContextArgs {
+    /// Optional target window/tab ID, project path, or title. Omit to inspect the active tab.
+    #[serde(default)]
+    pub window: Option<String>,
+}
+
+/// Arguments for the `live_transport` MCP tool.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveTransportArgs {
+    /// Optional target window/tab ID, project path, or title. Omit to control the active tab.
+    #[serde(default)]
+    pub window: Option<String>,
+    /// Transport action: `play`, `stop`, or `seek`.
+    #[schemars(extend("enum" = ["play", "stop", "seek"]))]
+    pub action: String,
+    /// 1-based song bar (required for `seek`; optional start bar for `play`).
+    #[serde(default)]
+    pub bar: Option<f64>,
+    /// Optional 1-based song bar to start playback from when `action` is `play`.
+    #[serde(default)]
+    pub from_bar: Option<f64>,
+}
+
+impl LiveTransportArgs {
+    /// Validates and converts the flat MCP arguments into a canonical [`TransportAction`].
+    pub fn into_action(self) -> Result<(Option<String>, TransportAction), String> {
+        let action = match self.action.as_str() {
+            "play" => TransportAction::Play {
+                from_bar: self.from_bar.or(self.bar),
+            },
+            "stop" => {
+                if self.bar.is_some() || self.from_bar.is_some() {
+                    return Err(
+                        "Invalid arguments for live_transport: stop does not take bar or from_bar"
+                            .into(),
+                    );
+                }
+                TransportAction::Stop
+            }
+            "seek" => {
+                let Some(bar) = self.bar.or(self.from_bar) else {
+                    return Err("Invalid arguments for live_transport: seek requires bar".into());
+                };
+                TransportAction::Seek { bar }
+            }
+            other => {
+                return Err(format!(
+                    "Invalid arguments for live_transport: action '{other}' must be play, stop, or seek"
+                ));
+            }
+        };
+        Ok((self.window, action))
+    }
+}
+
+/// Logical request sent from an external MCP proxy to the desktop bridge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BridgeRequest {
+    /// Health check.
+    Ping,
+    /// List all open project tabs/windows.
+    ListWindows,
+    /// Read detailed live editor context (selection, playhead, undo state) for one tab.
+    GetContext {
+        /// Optional tab ID, project path or title. `None` picks the active tab.
+        #[serde(default)]
+        target: Option<String>,
+    },
+    /// Control realtime transport playback or playhead position on an open tab.
+    Transport {
+        /// Optional tab ID, project path or title. `None` picks the active tab.
+        #[serde(default)]
+        target: Option<String>,
+        /// Transport command to execute.
+        action: TransportAction,
+    },
+    /// Execute a canonical [`auris_session::live_agent::Command`] JSON payload on an open tab.
+    ExecuteCommand {
+        /// Optional tab ID, project path or title. `None` picks the active tab.
+        #[serde(default)]
+        target: Option<String>,
+        /// Canonical command JSON with an `"action"` tag.
+        command: Value,
+    },
+}
+
+/// Authenticated envelope written as one JSON line over the loopback TCP socket.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WireRequest {
+    /// Per-instance bearer token from [`BridgeEndpoint`].
+    pub token: String,
+    /// Request body.
+    pub request: BridgeRequest,
+}
+
+/// Result payload of a canonical live command executed by the desktop window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BridgeCommandOutput {
+    /// Plain text / JSON tool answer.
+    Text {
+        /// Answer text.
+        text: String,
+    },
+    /// Audio inspection report JSON (presented as text + PNG in MCP).
+    Inspection {
+        /// Serialized `AudioInspectionReport`.
+        report: Value,
+    },
+    /// Audio audition JSON (presented as text + WAV audio blocks in MCP).
+    Audition {
+        /// Serialized `Audition`.
+        audition: Value,
+    },
+}
+
+/// Successful response payload returned by the desktop bridge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BridgePayload {
+    /// Response to [`BridgeRequest::Ping`].
+    Pong {
+        /// Desktop application version.
+        app_version: String,
+        /// Number of open project tabs.
+        window_count: usize,
+    },
+    /// Response to [`BridgeRequest::ListWindows`].
+    Windows {
+        /// Open project tabs in window/tab order.
+        windows: Vec<LiveWindowInfo>,
+    },
+    /// Response to [`BridgeRequest::GetContext`] and [`BridgeRequest::Transport`].
+    Context {
+        /// Current editor context for the target tab.
+        context: LiveEditorContext,
+    },
+    /// Response to [`BridgeRequest::ExecuteCommand`].
+    Command {
+        /// Command output.
+        output: BridgeCommandOutput,
+        /// Updated revision after the command ran.
+        revision: u64,
+        /// Window ID that executed the command.
+        window_id: String,
+    },
+}
+
+/// Machine-readable error category returned by the desktop bridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeErrorCode {
+    /// Missing or invalid bearer token.
+    Unauthorized,
+    /// No open Auris Studio project window matched.
+    NoOpenProject,
+    /// The target string matched more than one open tab.
+    AmbiguousTarget,
+    /// The user is mid-drag or another live bridge job is currently running.
+    Busy,
+    /// Policy denied the operation (for example ReadOnly/Plan mode or explicit deny rule).
+    Denied,
+    /// Malformed request or unsupported command.
+    InvalidRequest,
+    /// Command execution failed.
+    Failed,
+}
+
+/// Wire response written back as one JSON line by the desktop bridge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum BridgeResponse {
+    /// Request succeeded.
+    Ok {
+        /// Response payload.
+        payload: Box<BridgePayload>,
+    },
+    /// Request failed.
+    Err {
+        /// Error category.
+        code: BridgeErrorCode,
+        /// Human/model-readable explanation.
+        message: String,
+    },
+}
+
+impl BridgeResponse {
+    /// Convenience constructor for a successful response.
+    pub fn ok(payload: BridgePayload) -> Self {
+        Self::Ok {
+            payload: Box::new(payload),
+        }
+    }
+
+    /// Convenience constructor for an error response.
+    pub fn err(code: BridgeErrorCode, message: impl Into<String>) -> Self {
+        Self::Err {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// Synchronous loopback client used by `auris-mcp --live` (inside `spawn_blocking`).
+#[derive(Clone, Debug, Default)]
+pub struct BridgeClient {
+    endpoint_file: Option<PathBuf>,
+}
+
+impl BridgeClient {
+    /// Creates a client using the default discovery path ([`BridgeEndpoint::default_path`]).
+    pub fn new() -> Self {
+        Self {
+            endpoint_file: None,
+        }
+    }
+
+    /// Creates a client reading an explicit discovery file path.
+    pub fn with_endpoint_file(path: PathBuf) -> Self {
+        Self {
+            endpoint_file: Some(path),
+        }
+    }
+
+    /// Resolves the discovery file path currently used by this client.
+    pub fn endpoint_path(&self) -> PathBuf {
+        self.endpoint_file
+            .clone()
+            .unwrap_or_else(BridgeEndpoint::default_path)
+    }
+
+    /// Sends one authenticated request to the currently running Auris Studio desktop instance.
+    pub fn call(&self, request: BridgeRequest) -> Result<BridgePayload, String> {
+        let path = self.endpoint_path();
+        let endpoint = BridgeEndpoint::read_from(&path)?;
+        let mut stream = TcpStream::connect_timeout(&endpoint.addr(), CONNECT_TIMEOUT).map_err(
+            |error| {
+                format!(
+                    "Could not connect to Auris Studio live bridge on 127.0.0.1:{} (pid {}): {error}. Make sure Auris Studio is running.",
+                    endpoint.port, endpoint.pid
+                )
+            },
+        )?;
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+        let wire = WireRequest {
+            token: endpoint.token,
+            request,
+        };
+        write_json_line(&mut stream, &wire)
+            .map_err(|error| format!("Failed to send request to Auris Studio: {error}"))?;
+        let response: BridgeResponse = read_json_line(&mut stream)
+            .map_err(|error| format!("Failed to read response from Auris Studio: {error}"))?;
+        match response {
+            BridgeResponse::Ok { payload } => Ok(*payload),
+            BridgeResponse::Err { message, .. } => Err(message),
+        }
+    }
+}
+
+/// Writes a single newline-terminated JSON message, enforcing [`MAX_WIRE_BYTES`].
+pub fn write_json_line<W: Write, T: Serialize>(writer: &mut W, value: &T) -> std::io::Result<()> {
+    let mut bytes = serde_json::to_vec(value)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if bytes.len() + 1 > MAX_WIRE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "wire message exceeds maximum size",
+        ));
+    }
+    bytes.push(b'\n');
+    writer.write_all(&bytes)?;
+    writer.flush()
+}
+
+/// Reads a single newline-terminated JSON message with a strict [`MAX_WIRE_BYTES`] cap.
+pub fn read_json_line<R: std::io::Read, T: for<'de> Deserialize<'de>>(
+    reader: &mut R,
+) -> std::io::Result<T> {
+    let mut limited = BufReader::new(std::io::Read::take(reader, MAX_WIRE_BYTES as u64 + 1));
+    let mut line = Vec::new();
+    let n = limited.read_until(b'\n', &mut line)?;
+    if n == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "connection closed before a complete line arrived",
+        ));
+    }
+    if line.len() > MAX_WIRE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "wire message exceeded maximum size",
+        ));
+    }
+    serde_json::from_slice(&line)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+/// Constant-time byte slice comparison for bearer token verification.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Builds the model-facing tool catalog exposed by `auris-mcp --live`.
+///
+/// Includes the three desktop-only live tools (`live_windows`, `live_context`, `live_transport`)
+/// plus the live session commands and reference tools from [`crate::live_agent::definitions`],
+/// excluding side-panel-only tools. Every live session command gains an optional `window` target
+/// parameter so multi-tab sessions can be addressed explicitly when needed.
+pub fn live_mcp_definitions() -> Vec<crate::live_agent::Definition> {
+    let mut tools = vec![
+        crate::live_agent::Definition {
+            name: "live_windows".into(),
+            description: "List all currently open Auris Studio project windows/tabs with their IDs, titles, file paths, dirty flags, active state, playhead bar and track counts.".into(),
+            parameters: crate::parameter_schema::<LiveWindowsArgs>(),
+        },
+        crate::live_agent::Definition {
+            name: "live_context".into(),
+            description: "Read the live editor context of the active (or targeted) Auris Studio window: selected track, selected clips, selected note count, playhead position, transport playing state and Undo/Redo availability.".into(),
+            parameters: crate::parameter_schema::<LiveContextArgs>(),
+        },
+        crate::live_agent::Definition {
+            name: "live_transport".into(),
+            description: "Control realtime playback on the open Auris Studio window: play (optionally from a 1-based bar), stop, or seek the playhead to a 1-based bar.".into(),
+            parameters: crate::parameter_schema::<LiveTransportArgs>(),
+        },
+    ];
+    let reference_names: std::collections::HashSet<String> = crate::runtime::live_references()
+        .into_iter()
+        .map(|def| def.name)
+        .collect();
+    for mut def in crate::live_agent::definitions() {
+        if PANEL_ONLY_TOOLS.contains(&def.name.as_str()) {
+            continue;
+        }
+        if !reference_names.contains(&def.name) {
+            inject_window_parameter(&mut def.parameters);
+        }
+        tools.push(def);
+    }
+    tools
+}
+
+/// Whether `name` is one of the live-bridge-only desktop tools (`live_windows`, `live_context`,
+/// `live_transport`).
+pub fn is_live_desktop_tool(name: &str) -> bool {
+    matches!(name, "live_windows" | "live_context" | "live_transport")
+}
+
+/// Whether `name` is withheld from external live MCP sessions.
+pub fn is_panel_only_tool(name: &str) -> bool {
+    PANEL_ONLY_TOOLS.contains(&name)
+}
+
+fn inject_window_parameter(schema: &mut Value) {
+    let Some(properties) = schema
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("properties"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    properties.entry("window".to_string()).or_insert_with(|| {
+        serde_json::json!({
+            "type": ["string", "null"],
+            "description": "Optional open Auris Studio tab ID, project path, or title. Omit to use the active tab."
+        })
+    });
+}
+
+fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(tmp, dst) {
+        Ok(()) => Ok(()),
+        Err(error) if dst.exists() => {
+            // On Windows, rename fails when the destination already exists.
+            let _ = std::fs::remove_file(dst);
+            std::fs::rename(tmp, dst).map_err(|_| error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_roundtrip_and_owned_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("live-bridge.json");
+        let ep1 = BridgeEndpoint {
+            version: PROTOCOL_VERSION,
+            pid: 1234,
+            port: 41234,
+            token: "secret-a".into(),
+            app_version: "0.28.0".into(),
+        };
+        ep1.write_to(&path).unwrap();
+        assert_eq!(BridgeEndpoint::read_from(&path).unwrap(), ep1);
+
+        // Overwrite with a newer instance; the older instance must not delete it.
+        let ep2 = BridgeEndpoint {
+            version: PROTOCOL_VERSION,
+            pid: 5678,
+            port: 41235,
+            token: "secret-b".into(),
+            app_version: "0.28.0".into(),
+        };
+        ep2.write_to(&path).unwrap();
+        ep1.remove_if_owned(&path);
+        assert!(path.exists());
+        assert_eq!(BridgeEndpoint::read_from(&path).unwrap(), ep2);
+
+        ep2.remove_if_owned(&path);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn constant_time_eq_checks_length_and_contents() {
+        assert!(constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!constant_time_eq(b"abcdef", b"abcde"));
+    }
+
+    #[test]
+    fn wire_json_line_roundtrips_requests_and_responses() {
+        let mut buf = Vec::new();
+        let req = WireRequest {
+            token: "tok".into(),
+            request: BridgeRequest::Transport {
+                target: Some("win-1".into()),
+                action: TransportAction::Play {
+                    from_bar: Some(5.0),
+                },
+            },
+        };
+        write_json_line(&mut buf, &req).unwrap();
+        let mut cursor = std::io::Cursor::new(buf);
+        let decoded: WireRequest = read_json_line(&mut cursor).unwrap();
+        assert_eq!(decoded.token, "tok");
+        assert_eq!(decoded.request, req.request);
+    }
+
+    #[test]
+    fn live_mcp_catalog_includes_desktop_tools_and_omits_panel_only_tools() {
+        let defs = live_mcp_definitions();
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"live_windows"));
+        assert!(names.contains(&"live_context"));
+        assert!(names.contains(&"live_transport"));
+        assert!(names.contains(&"inspect_project"));
+        assert!(names.contains(&"edit_notes"));
+        assert!(names.contains(&"listen"));
+        assert!(names.contains(&"tool_help"));
+        for omitted in PANEL_ONLY_TOOLS {
+            assert!(!names.contains(omitted), "should omit {omitted}");
+        }
+        let edit_notes = defs.iter().find(|d| d.name == "edit_notes").unwrap();
+        assert!(edit_notes.parameters["properties"]["window"].is_object());
+    }
+}

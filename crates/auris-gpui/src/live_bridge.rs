@@ -1,0 +1,1351 @@
+//! Persistent loopback bridge that lets external MCP clients (`auris-mcp --live`) inspect,
+//! edit and play the currently open Auris Studio project window in real time.
+//!
+//! The desktop starts a loopback TCP listener on `127.0.0.1:0` at launch, writes its port and
+//! random per-instance bearer token to `live-bridge.json`, and drains incoming calls on the
+//! GPUI foreground thread so every edit is an ordinary Undo step with immediate UI redraw.
+
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use auris_agent::live_bridge::{
+    BridgeCommandOutput, BridgeEndpoint, BridgeErrorCode, BridgePayload, BridgeRequest,
+    BridgeResponse, LiveEditorContext, LiveWindowInfo, PROTOCOL_VERSION, REQUEST_TIMEOUT,
+    TransportAction, WireRequest, constant_time_eq, is_panel_only_tool, read_json_line,
+    write_json_line,
+};
+use auris_session::agent_policy::{Decision, Operation};
+use auris_session::live_agent::{AgentJob, AgentResult, AgentStep, Command};
+use auris_session::prelude::*;
+use gpui::{App, Entity, EntityId, Global};
+
+use crate::app::AurisApp;
+
+/// Poll interval for draining bridge requests on the GPUI foreground thread.
+const BRIDGE_POLL_INTERVAL: Duration = Duration::from_millis(20);
+/// Maximum concurrent client socket handlers accepted at once.
+const MAX_CONCURRENT_CLIENTS: usize = 8;
+/// Read timeout for receiving one client request envelope.
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a live request waits for an in-progress mouse drag before returning `Busy`.
+const DRAG_WAIT_LIMIT: Duration = Duration::from_secs(2);
+
+struct IncomingCall {
+    request: BridgeRequest,
+    reply: SyncSender<BridgeResponse>,
+}
+
+enum PendingWork {
+    DeferredDrag {
+        request: BridgeRequest,
+        reply: SyncSender<BridgeResponse>,
+        started_at: Instant,
+    },
+    AgentJob {
+        project: Entity<AurisApp>,
+        revision: u64,
+        cancel: Arc<AtomicBool>,
+        receiver: Receiver<Result<AgentResult, String>>,
+        reply: SyncSender<BridgeResponse>,
+    },
+    SoundSearch {
+        project: Entity<AurisApp>,
+        cancel: Arc<AtomicBool>,
+        receiver: Receiver<Result<String, String>>,
+        reply: SyncSender<BridgeResponse>,
+    },
+    Inspection {
+        project: Entity<AurisApp>,
+        cancel: Arc<AtomicBool>,
+        receiver: Receiver<Result<serde_json::Value, String>>,
+        reply: SyncSender<BridgeResponse>,
+    },
+    Listening {
+        project: Entity<AurisApp>,
+        revision: u64,
+        cancel: Arc<AtomicBool>,
+        receiver: Receiver<Result<auris_session::audio_audition::ListeningResult, String>>,
+        reply: SyncSender<BridgeResponse>,
+    },
+}
+
+impl PendingWork {
+    fn cancel_and_fail(self, message: &str) {
+        match self {
+            Self::DeferredDrag { reply, .. } => {
+                let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, message));
+            }
+            Self::AgentJob { cancel, reply, .. }
+            | Self::SoundSearch { cancel, reply, .. }
+            | Self::Inspection { cancel, reply, .. }
+            | Self::Listening { cancel, reply, .. } => {
+                cancel.store(true, Ordering::Release);
+                let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, message));
+            }
+        }
+    }
+}
+
+struct LiveBridgeState {
+    incoming: Receiver<IncomingCall>,
+    pending: Vec<PendingWork>,
+    shutdown: Arc<AtomicBool>,
+    endpoint: BridgeEndpoint,
+    endpoint_path: PathBuf,
+    listener_addr: SocketAddr,
+    listener_thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Global for LiveBridgeState {}
+
+impl LiveBridgeState {
+    fn stop(&mut self) {
+        if !self.shutdown.swap(true, Ordering::AcqRel) {
+            // Wake the blocking `TcpListener::accept` cleanly.
+            let _ = TcpStream::connect_timeout(&self.listener_addr, Duration::from_millis(200));
+        }
+        if let Some(handle) = self.listener_thread.take() {
+            let _ = handle.join();
+        }
+        for work in self.pending.drain(..) {
+            work.cancel_and_fail("Auris Studio is shutting down");
+        }
+        self.endpoint.remove_if_owned(&self.endpoint_path);
+    }
+}
+
+impl Drop for LiveBridgeState {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Starts the persistent desktop live bridge at the default discovery path and attaches its
+/// foreground poll loop to `cx`. Failure is logged and never blocks application startup.
+pub(crate) fn install(cx: &mut App) {
+    let path = BridgeEndpoint::default_path();
+    match install_at(path, cx) {
+        Ok(endpoint) => {
+            log::info!(
+                "Auris live MCP bridge listening on 127.0.0.1:{}",
+                endpoint.port
+            );
+        }
+        Err(error) => {
+            log::warn!("Could not start Auris live MCP bridge: {error}");
+        }
+    }
+}
+
+/// Starts the persistent desktop live bridge writing its discovery file to `endpoint_path`.
+pub(crate) fn install_at(endpoint_path: PathBuf, cx: &mut App) -> Result<BridgeEndpoint, String> {
+    if cx.has_global::<LiveBridgeState>() {
+        return Ok(cx.global::<LiveBridgeState>().endpoint.clone());
+    }
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("bind 127.0.0.1:0 failed: {error}"))?;
+    let listener_addr = listener
+        .local_addr()
+        .map_err(|error| format!("local_addr failed: {error}"))?;
+    let token = auris_agent::live_bridge_token();
+    let endpoint = BridgeEndpoint {
+        version: PROTOCOL_VERSION,
+        pid: std::process::id(),
+        port: listener_addr.port(),
+        token: token.clone(),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    endpoint
+        .write_to(&endpoint_path)
+        .map_err(|error| format!("write {}: {error}", endpoint_path.display()))?;
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<IncomingCall>();
+    let thread_shutdown = shutdown.clone();
+    let listener_thread = std::thread::Builder::new()
+        .name("auris-live-bridge".into())
+        .spawn(move || accept_loop(listener, token, tx, thread_shutdown))
+        .map_err(|error| format!("spawn bridge thread failed: {error}"))?;
+
+    cx.set_global(LiveBridgeState {
+        incoming: rx,
+        pending: Vec::new(),
+        shutdown,
+        endpoint: endpoint.clone(),
+        endpoint_path,
+        listener_addr,
+        listener_thread: Some(listener_thread),
+    });
+
+    cx.spawn(async move |cx| {
+        loop {
+            let keep_going = cx
+                .update(|cx| {
+                    if !cx.has_global::<LiveBridgeState>() {
+                        return false;
+                    }
+                    poll(cx);
+                    !cx.global::<LiveBridgeState>()
+                        .shutdown
+                        .load(Ordering::Acquire)
+                })
+                .unwrap_or(false);
+            if !keep_going {
+                break;
+            }
+            cx.background_executor().timer(BRIDGE_POLL_INTERVAL).await;
+        }
+    })
+    .detach();
+
+    Ok(endpoint)
+}
+
+/// Shuts down the live bridge and removes its discovery file if still owned by this process.
+pub(crate) fn shutdown(cx: &mut App) {
+    if cx.has_global::<LiveBridgeState>() {
+        cx.global_mut::<LiveBridgeState>().stop();
+    }
+}
+
+/// Drains one round of pending worker completions and incoming loopback calls on the GPUI thread.
+pub(crate) fn poll(cx: &mut App) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    let pending = std::mem::take(&mut cx.global_mut::<LiveBridgeState>().pending);
+    let mut still_pending = Vec::new();
+    for work in pending {
+        if let Some(remaining) = poll_pending_work(work, cx) {
+            still_pending.push(remaining);
+        }
+    }
+
+    let mut incoming = Vec::new();
+    {
+        let state = cx.global_mut::<LiveBridgeState>();
+        while let Ok(call) = state.incoming.try_recv() {
+            incoming.push(call);
+        }
+    }
+
+    for call in incoming {
+        if let Some(work) = handle_request(call.request, call.reply, cx) {
+            still_pending.push(work);
+        }
+    }
+
+    if cx.has_global::<LiveBridgeState>() {
+        cx.global_mut::<LiveBridgeState>()
+            .pending
+            .extend(still_pending);
+    }
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    token: String,
+    tx: mpsc::Sender<IncomingCall>,
+    shutdown: Arc<AtomicBool>,
+) {
+    let active_clients = Arc::new(AtomicUsize::new(0));
+    while !shutdown.load(Ordering::Acquire) {
+        let Ok((stream, _peer)) = listener.accept() else {
+            if shutdown.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        };
+        if shutdown.load(Ordering::Acquire) {
+            break;
+        }
+        if active_clients.load(Ordering::Acquire) >= MAX_CONCURRENT_CLIENTS {
+            let mut stream = stream;
+            let _ = write_json_line(
+                &mut stream,
+                &BridgeResponse::err(
+                    BridgeErrorCode::Busy,
+                    "Too many concurrent Auris live bridge requests",
+                ),
+            );
+            continue;
+        }
+        active_clients.fetch_add(1, Ordering::AcqRel);
+        let token = token.clone();
+        let tx = tx.clone();
+        let active = active_clients.clone();
+        let _ = std::thread::Builder::new()
+            .name("auris-live-bridge-client".into())
+            .spawn(move || {
+                handle_connection(stream, &token, &tx);
+                active.fetch_sub(1, Ordering::AcqRel);
+            });
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<IncomingCall>) {
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_READ_TIMEOUT));
+    let wire: WireRequest = match read_json_line(&mut stream) {
+        Ok(wire) => wire,
+        Err(error) => {
+            let _ = write_json_line(
+                &mut stream,
+                &BridgeResponse::err(
+                    BridgeErrorCode::InvalidRequest,
+                    format!("Malformed bridge request: {error}"),
+                ),
+            );
+            return;
+        }
+    };
+    if !constant_time_eq(wire.token.as_bytes(), expected_token.as_bytes()) {
+        let _ = write_json_line(
+            &mut stream,
+            &BridgeResponse::err(BridgeErrorCode::Unauthorized, "Invalid bridge token"),
+        );
+        return;
+    }
+    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+    if tx
+        .send(IncomingCall {
+            request: wire.request,
+            reply: reply_tx,
+        })
+        .is_err()
+    {
+        let _ = write_json_line(
+            &mut stream,
+            &BridgeResponse::err(
+                BridgeErrorCode::Failed,
+                "Auris Studio live bridge is shutting down",
+            ),
+        );
+        return;
+    }
+    let response = match reply_rx.recv_timeout(REQUEST_TIMEOUT) {
+        Ok(response) => response,
+        Err(mpsc::RecvTimeoutError::Timeout) => BridgeResponse::err(
+            BridgeErrorCode::Failed,
+            "Live bridge request timed out waiting for Auris Studio",
+        ),
+        Err(mpsc::RecvTimeoutError::Disconnected) => BridgeResponse::err(
+            BridgeErrorCode::Failed,
+            "Auris Studio closed before completing the request",
+        ),
+    };
+    let _ = write_json_line(&mut stream, &response);
+}
+
+fn window_id_string(id: EntityId) -> String {
+    format!("tab-{}", id.as_u64())
+}
+
+fn project_info(entity: &Entity<AurisApp>, active: bool, cx: &App) -> LiveWindowInfo {
+    let view = entity.read(cx);
+    let playhead = view.playhead_ticks();
+    let project = view.session.project();
+    let playhead_bar = tick_to_bar(&project.signatures, playhead);
+    let tempo_bpm = project.tempo_map.bpm_at(playhead);
+    LiveWindowInfo {
+        window_id: window_id_string(entity.entity_id()),
+        title: view.window_title(),
+        project_path: view
+            .session
+            .path()
+            .map(|path| path.to_string_lossy().into_owned()),
+        dirty: view.session.is_dirty(),
+        active,
+        choosing_project: view.project_chooser.is_some(),
+        playing: view.is_playing(),
+        playhead_bar,
+        playhead_tick: playhead.raw(),
+        tempo_bpm,
+        revision: view.session.revision(),
+        track_count: project.tracks.len(),
+    }
+}
+
+fn project_context(entity: &Entity<AurisApp>, active: bool, cx: &App) -> LiveEditorContext {
+    let window = project_info(entity, active, cx);
+    let view = entity.read(cx);
+    let project = view.session.project();
+    let selected_track_name = view.selected_track.and_then(|id| {
+        project
+            .tracks
+            .iter()
+            .find(|track| track.id == id)
+            .map(|track| track.name.clone())
+    });
+    let selected_clip_name = view.selected_clip.and_then(|id| {
+        view.session
+            .midi_clip(id)
+            .map(|clip| clip.name.clone())
+            .or_else(|| {
+                project.tracks.iter().find_map(|track| {
+                    track.kind.as_audio().and_then(|audio| {
+                        audio
+                            .clips
+                            .iter()
+                            .find(|clip| clip.id == id)
+                            .map(|clip| clip.name.clone())
+                    })
+                })
+            })
+    });
+    LiveEditorContext {
+        window,
+        selected_track: view.selected_track.map(|id| id.0),
+        selected_track_name,
+        selected_clip: view.selected_clip.map(|id| id.0),
+        selected_clip_name,
+        selected_clips: view.selected_clips.iter().map(|id| id.0).collect(),
+        selected_notes_count: view.selected_notes.len(),
+        user_dragging: view.drag.is_some(),
+        can_undo: view.session.can_undo(),
+        can_redo: view.session.can_redo(),
+    }
+}
+
+fn resolve_target(
+    target: Option<&str>,
+    cx: &App,
+) -> Result<(Entity<AurisApp>, bool), (BridgeErrorCode, String)> {
+    let open = crate::project_windows::open_projects_with_active(cx);
+    if open.is_empty() {
+        return Err((
+            BridgeErrorCode::NoOpenProject,
+            "No Auris Studio project window is open".into(),
+        ));
+    }
+    let Some(query) = target.map(str::trim).filter(|s| !s.is_empty()) else {
+        if let Some((entity, _)) = open
+            .iter()
+            .find(|(entity, active)| *active && entity.read(cx).project_chooser.is_none())
+        {
+            return Ok((entity.clone(), true));
+        }
+        if let Some((entity, _)) = open
+            .iter()
+            .find(|(entity, _)| entity.read(cx).project_chooser.is_none())
+        {
+            return Ok((entity.clone(), false));
+        }
+        let (entity, active) = open.iter().find(|(_, active)| *active).unwrap_or(&open[0]);
+        return Ok((entity.clone(), *active));
+    };
+
+    // Exact tab ID match first.
+    for (entity, active) in &open {
+        if window_id_string(entity.entity_id()) == query {
+            return Ok((entity.clone(), *active));
+        }
+    }
+    // Canonical path match next.
+    let query_path = std::fs::canonicalize(query).unwrap_or_else(|_| PathBuf::from(query));
+    let mut path_matches = Vec::new();
+    for (entity, active) in &open {
+        if let Some(existing) = entity.read(cx).session.path() {
+            let existing_canon =
+                std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
+            if existing_canon == query_path
+                || existing.to_string_lossy().eq_ignore_ascii_case(query)
+            {
+                path_matches.push((entity.clone(), *active));
+            }
+        }
+    }
+    if path_matches.len() == 1 {
+        return Ok(path_matches.remove(0));
+    }
+    if path_matches.len() > 1 {
+        return Err((
+            BridgeErrorCode::AmbiguousTarget,
+            format!(
+                "Multiple open tabs match path '{query}'; pass an exact window_id from live_windows"
+            ),
+        ));
+    }
+
+    // Case-insensitive title / filename match.
+    let needle = query.to_lowercase();
+    let mut title_matches = Vec::new();
+    for (entity, active) in &open {
+        let title = entity.read(cx).window_title().to_lowercase();
+        if title == needle || title.contains(&needle) {
+            title_matches.push((entity.clone(), *active));
+        }
+    }
+    match title_matches.len() {
+        1 => Ok(title_matches.remove(0)),
+        0 => Err((
+            BridgeErrorCode::NoOpenProject,
+            format!(
+                "No open Auris Studio tab matched '{query}'; call live_windows to list open tabs"
+            ),
+        )),
+        _ => Err((
+            BridgeErrorCode::AmbiguousTarget,
+            format!(
+                "Multiple open tabs matched '{query}'; pass an exact window_id from live_windows"
+            ),
+        )),
+    }
+}
+
+fn handle_request(
+    request: BridgeRequest,
+    reply: SyncSender<BridgeResponse>,
+    cx: &mut App,
+) -> Option<PendingWork> {
+    match request {
+        BridgeRequest::Ping => {
+            let count = crate::project_windows::open_projects_with_active(cx).len();
+            let _ = reply.send(BridgeResponse::ok(BridgePayload::Pong {
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                window_count: count,
+            }));
+            None
+        }
+        BridgeRequest::ListWindows => {
+            let windows = crate::project_windows::open_projects_with_active(cx)
+                .into_iter()
+                .map(|(entity, active)| project_info(&entity, active, cx))
+                .collect();
+            let _ = reply.send(BridgeResponse::ok(BridgePayload::Windows { windows }));
+            None
+        }
+        BridgeRequest::GetContext { target } => match resolve_target(target.as_deref(), cx) {
+            Ok((entity, active)) => {
+                let context = project_context(&entity, active, cx);
+                let _ = reply.send(BridgeResponse::ok(BridgePayload::Context { context }));
+                None
+            }
+            Err((code, message)) => {
+                let _ = reply.send(BridgeResponse::err(code, message));
+                None
+            }
+        },
+        BridgeRequest::Transport { target, action } => {
+            let (entity, active) = match resolve_target(target.as_deref(), cx) {
+                Ok(found) => found,
+                Err((code, message)) => {
+                    let _ = reply.send(BridgeResponse::err(code, message));
+                    return None;
+                }
+            };
+            let result = entity.update(
+                cx,
+                |view, cx| -> Result<(Option<Ticks>, Option<bool>), String> {
+                    match &action {
+                        TransportAction::Play { from_bar } => {
+                            let sought = if let Some(bar) = *from_bar {
+                                let tick = bar_to_tick(&view.session.project().signatures, bar)?;
+                                view.seek(tick);
+                                view.reveal_playhead();
+                                Some(tick)
+                            } else {
+                                None
+                            };
+                            if !view.is_playing() {
+                                if !view.acquire_audio(cx) {
+                                    return Err(
+                                        "Could not acquire audio output for this window".into()
+                                    );
+                                }
+                                view.session.play();
+                            }
+                            cx.notify();
+                            Ok((sought, Some(true)))
+                        }
+                        TransportAction::Stop => {
+                            view.session.stop();
+                            cx.notify();
+                            Ok((None, Some(false)))
+                        }
+                        TransportAction::Seek { bar } => {
+                            let tick = bar_to_tick(&view.session.project().signatures, *bar)?;
+                            view.seek(tick);
+                            view.reveal_playhead();
+                            cx.notify();
+                            Ok((Some(tick), None))
+                        }
+                    }
+                },
+            );
+            match result {
+                Ok((sought, requested_playing)) => {
+                    let mut context = project_context(&entity, active, cx);
+                    // Audio-thread atomics update on the next callback; report the just-applied
+                    // seek/transport state immediately so callers never see stale values.
+                    if let Some(tick) = sought {
+                        context.window.playhead_tick = tick.raw();
+                        context.window.playhead_bar =
+                            tick_to_bar(&entity.read(cx).session.project().signatures, tick);
+                    }
+                    if let Some(playing) = requested_playing {
+                        context.window.playing = playing;
+                    }
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Context { context }));
+                }
+                Err(message) => {
+                    let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, message));
+                }
+            }
+            None
+        }
+        BridgeRequest::ExecuteCommand { target, command } => {
+            dispatch_command(target, command, reply, None, cx)
+        }
+    }
+}
+
+fn dispatch_command(
+    target: Option<String>,
+    command: serde_json::Value,
+    reply: SyncSender<BridgeResponse>,
+    drag_started: Option<Instant>,
+    cx: &mut App,
+) -> Option<PendingWork> {
+    let action_name = command["action"].as_str().unwrap_or_default().to_string();
+    if is_panel_only_tool(&action_name) {
+        let _ = reply.send(BridgeResponse::err(
+            BridgeErrorCode::InvalidRequest,
+            format!("{action_name} is not available through the external live MCP bridge"),
+        ));
+        return None;
+    }
+
+    let (entity, _active) = match resolve_target(target.as_deref(), cx) {
+        Ok(found) => found,
+        Err((code, message)) => {
+            let _ = reply.send(BridgeResponse::err(code, message));
+            return None;
+        }
+    };
+
+    // Never collide with a human drag's in-progress undo transaction.
+    if entity.read(cx).drag.is_some() {
+        let started_at = drag_started.unwrap_or_else(Instant::now);
+        if started_at.elapsed() >= DRAG_WAIT_LIMIT {
+            let _ = reply.send(BridgeResponse::err(
+                BridgeErrorCode::Busy,
+                "The user is currently dragging in Auris Studio; retry after the gesture finishes",
+            ));
+            return None;
+        }
+        return Some(PendingWork::DeferredDrag {
+            request: BridgeRequest::ExecuteCommand { target, command },
+            reply,
+            started_at,
+        });
+    }
+
+    let operation =
+        match Operation::parse("edit_project", &serde_json::json!({ "command": command })) {
+            Ok(op) => op,
+            Err(error) => {
+                let _ = reply.send(BridgeResponse::err(BridgeErrorCode::InvalidRequest, error));
+                return None;
+            }
+        };
+
+    // Enforce explicit ReadOnly/Plan locks and deny rules; external MCP clients own confirmation UX.
+    if let Decision::Deny(reason) = entity.read(cx).settings.agent.policy.decide(&operation) {
+        let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Denied, reason));
+        return None;
+    }
+
+    let parsed: Command = match serde_json::from_value(command.clone()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            let _ = reply.send(BridgeResponse::err(
+                BridgeErrorCode::InvalidRequest,
+                error.to_string(),
+            ));
+            return None;
+        }
+    };
+
+    if parsed.needs_worker() {
+        let started = entity.update(cx, |view, _| {
+            if operation.mutating {
+                view.cancel_auto_sing();
+                view.project_chooser = None;
+            }
+            let revision = view.session.revision();
+            let job = view
+                .session
+                .begin_agent_job(parsed, view.settings.clone())?;
+            Ok::<_, String>((revision, job))
+        });
+        return match started {
+            Ok((revision, job)) => match spawn_job_thread(job) {
+                Ok((cancel, receiver)) => Some(PendingWork::AgentJob {
+                    project: entity,
+                    revision,
+                    cancel,
+                    receiver,
+                    reply,
+                }),
+                Err(error) => {
+                    let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                    None
+                }
+            },
+            Err(error) => {
+                let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                None
+            }
+        };
+    }
+
+    if let Command::SearchInstruments { request, refresh } = parsed {
+        let job = entity.update(cx, |view, _| {
+            view.session.sound_library_job(&view.settings.plugin_paths)
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let (sender, receiver) = mpsc::channel();
+        if let Err(error) = std::thread::Builder::new()
+            .name("auris-bridge-sound-search".into())
+            .spawn(move || {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    job.run_cancellable(request, refresh, &worker_cancel)
+                }))
+                .unwrap_or_else(|_| Err("Sound search worker panicked".into()));
+                let _ = sender.send(result);
+            })
+        {
+            let _ = reply.send(BridgeResponse::err(
+                BridgeErrorCode::Failed,
+                error.to_string(),
+            ));
+            return None;
+        }
+        return Some(PendingWork::SoundSearch {
+            project: entity,
+            cancel,
+            receiver,
+            reply,
+        });
+    }
+
+    if let Some(request) = parsed.listening_request() {
+        let started = entity.update(cx, |view, _| {
+            let revision = view.session.revision();
+            let job = view.session.begin_listening_request(&request)?;
+            Ok::<_, String>((revision, job))
+        });
+        return match started {
+            Ok((revision, job)) => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = cancel.clone();
+                let (sender, receiver) = mpsc::channel();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("auris-bridge-listening".into())
+                    .spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            job.run(&worker_cancel)
+                        }))
+                        .unwrap_or_else(|_| {
+                            Err("Audio listening worker stopped unexpectedly".into())
+                        });
+                        let _ = sender.send(result);
+                    })
+                {
+                    let _ = reply.send(BridgeResponse::err(
+                        BridgeErrorCode::Failed,
+                        error.to_string(),
+                    ));
+                    return None;
+                }
+                Some(PendingWork::Listening {
+                    project: entity,
+                    revision,
+                    cancel,
+                    receiver,
+                    reply,
+                })
+            }
+            Err(error) => {
+                let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                None
+            }
+        };
+    }
+
+    if let Some(request) = parsed.inspection_request() {
+        let started = entity.update(cx, |view, _| view.session.audio_inspection_job(&request));
+        return match started {
+            Ok(job) => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let worker_cancel = cancel.clone();
+                let (sender, receiver) = mpsc::channel();
+                if let Err(error) = std::thread::Builder::new()
+                    .name("auris-bridge-inspection".into())
+                    .spawn(move || {
+                        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            job.run(&worker_cancel).and_then(|report| {
+                                serde_json::to_value(report).map_err(|e| e.to_string())
+                            })
+                        }))
+                        .unwrap_or_else(|_| Err("Audio inspection worker panicked".into()));
+                        let _ = sender.send(result);
+                    })
+                {
+                    let _ = reply.send(BridgeResponse::err(
+                        BridgeErrorCode::Failed,
+                        error.to_string(),
+                    ));
+                    return None;
+                }
+                Some(PendingWork::Inspection {
+                    project: entity,
+                    cancel,
+                    receiver,
+                    reply,
+                })
+            }
+            Err(error) => {
+                let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                None
+            }
+        };
+    }
+
+    // Ordinary synchronous live command: runs on the foreground thread as one Undo step.
+    let window_id = window_id_string(entity.entity_id());
+    let outcome = entity.update(cx, |view, cx| {
+        let revision = view.session.revision();
+        let result = view
+            .session
+            .agent_command_locked(parsed, None, &view.settings.plugin_paths);
+        let new_revision = view.session.revision();
+        if new_revision != revision {
+            view.project_chooser = None;
+            view.resync_selection();
+            view.cancel_auto_sing();
+            view.invalidate_sung_previews();
+            view.reset_drum_analysis();
+            cx.notify();
+        }
+        (result, new_revision)
+    });
+    match outcome {
+        (Ok(text), revision) => {
+            let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
+                output: BridgeCommandOutput::Text { text },
+                revision,
+                window_id,
+            }));
+        }
+        (Err(error), _) => {
+            let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+        }
+    }
+    None
+}
+
+fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
+    match work {
+        PendingWork::DeferredDrag {
+            request: BridgeRequest::ExecuteCommand { target, command },
+            reply,
+            started_at,
+        } => dispatch_command(target, command, reply, Some(started_at), cx),
+        PendingWork::DeferredDrag { request, reply, .. } => handle_request(request, reply, cx),
+        PendingWork::AgentJob {
+            project,
+            revision,
+            cancel,
+            receiver,
+            reply,
+        } => {
+            let outcome = match receiver.try_recv() {
+                Ok(outcome) => outcome,
+                Err(TryRecvError::Empty) => {
+                    return Some(PendingWork::AgentJob {
+                        project,
+                        revision,
+                        cancel,
+                        receiver,
+                        reply,
+                    });
+                }
+                Err(TryRecvError::Disconnected) => {
+                    Err("Background agent worker stopped unexpectedly".into())
+                }
+            };
+            let window_id = window_id_string(project.entity_id());
+            enum Next {
+                Spawn(AgentJob, u64),
+                Done(Result<String, String>, u64),
+            }
+            let next = project.update(cx, |view, cx| {
+                let current_rev = view.session.revision();
+                if current_rev != revision {
+                    return Next::Done(
+                        Err("The project changed while the live bridge operation was running; inspect again and retry".into()),
+                        current_rev,
+                    );
+                }
+                let step = outcome.and_then(|res| {
+                    view.session.continue_agent_job_locked(res, None, &cancel)
+                });
+                let after_rev = view.session.revision();
+                if after_rev != current_rev {
+                    view.project_chooser = None;
+                    view.resync_selection();
+                    view.cancel_auto_sing();
+                    view.invalidate_sung_previews();
+                    view.reset_drum_analysis();
+                    cx.notify();
+                }
+                match step {
+                    Ok(AgentStep::Work(job)) => Next::Spawn(job, after_rev),
+                    Ok(AgentStep::Done(text)) => Next::Done(Ok(text), after_rev),
+                    Err(error) => Next::Done(Err(error), after_rev),
+                }
+            });
+            match next {
+                Next::Spawn(job, next_rev) => match spawn_job_thread(job) {
+                    Ok((next_cancel, next_rx)) => Some(PendingWork::AgentJob {
+                        project,
+                        revision: next_rev,
+                        cancel: next_cancel,
+                        receiver: next_rx,
+                        reply,
+                    }),
+                    Err(error) => {
+                        let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                        None
+                    }
+                },
+                Next::Done(Ok(text), final_rev) => {
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
+                        output: BridgeCommandOutput::Text { text },
+                        revision: final_rev,
+                        window_id,
+                    }));
+                    None
+                }
+                Next::Done(Err(error), _) => {
+                    let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                    None
+                }
+            }
+        }
+        PendingWork::SoundSearch {
+            project,
+            cancel,
+            receiver,
+            reply,
+        } => {
+            let outcome = match receiver.try_recv() {
+                Ok(outcome) => outcome,
+                Err(TryRecvError::Empty) => {
+                    return Some(PendingWork::SoundSearch {
+                        project,
+                        cancel,
+                        receiver,
+                        reply,
+                    });
+                }
+                Err(TryRecvError::Disconnected) => Err("Sound search worker stopped".into()),
+            };
+            let window_id = window_id_string(project.entity_id());
+            let revision = project.read(cx).session.revision();
+            match outcome {
+                Ok(text) => {
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
+                        output: BridgeCommandOutput::Text { text },
+                        revision,
+                        window_id,
+                    }));
+                }
+                Err(error) => {
+                    let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                }
+            }
+            None
+        }
+        PendingWork::Inspection {
+            project,
+            cancel,
+            receiver,
+            reply,
+        } => {
+            let outcome = match receiver.try_recv() {
+                Ok(outcome) => outcome,
+                Err(TryRecvError::Empty) => {
+                    return Some(PendingWork::Inspection {
+                        project,
+                        cancel,
+                        receiver,
+                        reply,
+                    });
+                }
+                Err(TryRecvError::Disconnected) => Err("Audio inspection worker stopped".into()),
+            };
+            let window_id = window_id_string(project.entity_id());
+            let revision = project.read(cx).session.revision();
+            match outcome {
+                Ok(report) => {
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
+                        output: BridgeCommandOutput::Inspection { report },
+                        revision,
+                        window_id,
+                    }));
+                }
+                Err(error) => {
+                    let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                }
+            }
+            None
+        }
+        PendingWork::Listening {
+            project,
+            revision,
+            cancel,
+            receiver,
+            reply,
+        } => {
+            let outcome = match receiver.try_recv() {
+                Ok(outcome) => outcome,
+                Err(TryRecvError::Empty) => {
+                    return Some(PendingWork::Listening {
+                        project,
+                        revision,
+                        cancel,
+                        receiver,
+                        reply,
+                    });
+                }
+                Err(TryRecvError::Disconnected) => Err("Audio listening worker stopped".into()),
+            };
+            let window_id = window_id_string(project.entity_id());
+            let final_outcome: Result<(serde_json::Value, u64), String> =
+                project.update(cx, |view, _| {
+                    if view.session.revision() != revision {
+                        return Err(
+                            "The project changed while listen was rendering; retry listen".into(),
+                        );
+                    }
+                    let audition = outcome.and_then(|res| view.session.continue_listening(res))?;
+                    let value = serde_json::to_value(audition).map_err(|e| e.to_string())?;
+                    Ok((value, view.session.revision()))
+                });
+            match final_outcome {
+                Ok((audition, rev)) => {
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
+                        output: BridgeCommandOutput::Audition { audition },
+                        revision: rev,
+                        window_id,
+                    }));
+                }
+                Err(error) => {
+                    let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
+                }
+            }
+            None
+        }
+    }
+}
+
+type JobHandle = (Arc<AtomicBool>, Receiver<Result<AgentResult, String>>);
+
+fn spawn_job_thread(job: AgentJob) -> Result<JobHandle, String> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = cancel.clone();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("auris-bridge-job".into())
+        .spawn(move || {
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run(&worker_cancel)))
+                    .unwrap_or_else(|_| Err("Live bridge worker panicked".into()));
+            let _ = sender.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+    Ok((cancel, receiver))
+}
+
+fn tick_to_bar(signatures: &SignatureMap, tick: Ticks) -> f64 {
+    let tick = tick.max_zero();
+    let bar = signatures.bar_of(tick);
+    let floor = signatures.bar_floor(tick);
+    let per_bar = signatures.signature_at(floor).ticks_per_bar().raw().max(1) as f64;
+    let bar_f = bar as f64 + (tick.raw() - floor.raw()) as f64 / per_bar;
+    (bar_f * 1000.0).round() / 1000.0
+}
+
+fn bar_to_tick(signatures: &SignatureMap, bar: f64) -> Result<Ticks, String> {
+    if !bar.is_finite() || bar < 1.0 {
+        return Err("bar must be a finite number >= 1.0".into());
+    }
+    let whole = bar.floor() as u32;
+    let frac = bar - whole as f64;
+    let start = signatures.bar_start(whole);
+    let per_bar = signatures.signature_at(start).ticks_per_bar().raw() as f64;
+    Ok(start + Ticks((frac * per_bar).round() as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auris_agent::live_bridge::BridgeClient;
+    use gpui::TestAppContext;
+
+    fn drive_bridge_call(
+        client: &BridgeClient,
+        request: BridgeRequest,
+        cx: &mut TestAppContext,
+    ) -> Result<BridgePayload, String> {
+        let client = client.clone();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(client.call(request));
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let outcome = loop {
+            cx.update(poll);
+            if let Ok(result) = rx.try_recv() {
+                break result;
+            }
+            assert!(Instant::now() < deadline, "bridge call timed out in test");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        handle.join().unwrap();
+        outcome
+    }
+
+    #[gpui::test]
+    fn live_bridge_edits_open_window_with_undo_transport_and_policy(cx: &mut TestAppContext) {
+        let (app, cx_win) = crate::harness::open(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint_file = dir.path().join("live-bridge.json");
+        let endpoint = cx_win.update(|_, cx| install_at(endpoint_file.clone(), cx).unwrap());
+        let client = BridgeClient::with_endpoint_file(endpoint_file.clone());
+
+        // 1. Ping & ListWindows.
+        let pong = drive_bridge_call(&client, BridgeRequest::Ping, cx).unwrap();
+        assert!(matches!(
+            pong,
+            BridgePayload::Pong {
+                window_count: 1,
+                ..
+            }
+        ));
+
+        let listed = drive_bridge_call(&client, BridgeRequest::ListWindows, cx).unwrap();
+        let BridgePayload::Windows { windows } = listed else {
+            panic!("expected Windows payload");
+        };
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].active);
+        let initial_tracks = windows[0].track_count;
+
+        // 2. Execute a mutating live edit (setup_tracks) -> updates open window + 1 Undo step.
+        let setup_cmd = serde_json::json!({
+            "action": "setup_tracks",
+            "tracks": [{
+                "name": "External Synth",
+                "kind": "instrument",
+                "clips": [{ "name": "Hook", "start_bar": 1, "bars": 2 }]
+            }]
+        });
+        let edited = drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: None,
+                command: setup_cmd,
+            },
+            cx,
+        )
+        .unwrap();
+        assert!(matches!(edited, BridgePayload::Command { .. }));
+
+        let after_tracks = app.read_with(cx, |view, _| view.session.project().tracks.len());
+        assert_eq!(after_tracks, initial_tracks + 1);
+        assert!(app.read_with(cx, |view, _| view.session.can_undo()));
+
+        // Undo inside the desktop window reverts the external agent's edit in one step.
+        app.update(cx, |view, _| {
+            assert!(view.session.undo().is_some());
+        });
+        assert_eq!(
+            app.read_with(cx, |view, _| view.session.project().tracks.len()),
+            initial_tracks
+        );
+
+        // 3. Transport seek moves playhead and reflects in live_context.
+        let moved = drive_bridge_call(
+            &client,
+            BridgeRequest::Transport {
+                target: None,
+                action: TransportAction::Seek { bar: 5.0 },
+            },
+            cx,
+        )
+        .unwrap();
+        let BridgePayload::Context { context } = moved else {
+            panic!("expected Context payload");
+        };
+        assert!((context.window.playhead_bar - 5.0).abs() < 0.01);
+
+        // 4. ReadOnly policy blocks mutations while still allowing reads.
+        app.update(cx, |view, _| {
+            view.settings.agent.policy.mode = auris_session::agent_policy::Mode::ReadOnly;
+        });
+        let denied = drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: None,
+                command: serde_json::json!({
+                    "action": "add_track",
+                    "name": "Blocked",
+                    "kind": "instrument"
+                }),
+            },
+            cx,
+        );
+        assert!(denied.is_err());
+
+        let inspected = drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: None,
+                command: serde_json::json!({ "action": "inspect" }),
+            },
+            cx,
+        );
+        assert!(inspected.is_ok());
+
+        // 5. Wrong bearer token is rejected.
+        let mut raw = TcpStream::connect(endpoint.addr()).unwrap();
+        write_json_line(
+            &mut raw,
+            &WireRequest {
+                token: "wrong-token".into(),
+                request: BridgeRequest::Ping,
+            },
+        )
+        .unwrap();
+        let unauthorized: BridgeResponse = read_json_line(&mut raw).unwrap();
+        assert!(matches!(
+            unauthorized,
+            BridgeResponse::Err {
+                code: BridgeErrorCode::Unauthorized,
+                ..
+            }
+        ));
+
+        // 6. Clean shutdown removes the discovery file.
+        cx.update(shutdown);
+        assert!(!endpoint_file.exists());
+    }
+
+    #[gpui::test]
+    fn live_bridge_targets_specific_tab_and_runs_async_listen_worker(cx: &mut TestAppContext) {
+        let (tabs, cx_win) = crate::harness::open_tabs(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint_file = dir.path().join("live-bridge-tabs.json");
+        let (first_tab, second_tab) = cx_win.update(|window, cx| {
+            tabs.update(cx, |tabs, cx| {
+                tabs.add(None, window, cx);
+            });
+            let _endpoint = install_at(endpoint_file.clone(), cx).unwrap();
+            let tabs_ref = tabs.read(cx);
+            (tabs_ref.projects[0].clone(), tabs_ref.projects[1].clone())
+        });
+        let client = BridgeClient::with_endpoint_file(endpoint_file.clone());
+
+        let BridgePayload::Windows { windows } =
+            drive_bridge_call(&client, BridgeRequest::ListWindows, cx).unwrap()
+        else {
+            panic!("expected Windows payload");
+        };
+        assert_eq!(windows.len(), 2);
+
+        let tab1_id = window_id_string(first_tab.entity_id());
+        let tab2_id = window_id_string(second_tab.entity_id());
+        let tab1_tracks_before = first_tab.read_with(cx, |v, _| v.session.project().tracks.len());
+        let tab2_tracks_before = second_tab.read_with(cx, |v, _| v.session.project().tracks.len());
+
+        // Explicitly target tab 1 even though tab 2 is active.
+        drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: Some(tab1_id.clone()),
+                command: serde_json::json!({
+                    "action": "setup_tracks",
+                    "tracks": [{
+                        "name": "Tab One Lead",
+                        "kind": "instrument",
+                        "clips": [{ "name": "Phrase", "start_bar": 1, "bars": 1 }]
+                    }]
+                }),
+            },
+            cx,
+        )
+        .unwrap();
+
+        assert_eq!(
+            first_tab.read_with(cx, |v, _| v.session.project().tracks.len()),
+            tab1_tracks_before + 1
+        );
+        assert_eq!(
+            second_tab.read_with(cx, |v, _| v.session.project().tracks.len()),
+            tab2_tracks_before
+        );
+
+        // Async worker command (`listen`) renders audio off-thread and returns Audition JSON.
+        let listened = drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: Some(tab1_id),
+                command: serde_json::json!({
+                    "action": "listen",
+                    "start_bar": 1,
+                    "bars": 1
+                }),
+            },
+            cx,
+        )
+        .unwrap();
+        let BridgePayload::Command {
+            output: BridgeCommandOutput::Audition { audition },
+            ..
+        } = listened
+        else {
+            panic!("expected Audition output from listen");
+        };
+        let parsed: auris_session::audio_audition::Audition =
+            serde_json::from_value(audition).unwrap();
+        assert!(!parsed.clips.is_empty());
+        assert_eq!(&parsed.clips[0].wav().unwrap()[..4], b"RIFF");
+
+        // Context query against tab 2 still reflects its own clean state.
+        let BridgePayload::Context { context } = drive_bridge_call(
+            &client,
+            BridgeRequest::GetContext {
+                target: Some(tab2_id),
+            },
+            cx,
+        )
+        .unwrap() else {
+            panic!("expected Context");
+        };
+        assert_eq!(context.window.track_count, tab2_tracks_before);
+
+        cx.update(shutdown);
+        assert!(!endpoint_file.exists());
+    }
+}

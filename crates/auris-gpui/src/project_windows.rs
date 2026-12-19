@@ -56,6 +56,60 @@ fn projects(cx: &App) -> Vec<Entity<AurisApp>> {
         .collect()
 }
 
+/// Every open project document across all windows, paired with whether it is the active tab in
+/// the active window (falling back to the first window's active tab when unfocused).
+pub(crate) fn open_projects_with_active(cx: &App) -> Vec<(Entity<AurisApp>, bool)> {
+    let active_window = cx.active_window().map(|handle| handle.window_id());
+    let mut result = Vec::new();
+    let mut marked_active = false;
+    for window in cx.windows() {
+        let is_front_window = Some(window.window_id()) == active_window;
+        if let Some(tabs_handle) = window.downcast::<ProjectTabs>() {
+            if let Ok(tabs) = tabs_handle.read(cx) {
+                for (index, entity) in tabs.projects.iter().enumerate() {
+                    let is_active = is_front_window && index == tabs.active;
+                    if is_active {
+                        marked_active = true;
+                    }
+                    result.push((entity.clone(), is_active));
+                }
+            }
+        } else if let Some(app_handle) = window.downcast::<AurisApp>() {
+            let entity = app_handle.entity(cx);
+            if let Ok(entity) = entity {
+                let is_active = is_front_window;
+                if is_active {
+                    marked_active = true;
+                }
+                result.push((entity, is_active));
+            }
+        }
+    }
+    if !marked_active
+        && let Some(first_active) = cx.windows().into_iter().find_map(|window| {
+            if let Some(tabs_handle) = window.downcast::<ProjectTabs>() {
+                tabs_handle
+                    .read(cx)
+                    .ok()
+                    .map(|tabs| tabs.active().entity_id())
+            } else {
+                window
+                    .downcast::<AurisApp>()
+                    .and_then(|handle| handle.entity(cx).ok())
+                    .map(|entity| entity.entity_id())
+            }
+        })
+    {
+        for (entity, active) in &mut result {
+            if entity.entity_id() == first_active {
+                *active = true;
+                break;
+            }
+        }
+    }
+    result
+}
+
 /// Which project listens to the MIDI keyboards, out of every open one and whether its audio
 /// output is asleep.
 ///

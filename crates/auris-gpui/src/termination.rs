@@ -19,6 +19,7 @@ pub(crate) fn activate(window: &mut gpui::Window, cx: &mut App) {
 
 /// Finishes an exit that has already passed the document's save guard.
 pub(crate) fn quit(cx: &mut App) {
+    crate::live_bridge::shutdown(cx);
     #[cfg(target_os = "macos")]
     native::GATE.approve();
     cx.quit();

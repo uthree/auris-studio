@@ -25,6 +25,7 @@ mod harness;
 mod i18n;
 mod issue_report_window;
 mod keymap;
+mod live_bridge;
 mod logbook;
 mod menu;
 mod native_window;
@@ -92,6 +93,7 @@ fn main() {
         ));
 
         project_windows::install(cx);
+        live_bridge::install(cx);
         let window = project_windows::create(cx).expect("could not open the main window");
         window
             .update(cx, |tabs, _, cx| {
