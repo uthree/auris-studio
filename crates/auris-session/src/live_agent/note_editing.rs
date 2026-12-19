@@ -346,6 +346,13 @@ pub enum NoteEdit {
         #[serde(default)]
         add: Vec<AuthoredNote>,
     },
+    /// Apply a filtered velocity, duration or timing pattern in timeline order.
+    Shape {
+        /// Stable MIDI clip ID.
+        clip: u64,
+        /// Choose a pattern and filters. Use preview first.
+        settings: Box<super::note_shape::Shape>,
+    },
     /// Replace all authored notes; an empty array clears the clip.
     Replace {
         /// Stable MIDI clip ID.
@@ -361,6 +368,7 @@ impl NoteEdit {
         match self {
             Self::Replace { .. } | Self::Ornament { .. } => true,
             Self::Patch { remove, .. } => !remove.is_empty(),
+            Self::Shape { settings, .. } => !settings.preview,
         }
     }
 }
@@ -531,18 +539,42 @@ impl Session {
             .map(|edit| match edit {
                 NoteEdit::Ornament { clip, .. }
                 | NoteEdit::Patch { clip, .. }
-                | NoteEdit::Replace { clip, .. } => ClipId(*clip),
+                | NoteEdit::Replace { clip, .. }
+                | NoteEdit::Shape { clip, .. } => ClipId(*clip),
             })
             .collect();
+        let previews = edits
+            .iter()
+            .filter(|e| matches!(e,NoteEdit::Shape{settings,..} if settings.preview))
+            .count();
+        if previews > 0 && previews != edits.len() {
+            return Err("Submit previews separately from writes".into());
+        }
+        // Selection can depend on tempo, sections and other clips.
+        if edits.iter().any(|e| matches!(e, NoteEdit::Shape { .. }))
+            && self.agent_document_revision()? != expected_revision
+        {
+            return Err("Document changed. Read notes again before shaping".into());
+        }
         if let Some(stale) = self.stale_for(expected_revision, &clips)? {
             return Err(stale);
         }
-        let replacements = note_replacements(self.project(), edits)?;
+        let mut reports = Vec::new();
+        let replacements = note_replacements(self.project(), edits, &mut reports)?;
+        if previews > 0 {
+            return Ok(
+                serde_json::json!({"preview":true,"revision":expected_revision,"shapes":reports})
+                    .to_string(),
+            );
+        }
         let changed = self.replace_notes_batch(replacements)?;
         let mut response = serde_json::json!({
             "changed_clips": changed,
             "revision": self.agent_document_revision()?,
         });
+        if !reports.is_empty() {
+            response["shapes"] = reports.into();
+        }
         let singer_overlaps = edited_singer_overlaps(self.project(), &clips);
         if !singer_overlaps.is_empty() {
             response["singer_overlap_warnings"] = serde_json::json!({
@@ -661,6 +693,7 @@ impl Figure {
 fn note_replacements(
     project: &Project,
     edits: Vec<NoteEdit>,
+    reports: &mut Vec<serde_json::Value>,
 ) -> Result<Vec<(ClipId, Vec<Note>)>, String> {
     if edits.is_empty() || edits.len() > 16 {
         return Err("edits must contain 1..16 clips".into());
@@ -672,7 +705,8 @@ fn note_replacements(
         let clip = match &edit {
             NoteEdit::Ornament { clip, .. }
             | NoteEdit::Patch { clip, .. }
-            | NoteEdit::Replace { clip, .. } => ClipId(*clip),
+            | NoteEdit::Replace { clip, .. }
+            | NoteEdit::Shape { clip, .. } => ClipId(*clip),
         };
         if !seen.insert(clip) {
             return Err("Duplicate clip in edits".into());
@@ -765,6 +799,11 @@ fn note_replacements(
                     keep
                 });
                 notes.extend(authored(add)?);
+                notes
+            }
+            NoteEdit::Shape { settings, .. } => {
+                let (notes, report) = settings.apply(project, clip)?;
+                reports.push(report);
                 notes
             }
         };

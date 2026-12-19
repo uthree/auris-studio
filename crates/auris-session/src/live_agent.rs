@@ -17,6 +17,7 @@ pub mod vocal_editing;
 pub use jobs::{AgentJob, AgentResult, AgentStep};
 mod harmony;
 pub mod note_editing;
+pub mod note_shape;
 pub mod performance;
 
 /// Read or reverse one complete live agent request using the session's ordinary history.
@@ -1221,6 +1222,10 @@ impl Command {
     /// Whether this operation can change the document; file output alone does not change it.
     pub fn is_mutating(&self) -> bool {
         match self {
+            Self::EditNotes { edits, .. } => edits.is_empty()
+                || !edits.iter().all(
+                    |e| matches!(e,note_editing::NoteEdit::Shape{settings,..} if settings.preview),
+                ),
             Self::ImportTranscription { preview, .. } => !preview,
             Self::AudioAssets { operation } => operation.is_mutating(),
             Self::RepairLyrics { request } => request.apply,
