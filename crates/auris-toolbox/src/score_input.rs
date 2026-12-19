@@ -88,6 +88,7 @@ fn note_count(edits: &[NoteEdit]) -> usize {
     edits
         .iter()
         .map(|edit| match edit {
+            NoteEdit::Ornament { indices, .. } => indices.as_ref().map_or(1, Vec::len),
             NoteEdit::Replace { notes, .. } => notes.len(),
             NoteEdit::Patch {
                 add,
