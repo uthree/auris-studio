@@ -658,7 +658,7 @@ pub enum Command {
         #[serde(default)]
         offset: usize,
     },
-    /// Set 1..256 static instrument controls atomically in the inspected value_domain (VST3: normalized 0..1). Discover exact keys/ranges/steps with inspect_instrument; read_only controls cannot be changed. Omitted controls and existing automation are preserved. Identical retries are no-ops.
+    /// Set 1..256 static controls atomically by value or named technique. For example {"track":1,"param":"technique","value":"pizzicato"}. Use the inspected value_domain for numbers (VST3: normalized 0..1). Discover exact keys/ranges/steps with inspect_instrument; read_only controls cannot be changed. Omitted controls and existing automation are preserved. Identical retries are no-ops.
     SetInstrumentParams {
         /// One or more parameter targets; duplicate targets are refused.
         #[schemars(length(min = 1, max = 256))]
@@ -1402,8 +1402,78 @@ pub struct InstrumentControl {
     pub track: u64,
     /// Exact parameter key returned by inspect_instrument.
     pub param: String,
-    /// Value in native descriptor units.
-    pub value: f32,
+    /// Numeric value or a named choice advertised by this instrument.
+    pub value: ControlValue,
+}
+
+/// A static parameter setting in native units or by its displayed option.
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ControlValue {
+    /// Existing numeric wire format.
+    Number(f32),
+    /// Choice name resolved independently for each instrument.
+    Choice(String),
+}
+
+fn technique_control(d: &auris_core::ParamDescriptor) -> bool {
+    !d.read_only
+        && !d.choices.is_empty()
+        && ["technique", "articulation"]
+            .iter()
+            .any(|key| d.key.eq_ignore_ascii_case(key) || d.name.eq_ignore_ascii_case(key))
+}
+
+impl InstrumentControl {
+    fn resolve(self, session: &mut Session) -> Result<crate::InstrumentParamEdit, String> {
+        let track = TrackId(self.track);
+        let mut param = self.param;
+        let value = match self.value {
+            ControlValue::Number(value) => value,
+            ControlValue::Choice(name) => {
+                if name.trim().is_empty() || name.len() > 256 {
+                    return Err("Choice must contain 1..256 bytes".into());
+                }
+                let descriptors = session.instrument_descriptors(track);
+                let technique = param == "technique";
+                let label = name.trim();
+                let lower = label.to_ascii_lowercase();
+                let alias = match lower.as_str() {
+                    "pizz" => "pizzicato",
+                    "harmonic" => "harmonics",
+                    "pull" => "pop",
+                    other => other,
+                };
+                let mut found = None;
+                for d in descriptors.iter().filter(|d| {
+                    if technique {
+                        technique_control(d)
+                    } else {
+                        d.key.as_ref() == param
+                    }
+                }) {
+                    for (i, choice) in d.choices.iter().enumerate() {
+                        if choice.eq_ignore_ascii_case(label)
+                            || (technique && choice.eq_ignore_ascii_case(alias))
+                        {
+                            if found.is_some() {
+                                return Err("Ambiguous instrument choice. Use an exact key and numeric value".into());
+                            }
+                            found = Some((d.key.to_string(), i as f32));
+                        }
+                    }
+                }
+                let (key,value)=found.ok_or_else(||format!("Track {} does not advertise this choice for {param}. See inspect_instrument for supported techniques",track.0))?;
+                param = key;
+                value
+            }
+        };
+        Ok(crate::InstrumentParamEdit {
+            track,
+            param,
+            value,
+        })
+    }
 }
 
 /// Adds the document revision to a command's JSON object answer, unless it carries one already.
@@ -1667,6 +1737,14 @@ impl Session {
                 {
                     report["sample_map"] = self.agent_sample_map_report(track)["zones"].take();
                 }
+                let techniques: Vec<_> = descriptors
+                    .iter()
+                    .filter(|d| technique_control(d))
+                    .map(|d| serde_json::json!({"param":d.key,"choices":d.choices}))
+                    .collect();
+                if !techniques.is_empty() {
+                    report["techniques"] = serde_json::json!(techniques)
+                }
                 Ok(report.to_string())
             }
             Command::EditSampleMap {
@@ -1685,12 +1763,8 @@ impl Session {
                 }
                 let edits: Vec<_> = edits
                     .into_iter()
-                    .map(|edit| crate::InstrumentParamEdit {
-                        track: TrackId(edit.track),
-                        param: edit.param,
-                        value: edit.value,
-                    })
-                    .collect();
+                    .map(|edit| edit.resolve(self))
+                    .collect::<Result<_, _>>()?;
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
                     .map_err(|e| e.to_string())
             }
@@ -3828,5 +3902,51 @@ mod tests {
 
         let refused = session.agent_command(assign(true, None)).unwrap_err();
         assert!(refused.starts_with("remap_clips needs"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod technique_tests {
+    use super::*;
+    #[test]
+    fn named_techniques_follow_the_current_instrument_and_fail_atomically() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        let add = |s: &mut Session, id: &str| s.add_instrument_track(id, id).unwrap().0;
+        let violin = add(&mut s, "auris.physical.violin");
+        let bass = add(&mut s, "auris.physical.bass");
+        let guitar = add(&mut s, "auris.physical.guitar");
+        let inspect = s
+            .agent_command(Command::InspectInstrument {
+                track: violin,
+                offset: 0,
+            })
+            .unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&inspect).unwrap()["techniques"][0]["choices"].as_array().unwrap().iter().any(|v|v=="Pizzicato"));
+        let edit = |track, value: &str| InstrumentControl {
+            track,
+            param: "technique".into(),
+            value: ControlValue::Choice(value.into()),
+        };
+        let batch = |edits| Command::SetInstrumentParams {
+            edits,
+            expected_revision: None,
+        };
+        let before = s.project().clone();
+        assert!(
+            s.agent_command(batch(vec![edit(violin, "pizz"), edit(guitar, "slap")]))
+                .is_err()
+        );
+        assert_eq!(s.project(), &before);
+        assert_eq!(edit(guitar, "harmonics").resolve(&mut s).unwrap().value, 1.);
+        assert_eq!(edit(bass, "Harmonics").resolve(&mut s).unwrap().value, 4.);
+        s.agent_command(batch(vec![
+            edit(violin, "pizzicato"),
+            edit(bass, "slap"),
+            edit(guitar, "harmonic"),
+        ]))
+        .unwrap();
+        assert_ne!(s.project(), &before);
+        s.undo().unwrap();
+        assert_eq!(s.project(), &before);
     }
 }
