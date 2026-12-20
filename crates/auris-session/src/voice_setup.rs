@@ -1356,13 +1356,18 @@ mod tests {
 
     fn leap_bank() -> (tempfile::TempDir, LeapSingerSetup) {
         let folder = tempfile::tempdir().unwrap();
+        let root = if cfg!(target_os = "macos") {
+            folder.path().canonicalize().unwrap()
+        } else {
+            folder.path().to_owned()
+        };
         let fixtures =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../auris-singer/tests/fixtures/leapsinger");
         for file in ["diffsinger_speaker.onnx", "vocoder.onnx", "ja.phonemes"] {
-            std::fs::copy(fixtures.join(file), folder.path().join(file)).unwrap();
+            std::fs::copy(fixtures.join(file), root.join(file)).unwrap();
         }
         let mut setup = LeapSingerSetup {
-            path: folder.path().join("singer.leapsinger.json"),
+            path: root.join("singer.leapsinger.json"),
             ..Default::default()
         };
         setup.manifest.acoustic = "diffsinger_speaker.onnx".into();
