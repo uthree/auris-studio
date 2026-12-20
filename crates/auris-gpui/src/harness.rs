@@ -170,9 +170,6 @@ pub(crate) fn open(cx: &mut TestAppContext) -> (Entity<AurisApp>, &mut VisualTes
     // and the test would be checking a window nobody had clicked into yet.
     cx.update(|window, cx| {
         app.update(cx, |this, _| {
-            // Keep existing built-in chat panel tests targeting legacy Chat mode by default;
-            // embedded terminal tests switch to `AgentPanelMode::Terminal` explicitly.
-            this.agent_terminal.mode = crate::ui::agent_terminal::AgentPanelMode::Chat;
             this.focus_pane(Pane::Arrangement, window);
         });
     });
@@ -522,53 +519,12 @@ pub(crate) fn drag_with(
     cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
 }
 
-/// The independent score owner behind a visible conversational piano roll.
-pub(crate) fn reference_editor(app: &Entity<AurisApp>, cx: &VisualTestContext) -> Entity<AurisApp> {
-    app.read_with(cx, |app, cx| {
-        app.music_references()
-            .midi_draft
-            .as_ref()
-            .unwrap()
-            .editor
-            .as_ref()
-            .unwrap()
-            .read(cx)
-            .app
-            .clone()
-    })
-}
-
-/// How long a test waits for something that is going to happen: a background worker's answer, a
-/// storage write, a snapshot from the conversation owner. It guards against a hang, not against a
-/// slow machine, so no wait for an expected event may double as a speed check.
-///
-/// The work being waited for runs on threads of its own, and a loaded machine can starve them
-/// for seconds at a time. A wait in the song workshop's thread test that takes a quarter of a
-/// second on an idle machine was measured at 6.7 seconds beside three other copies of this suite
-/// and 32 busy loops, and still ended with the snapshot it was waiting for.
-pub(crate) const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
-
 /// Removes a test's project folder once the window has stopped writing into it.
-///
-/// Saving or opening a project points the conversation store at its folder, and the store
-/// writes on a thread of its own. Removing the folder while that write is still running races
-/// it: on Windows the removal fails with `DirectoryNotEmpty`, and only when the suite is loaded
-/// enough that the write is late. So the write is waited for, not outrun. The session keeps
-/// the project's versions the same way, on a thread of its own, and is waited for as well.
 pub(crate) fn remove_project_folder(
     app: &Entity<AurisApp>,
     cx: &mut VisualTestContext,
     root: &std::path::Path,
 ) {
-    // One small JSON write per pass.
-    let deadline = std::time::Instant::now() + HANG_GUARD;
-    while app.update(cx, |this, cx| this.conversation_storage_busy(cx)) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "conversation storage never finished"
-        );
-        std::thread::yield_now();
-    }
     app.update(cx, |this, _| this.session.wait_for_versions());
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -843,7 +799,7 @@ mod tests {
     /// section instead of spawning anything — the whole panel driven with no child process
     /// and no model behind it.
     #[gpui::test]
-    fn the_agent_panel_opens_and_an_unconfigured_send_asks_for_a_model(cx: &mut TestAppContext) {
+    fn the_agent_panel_opens_showing_the_cli_terminal_launcher(cx: &mut TestAppContext) {
         let (app, cx) = open(cx);
         // Closed by hand, not assumed: the tests share one config directory, and any test
         // that toggles a panel writes the layout another test's window then opens with.
@@ -853,167 +809,6 @@ mod tests {
             assert!(this.panels.is_open(crate::dock::Panel::Agent));
         });
         paint(&app, cx);
-
-        app.update(cx, |this, _| {
-            // Whatever this machine has saved, the case under test is the unconfigured one.
-            this.settings.agent = Default::default();
-            this.focus_agent_field(crate::ui::agent_chat::AgentField::Chat);
-            assert!(
-                this.taking_text_input(),
-                "the chat field claims the letters"
-            );
-            this.agent_chat.input.insert("make it louder");
-            this.agent_send();
-            assert!(
-                this.agent_chat.configuring,
-                "with no model named, sending opens the settings section"
-            );
-            assert!(
-                matches!(
-                    this.agent_chat.entries.as_slice(),
-                    [crate::ui::agent_chat::ChatEntry::Note(_)]
-                ),
-                "nothing was sent anywhere, and the refusal is said rather than implied"
-            );
-        });
-        paint(&app, cx);
-        assert!(
-            cx.debug_bounds("agent-model").is_some(),
-            "the model field is on screen to be filled in"
-        );
-    }
-
-    /// The regression from the second live run: a model picked from the dropdown but never
-    /// applied was wiped by Enter, which loaded the saved (empty) preferences back over the
-    /// form and then refused to send. Enter now applies a configured form on its way out.
-    #[gpui::test]
-    fn a_picked_model_survives_enter_and_is_applied(cx: &mut TestAppContext) {
-        let (app, cx) = open(cx);
-        app.update(cx, |this, _| {
-            // Submit before the first panel paint so this form regression does not also wait
-            // for asynchronous conversation-store initialization.
-            this.panels.show(crate::dock::Panel::Agent);
-            this.settings.agent = Default::default();
-            // This form test must enqueue before networking. Ollama's startup preflight can
-            // fail on the deliberately closed endpoint before the first message is sent.
-            this.settings.agent.provider = "openai".into();
-            this.settings.agent.url = "http://127.0.0.1:1".into();
-            this.agent_chat.configuring = true;
-            let prefs = this.settings.agent.clone();
-            this.agent_chat.load_preferences(&prefs);
-            // What the dropdown's pick handler does, minus the mouse.
-            this.agent_chat.chosen_model = "gpt-oss:20b".to_string();
-            this.agent_chat.context_window = Some(131_072);
-            this.focus_agent_field(crate::ui::agent_chat::AgentField::Chat);
-            this.agent_chat.input.insert("make it louder");
-            this.agent_send();
-            assert_eq!(
-                this.settings.agent.model, "gpt-oss:20b",
-                "Enter applies the form it finds configured"
-            );
-            assert_eq!(
-                this.agent_chat.chosen_model, "gpt-oss:20b",
-                "the pick outlives the send"
-            );
-            assert_eq!(
-                this.settings_baseline.borrow().agent.model,
-                "gpt-oss:20b",
-                "the applied model was persisted before submission"
-            );
-            assert!(
-                !matches!(
-                    this.agent_chat.entries.last(),
-                    Some(crate::ui::agent_chat::ChatEntry::Note(
-                        auris_i18n::Key::AgentNotConfigured
-                    ))
-                ),
-                "a complete form is not refused"
-            );
-        });
-        app.read_with(cx, |this, _| {
-            assert!(
-                this.agent_chat.input.content().is_empty(),
-                "the configured request was not submitted: {:?}",
-                this.agent_chat.entries
-            );
-            assert!(
-                this.session.path().is_none(),
-                "sending does not require saving the score"
-            );
-            assert!(this.agent_chat.entries.iter().any(|entry| matches!(entry,
-                crate::ui::agent_chat::ChatEntry::You { text, .. } if text == "make it louder")));
-        });
-    }
-
-    /// The whole gesture the third live run asked for: click the dropdown, click a model,
-    /// and the setting is written then and there — no Apply between the menu and the wire.
-    #[gpui::test]
-    fn picking_a_model_from_the_menu_applies_it_at_once(cx: &mut TestAppContext) {
-        let (app, cx) = open(cx);
-        app.update(cx, |this, _| {
-            // Shown, not toggled: a toggle depends on the shared layout file's mood.
-            this.panels.show(crate::dock::Panel::Agent);
-            this.settings.agent = Default::default();
-            this.agent_chat
-                .load_preferences(&this.settings.agent.clone());
-            this.agent_chat.configuring = true;
-            // What the provider would have answered, so no provider request is involved.
-            this.agent_chat.models_loaded = true;
-            this.agent_chat.models = vec![crate::ui::agent_chat::ModelOption {
-                name: "qwen3.8:27b".to_string(),
-                context_length: Some(262_144),
-                ..Default::default()
-            }];
-        });
-        paint(&app, cx);
-        click("agent-model", cx);
-        paint(&app, cx);
-        click("agent-model-option-0", cx);
-        app.read_with(cx, |this, _| {
-            assert_eq!(
-                this.settings.agent.model, "qwen3.8:27b",
-                "the pick wrote itself through"
-            );
-            assert_eq!(
-                this.agent_chat.context_window,
-                Some(262_144),
-                "the gauge learned the window from the listing"
-            );
-            assert!(
-                this.agent_chat.configuring,
-                "the section stays open for the rest of the form"
-            );
-        });
-    }
-
-    /// A reload offered for one document must disappear when another document replaces it.
-    #[gpui::test]
-    fn an_agent_reload_offer_does_not_follow_a_project_switch(cx: &mut TestAppContext) {
-        let (app, cx) = open(cx);
-        let root =
-            std::env::temp_dir().join(format!("auris-harness-agent-reload-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let (first, second) = app.update(cx, |this, _| {
-            this.session.save_as(&root.join("First.auris")).unwrap();
-            let first = this.session.path().unwrap().to_path_buf();
-            this.session.save_as(&root.join("Second.auris")).unwrap();
-            let second = this.session.path().unwrap().to_path_buf();
-            this.session.open(&first).unwrap();
-            this.agent_chat.pending_reload = Some(first.clone());
-            (first, second)
-        });
-
-        app.update(cx, |this, cx| this.open_project_at(second.clone(), cx));
-        cx.run_until_parked();
-        app.read_with(cx, |this, _| {
-            assert_eq!(this.session.path(), Some(second.as_path()));
-            assert_eq!(this.agent_chat.pending_reload, None);
-        });
-
-        // The project directories are disposable fixtures. Windows cannot remove them until
-        // every handle from the asynchronous open has returned, which run_until_parked ensures.
-        drop(first);
-        remove_project_folder(&app, cx, &root);
     }
 
     /// A song whose SoundFont has gone, opened in the window.

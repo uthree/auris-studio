@@ -2,32 +2,24 @@
 //!
 //! The panel modules add `impl` blocks to [`crate::app::AurisApp`] rather than defining their own
 //! gpui entities: one owner is simpler than synchronising the shared project and engine state.
-//! [`tooltip`] owns GPUI tooltip lifetimes. [`reference_piano_roll`] hosts the same note editor
-//! on an independent session, keeping conversational references outside the song.
-//! Self-contained controls such as [`reasoning_picker`] own transient focus and presentation
-//! state, while conversation preferences and the document stay with the application.
+//! [`tooltip`] owns GPUI tooltip lifetimes.
+//!
+//! Note: Several helper modules still live in this directory without being declared here because
+//! `crates/auris-mobile` includes them directly via `#[path = "../../auris-gpui/src/ui/..."]`
+//! (e.g. `agent_approval`, `agent_chat/model_search`, `agent_messages`, `agent_selection`,
+//! `agent_stream`, `agent_tool_events`, `agent_transcript`, `agent_usage`,
+//! `agent_vocal_progress`, `attachment_feedback`, `reasoning_options`, `workshop_ui`).
 
 mod about;
-mod agent_approval;
-pub mod agent_chat;
-pub(crate) mod agent_components;
+// Shared with `crates/auris-mobile` via `#[path]`; desktop only uses the settings-window helpers.
+#[allow(dead_code)]
 pub(crate) mod agent_limits;
-mod agent_messages;
-mod agent_selection;
-mod agent_stream;
 pub(crate) mod agent_terminal;
-mod agent_tool_events;
-mod agent_transcript;
-mod agent_usage;
-mod agent_vocal_progress;
 pub mod analyser;
 pub mod arrangement;
 mod arrangement_paint;
-pub(crate) mod attachment_feedback;
-pub(crate) mod attachment_preview;
 mod audio_clip_ui;
 pub(crate) mod audio_export_ui;
-pub(crate) mod audio_player;
 pub(crate) mod audio_process;
 pub(crate) mod audio_process_ui;
 pub mod automation;
@@ -35,7 +27,6 @@ mod automation_geometry;
 mod balance_ui;
 mod canvas_text;
 mod caption_ui;
-pub(crate) mod chat_commands;
 mod colour_swatch;
 pub mod commands;
 pub(crate) mod comments;
@@ -106,9 +97,6 @@ mod progression_ui;
 pub(crate) mod project_chooser;
 pub mod prompt;
 pub(crate) mod provider_logo;
-pub(crate) mod reasoning_options;
-pub(crate) mod reasoning_picker;
-pub(crate) mod reference_piano_roll;
 pub(crate) mod resonance_view;
 pub(crate) mod rhythm_grid;
 mod roll_drum;
@@ -126,7 +114,6 @@ mod track_edits;
 mod tuning_ui;
 pub(crate) mod voice_policy;
 pub(crate) mod voicevox_form;
-mod workshop_ui;
 pub(crate) use roll_note::AUDITION_VELOCITY;
 pub(crate) mod recording_ui;
 mod recovery_ui;
@@ -142,7 +129,6 @@ pub mod singer;
 pub(crate) mod singer_labels;
 pub(crate) mod singer_portrait;
 pub(crate) mod singer_schedule;
-pub(crate) mod song_workshop;
 mod soundfont_picker;
 pub(crate) mod spectrogram;
 mod spectrogram_ui;

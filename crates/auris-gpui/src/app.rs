@@ -1480,15 +1480,6 @@ pub struct AurisApp {
     /// another project has been opened writes nothing into it.
     pub(crate) plugin_relink_generation: u64,
     pub(crate) project_chooser: Option<crate::ui::project_chooser::ProjectChooser>,
-    /// The start screen handing over to the song workshop, or back; see
-    /// [`crate::ui::project_chooser::WelcomeTransition`].
-    pub(crate) welcome_transition: Option<crate::ui::project_chooser::WelcomeTransition>,
-    pub(crate) song_workshop: Option<crate::ui::song_workshop::SongWorkshop>,
-    /// The reference editor this project's realtime audio and MIDI keyboards are lent to while
-    /// it records; see `ui::agent_chat::midi_record`.
-    pub(crate) lent_audio: Option<gpui::WeakEntity<AurisApp>>,
-    pub(crate) attachment_preview: Option<crate::ui::attachment_preview::AttachmentPreview>,
-    pub(crate) inline_attachments: Vec<crate::ui::attachment_preview::AttachmentPreview>,
     pub(crate) project_window: Option<gpui::WindowId>,
     /// The document, the engine and every command that touches them.
     pub(crate) session: Session,
@@ -1814,8 +1805,6 @@ pub struct AurisApp {
     pub(crate) library_search_focused: bool,
     /// The input the timbre map's query is typed into.
     pub(crate) timbre_search_input: crate::ui::text_input::MirroredInput,
-    /// The agent panel: its transcript, its fields, and the child process behind them.
-    pub(crate) agent_chat: crate::ui::agent_chat::AgentChat,
     /// Desktop embedded CLI terminal tabs inside the Agent panel.
     pub(crate) agent_terminal: crate::ui::agent_terminal::AgentTerminalState,
     /// Whether [`Self::status`] is reporting a failure, so it can be shown as one.
@@ -1954,7 +1943,6 @@ fn selection_with_primary(clips: &mut BTreeSet<ClipId>, primary: Option<ClipId>)
 
 impl Drop for AurisApp {
     fn drop(&mut self) {
-        let _ = self.flush_conversation_storage();
         if let Some(cancelled) = self.plugin_discovery_cancel.take() {
             cancelled.store(true, Ordering::Relaxed);
         }
@@ -1977,11 +1965,6 @@ impl AurisApp {
     /// Builds an empty project window with realtime audio initially suspended.
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self::new_editor_state(cx, false)
-    }
-
-    /// Builds an isolated, device-free owner for the shared reference piano roll.
-    pub(crate) fn new_reference_editor(cx: &mut Context<Self>) -> Self {
-        Self::new_editor_state(cx, true)
     }
 
     fn new_editor_state(cx: &mut Context<Self>, reference: bool) -> Self {
@@ -2018,12 +2001,7 @@ impl AurisApp {
                 }
                 // Only an Engine Auris started; one the VOICEVOX editor started keeps running.
                 auris_session::VoicevoxSupervisor::global().shut_down();
-                let complete = this.flush_conversation_storage();
-                cx.background_executor().spawn(async move {
-                    if let Some(complete) = complete {
-                        let _ = complete.recv_timeout(std::time::Duration::from_millis(95));
-                    }
-                })
+                async {}
             })
             .detach();
         }
@@ -2127,7 +2105,6 @@ impl AurisApp {
                 if this
                     .update(cx, |this, cx| {
                         this.poll_pending_audition(cx);
-                        this.poll_song_workshop(cx);
                         this.session.poll();
                         if this.session.take_output_changed() {
                             this.set_status(audio_line(
@@ -2153,7 +2130,6 @@ impl AurisApp {
 
                         this.poll_autosave_task(cx);
                         this.watch_disk(cx);
-                        this.drain_agent(cx);
                         this.poll_auto_sing(cx);
                         this.poll_lint(cx);
                         this.poll_drum_analysis(cx);
@@ -2202,11 +2178,6 @@ impl AurisApp {
             opening_project: None,
             plugin_relink_generation: 0,
             project_chooser: None,
-            welcome_transition: None,
-            song_workshop: None,
-            lent_audio: None,
-            attachment_preview: None,
-            inline_attachments: Vec::new(),
             project_window: None,
             project_tabs: None,
             tab_bar_height: px(0.0),
@@ -2379,7 +2350,6 @@ impl AurisApp {
                     cx.notify();
                 },
             ),
-            agent_chat: crate::ui::agent_chat::AgentChat::default(),
             agent_terminal: crate::ui::agent_terminal::AgentTerminalState::default(),
             automation_lanes: BTreeMap::new(),
             spectrogram_tracks: Default::default(),
@@ -2440,8 +2410,7 @@ impl AurisApp {
     /// it. Each overlay handles Escape itself, since the binding that used to close them is one of
     /// the ones now out of reach.
     pub(crate) fn keys_are_claimed(&self) -> bool {
-        self.reference_score_claims_keys()
-            || self.export_dialog.is_some()
+        self.export_dialog.is_some()
             || self.export.is_some()
             || self.taking_text_input()
             || self.menu.is_some()
@@ -2484,7 +2453,6 @@ impl AurisApp {
             || self.palette.is_some()
             || self.library_search_focused
             || (self.timbre_map.open && self.timbre_map.search_focused)
-            || self.agent_chat.typing()
             || self.agent_terminal.focused
     }
 
@@ -2563,20 +2531,8 @@ impl AurisApp {
         if pane != Pane::Library && self.library_search_focused {
             self.library_search_focused = false;
         }
-        if pane != Pane::Agent {
-            if let Some(field) = self.agent_chat.field_mut() {
-                field.unmark();
-            }
-            self.agent_chat.focused = None;
-            self.agent_chat.model_menu = false;
-        }
-        // A same-pane click must not blur its field during capture, before the field's own
-        // listener sees the press. Modal fields likewise keep their existing input handle.
-        if self.agent_chat.typing()
-            && let Some(focus) = self.agent_chat.input_focus()
-        {
-            window.focus(focus);
-        } else if self.taking_text_input() && !self.inline_prompt_open(window) {
+        // Modal fields keep their existing input handle.
+        if self.taking_text_input() && !self.inline_prompt_open(window) {
             match self.text_input_focus() {
                 Some(input) => window.focus(input),
                 None => window.focus(&self.focus),
@@ -2635,40 +2591,14 @@ impl AurisApp {
         if terminal_had_focus_before_hide {
             window.focus(self.panes.handle(Pane::Arrangement));
         }
-        if !self.panels.is_open(Panel::Agent) {
-            let input_had_focus = self
-                .agent_chat
-                .input_focus()
-                .is_some_and(|focus| focus.is_focused(window));
-            // A pending approval keeps advertising keyboard shortcuts when the panel returns.
-            // Remember every hidden transition, not only an approval that originally arrived
-            // while hidden: the user may close an already-waiting panel and reopen it later.
-            if self.agent_chat.has_pending_approval() {
-                self.agent_chat.restore_pending_focus = true;
-            }
-            if let Some(field) = self.agent_chat.field_mut() {
-                field.unmark();
-            }
-            self.agent_chat.focused = None;
-            self.agent_chat.model_menu = false;
-            if self.last_pane == Pane::Agent {
-                self.last_pane = Pane::Arrangement;
-            }
-            if input_had_focus {
-                window.focus(self.panes.handle(Pane::Arrangement));
-            }
+        if !self.panels.is_open(Panel::Agent) && self.last_pane == Pane::Agent {
+            self.last_pane = Pane::Arrangement;
         }
         // [`Self::taking_text_input`] rather than a list written out again here. The library's
         // search box is in a panel and covers nothing, but as far as *this* question goes it is
         // a sheet: something is being typed into, and the handle it is typed through has to be
         // the focused one or nothing reaches it at all.
-        if self.agent_chat.typing()
-            && let Some(focus) = self.agent_chat.input_focus()
-        {
-            if !focus.is_focused(window) {
-                window.focus(focus);
-            }
-        } else if self.agent_terminal.is_active_focused(window, cx) {
+        if self.agent_terminal.is_active_focused(window, cx) {
             // The embedded CLI terminal owns its own GPUI focus handle and IME input handler.
         } else if self.inline_prompt_open(window) {
             // Atelier's inline field focuses its own input when it opens, and gives the keyboard
@@ -3044,10 +2974,7 @@ impl AurisApp {
     /// the same one the typing keyboard plays; the session lets a running take keep the keyboard
     /// on the track it is writing.
     pub(crate) fn poll_midi_input(&mut self, cx: &mut Context<Self>) {
-        let listening = !cfg!(test)
-            && self.settings.midi.enabled
-            && self.lent_audio.is_none()
-            && self.listens_to_midi(cx);
+        let listening = !cfg!(test) && self.settings.midi.enabled && self.listens_to_midi(cx);
         self.session.set_midi_input(listening);
         if !listening {
             return;
@@ -3391,11 +3318,7 @@ impl AurisApp {
     /// lost, offer a button where something would, withdraw the offer once the file is ours
     /// again (a manual save takes it back).
     pub(crate) fn watch_disk(&mut self, cx: &mut gpui::Context<Self>) {
-        // The panel accepts the whole turn as one edit, after its last tool has finished.
-        if self.agent_chat.busy
-            || self.background_command.is_some()
-            || self.disk_watch_task.is_some()
-        {
+        if self.background_command.is_some() || self.disk_watch_task.is_some() {
             return;
         }
         const DISK_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
@@ -3456,7 +3379,7 @@ impl AurisApp {
             ExternalChange::Reload => {
                 self.external_change = None;
                 if let Some(path) = self.session.path().map(std::path::Path::to_path_buf) {
-                    self.accept_agent_changes(path, cx);
+                    self.reload_external_changes_at(path, cx);
                 }
             }
             ExternalChange::Offer => {
@@ -3468,6 +3391,61 @@ impl AurisApp {
                 }
             }
         }
+    }
+
+    /// Reloads the open document after an external writer updated it on disk.
+    pub(crate) fn reload_external_changes_at(
+        &mut self,
+        path: PathBuf,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let same_open = self.session.path().is_some_and(|open| {
+            open == path
+                || std::fs::canonicalize(open)
+                    .ok()
+                    .zip(std::fs::canonicalize(&path).ok())
+                    .is_some_and(|(a, b)| a == b)
+        });
+        if !same_open {
+            return;
+        }
+        match self.session.reload_external_changes() {
+            Ok(missing) => {
+                self.reset_drum_analysis();
+                self.external_change = None;
+                self.resync_selection();
+                self.cancel_auto_sing();
+                self.invalidate_sung_previews();
+                self.set_status(self.t(Key::AgentReloaded));
+                if !missing.is_empty() {
+                    self.show_missing_notice(&missing);
+                }
+            }
+            Err(error) => {
+                self.external_change = Some(path);
+                let text = crate::i18n::error_text(&error, self.language());
+                self.set_failed_status(text);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Persists agent preferences supplied by the Settings window. A failed write leaves live
+    /// settings untouched.
+    pub(crate) fn agent_apply_preferences_with<E>(
+        &mut self,
+        preferences: auris_session::AgentPreferences,
+        save: impl FnOnce(&auris_session::Settings) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if preferences == self.settings.agent {
+            return Ok(());
+        }
+        let previous = std::mem::replace(&mut self.settings.agent, preferences);
+        if let Err(error) = save(&self.settings) {
+            self.settings.agent = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Stops an in-flight external-change hash at its next streamed chunk boundary.
@@ -4156,88 +4134,35 @@ mod panel_input_tests {
     fn selecting_a_clip_releases_panel_text_without_losing_the_draft(
         cx: &mut gpui::TestAppContext,
     ) {
-        for panel in [Panel::Agent, Panel::Library] {
-            let (app, cx, track, clip) = with_a_clip(cx);
-            app.update(cx, |this, _| {
-                this.panels = Default::default();
-                this.settings.agent.model = "offline-fixture".to_string();
-                this.agent_chat.configuring = false;
-                this.agent_chat.models_error = Some("offline fixture".to_string());
-                this.panels.show(panel);
-            });
-            paint(&app, cx);
-            let selector = if panel == Panel::Agent {
-                "agent-input"
-            } else {
-                "library-search"
-            };
-            click(selector, cx);
-            paint(&app, cx);
-            cx.simulate_input("draft");
-            app.read_with(cx, |this, _| {
-                assert!(this.taking_text_input());
-                let field: &str = if panel == Panel::Agent {
-                    this.agent_chat.input.content()
-                } else {
-                    &this.library_search
-                };
-                assert_eq!(field, "draft");
-            });
-
-            let at = lane_point(&app, cx, track, Ticks(2 * TICKS_PER_QUARTER));
-            cx.simulate_click(at, gpui::Modifiers::none());
-            paint(&app, cx);
-            app.read_with(cx, |this, _| assert_eq!(this.selected_clip, Some(clip)));
-            cx.simulate_keystrokes("backspace");
-            app.read_with(cx, |this, _| {
-                assert!(
-                    this.session.midi_clip(clip).is_none(),
-                    "Backspace deletes the selected clip"
-                );
-                assert!(!this.taking_text_input());
-                let field: &str = if panel == Panel::Agent {
-                    this.agent_chat.input.content()
-                } else {
-                    &this.library_search
-                };
-                assert_eq!(field, "draft", "leaving a pane preserves its draft");
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn clicking_the_active_agent_field_keeps_its_input_and_preedit(cx: &mut gpui::TestAppContext) {
-        let (app, cx) = crate::harness::open(cx);
+        let (app, cx, track, clip) = with_a_clip(cx);
         app.update(cx, |this, _| {
             this.panels = Default::default();
-            this.settings.agent.model = "offline-fixture".to_string();
-            this.agent_chat.configuring = false;
-            this.agent_chat.models_error = Some("offline fixture".to_string());
-            this.panels.show(Panel::Agent);
+            this.panels.show(Panel::Library);
         });
         paint(&app, cx);
-        click("agent-input", cx);
+        click("library-search", cx);
         paint(&app, cx);
         cx.simulate_input("draft");
-        click("agent-input", cx);
-        paint(&app, cx);
-        cx.simulate_input("!");
-        app.update(cx, |this, _| {
-            assert_eq!(this.agent_chat.input.content(), "draft!");
-            this.agent_chat.input.replace_and_mark(6..6, "かな", None);
+        app.read_with(cx, |this, _| {
+            assert!(this.taking_text_input());
+            assert_eq!(this.library_search, "draft");
         });
+
+        let at = lane_point(&app, cx, track, Ticks(2 * TICKS_PER_QUARTER));
+        cx.simulate_click(at, gpui::Modifiers::none());
         paint(&app, cx);
-        click("agent-input", cx);
-        paint(&app, cx);
-        cx.update(|window, cx| {
-            app.read_with(cx, |this, _| {
-                assert!(
-                    this.agent_chat
-                        .input_focus()
-                        .is_some_and(|focus| focus.is_focused(window))
-                );
-                assert_eq!(this.agent_chat.input.marked(), Some(6..12));
-            });
+        app.read_with(cx, |this, _| assert_eq!(this.selected_clip, Some(clip)));
+        cx.simulate_keystrokes("backspace");
+        app.read_with(cx, |this, _| {
+            assert!(
+                this.session.midi_clip(clip).is_none(),
+                "Backspace deletes the selected clip"
+            );
+            assert!(!this.taking_text_input());
+            assert_eq!(
+                this.library_search, "draft",
+                "leaving a pane preserves its draft"
+            );
         });
     }
 
@@ -4287,46 +4212,27 @@ mod hidden_panel_input_tests {
     fn hiding_a_panel_releases_its_text_and_restores_arrangement_keys(
         cx: &mut gpui::TestAppContext,
     ) {
-        for panel in [Panel::Agent, Panel::Library] {
-            let (app, cx, track, clip) = with_a_clip(cx);
-            app.update(cx, |this, _| {
-                this.panels = Default::default();
-                this.settings.agent.model = "offline-fixture".to_string();
-                this.agent_chat.configuring = false;
-                this.agent_chat.models_error = Some("offline fixture".to_string());
-                this.panels.show(panel);
-            });
-            paint(&app, cx);
-            let at = lane_point(&app, cx, track, Ticks(2 * TICKS_PER_QUARTER));
-            cx.simulate_click(at, gpui::Modifiers::none());
-            let selector = if panel == Panel::Agent {
-                "agent-input"
-            } else {
-                "library-search"
-            };
-            click(selector, cx);
-            paint(&app, cx);
-            cx.simulate_input("draft");
-            match panel {
-                Panel::Agent => cx.dispatch_action(actions::ToggleAgent),
-                Panel::Library => cx.dispatch_action(actions::ToggleLibrary),
-                _ => unreachable!(),
-            }
-            paint(&app, cx);
-            cx.simulate_keystrokes("backspace");
-            app.read_with(cx, |this, _| {
-                assert!(!this.panels.is_open(panel));
-                assert!(!this.taking_text_input());
-                assert_eq!(this.last_pane, Pane::Arrangement);
-                assert!(this.session.midi_clip(clip).is_none());
-                let field: &str = if panel == Panel::Agent {
-                    this.agent_chat.input.content()
-                } else {
-                    &this.library_search
-                };
-                assert_eq!(field, "draft");
-            });
-        }
+        let (app, cx, track, clip) = with_a_clip(cx);
+        app.update(cx, |this, _| {
+            this.panels = Default::default();
+            this.panels.show(Panel::Library);
+        });
+        paint(&app, cx);
+        let at = lane_point(&app, cx, track, Ticks(2 * TICKS_PER_QUARTER));
+        cx.simulate_click(at, gpui::Modifiers::none());
+        click("library-search", cx);
+        paint(&app, cx);
+        cx.simulate_input("draft");
+        cx.dispatch_action(actions::ToggleLibrary);
+        paint(&app, cx);
+        cx.simulate_keystrokes("backspace");
+        app.read_with(cx, |this, _| {
+            assert!(!this.panels.is_open(Panel::Library));
+            assert!(!this.taking_text_input());
+            assert_eq!(this.last_pane, Pane::Arrangement);
+            assert!(this.session.midi_clip(clip).is_none());
+            assert_eq!(this.library_search, "draft");
+        });
     }
 }
 

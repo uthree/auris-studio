@@ -13,24 +13,28 @@ mod tests {
     use crate::harness::{open, paint, resize};
 
     #[gpui::test]
-    fn agent_panel_keeps_transcript_and_composer_inside_the_panel_when_narrow(
+    fn agent_panel_keeps_terminal_toolbar_and_launcher_inside_the_panel_when_narrow(
         cx: &mut gpui::TestAppContext,
     ) {
         let (app, cx) = open(cx);
-        app.update(cx, |this, _| this.toggle_panel(Panel::Agent));
+        app.update(cx, |this, _| this.panels.show(Panel::Agent));
         paint(&app, cx);
 
         resize(&app, cx, size(px(720.0), px(720.0)));
         let panel = cx
             .debug_bounds("agent-panel")
             .expect("the agent panel remains reachable at the narrow width");
-        let composer = cx
-            .debug_bounds("agent-composer")
-            .expect("the composer remains visible while the transcript scrolls");
-        assert!(composer.left() >= panel.left());
-        assert!(composer.right() <= panel.right());
-        assert!(composer.bottom() <= panel.bottom());
-        assert!(cx.debug_bounds("agent-input").is_some());
+        let toolbar = cx
+            .debug_bounds("agent-terminal-toolbar")
+            .expect("the terminal toolbar remains visible at the narrow width");
+        let start = cx
+            .debug_bounds("agent-terminal-empty-start")
+            .expect("the CLI launcher button remains reachable");
+        assert!(toolbar.left() >= panel.left());
+        assert!(toolbar.right() <= panel.right());
+        assert!(start.left() >= panel.left());
+        assert!(start.right() <= panel.right());
+        assert!(start.bottom() <= panel.bottom());
     }
 
     #[gpui::test]
@@ -77,26 +81,14 @@ mod tests {
             );
             assert!(cx.debug_bounds("chooser-motion").is_none());
         }
-        cx.update(|window, cx| {
-            app.update(cx, |this, cx| this.open_song_workshop(window, cx));
-        });
-        paint(&app, cx);
-        let title = cx.debug_bounds("song-workshop-title").unwrap();
-        assert!((title.center().x - px(450.0)).abs() <= px(1.0));
-        // Back leads the bar, ahead of the title.
-        let back = cx.debug_bounds("song-back").unwrap();
-        assert!(back.right() <= title.left());
-        assert!(back.bottom() <= crate::titlebar::HEIGHT);
     }
 
     #[gpui::test]
-    fn choosing_ai_hands_the_panel_over_and_back_returns_it(cx: &mut gpui::TestAppContext) {
+    fn choosing_ai_opens_the_editor_with_the_agent_panel(cx: &mut gpui::TestAppContext) {
         let (app, cx) = open(cx);
         cx.update(|window, cx| {
             app.update(cx, |this, cx| {
-                // The hand-over runs on the wall clock, and on a busy machine the frame after a
-                // click can come later than the real one lasts. Keep it open for the assertions.
-                this.theme.atelier.motion.normal = crate::harness::HANG_GUARD;
+                this.panels.hide(crate::dock::Panel::Agent);
                 this.show_project_chooser(window, cx);
             });
         });
@@ -104,16 +96,8 @@ mod tests {
         crate::harness::click("chooser-ai", cx);
         crate::harness::click("chooser-confirm", cx);
         app.read_with(cx, |this, _| {
-            assert!(this.song_workshop.is_some());
-            let transition = this.welcome_transition.expect("the hand-over runs");
-            assert!(transition.to_workshop);
-        });
-        paint(&app, cx);
-        crate::harness::click("song-back", cx);
-        app.read_with(cx, |this, _| {
-            assert!(this.song_workshop.is_none());
-            assert!(this.project_chooser.is_some());
-            assert!(!this.welcome_transition.unwrap().to_workshop);
+            assert!(this.project_chooser.is_none());
+            assert!(this.panels.is_open(crate::dock::Panel::Agent));
         });
     }
 

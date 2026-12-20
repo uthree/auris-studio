@@ -195,11 +195,7 @@ impl Render for AurisApp {
         }
         if self.project_chooser.is_some() {
             self.main_was_active = window.is_window_active();
-            let title = self.t(if self.song_workshop.is_some() {
-                Key::WorkshopTitle
-            } else {
-                Key::ChooseProject
-            });
+            let title = self.t(Key::ChooseProject);
             if self.titled != title {
                 window.set_window_title(title);
                 self.titled = title.to_string();
@@ -390,10 +386,7 @@ impl AurisApp {
     }
 
     pub(crate) fn modal_blocks_document_actions(&self) -> bool {
-        self.reference_score_claims_keys()
-            || self.export_dialog.is_some()
-            || self.export.is_some()
-            || self.prompt.is_some()
+        self.export_dialog.is_some() || self.export.is_some() || self.prompt.is_some()
     }
 
     /// Transient editors stay in the window that opened them.
@@ -518,20 +511,6 @@ impl AurisApp {
             .on_action(Self::window_listener(cx, Self::on_reveal_playhead))
             .on_action(Self::window_listener(cx, Self::on_zoom_out))
             .on_action(Self::window_listener(cx, Self::on_panic_stop))
-    }
-
-    /// Gesture and keyboard routing for an independent reference score.
-    pub(crate) fn reference_editor_input(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let root = div();
-        let root = if self.keys_are_claimed() {
-            root
-        } else {
-            self.note_editor_actions(root, cx)
-        };
-        root.on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_key_down(cx.listener(Self::on_key_down))
     }
 
     /// Shared action and gesture routing for every document window.
@@ -1682,7 +1661,7 @@ impl AurisApp {
     /// that it is not going to be understood.
     fn render_drop_ring(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = self.theme.accent;
-        let agent_bounds = self.agent_chat.drop_bounds.clone();
+        let agent_bounds = self.agent_terminal.drop_bounds.clone();
         let agent_visible =
             self.panels.is_open(Panel::Agent) && !self.panels.is_detached(Panel::Agent);
         div()
@@ -1729,28 +1708,17 @@ impl AurisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.panels.is_open(Panel::Agent) && !self.panels.is_detached(Panel::Agent) {
-            if self.agent_terminal.mode == crate::ui::agent_terminal::AgentPanelMode::Terminal
-                && self
-                    .agent_terminal
-                    .drop_bounds
-                    .get()
-                    .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
-                && self.agent_terminal_accept_drop(paths, window, cx)
-            {
-                cx.stop_propagation();
-                return;
-            }
-            if self
-                .agent_chat
+        if self.panels.is_open(Panel::Agent)
+            && !self.panels.is_detached(Panel::Agent)
+            && self
+                .agent_terminal
                 .drop_bounds
                 .get()
                 .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
-            {
-                self.agent_attach_files(paths, cx);
-                cx.stop_propagation();
-                return;
-            }
+            && self.agent_terminal_accept_drop(paths, window, cx)
+        {
+            cx.stop_propagation();
+            return;
         }
         let start = match lanes_offset(window.mouse_position(), self.canvas.lanes.get()) {
             Some(x) => self.snap(self.timeline.x_to_tick(x)).max_zero(),
@@ -2456,11 +2424,9 @@ impl AurisApp {
             self.prompt_key(event, window, cx)
         } else if self.timbre_map.open && self.timbre_map.search_focused {
             self.timbre_search_key(event, cx)
-        } else if self.library_search_focused || self.agent_terminal.focused {
+        } else {
             // Atelier's search input and the embedded CLI terminal handle their own keys/IME.
             false
-        } else {
-            self.agent_key(event, window, cx)
         };
         if handled {
             cx.stop_propagation();

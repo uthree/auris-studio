@@ -962,7 +962,6 @@ pub fn install_bindings(cx: &mut App, bindings: impl IntoIterator<Item = KeyBind
     cx.bind_keys(bindings);
     cx.bind_keys(crate::ui::rhythm_grid::key_bindings());
     cx.bind_keys(crate::ui::widgets::key_bindings());
-    cx.bind_keys(crate::ui::agent_chat::model_key_bindings());
     // Keymap replacement must retain the native read-only text editing commands.
     cx.bind_keys([
         KeyBinding::new(

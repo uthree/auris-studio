@@ -962,7 +962,7 @@ fn dispatch_command(
             if operation.mutating {
                 view.cancel_auto_sing();
                 view.project_chooser = None;
-                if should_tag_history && !view.agent_chat.busy {
+                if should_tag_history {
                     view.session
                         .begin_agent_request(&format!("MCP: {action_name}"));
                     owns_agent_request = true;
@@ -1128,7 +1128,7 @@ fn dispatch_command(
     // Ordinary synchronous live command: runs on the foreground thread as one Undo step.
     let window_id = window_id_string(entity.entity_id());
     let outcome = entity.update(cx, |view, cx| {
-        let owns_agent_request = should_tag_history && !view.agent_chat.busy;
+        let owns_agent_request = should_tag_history;
         if owns_agent_request {
             view.session
                 .begin_agent_request(&format!("MCP: {action_name}"));

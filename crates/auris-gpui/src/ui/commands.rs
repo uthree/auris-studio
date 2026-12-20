@@ -715,7 +715,6 @@ impl AurisApp {
         self.cancel_autosave_task();
         self.cancel_disk_watch();
         self.reset_drum_analysis();
-        self.agent_reset_conversation();
         self.session
             .new_project_with_track(&messages::new_track_name(self.language(), 1));
         self.resync_selection();
@@ -825,7 +824,6 @@ impl AurisApp {
         let Some((id, cancelled, _)) = self.start_background_command(label, false) else {
             return;
         };
-        let previous_document = self.session.path().map(Path::to_path_buf);
         let view = cx.entity().downgrade();
         cx.notify();
         window
@@ -842,7 +840,6 @@ impl AurisApp {
                         match saved {
                             Ok(Some(result)) => match this.session.continue_save(result) {
                                 Some(Ok(report)) => {
-                                    this.agent_document_saved_from(previous_document.as_deref());
                                     this.report_save(&report);
                                     if let Some(next) = then {
                                         this.run_pending(next, window, cx);
@@ -1026,9 +1023,6 @@ impl AurisApp {
     /// project arrives here already knowing one.
     pub(crate) fn open_project_at(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.reset_drum_analysis();
-        // A reload offer belongs to the document that was open when the agent changed it. Take
-        // it down before the asynchronous open starts so it cannot be clicked during the switch.
-        self.agent_chat.pending_reload = None;
         let shown = path.display().to_string();
         let job = self.session.begin_open_project(&path);
         let Some((id, cancelled, _)) =
@@ -1052,7 +1046,6 @@ impl AurisApp {
                     Ok(Some(result)) => match this.session.continue_open_project(result) {
                         Some(missing) => {
                             this.project_chooser = None;
-                            this.agent_reset_conversation();
                             this.remember_recent(&path);
                             this.resync_selection();
                             // A different document, so the view of the old one means nothing.
@@ -1125,8 +1118,6 @@ impl AurisApp {
                         Ok(Some(result)) => match this.session.continue_recover_autosave(result) {
                             Some((missing, cleanup)) => {
                                 this.reset_drum_analysis();
-                                this.agent_chat.pending_reload = None;
-                                this.agent_reset_conversation();
                                 if let Some(index) = this
                                     .recovery_queue
                                     .iter()
@@ -1329,7 +1320,6 @@ impl AurisApp {
                 match loaded {
                     Ok(Some(result)) => match this.session.continue_midi_import(result) {
                         Some(report) => {
-                            this.agent_reset_conversation();
                             this.resync_selection();
                             this.reset_view();
                             let first = this.project().tracks.first().map(|track| track.id);
@@ -1829,7 +1819,6 @@ impl AurisApp {
     pub(crate) fn sing_track(&mut self, cx: &mut Context<Self>) {
         if self.auto_sing.is_some()
             || self.choosing_export
-            || self.agent_vocal_busy()
             || self.export.as_ref().is_some_and(|e| e.result.is_none())
         {
             self.set_status(self.t(Key::ExportAlreadyRunning));
@@ -2223,7 +2212,6 @@ impl AurisApp {
         if self.auto_sing.is_some()
             || self.choosing_export
             || self.export.as_ref().is_some_and(|e| e.result.is_none())
-            || self.agent_vocal_busy()
         {
             return;
         }

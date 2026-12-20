@@ -32,23 +32,8 @@ use crate::ui::widgets::{ButtonState, ButtonStyle, Latch, button, button_enabled
 /// `F#m`, interpreting the latter in the key at that point on the timeline.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PromptTarget {
-    /// Rename a song conversation captured in the workshop's sidebar state.
-    WorkshopThreadName { workshop: u64 },
-    /// Explicit rating and comment for an exact workshop candidate and conversation instance.
-    WorkshopFeedback {
-        workshop: u64,
-        candidate: u64,
-        rating: u8,
-    },
-    /// Name of the agent conversation captured when the prompt opened.
-    AgentConversationName,
     /// A name to keep the current song under as a version.
     VersionName,
-    /// Chord reference using the key and meter captured when the sheet opened.
-    AgentChordReference {
-        key: MusicalKey,
-        meter: TimeSignature,
-    },
     /// A reusable sound captured from a track.
     SaveSound(TrackId),
     /// The name of a performance preset kept from a clip's current performance.
@@ -206,7 +191,6 @@ pub(crate) fn empty_prompt_is_meaningful(target: PromptTarget) -> bool {
     matches!(
         target,
         PromptTarget::Lyric { .. }
-            | PromptTarget::WorkshopFeedback { .. }
             | PromptTarget::Phonemes { .. }
             | PromptTarget::Lyrics { .. }
             // Let the numeric field report its own valid range for an empty answer.
@@ -229,6 +213,7 @@ pub enum Notation {
     /// One chord as a roman numeral, `V7` or `bVII`.
     Chord,
     /// A whole progression, bar by bar: `| IVmaj7 | III7 | vi7 | I7 |`.
+    #[cfg_attr(not(test), allow(dead_code))]
     Progression,
     /// The name of a section of the song.
     Section,
@@ -257,7 +242,6 @@ impl PromptTarget {
         Some(match self {
             PromptTarget::Key(_) => Notation::Key,
             PromptTarget::Chord(_) => Notation::Chord,
-            PromptTarget::AgentChordReference { .. } => Notation::Progression,
             PromptTarget::Section(_) => Notation::Section,
             PromptTarget::Signature(_)
             | PromptTarget::SignatureFrom(_) => Notation::Signature,
@@ -273,9 +257,6 @@ impl PromptTarget {
             PromptTarget::Position => Notation::Position,
             PromptTarget::SaveSound(_)
             | PromptTarget::SavePerformancePreset { .. }
-            | PromptTarget::WorkshopThreadName { .. }
-            | PromptTarget::WorkshopFeedback { .. }
-            | PromptTarget::AgentConversationName
             | PromptTarget::VersionName
             | PromptTarget::RenameSound
             | PromptTarget::DuplicateSound
@@ -308,11 +289,7 @@ impl PromptTarget {
     /// said that the case of a numeral is what makes it major or minor, so the only way to find
     /// out was to type something, have it refused, and read the refusal.
     pub fn hint(self) -> Option<Key> {
-        if matches!(self, Self::AgentChordReference { .. }) {
-            Some(Key::AgentChordsHint)
-        } else if matches!(self, Self::WorkshopFeedback { .. }) {
-            Some(Key::WorkshopFeedbackHint)
-        } else if let Self::Event { event, column, .. } = self {
+        if let Self::Event { event, column, .. } = self {
             Some(column.hint(event))
         } else {
             self.notation().map(Notation::hint)
@@ -625,17 +602,6 @@ pub enum Question {
         /// How many tracks of that project play it, and so keep it.
         users: usize,
     },
-    /// Permanently remove one explicitly selected conversation.
-    DeleteAgentConversation(String, std::path::PathBuf),
-    /// Permanently remove one song conversation from the workshop that asked.
-    DeleteWorkshopThread {
-        /// The conversation's identity in the workshop library.
-        id: String,
-        /// The workshop view that asked; a later one does not act on this answer.
-        workshop: u64,
-    },
-    /// Replace a stale transcript with disk history while keeping its unsent draft.
-    ReloadAgentConversation(String, std::path::PathBuf),
     /// Something is about to destroy unsaved work.
     ///
     /// Three answers: save first, throw the changes away, or do neither.
@@ -989,9 +955,6 @@ impl AurisApp {
             let at = self.session.snap_harmony(at);
             prompt.set_chord_vocabulary(self.session.project().harmony.key_at(at));
         }
-        if let Some(PromptTarget::AgentChordReference { key, .. }) = prompt.target() {
-            prompt.set_chord_vocabulary(key);
-        }
         self.menu = None;
         self.menu_bar = None;
         self.prompt = Some(prompt);
@@ -1031,57 +994,6 @@ impl AurisApp {
             return;
         }
         let outcome = match target {
-            PromptTarget::WorkshopThreadName { workshop } => {
-                if text.is_empty() || text.chars().count() > 80 {
-                    self.reject_prompt(self.t(Key::WorkshopThreadNameInvalid));
-                    return;
-                }
-                if !self
-                    .song_workshop
-                    .as_ref()
-                    .is_some_and(|state| state.rename_thread(workshop, text))
-                {
-                    self.reject_prompt(self.t(Key::WorkshopThreadUnavailable));
-                    return;
-                }
-                Ok(())
-            }
-            PromptTarget::WorkshopFeedback {
-                workshop,
-                candidate,
-                rating,
-            } => {
-                let feedback = auris_session::workshop::Feedback {
-                    rating,
-                    comment: text,
-                };
-                if feedback.validate().is_err() {
-                    self.reject_prompt(self.t(Key::WorkshopFeedbackInvalid));
-                    return;
-                }
-                let sent = self
-                    .song_workshop
-                    .as_mut()
-                    .is_some_and(|state| state.send_feedback(workshop, candidate, feedback));
-                if !sent {
-                    self.reject_prompt(self.t(Key::WorkshopFeedbackUnavailable));
-                    return;
-                }
-                Ok(())
-            }
-            PromptTarget::AgentChordReference { key, meter } => {
-                let result = auris_session::music_reference::chord_reference(&text, key, meter)
-                    .and_then(|value| self.attach_agent_music_reference(&value, "chords"));
-                if let Err(error) = result {
-                    self.reject_prompt(error);
-                    return;
-                }
-                Ok(())
-            }
-            PromptTarget::AgentConversationName => {
-                self.rename_agent_conversation(text);
-                Ok(())
-            }
             PromptTarget::VersionName => self.name_version(&text),
             PromptTarget::RenameSound | PromptTarget::DuplicateSound => {
                 let result = prompt
@@ -1593,22 +1505,6 @@ impl AurisApp {
                 }
             }
             (Question::RemoveSoundFont { .. }, Answer::Deny) => {}
-            (Question::DeleteAgentConversation(id, root), Answer::Confirm) => {
-                if self.agent_conversation_store_is(&root) {
-                    self.delete_agent_conversation(id, cx);
-                }
-            }
-            (Question::DeleteAgentConversation(..), Answer::Deny) => {}
-            (Question::DeleteWorkshopThread { id, workshop }, Answer::Confirm) => {
-                self.delete_workshop_thread(id, workshop, cx);
-            }
-            (Question::DeleteWorkshopThread { .. }, Answer::Deny) => {}
-            (Question::ReloadAgentConversation(id, root), Answer::Confirm) => {
-                if self.agent_conversation_store_is(&root) {
-                    self.reload_agent_conversation(id, cx);
-                }
-            }
-            (Question::ReloadAgentConversation(..), Answer::Deny) => {}
             // Save first, then carry on — but only if the save worked. A disk that is full must
             // not be the thing that throws the afternoon away.
             (Question::Unsaved(next), Answer::Confirm) => self.save_then(next, window, cx),
@@ -1851,8 +1747,6 @@ impl AurisApp {
                     | Question::DeleteSound(_)
                     | Question::RemoveSoundFont { .. }
                     | Question::RemovePluginPath(_)
-                    | Question::DeleteAgentConversation(..)
-                    | Question::DeleteWorkshopThread { .. }
                     | Question::SilentExport { .. }
             )
         );
@@ -1864,12 +1758,7 @@ impl AurisApp {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(if matches!(target, PromptTarget::WorkshopFeedback { .. }) {
-                        self.render_feedback_comment(prompt, window, cx)
-                            .into_any_element()
-                    } else {
-                        self.render_prompt_input(prompt, window, cx)
-                    })
+                    .child(self.render_prompt_input(prompt, window, cx))
                     .children(prompt.error.as_ref().map(|error| {
                         div()
                             .id("prompt-error")
@@ -1896,10 +1785,6 @@ impl AurisApp {
                     match target {
                         PromptTarget::SaveSound(_) | PromptTarget::SavePerformancePreset { .. } => {
                             self.t(Key::CmdSave).into()
-                        }
-                        PromptTarget::WorkshopThreadName { .. } => self.t(Key::Rename).into(),
-                        PromptTarget::WorkshopFeedback { .. } => {
-                            self.t(Key::WorkshopFeedbackSend).into()
                         }
                         PromptTarget::DuplicateSound => self.t(Key::DuplicateSoundConfirm).into(),
                         PromptTarget::DrumAssignment { .. }
@@ -1945,8 +1830,6 @@ impl AurisApp {
                         if matches!(
                             question,
                             Question::RemovePluginPath(_)
-                                | Question::DeleteAgentConversation(..)
-                                | Question::DeleteWorkshopThread { .. }
                                 | Question::OverwriteSound { .. }
                                 | Question::DeleteSound(_)
                                 | Question::RemoveSoundFont { .. }
@@ -2080,35 +1963,6 @@ impl AurisApp {
                     .child(input),
             )
             .into_any_element()
-    }
-
-    fn render_feedback_comment(
-        &self,
-        prompt: &Prompt,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(self.t(Key::WorkshopFeedbackComment))
-            .child(
-                div()
-                    .id("feedback-comment")
-                    .debug_selector(|| "feedback-comment".into())
-                    .w_full()
-                    .min_h(gpui::rems(7.0))
-                    // The box is taller than the lines in it; a press below them still means
-                    // the impressions.
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _: &MouseDownEvent, window, _| {
-                            window.focus(this.prompt_input.area_focus());
-                        }),
-                    )
-                    .child(self.render_prompt_input(prompt, window, cx)),
-            )
     }
 
     /// The line under the field saying what a valid answer looks like.
@@ -2262,15 +2116,7 @@ impl AurisApp {
                     "prompt-ok",
                     confirm,
                     confirm_style,
-                    ButtonState::available(
-                        false,
-                        self.prompt.as_ref().is_none_or(|prompt| {
-                            !matches!(prompt.target(), Some(PromptTarget::WorkshopFeedback { .. }))
-                                || prompt
-                                    .field()
-                                    .is_none_or(|field| field.content().chars().count() <= 2000)
-                        }),
-                    ),
+                    ButtonState::Enabled(Latch::Off),
                     theme.accent,
                     &theme,
                     cx.listener(|this, _, window, cx| {
@@ -2338,21 +2184,6 @@ impl AurisApp {
                 self.t(Key::RemoveSoundFontConfirm).into(),
                 None,
             ),
-            Question::DeleteAgentConversation(..) => (
-                self.t(Key::AgentDeleteConversationBody).into(),
-                self.t(Key::MenuDelete).into(),
-                None,
-            ),
-            Question::DeleteWorkshopThread { .. } => (
-                self.t(Key::WorkshopDeleteThreadBody).into(),
-                self.t(Key::MenuDelete).into(),
-                None,
-            ),
-            Question::ReloadAgentConversation(..) => (
-                self.t(Key::AgentReloadConversationBody).into(),
-                self.t(Key::AgentReloadConversationConfirm).into(),
-                None,
-            ),
             Question::Unsaved(_) => (
                 self.t(Key::UnsavedBody).into(),
                 self.t(Key::CmdSave).into(),
@@ -2401,12 +2232,7 @@ impl AurisApp {
         // the text typed into the workshop, or every letter vanishes while Backspace, which the
         // workshop handles as a key, still works.
         if self.project_chooser.is_some() {
-            // A text prompt is typed into Atelier's input.
-            if self.workshop_prompt_open() {
-                return None;
-            }
-
-            return self.song_workshop.as_mut()?.field_mut();
+            return None;
         }
         if self.menu_bar.is_some() {
             return None;
@@ -2421,13 +2247,7 @@ impl AurisApp {
         if self.prompt.is_some() {
             return None;
         }
-        if let Some(workshop) = self.song_workshop.as_mut() {
-            return workshop.field_mut();
-        }
-
-        // The agent panel's fields, last for the reason the library's is late: they sit in a
-        // panel, and anything modal opened over them takes the typing back.
-        self.agent_chat.field_mut()
+        None
     }
 }
 
@@ -2442,11 +2262,7 @@ impl crate::ui::text_field::HasTextField for AurisApp {
         }
         // In step with `writable_field`.
         if self.project_chooser.is_some() {
-            if self.workshop_prompt_open() {
-                return None;
-            }
-
-            return self.song_workshop.as_ref()?.field();
+            return None;
         }
         if self.menu_bar.is_some() {
             return None;
@@ -2457,11 +2273,7 @@ impl crate::ui::text_field::HasTextField for AurisApp {
         if self.prompt.is_some() {
             return None;
         }
-        if let Some(workshop) = self.song_workshop.as_ref() {
-            return workshop.field();
-        }
-
-        self.agent_chat.field()
+        None
     }
 
     /// Puts the palette's highlight back on the first row.
@@ -2470,8 +2282,6 @@ impl crate::ui::text_field::HasTextField for AurisApp {
     /// that had it. Done here because this is where typing arrives — the key handler never sees a
     /// character, which is what lets an IME compose into the field.
     fn text_changed(&mut self) {
-        self.reset_agent_completions();
-        self.reset_workshop_completions();
         if let Some(palette) = self.palette.as_mut() {
             palette.selected = 0;
         }
@@ -2500,7 +2310,7 @@ pub(crate) fn editable_text<V: gpui::EntityInputHandler>(
             // Registering the handler is only legal during paint, and only matters while this
             // element exists — which is exactly as long as the sheet holding it is open.
             window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
-            let scroll = paint_field(
+            let _scroll = paint_field(
                 window,
                 cx,
                 bounds,
@@ -2509,113 +2319,9 @@ pub(crate) fn editable_text<V: gpui::EntityInputHandler>(
                 marked.clone(),
                 &theme,
             );
-            remember_paint(window.window_handle().window_id(), &focus, bounds, scroll);
         },
     )
     .size_full()
-}
-
-/// Where one editable field was last painted: its window, its focus, its bounds and its scroll.
-struct PaintedField {
-    window: gpui::WindowId,
-    /// Weak, so a field that has gone away is not kept alive by having once been drawn.
-    focus: gpui::WeakFocusHandle,
-    bounds: Bounds<Pixels>,
-    scroll: Pixels,
-}
-
-thread_local! {
-    /// Where each one-line field was last painted, and how far it was scrolled.
-    ///
-    /// A click arrives outside a paint, and the shaped line that turns its position into a
-    /// character is only known inside one. Kept per window and per field: a single cell was
-    /// overwritten by whichever field painted last, so a click in a settings box could be
-    /// measured against a field in another window — positions are window-relative, so bounds
-    /// alone cannot tell the two apart.
-    static PAINTED: std::cell::RefCell<Vec<PaintedField>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Records where `focus`'s field was painted in `window`, replacing its previous paint.
-fn remember_paint(
-    window: gpui::WindowId,
-    focus: &gpui::FocusHandle,
-    bounds: Bounds<Pixels>,
-    scroll: Pixels,
-) {
-    PAINTED.with_borrow_mut(|painted| {
-        // Fields whose handles are gone can never be clicked again; dropping them here keeps
-        // the list as short as the number of fields alive.
-        painted.retain(|entry| {
-            entry.focus.upgrade().is_some() && !(entry.window == window && entry.focus == *focus)
-        });
-        painted.push(PaintedField {
-            window,
-            focus: focus.downgrade(),
-            bounds,
-            scroll,
-        });
-    });
-}
-
-/// Where `focus`'s field was last painted in `window`, if it has been.
-fn painted_field(
-    window: gpui::WindowId,
-    focus: &gpui::FocusHandle,
-) -> Option<(Bounds<Pixels>, Pixels)> {
-    PAINTED.with_borrow(|painted| {
-        painted
-            .iter()
-            .find(|entry| entry.window == window && entry.focus == *focus)
-            .map(|entry| (entry.bounds, entry.scroll))
-    })
-}
-
-/// The byte offset in `text` under a window position, if `focus`'s field was painted there in
-/// this window.
-fn field_offset_at(
-    window: &mut Window,
-    focus: &gpui::FocusHandle,
-    text: &str,
-    position: gpui::Point<Pixels>,
-) -> Option<usize> {
-    let (bounds, scroll) = painted_field(window.window_handle().window_id(), focus)?;
-    if !bounds.contains(&position) {
-        return None;
-    }
-    let x = position.x - bounds.origin.x - FIELD_PADDING + scroll;
-    let line: SharedString = text.to_string().into();
-    let run = window.text_style().to_run(line.len());
-    let shaped = window
-        .text_system()
-        .shape_line(line, TEXT_SIZE, &[run], None);
-    Some(shaped.closest_index_for_x(x))
-}
-
-/// Lands the caret where a click on a one-line field fell.
-///
-/// A field is made with everything selected, which is right for a rename and wrong for a
-/// settings box: there, a click that left the selection alone left no caret either, and the
-/// user could not see where typing would go. A click into the field already being edited lands
-/// the caret on the character under it; a click that starts editing — when the field was drawn
-/// as plain text and there is no painted line to measure — puts it at the end.
-///
-/// `focus` is the field's own handle, the one its `editable_text` was given: the click is
-/// measured against where that field was painted in this window, and no other.
-pub(crate) fn click_field(
-    field: &mut TextField,
-    focus: &gpui::FocusHandle,
-    editing: bool,
-    window: &mut Window,
-    event: &MouseDownEvent,
-) {
-    let offset = editing
-        .then(|| field_offset_at(window, focus, field.content(), event.position))
-        .flatten();
-    match offset {
-        Some(offset) => field.place_caret(offset, event.modifiers.shift),
-        None => field.caret_to_end(),
-    }
 }
 
 /// Draws the text, its selection and the IME's pre-edit underline.
@@ -2733,12 +2439,6 @@ mod tests {
     /// is added to the returned list.
     fn every_target() -> Vec<PromptTarget> {
         let representatives = vec![
-            PromptTarget::WorkshopFeedback {
-                workshop: 1,
-                candidate: 1,
-                rating: 4,
-            },
-            PromptTarget::WorkshopThreadName { workshop: 1 },
             PromptTarget::DuplicateSound,
             PromptTarget::RenameSound,
             PromptTarget::SaveSound(TrackId(1)),
@@ -2806,11 +2506,7 @@ mod tests {
             match target {
                 PromptTarget::SaveSound(_)
                 | PromptTarget::SavePerformancePreset { .. }
-                | PromptTarget::AgentConversationName
                 | PromptTarget::VersionName
-                | PromptTarget::AgentChordReference { .. }
-                | PromptTarget::WorkshopFeedback { .. }
-                | PromptTarget::WorkshopThreadName { .. }
                 | PromptTarget::RenameSound
                 | PromptTarget::DuplicateSound
                 | PromptTarget::Track(_)
@@ -2852,12 +2548,6 @@ mod tests {
             // An event-list cell is written in whichever notation its column takes, and says so
             // through that column's own hint rather than through one shared notation.
             if matches!(target, PromptTarget::Event { .. }) {
-                assert!(target.hint().is_some());
-                continue;
-            }
-            // Impressions are prose, but prose with a length limit and a key that breaks the
-            // line rather than saving, which the field over the card has nowhere else to say.
-            if matches!(target, PromptTarget::WorkshopFeedback { .. }) {
                 assert!(target.hint().is_some());
                 continue;
             }
@@ -3316,7 +3006,6 @@ mod window_tests {
         let remaining = recovery_fixture("Later recovery");
         app.update(cx, |this, _| {
             this.timeline.scroll_ticks = Ticks(99_999);
-            this.agent_chat.model_label = "stale agent".to_owned();
         });
         offer_recovery(
             &app,
@@ -3347,7 +3036,6 @@ mod window_tests {
             assert!(this.session.is_dirty());
             assert!(this.selected_track.is_some());
             assert_eq!(this.timeline.scroll_ticks, Ticks::ZERO);
-            assert!(this.agent_chat.model_label.is_empty());
             assert_eq!(this.recovery_queue.front(), Some(&remaining.snapshot));
             assert!(this.prompt.is_none());
         });

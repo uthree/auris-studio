@@ -5,16 +5,14 @@
 //! commit. The panel floats over the liquid-metal backdrop, and the setup guide is the panel's
 //! third page rather than a window of its own.
 
-use std::time::{Duration, Instant};
-
 use atelier::{
-    Button, Edge, EmptyState, IconName, Label, ListItem, Morph, OptionCard, SectionHeader, Sidebar,
+    Button, Edge, EmptyState, IconName, Label, ListItem, OptionCard, SectionHeader, Sidebar,
     TextColor, TextSize,
 };
 use auris_i18n::Key;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, IntoElement, KeyDownEvent, Pixels, Size,
-    Window, div, point, prelude::*, px, size,
+    AnyElement, Context, IntoElement, KeyDownEvent, Pixels, Size, Window, div, point, prelude::*,
+    px, size,
 };
 
 use crate::app::{AurisApp, Pane};
@@ -52,29 +50,6 @@ pub(crate) struct ProjectChooser {
     pub(crate) setup_error: Option<String>,
 }
 
-/// The start panel growing into the song workshop, or the workshop settling back into it.
-///
-/// gpui has no implicit transitions, so the hand-over is drawn: for one `motion.normal` the
-/// liquid metal stays mounted and a panel-coloured shape travels between the start panel's
-/// rectangle and the whole body, while the arriving screen fades in on top of it. Only the
-/// shape moves; the arriving content is laid out at its final size from the first frame, so
-/// nothing reflows — Atelier's rule against animating layout holds.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct WelcomeTransition {
-    serial: u64,
-    started: Instant,
-    pub(crate) to_workshop: bool,
-    /// How opaque the shape is once it covers the whole body: the workshop's veil over the
-    /// metal, as it is on arrival or as it was when Back was pressed.
-    settle: f32,
-}
-
-impl WelcomeTransition {
-    fn running(&self, duration: Duration) -> bool {
-        self.started.elapsed() < duration
-    }
-}
-
 /// The start panel's size inside a body of `area` with at least `margin` around it.
 ///
 /// A share of the body, so a bigger window shows more metal rather than a bigger panel, between
@@ -93,15 +68,6 @@ fn panel_size(area: Size<Pixels>, margin: Pixels) -> Size<Pixels> {
     )
 }
 
-/// Where the start panel sits inside a body of `area`: its horizontal and vertical insets.
-fn panel_insets(area: Size<Pixels>, margin: Pixels) -> (Pixels, Pixels) {
-    let panel = panel_size(area, margin);
-    (
-        (area.width - panel.width) / 2.0,
-        (area.height - panel.height) / 2.0,
-    )
-}
-
 /// The body below the title bar, which the backdrop fills and the panel is centred in.
 fn body_area(window: &Window, tabs: Pixels) -> Size<Pixels> {
     let viewport = window.viewport_size();
@@ -109,12 +75,6 @@ fn body_area(window: &Window, tabs: Pixels) -> Size<Pixels> {
         viewport.width,
         viewport.height - crate::titlebar::HEIGHT - tabs,
     )
-}
-
-/// How opaque the arriving screen is at `delta`: it waits for the shape to have mostly arrived,
-/// so its text never shows over the metal outside the shape.
-fn arriving_opacity(delta: f32) -> f32 {
-    ((delta - 0.4) / 0.6).clamp(0.0, 1.0)
 }
 
 impl AurisApp {
@@ -142,55 +102,9 @@ impl AurisApp {
         cx.notify();
     }
 
-    /// Starts the hand-over between the start panel and the workshop, unless motion is off.
-    pub(crate) fn begin_welcome_transition(
-        &mut self,
-        to_workshop: bool,
-        settle: f32,
-        cx: &mut Context<Self>,
-    ) {
-        let motion = self.theme.atelier.motion;
-        if !motion.enabled {
-            self.welcome_transition = None;
-            return;
-        }
-        let serial = self
-            .welcome_transition
-            .map_or(0, |transition| transition.serial + 1);
-        self.welcome_transition = Some(WelcomeTransition {
-            serial,
-            started: Instant::now(),
-            to_workshop,
-            settle,
-        });
-        // The animation asks for frames only while it runs. Wake once after it, so the backdrop
-        // is unmounted even when nothing else is drawing — a paused metal frame, for one.
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(motion.normal + Duration::from_millis(32))
-                .await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-    }
-
-    /// The hand-over in progress, if any; forgets one that has finished.
-    pub(crate) fn welcome_transition(&mut self) -> Option<WelcomeTransition> {
-        let duration = self.theme.atelier.motion.normal;
-        if self
-            .welcome_transition
-            .is_some_and(|transition| !transition.running(duration))
-        {
-            self.welcome_transition = None;
-        }
-        self.welcome_transition
-    }
-
     /// The liquid metal behind the start panel, filling the body below the title bar.
     ///
-    /// The backdrop owns its GPU cache and animation lifetime under this one id, so the workshop
-    /// can keep it mounted through the hand-over without a second shader warm-up. Inactive
-    /// windows hold a still frame; Atelier's motion policy stills it entirely.
+    /// Inactive windows hold a still frame; Atelier's motion policy stills it entirely.
     pub(crate) fn welcome_backdrop(&self, window: &Window) -> Option<AnyElement> {
         if cfg!(test) {
             return None;
@@ -207,65 +121,6 @@ impl AurisApp {
         )
     }
 
-    /// The panel-coloured shape that travels between the start panel and the whole body.
-    ///
-    /// Atelier's `Morph` owns the transition fill and border, including the translucent veil
-    /// that remains behind the workshop. Keeping those values on the morph avoids a second
-    /// wrapper animation whose opacity could drift from the shape's geometry.
-    pub(crate) fn welcome_morph(
-        &self,
-        transition: WelcomeTransition,
-        window: &Window,
-    ) -> AnyElement {
-        let settle = transition.settle;
-        let theme = &self.theme;
-        let area = body_area(window, self.project_tabs_height());
-        let (inset_x, inset_y) = panel_insets(area, theme.atelier.spacing.xl);
-        let top = crate::titlebar::HEIGHT + self.project_tabs_height();
-        let body = Bounds::new(point(px(0.0), top), area);
-        let panel = Bounds::new(
-            point(inset_x, top + inset_y),
-            size(area.width - inset_x * 2.0, area.height - inset_y * 2.0),
-        );
-        let radius = theme.atelier.shape.radius_xl;
-        let to_workshop = transition.to_workshop;
-        let id = ("welcome-morph", transition.serial as usize);
-        let shape = if to_workshop {
-            Morph::new(id, panel).to(body).radius(radius, px(0.0))
-        } else {
-            Morph::new(id, body).to(panel).radius(px(0.0), radius)
-        };
-        let veil = gpui::Hsla {
-            a: settle,
-            ..theme.surface
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                shape
-                    .fill(theme.surface)
-                    .fill_to(veil)
-                    .border(theme.border_subtle, None),
-            )
-            .into_any_element()
-    }
-
-    /// Fades the arriving screen in over [`Self::welcome_morph`].
-    pub(crate) fn welcome_arrival<E: IntoElement + Styled + 'static>(
-        &self,
-        transition: WelcomeTransition,
-        element: E,
-    ) -> AnyElement {
-        element
-            .with_animation(
-                ("welcome-arrival", transition.serial as usize),
-                Animation::new(self.theme.atelier.motion.normal),
-                |element, delta| element.opacity(arriving_opacity(delta)),
-            )
-            .into_any_element()
-    }
-
     fn choose_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.opening_project.is_some() {
             return;
@@ -279,14 +134,13 @@ impl AurisApp {
                     self.open_project_window(path, cx);
                 }
             }
-            ChooserPage::New if chooser.ai => {
-                let arriving = super::song_workshop::workshop_veil(false);
-                self.begin_welcome_transition(true, arriving, cx);
-                self.open_song_workshop(window, cx);
-            }
             ChooserPage::New => {
+                let open_agent = chooser.ai;
                 let return_to_editor = chooser.return_to_editor;
                 self.project_chooser = None;
+                if open_agent {
+                    self.show_panel(crate::dock::Panel::Agent);
+                }
                 self.focus_pane(Pane::Arrangement, window);
                 if return_to_editor {
                     self.new_project_asking();
@@ -660,10 +514,6 @@ impl AurisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let transition = self.welcome_transition();
-        if self.song_workshop.is_some() {
-            return self.render_song_workshop(transition.filter(|t| t.to_workshop), window, cx);
-        }
         let prompt = if self.startup_update_prompt_open() {
             self.reconcile_focus(window, cx);
             self.render_prompt(window, cx)
@@ -677,7 +527,6 @@ impl AurisApp {
         let shortcut_offer = self.render_cargo_shortcut_offer(cx);
         let crash_offer = self.render_crash_offer(cx);
         let project_tabs = self.render_project_tabs(window, cx);
-        let transition = transition.filter(|t| !t.to_workshop);
         let theme = self.theme.clone();
         let spacing = theme.atelier.spacing;
         let chooser = self.project_chooser.as_ref().expect("chooser is visible");
@@ -763,10 +612,7 @@ impl AurisApp {
                     .children(status)
                     .child(footer),
             );
-        let panel = match transition {
-            Some(transition) => self.welcome_arrival(transition, panel),
-            None => panel.into_any_element(),
-        };
+        let panel = panel.into_any_element();
         div()
             .id("project-chooser")
             .debug_selector(|| "project-chooser".into())
@@ -843,7 +689,6 @@ impl AurisApp {
                     .justify_center()
                     .p(spacing.xl)
                     .children(self.welcome_backdrop(window))
-                    .children(transition.map(|transition| self.welcome_morph(transition, window)))
                     .child(panel),
             )
             .children(crate::titlebar::resize_handles(window))
@@ -913,7 +758,6 @@ mod tests {
         crate::harness::click("chooser-ai", cx);
         app.read_with(cx, |app, _| {
             assert!(app.project_chooser.as_ref().unwrap().ai);
-            assert!(app.song_workshop.is_none());
         });
         crate::harness::click("chooser-empty", cx);
         crate::harness::paint(&app, cx);
@@ -926,7 +770,6 @@ mod tests {
         });
         app.read_with(cx, |app, _| {
             assert!(app.project_chooser.is_none());
-            assert!(app.song_workshop.is_none());
         });
     }
 

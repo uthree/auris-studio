@@ -44,16 +44,6 @@ pub(crate) const EMBEDDED_CLI_AGENTS: [ExternalAgentApp; 4] = [
     ExternalAgentApp::OpenCodeCli,
 ];
 
-/// Which view is currently active inside the desktop Agent panel.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AgentPanelMode {
-    /// Embedded PTY terminal running an external CLI coding agent over `auris-live`.
-    #[default]
-    Terminal,
-    /// Legacy built-in API chat panel (kept during phased transition).
-    Chat,
-}
-
 /// One live terminal tab inside the Agent panel.
 pub(crate) struct TerminalTab {
     /// Stable monotonic ID for GPUI element IDs.
@@ -68,8 +58,6 @@ pub(crate) struct TerminalTab {
 
 /// Desktop-only state for the embedded CLI terminal hosted inside `Panel::Agent`.
 pub(crate) struct AgentTerminalState {
-    /// Active panel mode (`Terminal` by default on desktop; `Chat` available for fallback/tests).
-    pub(crate) mode: AgentPanelMode,
     /// Currently chosen CLI agent to spawn when starting a new tab.
     pub(crate) selected_cli: ExternalAgentApp,
     /// Open terminal session tabs.
@@ -90,7 +78,6 @@ pub(crate) struct AgentTerminalState {
 impl Default for AgentTerminalState {
     fn default() -> Self {
         Self {
-            mode: AgentPanelMode::Terminal,
             selected_cli: ExternalAgentApp::AntigravityCli,
             tabs: Vec::new(),
             active: None,
@@ -108,19 +95,24 @@ impl AgentTerminalState {
         self.active.and_then(|idx| self.tabs.get(idx))
     }
 
+    /// Returns whether at least one embedded CLI terminal tab is currently running.
+    pub(crate) fn has_running_tab(&self, cx: &gpui::App) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| !tab.view.read(cx).session().is_exited())
+    }
+
     /// Returns whether the active terminal view holds keyboard focus in `window`.
     pub(crate) fn is_active_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.mode == AgentPanelMode::Terminal
-            && self
-                .active_tab()
-                .is_some_and(|tab| tab.view.read(cx).is_focused(window))
+        self.active_tab()
+            .is_some_and(|tab| tab.view.read(cx).is_focused(window))
     }
 
     /// Synchronizes `self.focused` with GPUI's live focus state and returns whether the terminal
     /// had focus before being hidden.
     pub(crate) fn sync_focus(&mut self, panel_open: bool, window: &Window, cx: &gpui::App) -> bool {
         let had_focus = self.is_active_focused(window, cx);
-        if !panel_open || self.mode != AgentPanelMode::Terminal {
+        if !panel_open {
             self.focused = false;
             return had_focus;
         }
@@ -168,147 +160,33 @@ fn is_cli_available(cli: ExternalAgentApp, paths: ConfiguredCliPaths<'_>) -> boo
 }
 
 impl AurisApp {
-    /// Renders the desktop Agent dock panel (either the embedded CLI terminal or legacy chat).
+    /// Returns whether at least one supported CLI coding agent is installed/configured.
+    pub(crate) fn any_cli_agent_available(&self) -> bool {
+        let paths = ConfiguredCliPaths {
+            codex: &self.settings.agent.codex_path,
+            claude: &self.settings.agent.claude_path,
+            antigravity: &self.settings.agent.antigravity_path,
+            opencode: &self.settings.agent.opencode_path,
+            t3: "",
+        };
+        EMBEDDED_CLI_AGENTS
+            .into_iter()
+            .any(|cli| is_cli_available(cli, paths))
+    }
+
+    /// Renders the desktop Agent dock panel hosting the embedded CLI coding-agent terminal.
     pub(crate) fn render_agent_panel(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mode = self.agent_terminal.mode;
-        let mode_bar = self.render_agent_mode_strip(cx);
-        let body = match mode {
-            AgentPanelMode::Terminal => self.render_agent_terminal_body(window, cx),
-            AgentPanelMode::Chat => self.render_agent_chat(window, cx),
-        };
         div()
             .id("agent-panel-root")
             .size_full()
             .flex()
             .flex_col()
-            .child(mode_bar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .child(body),
-            )
+            .child(self.render_agent_terminal_body(window, cx))
             .into_any_element()
-    }
-
-    fn render_agent_mode_strip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let is_ja = self.language() == Language::Japanese;
-        let mode = self.agent_terminal.mode;
-        let cli_label = if is_ja {
-            "CLI ターミナル"
-        } else {
-            "CLI Terminal"
-        };
-        let chat_label = if is_ja {
-            "内蔵チャット (旧)"
-        } else {
-            "Built-in Chat"
-        };
-        let popout_label = if is_ja { "別窓" } else { "Pop Out" };
-        let selected_cli = self.agent_terminal.selected_cli;
-
-        let pill = |id: &'static str,
-                    label: &'static str,
-                    active: bool,
-                    target: AgentPanelMode,
-                    cx: &mut Context<Self>| {
-            let bg = if active {
-                theme.accent_soft
-            } else {
-                gpui::transparent_black()
-            };
-            let fg = if active {
-                theme.accent_text
-            } else {
-                theme.text_muted
-            };
-            div()
-                .id(id)
-                .px(px(8.0))
-                .py(px(3.0))
-                .rounded(px(4.0))
-                .bg(bg)
-                .text_color(fg)
-                .text_size(px(11.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.agent_terminal.mode = target;
-                        if target == AgentPanelMode::Terminal
-                            && let Some(tab) = this.agent_terminal.active_tab()
-                        {
-                            tab.view.read(cx).focus(window);
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                )
-                .child(label)
-        };
-
-        div()
-            .id("agent-mode-strip")
-            .w_full()
-            .px(px(8.0))
-            .py(px(4.0))
-            .bg(theme.surface_raised)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(pill(
-                        "agent-mode-terminal",
-                        cli_label,
-                        mode == AgentPanelMode::Terminal,
-                        AgentPanelMode::Terminal,
-                        cx,
-                    ))
-                    .child(pill(
-                        "agent-mode-chat",
-                        chat_label,
-                        mode == AgentPanelMode::Chat,
-                        AgentPanelMode::Chat,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .id("agent-terminal-popout")
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _window, cx| {
-                            this.open_in_external_agent(selected_cli, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(popout_label),
-            )
     }
 
     fn render_agent_terminal_body(
@@ -421,6 +299,7 @@ impl AurisApp {
 
         div()
             .id("agent-terminal-panel")
+            .debug_selector(|| "agent-panel".to_owned())
             .size_full()
             .flex()
             .flex_col()
@@ -451,6 +330,7 @@ impl AurisApp {
             "Send Context"
         };
         let undo_label = if is_ja { "元に戻す" } else { "Undo" };
+        let popout_label = if is_ja { "別窓" } else { "Pop Out" };
 
         let mut agent_row = div().flex().items_center().flex_wrap().gap(px(4.0));
         for &(cli, available) in cli_states {
@@ -572,8 +452,32 @@ impl AurisApp {
                 );
         }
 
+        actions_row = actions_row.child(
+            div()
+                .id("agent-terminal-popout")
+                .ml_auto()
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.border_subtle)
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _window, cx| {
+                        this.open_in_external_agent(selected_cli, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .child(popout_label),
+        );
+
         div()
             .id("agent-terminal-toolbar")
+            .debug_selector(|| "agent-terminal-toolbar".to_owned())
             .w_full()
             .px(px(8.0))
             .py(px(6.0))
@@ -753,6 +657,7 @@ impl AurisApp {
             .child(
                 div()
                     .id("agent-terminal-empty-start")
+                    .debug_selector(|| "agent-terminal-empty-start".to_owned())
                     .px(px(12.0))
                     .py(px(7.0))
                     .rounded(px(6.0))
@@ -922,7 +827,6 @@ impl AurisApp {
         });
         let idx = self.agent_terminal.tabs.len() - 1;
         self.agent_terminal.active = Some(idx);
-        self.agent_terminal.mode = AgentPanelMode::Terminal;
         view.read(cx).focus(window);
         self.agent_terminal.focused = true;
         cx.notify();
@@ -996,6 +900,26 @@ impl AurisApp {
         cx.notify();
     }
 
+    /// Pastes a prompt or reference snippet into the active embedded CLI terminal tab if one is
+    /// running, or copies it to the clipboard and opens the Agent panel so the user can launch a
+    /// CLI session and paste it.
+    pub(crate) fn agent_terminal_send_prompt(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.show_panel(crate::dock::Panel::Agent);
+        if let Some(tab) = self.agent_terminal.active_tab() {
+            let view = tab.view.clone();
+            view.read(cx).paste_text(text);
+        } else {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+            let msg = if self.language() == Language::Japanese {
+                "プロンプトをクリップボードにコピーしました。CLI を起動して貼り付けてください。"
+            } else {
+                "Copied prompt to clipboard — start a CLI agent here and paste it."
+            };
+            self.set_status(msg);
+        }
+        cx.notify();
+    }
+
     /// Handles files dropped onto the embedded Agent terminal by pasting quoted local paths.
     pub(crate) fn agent_terminal_accept_drop(
         &mut self,
@@ -1003,7 +927,7 @@ impl AurisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.agent_terminal.mode != AgentPanelMode::Terminal || paths.is_empty() {
+        if paths.is_empty() {
             return false;
         }
         let Some(tab) = self.agent_terminal.active_tab() else {
@@ -1037,7 +961,6 @@ mod tests {
 
         app.update(cx, |this, cx| {
             this.panels.show(crate::dock::Panel::Agent);
-            this.agent_terminal.mode = AgentPanelMode::Terminal;
             let theme = this.theme.clone();
             let view = cx.new(|cx| TerminalView::new(session, &theme, cx));
             this.agent_terminal.tabs.push(TerminalTab {

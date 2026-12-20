@@ -696,43 +696,34 @@ mod tests {
     }
 
     #[gpui::test]
-    fn ready_update_prompt_can_be_dismissed_on_both_start_screens(cx: &mut TestAppContext) {
+    fn ready_update_prompt_can_be_dismissed_on_the_start_screen(cx: &mut TestAppContext) {
         let (app, cx) = open(cx);
         cx.update(|window, cx| {
-            app.update(cx, |this, cx| this.show_project_chooser(window, cx));
-        });
-        for workshop in [false, true] {
-            cx.update(|window, cx| {
-                app.update(cx, |this, cx| {
-                    if workshop {
-                        this.open_song_workshop(window, cx);
-                    }
-                    this.update_phase = UpdatePhase::Ready(ReadyUpdate {
-                        latest: "0.16.0".into(),
-                        package: "unused-package".into(),
-                        sha256: "unused".into(),
-                        target: crate::update_check::InstallTarget {
-                            app: "unused-app".into(),
-                            helper: "unused-helper".into(),
-                        },
-                    });
-                    this.show_ready_prompt("0.16.0".into());
-                    cx.notify();
+            app.update(cx, |this, cx| {
+                this.show_project_chooser(window, cx);
+                this.update_phase = UpdatePhase::Ready(ReadyUpdate {
+                    latest: "0.16.0".into(),
+                    package: "unused-package".into(),
+                    sha256: "unused".into(),
+                    target: crate::update_check::InstallTarget {
+                        app: "unused-app".into(),
+                        helper: "unused-helper".into(),
+                    },
                 });
+                this.show_ready_prompt("0.16.0".into());
+                cx.notify();
             });
-            paint(&app, cx);
-            assert!(cx.debug_bounds("prompt-ok").is_some());
-            cx.simulate_keystrokes("escape");
-            paint(&app, cx);
-            app.read_with(cx, |this, _| {
-                assert!(this.prompt.is_none());
-                assert!(matches!(this.update_phase, UpdatePhase::Ready(_)));
-                assert!(!this.restart_after_update);
-            });
-            if !workshop {
-                assert!(cx.debug_bounds("startup-update-restart").is_some());
-            }
-        }
+        });
+        paint(&app, cx);
+        assert!(cx.debug_bounds("prompt-ok").is_some());
+        cx.simulate_keystrokes("escape");
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.prompt.is_none());
+            assert!(matches!(this.update_phase, UpdatePhase::Ready(_)));
+            assert!(!this.restart_after_update);
+        });
+        assert!(cx.debug_bounds("startup-update-restart").is_some());
     }
 
     #[gpui::test]

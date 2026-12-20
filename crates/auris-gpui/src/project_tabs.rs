@@ -408,12 +408,7 @@ impl AurisApp {
 
     fn project_tab_label(&self) -> String {
         let label = if self.project_chooser.is_some() {
-            self.t(if self.song_workshop.is_some() {
-                Key::WorkshopTitle
-            } else {
-                Key::ChooseProject
-            })
-            .to_string()
+            self.t(Key::ChooseProject).to_string()
         } else {
             self.opening_project
                 .as_deref()
@@ -494,7 +489,6 @@ mod tests {
         start.read_with(cx, |view, _| {
             assert_eq!(view.project_window, window_id);
             assert!(view.project_chooser.is_some());
-            assert!(view.song_workshop.is_none());
             assert!(view.session.path().is_none());
             assert!(!view.session.is_dirty());
             assert!(view.session.audio_suspended());
@@ -515,7 +509,8 @@ mod tests {
         paint(&start, cx);
         click("chooser-confirm", cx);
         start.read_with(cx, |view, _| {
-            assert!(view.song_workshop.is_some());
+            assert!(view.project_chooser.is_none());
+            assert!(view.panels.is_open(crate::dock::Panel::Agent));
             assert_eq!(view.project_window, window_id);
         });
         cx.cx.update(|cx| assert_eq!(project_window_count(cx), 1));
@@ -619,7 +614,7 @@ mod tests {
         first.update(cx, |view, _| {
             view.session.add_audio_track("Keep this");
             view.timeline.scroll_ticks = auris_session::prelude::Ticks(1234);
-            view.agent_chat.input = crate::ui::text_field::TextField::new("First chat draft");
+            view.agent_terminal.selected_cli = auris_session::ExternalAgentApp::CodexCli;
         });
         paint(&first, cx);
         cx.simulate_keystrokes("secondary-n");
@@ -640,13 +635,12 @@ mod tests {
         );
         assert!(first.read_with(cx, |view, _| view.session.is_dirty()));
         assert_eq!(
-            first.read_with(cx, |view, _| view.agent_chat.input.content().to_owned()),
-            "First chat draft"
+            first.read_with(cx, |view, _| view.agent_terminal.selected_cli),
+            auris_session::ExternalAgentApp::CodexCli
         );
-        assert!(
-            second
-                .read_with(cx, |view, _| view.agent_chat.input.content().to_owned())
-                .is_empty()
+        assert_eq!(
+            second.read_with(cx, |view, _| view.agent_terminal.selected_cli),
+            auris_session::ExternalAgentApp::AntigravityCli
         );
         assert_eq!(
             first.read_with(cx, |view, _| view.project().tracks[1].name.clone()),
