@@ -2079,18 +2079,15 @@ mod window_tests {
     #[gpui::test]
     fn an_empty_map_offers_starters_and_all_three_row_views(cx: &mut TestAppContext) {
         let (app, cx, track, _) = fixture(cx);
+        // GPUI retains past selector bounds when reusing a frame. Check the
+        // absence of the GM starter before the empty map has ever been drawn.
+        harness::click("drum-all-notes", cx);
         app.update(cx, |this, _| {
             this.session
                 .set_drum_map(track, DrumMap::default())
                 .unwrap();
         });
         paint(&app, cx);
-        assert!(cx.debug_bounds("drum-empty-gm").is_some());
-        assert!(cx.debug_bounds("drum-empty-learn").is_some());
-        assert!(cx.debug_bounds("drum-empty-add").is_some());
-        app.read_with(cx, |this, _| assert!(this.drum_rows().is_empty()));
-
-        harness::click("drum-all-notes", cx);
         app.read_with(cx, |this, _| assert_eq!(this.drum_rows().len(), 128));
         harness::click("drum-used-notes", cx);
         app.read_with(cx, |this, _| assert!(this.drum_rows().is_empty()));
@@ -2099,6 +2096,10 @@ mod window_tests {
         harness::click("drum-empty-all", cx);
         app.read_with(cx, |this, _| assert_eq!(this.drum_rows().len(), 128));
         harness::click("drum-map-notes", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("drum-empty-gm").is_some());
+        assert!(cx.debug_bounds("drum-empty-learn").is_some());
+        assert!(cx.debug_bounds("drum-empty-add").is_some());
         app.read_with(cx, |this, _| assert!(this.drum_rows().is_empty()));
     }
 

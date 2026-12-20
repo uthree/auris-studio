@@ -1499,10 +1499,14 @@ impl PianoRoll {
                             );
                         }
                         if dy.abs() >= px(4.) && dy.abs() * 2. >= dx.abs() {
-                            state.rows.set_offset(point(
-                                px(0.),
-                                (top + dy).clamp(-state.rows.max_offset().y, px(0.)),
-                            ));
+                            // Mobile GPUI returns a point, desktop GPUI a size.
+                            #[cfg(target_os = "android")]
+                            let limit = state.rows.max_offset().y;
+                            #[cfg(not(target_os = "android"))]
+                            let limit = state.rows.max_offset().height;
+                            state
+                                .rows
+                                .set_offset(point(px(0.), (top + dy).clamp(-limit, px(0.))));
                         }
                         cx.notify();
                     }
