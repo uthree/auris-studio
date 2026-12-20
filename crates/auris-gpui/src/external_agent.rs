@@ -274,9 +274,9 @@ pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> 
                         .join("claude_desktop_config.json"),
                 )
             } else if cfg!(windows) {
-                std::env::var_os("APPDATA")
-                    .map(PathBuf::from)
-                    .map(|dir| dir.join("Claude").join("claude_desktop_config.json"))
+                let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+                let roaming = std::env::var_os("APPDATA").map(PathBuf::from);
+                resolve_windows_claude_config_path(local.as_deref(), roaming.as_deref())
             } else {
                 Some(
                     home.join(".config")
@@ -285,13 +285,105 @@ pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> 
                 )
             }
         }
-        ExternalAgentApp::AntigravityDesktop | ExternalAgentApp::AntigravityCli => Some(
-            home.join(".gemini")
-                .join("antigravity")
-                .join("mcp_config.json"),
-        ),
+        ExternalAgentApp::AntigravityDesktop | ExternalAgentApp::AntigravityCli => {
+            Some(resolve_antigravity_mcp_config_path(&home))
+        }
         ExternalAgentApp::ClaudeCodeCli => unreachable!(),
     }
+}
+
+/// Resolves Windows Claude Desktop's `claude_desktop_config.json`, supporting:
+/// 1. Modern MSIX migrated user data (`%LOCALAPPDATA%\Claude-Data\claude_*\claude_desktop_config.json`),
+/// 2. Unmigrated MSIX package storage (`%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude\...`),
+/// 3. Classic Squirrel/EXE installer storage (`%APPDATA%\Claude\claude_desktop_config.json`).
+fn resolve_windows_claude_config_path(
+    local_app_data: Option<&Path>,
+    roaming_app_data: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(local) = local_app_data {
+        let claude_data = local.join("Claude-Data");
+        if let Ok(entries) = std::fs::read_dir(&claude_data) {
+            let mut subdirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_dir()
+                        && path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.to_ascii_lowercase().starts_with("claude_"))
+                })
+                .collect();
+            subdirs.sort();
+            if let Some(existing) = subdirs
+                .iter()
+                .map(|dir| dir.join("claude_desktop_config.json"))
+                .find(|cfg| cfg.is_file())
+            {
+                return Some(existing);
+            }
+            if let Some(first_dir) = subdirs.into_iter().next() {
+                return Some(first_dir.join("claude_desktop_config.json"));
+            }
+        }
+
+        let packages = local.join("Packages");
+        if let Ok(entries) = std::fs::read_dir(&packages) {
+            let mut pkg_dirs: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_dir()
+                        && path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.to_ascii_lowercase().starts_with("claude_"))
+                })
+                .collect();
+            pkg_dirs.sort();
+            for pkg in pkg_dirs {
+                let roaming_claude = pkg.join("LocalCache").join("Roaming").join("Claude");
+                if !roaming_claude.is_dir() {
+                    continue;
+                }
+                let migrated_away = std::fs::read_dir(&roaming_claude)
+                    .ok()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Result::ok)
+                    .any(|entry| {
+                        entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with(".user-data-left."))
+                    });
+                if !migrated_away {
+                    return Some(roaming_claude.join("claude_desktop_config.json"));
+                }
+            }
+        }
+    }
+
+    roaming_app_data.map(|dir| dir.join("Claude").join("claude_desktop_config.json"))
+}
+
+/// Resolves Antigravity's global `mcp_config.json`. Antigravity 2.x (Desktop App and `agy` CLI)
+/// uses `~/.gemini/config/mcp_config.json`; only falls back to the legacy 1.x path when
+/// `~/.gemini/config` does not exist and `~/.gemini/antigravity/mcp_config.json` already exists.
+fn resolve_antigravity_mcp_config_path(home: &Path) -> PathBuf {
+    let v2_dir = home.join(".gemini").join("config");
+    let v2_path = v2_dir.join("mcp_config.json");
+    if v2_dir.is_dir() || v2_path.is_file() {
+        return v2_path;
+    }
+    let legacy = home
+        .join(".gemini")
+        .join("antigravity")
+        .join("mcp_config.json");
+    if legacy.is_file() {
+        return legacy;
+    }
+    v2_path
 }
 
 /// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s MCP config file without
@@ -520,6 +612,7 @@ fn spawn_terminal_script(workspace_dir: &Path, script_path: &Path) -> Result<(),
                 .arg("Bypass")
                 .arg("-File")
                 .arg(script_path)
+                .env_remove("ELECTRON_RUN_AS_NODE")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
@@ -534,6 +627,7 @@ fn spawn_terminal_script(workspace_dir: &Path, script_path: &Path) -> Result<(),
             .arg("Bypass")
             .arg("-File")
             .arg(script_path)
+            .env_remove("ELECTRON_RUN_AS_NODE")
             .current_dir(workspace_dir);
         #[cfg(windows)]
         {
@@ -865,12 +959,21 @@ impl AurisApp {
                 clipboard_prompt,
             } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt));
-                std::process::Command::new(&program)
-                    .args(&args)
+                let mut cmd = std::process::Command::new(&program);
+                cmd.args(&args)
+                    .env_remove("ELECTRON_RUN_AS_NODE")
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .spawn()
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    // Avoid flashing a console window when launching a console wrapper such as
+                    // `codex.exe app <dir>` from the GUI subsystem binary.
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                cmd.spawn()
                     .map(|_| ())
                     .map_err(|error| format!("{} ({error})", program.display()))
             }
@@ -1192,6 +1295,80 @@ mod tests {
                 McpRegistration::AlreadyConfigured
             );
         }
+    }
+
+    #[test]
+    fn windows_claude_config_path_prefers_msix_migrated_then_packages_then_roaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("Local");
+        let roaming = dir.path().join("Roaming");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&roaming).unwrap();
+
+        // 1. Classic fallback when no MSIX directories exist.
+        assert_eq!(
+            resolve_windows_claude_config_path(Some(&local), Some(&roaming)),
+            Some(roaming.join("Claude").join("claude_desktop_config.json"))
+        );
+
+        // 2. Unmigrated MSIX Packages layout.
+        let pkg_claude = local
+            .join("Packages")
+            .join("Claude_pzs8sxrjxfjjc")
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Claude");
+        std::fs::create_dir_all(&pkg_claude).unwrap();
+        assert_eq!(
+            resolve_windows_claude_config_path(Some(&local), Some(&roaming)),
+            Some(pkg_claude.join("claude_desktop_config.json"))
+        );
+
+        // 3. When the MSIX package carries a `.user-data-left.*` marker and no Claude-Data exists
+        // yet, skip the abandoned package directory and fall back cleanly.
+        std::fs::write(pkg_claude.join(".user-data-left.claude_pzs8sxrjxfjjc"), b"").unwrap();
+        assert_eq!(
+            resolve_windows_claude_config_path(Some(&local), Some(&roaming)),
+            Some(roaming.join("Claude").join("claude_desktop_config.json"))
+        );
+
+        // 4. Modern MSIX migrated `Claude-Data\claude_*` takes priority over everything else.
+        let migrated = local.join("Claude-Data").join("claude_pzs8sxrjxfjjc");
+        std::fs::create_dir_all(&migrated).unwrap();
+        let migrated_cfg = migrated.join("claude_desktop_config.json");
+        std::fs::write(&migrated_cfg, b"{}").unwrap();
+        assert_eq!(
+            resolve_windows_claude_config_path(Some(&local), Some(&roaming)),
+            Some(migrated_cfg)
+        );
+    }
+
+    #[test]
+    fn antigravity_mcp_config_path_prefers_v2_config_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+
+        // Fresh install defaults to Antigravity 2.x `~/.gemini/config/mcp_config.json`.
+        assert_eq!(
+            resolve_antigravity_mcp_config_path(home),
+            home.join(".gemini").join("config").join("mcp_config.json")
+        );
+
+        // Legacy 1.x path is used only when `~/.gemini/config` does not exist.
+        let legacy = home
+            .join(".gemini")
+            .join("antigravity")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, b"{}").unwrap();
+        assert_eq!(resolve_antigravity_mcp_config_path(home), legacy);
+
+        // Once `~/.gemini/config` exists, v2 always takes precedence over legacy.
+        std::fs::create_dir_all(home.join(".gemini").join("config")).unwrap();
+        assert_eq!(
+            resolve_antigravity_mcp_config_path(home),
+            home.join(".gemini").join("config").join("mcp_config.json")
+        );
     }
 
     #[gpui::test]

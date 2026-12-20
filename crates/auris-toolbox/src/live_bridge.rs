@@ -650,7 +650,8 @@ impl BridgeClient {
         if !already_running {
             let binary = find_studio_binary()?;
             let mut cmd = std::process::Command::new(&binary);
-            cmd.stdin(std::process::Stdio::null())
+            cmd.env_remove("ELECTRON_RUN_AS_NODE")
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
             #[cfg(windows)]

@@ -53,6 +53,16 @@ use dock::PanelLayout;
 use menu::{MenuState, menus};
 
 fn main() {
+    // If Auris Studio was launched from an Electron-hosted parent (for example an IDE terminal or
+    // MCP bridge), `ELECTRON_RUN_AS_NODE=1` may be inherited. Leaving it in our environment causes
+    // Electron desktop apps launched via `cx.open_url` (such as Antigravity Desktop or Claude
+    // Desktop) to boot in Node mode and crash immediately.
+    if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
+        // SAFETY: `main` has not spawned any threads yet.
+        unsafe {
+            std::env::remove_var("ELECTRON_RUN_AS_NODE");
+        }
+    }
     if let Some(code) = auris_session::handle_drum_probe_worker() {
         std::process::exit(code);
     }
