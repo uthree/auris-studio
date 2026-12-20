@@ -46,10 +46,13 @@ pub(crate) struct ExternalAgentContext {
 /// Outcome of ensuring `auris-live` (`auris-mcp --live`) is configured in the target app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpRegistration {
-    /// The app already had an `auris-live` (or `auris-mcp --live`) MCP entry.
+    /// The app already had an up-to-date (or user-customized) `auris-live` MCP entry.
     AlreadyConfigured,
     /// Added a new `auris-live` MCP entry pointing at `auris-mcp --live`.
     Registered,
+    /// Updated an existing `auris-live` MCP entry whose `command` path was broken or pointed to
+    /// an older `auris-mcp` build.
+    Updated,
 }
 
 /// Pure, testable launch plan produced for one external coding agent (GUI or CLI).
@@ -506,20 +509,137 @@ fn write_claude_cli_mcp_file(path: &Path, mcp_bin: &str) -> Result<McpRegistrati
     Ok(McpRegistration::Registered)
 }
 
+/// Decides whether an existing `auris-live` MCP `command` should be repaired/updated to
+/// `desired_bin`.
+///
+/// Updates when:
+/// - `existing_cmd` is empty,
+/// - `existing_cmd` looks like an explicit file path whose binary no longer exists (for example
+///   a removed worktree or uninstalled version), or
+/// - `existing_cmd` names `auris-mcp` (`auris-mcp` / `auris-mcp.exe`) and `desired_bin` is a
+///   different existing binary (for example switching between a dev build and an installed build).
+///
+/// Leaves an existing custom wrapper binary untouched so intentional user overrides are preserved.
+fn should_replace_mcp_command(existing_cmd: &str, desired_bin: &str) -> bool {
+    let existing = existing_cmd.trim();
+    let desired = desired_bin.trim();
+    if desired.is_empty() || existing == desired {
+        return false;
+    }
+    if existing.is_empty() {
+        return true;
+    }
+    let is_explicit_path = existing.contains('/') || existing.contains('\\');
+    if is_explicit_path && !Path::new(existing).is_file() {
+        return true;
+    }
+    let file_name = existing.rsplit(['/', '\\']).next().unwrap_or(existing);
+    let stem = file_name
+        .strip_suffix(".exe")
+        .or_else(|| file_name.strip_suffix(".EXE"))
+        .unwrap_or(file_name);
+    stem.eq_ignore_ascii_case("auris-mcp") && Path::new(desired).is_file()
+}
+
+/// Parses a single-line TOML string value (`"..."` basic string or `'...'` literal string) from
+/// the right-hand side of a `key = value` line.
+fn parse_toml_string_value(rhs: &str) -> Option<String> {
+    let trimmed = rhs.trim();
+    if let Some(rest) = trimmed.strip_prefix('\'') {
+        let end = rest.find('\'')?;
+        return Some(rest[..end].to_string());
+    }
+    let rest = trimmed.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => return Some(out),
+            '\\' => match chars.next()? {
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            },
+            other => out.push(other),
+        }
+    }
+    None
+}
+
 fn upsert_codex_toml_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
     };
-    let already = existing.lines().any(|line| {
-        let trimmed = line.trim();
+    let is_auris_header = |trimmed: &str| {
         trimmed == "[mcp_servers.auris-live]"
             || trimmed == "[mcp_servers.\"auris-live\"]"
             || trimmed == "[mcp_servers.auris_live]"
-    });
-    if already {
-        return Ok(McpRegistration::AlreadyConfigured);
+    };
+    let lines: Vec<&str> = existing.lines().collect();
+    if let Some(section_start) = lines.iter().position(|line| is_auris_header(line.trim())) {
+        let section_end = lines[section_start + 1..]
+            .iter()
+            .position(|line| {
+                let trimmed = line.trim();
+                trimmed.starts_with('[') && !trimmed.starts_with("[[") || trimmed.starts_with("[[")
+            })
+            .map(|offset| section_start + 1 + offset)
+            .unwrap_or(lines.len());
+
+        let mut command_line_idx = None;
+        let mut existing_cmd = None;
+        for (idx, line) in lines
+            .iter()
+            .enumerate()
+            .take(section_end)
+            .skip(section_start + 1)
+        {
+            let trimmed = line.trim();
+            if let Some((key, rhs)) = trimmed.split_once('=')
+                && key.trim() == "command"
+            {
+                command_line_idx = Some(idx);
+                existing_cmd = parse_toml_string_value(rhs);
+                break;
+            }
+        }
+        let needs_update = match existing_cmd.as_deref() {
+            Some(cmd) => should_replace_mcp_command(cmd, mcp_bin),
+            None => command_line_idx.is_none(),
+        };
+        if !needs_update {
+            return Ok(McpRegistration::AlreadyConfigured);
+        }
+
+        let line_ending = if existing.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let escaped_cmd = toml_basic_string(mcp_bin);
+        let replacement = format!("command = \"{escaped_cmd}\"");
+        let mut rebuilt: Vec<String> = lines.iter().map(|line| (*line).to_string()).collect();
+        if let Some(idx) = command_line_idx {
+            let indent_len = lines[idx].len() - lines[idx].trim_start().len();
+            let indent = &lines[idx][..indent_len];
+            rebuilt[idx] = format!("{indent}{replacement}");
+        } else {
+            rebuilt.insert(section_start + 1, replacement);
+        }
+        let mut updated = rebuilt.join(line_ending);
+        if existing.ends_with('\n') {
+            updated.push_str(line_ending);
+        }
+        write_atomic(path, updated.as_bytes())?;
+        return Ok(McpRegistration::Updated);
     }
     let escaped_cmd = toml_basic_string(mcp_bin);
     let mut updated = existing;
@@ -556,8 +676,27 @@ fn upsert_json_mcp_servers(path: &Path, mcp_bin: &str) -> Result<McpRegistration
             path.display()
         ));
     };
-    if servers_obj.contains_key("auris-live") || servers_obj.contains_key("auris_live") {
-        return Ok(McpRegistration::AlreadyConfigured);
+    let existing_key = ["auris-live", "auris_live"]
+        .into_iter()
+        .find(|key| servers_obj.contains_key(*key));
+    if let Some(key) = existing_key {
+        let Some(entry_obj) = servers_obj
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return Ok(McpRegistration::AlreadyConfigured);
+        };
+        let existing_cmd = entry_obj
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !should_replace_mcp_command(existing_cmd, mcp_bin) {
+            return Ok(McpRegistration::AlreadyConfigured);
+        }
+        entry_obj.insert("command".into(), serde_json::Value::String(mcp_bin.into()));
+        let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+        write_atomic(path, &bytes)?;
+        return Ok(McpRegistration::Updated);
     }
     servers_obj.insert(
         "auris-live".into(),
@@ -571,9 +710,35 @@ fn upsert_json_mcp_servers(path: &Path, mcp_bin: &str) -> Result<McpRegistration
     Ok(McpRegistration::Registered)
 }
 
+/// Repairs the executable element (`command[0]`) of an existing OpenCode MCP server entry if its
+/// path is stale or broken. Returns `true` when modified.
+fn maybe_repair_opencode_entry(entry: &mut serde_json::Value, mcp_bin: &str) -> bool {
+    let Some(cmd_arr) = entry
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("command"))
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return false;
+    };
+    let existing_cmd = cmd_arr
+        .first()
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if !should_replace_mcp_command(existing_cmd, mcp_bin) {
+        return false;
+    }
+    if cmd_arr.is_empty() {
+        cmd_arr.push(serde_json::Value::String(mcp_bin.into()));
+        cmd_arr.push(serde_json::Value::String("--live".into()));
+    } else {
+        cmd_arr[0] = serde_json::Value::String(mcp_bin.into());
+    }
+    true
+}
+
 /// Registers `auris-live` in OpenCode's `opencode.json` using the OpenCode v2 schema
 /// (`mcp.servers["auris-live"] = { "type": "local", "command": [<mcp_bin>, "--live"] }`) while
-/// respecting legacy v1 entries directly under `mcp`.
+/// respecting and repairing legacy v1 entries directly under `mcp`.
 fn upsert_opencode_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
     let mut root: serde_json::Value = match std::fs::read_to_string(path) {
         Ok(text) if text.trim().is_empty() => serde_json::json!({}),
@@ -591,7 +756,17 @@ fn upsert_opencode_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistratio
     let Some(mcp_obj) = mcp.as_object_mut() else {
         return Err(format!("mcp in {} must be a JSON object", path.display()));
     };
-    if mcp_obj.contains_key("auris-live") || mcp_obj.contains_key("auris_live") {
+    if let Some(key) = ["auris-live", "auris_live"]
+        .into_iter()
+        .find(|key| mcp_obj.contains_key(*key))
+    {
+        if let Some(entry) = mcp_obj.get_mut(key)
+            && maybe_repair_opencode_entry(entry, mcp_bin)
+        {
+            let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+            write_atomic(path, &bytes)?;
+            return Ok(McpRegistration::Updated);
+        }
         return Ok(McpRegistration::AlreadyConfigured);
     }
     let servers = mcp_obj
@@ -603,7 +778,17 @@ fn upsert_opencode_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistratio
             path.display()
         ));
     };
-    if servers_obj.contains_key("auris-live") || servers_obj.contains_key("auris_live") {
+    if let Some(key) = ["auris-live", "auris_live"]
+        .into_iter()
+        .find(|key| servers_obj.contains_key(*key))
+    {
+        if let Some(entry) = servers_obj.get_mut(key)
+            && maybe_repair_opencode_entry(entry, mcp_bin)
+        {
+            let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+            write_atomic(path, &bytes)?;
+            return Ok(McpRegistration::Updated);
+        }
         return Ok(McpRegistration::AlreadyConfigured);
     }
     servers_obj.insert(
@@ -640,8 +825,29 @@ fn upsert_t3_code_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration
             path.display()
         ));
     };
-    if servers_obj.contains_key("auris-live") || servers_obj.contains_key("auris_live") {
-        return Ok(McpRegistration::AlreadyConfigured);
+    if let Some(key) = ["auris-live", "auris_live"]
+        .into_iter()
+        .find(|key| servers_obj.contains_key(*key))
+    {
+        let Some(transport) = servers_obj
+            .get_mut(key)
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|entry| entry.get_mut("transport"))
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            return Ok(McpRegistration::AlreadyConfigured);
+        };
+        let existing_cmd = transport
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        if !should_replace_mcp_command(existing_cmd, mcp_bin) {
+            return Ok(McpRegistration::AlreadyConfigured);
+        }
+        transport.insert("command".into(), serde_json::Value::String(mcp_bin.into()));
+        let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+        write_atomic(path, &bytes)?;
+        return Ok(McpRegistration::Updated);
     }
     servers_obj.insert(
         "auris-live".into(),
@@ -1352,7 +1558,10 @@ impl AurisApp {
 
         match launch_result {
             Ok(()) => {
-                let key = if mcp_status == Some(McpRegistration::Registered) {
+                let key = if matches!(
+                    mcp_status,
+                    Some(McpRegistration::Registered | McpRegistration::Updated)
+                ) {
                     Key::ExternalAgentOpenedMcpAdded
                 } else {
                     Key::ExternalAgentOpened
@@ -1811,6 +2020,196 @@ mod tests {
             ensure_mcp_registered_at(ExternalAgentApp::T3Code, &cfg, r"C:\bin\auris-mcp.exe")
                 .unwrap(),
             McpRegistration::AlreadyConfigured
+        );
+    }
+
+    #[test]
+    fn mcp_registration_auto_repairs_broken_and_stale_auris_mcp_paths_but_keeps_custom_wrappers() {
+        let dir = tempfile::tempdir().unwrap();
+        let old_dir = dir.path().join("old-build");
+        let new_dir = dir.path().join("new-build");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+
+        let bin_name = if cfg!(windows) {
+            "auris-mcp.exe"
+        } else {
+            "auris-mcp"
+        };
+        let old_mcp = old_dir.join(bin_name);
+        let new_mcp = new_dir.join(bin_name);
+        let custom_wrapper = dir.path().join("my-auris-wrapper.sh");
+        let broken_mcp = dir.path().join("deleted-worktree").join(bin_name);
+        std::fs::write(&old_mcp, b"").unwrap();
+        std::fs::write(&new_mcp, b"").unwrap();
+        std::fs::write(&custom_wrapper, b"").unwrap();
+
+        let old_s = old_mcp.to_string_lossy().into_owned();
+        let new_s = new_mcp.to_string_lossy().into_owned();
+        let broken_s = broken_mcp.to_string_lossy().into_owned();
+        let custom_s = custom_wrapper.to_string_lossy().into_owned();
+
+        // 1. Codex TOML: repairs broken path and tracks newer auris-mcp build while preserving
+        //    other sections, comments, and args.
+        let codex_cfg = dir.path().join("codex.toml");
+        std::fs::write(
+            &codex_cfg,
+            format!(
+                "# keep comment\nmodel = \"gpt-6.3-astra\"\n\n[mcp_servers.auris-live]\ncommand = \"{}\"\nargs = [\"--live\"]\n\n[mcp_servers.other]\ncommand = \"other\"\n",
+                toml_basic_string(&broken_s)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::CodexDesktop, &codex_cfg, &old_s).unwrap(),
+            McpRegistration::Updated
+        );
+        let text = std::fs::read_to_string(&codex_cfg).unwrap();
+        assert!(text.contains("# keep comment"));
+        assert!(text.contains(&format!("command = \"{}\"", toml_basic_string(&old_s))));
+        assert!(text.contains("[mcp_servers.other]"));
+
+        // Switching from old existing auris-mcp build to new existing auris-mcp build updates.
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::CodexDesktop, &codex_cfg, &new_s).unwrap(),
+            McpRegistration::Updated
+        );
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::CodexDesktop, &codex_cfg, &new_s).unwrap(),
+            McpRegistration::AlreadyConfigured
+        );
+
+        // User-supplied existing custom wrapper is left untouched.
+        std::fs::write(
+            &codex_cfg,
+            format!(
+                "[mcp_servers.auris-live]\ncommand = \"{}\"\nargs = [\"--live\"]\n",
+                toml_basic_string(&custom_s)
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::CodexDesktop, &codex_cfg, &new_s).unwrap(),
+            McpRegistration::AlreadyConfigured
+        );
+
+        // 2. Claude Desktop / Antigravity JSON: repairs broken path and preserves custom `env`.
+        let claude_cfg = dir.path().join("claude.json");
+        std::fs::write(
+            &claude_cfg,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "preferences": { "theme": "dark" },
+                "mcpServers": {
+                    "auris-live": {
+                        "command": broken_s,
+                        "args": ["--live"],
+                        "env": { "RUST_LOG": "info" }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::ClaudeDesktop, &claude_cfg, &new_s).unwrap(),
+            McpRegistration::Updated
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+        assert_eq!(parsed["preferences"]["theme"], "dark");
+        assert_eq!(parsed["mcpServers"]["auris-live"]["command"], new_s);
+        assert_eq!(
+            parsed["mcpServers"]["auris-live"]["env"]["RUST_LOG"],
+            "info"
+        );
+
+        // 3. OpenCode JSON (v2 and legacy v1): repairs command[0] while keeping args.
+        let opencode_v2 = dir.path().join("opencode-v2.json");
+        std::fs::write(
+            &opencode_v2,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mcp": {
+                    "servers": {
+                        "auris-live": {
+                            "type": "local",
+                            "command": [old_s, "--live"]
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::OpenCodeDesktop, &opencode_v2, &new_s)
+                .unwrap(),
+            McpRegistration::Updated
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&opencode_v2).unwrap()).unwrap();
+        assert_eq!(
+            parsed["mcp"]["servers"]["auris-live"]["command"],
+            serde_json::json!([new_s, "--live"])
+        );
+
+        let opencode_v1 = dir.path().join("opencode-v1-stale.json");
+        std::fs::write(
+            &opencode_v1,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mcp": {
+                    "auris-live": {
+                        "type": "local",
+                        "command": [broken_s, "--live"]
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::OpenCodeCli, &opencode_v1, &new_s).unwrap(),
+            McpRegistration::Updated
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&opencode_v1).unwrap()).unwrap();
+        assert_eq!(
+            parsed["mcp"]["auris-live"]["command"],
+            serde_json::json!([new_s, "--live"])
+        );
+
+        // 4. T3 Code settings.json: repairs transport.command while keeping enabled/args/env.
+        let t3_cfg = dir.path().join("t3-settings.json");
+        std::fs::write(
+            &t3_cfg,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mcpServers": {
+                    "auris-live": {
+                        "enabled": true,
+                        "transport": {
+                            "type": "stdio",
+                            "command": broken_s,
+                            "args": ["--live"],
+                            "env": [{"key": "FOO", "value": "bar"}]
+                        }
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::T3Code, &t3_cfg, &new_s).unwrap(),
+            McpRegistration::Updated
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&t3_cfg).unwrap()).unwrap();
+        assert_eq!(
+            parsed["mcpServers"]["auris-live"]["transport"]["command"],
+            new_s
+        );
+        assert_eq!(
+            parsed["mcpServers"]["auris-live"]["transport"]["env"][0]["key"],
+            "FOO"
         );
     }
 
