@@ -19,7 +19,18 @@ stdio MCP host) directly to the currently open **Auris Studio** desktop window.
 
 ## Client configuration
 
-Point your MCP client at the installed `auris-mcp` binary with `--live`:
+To register (or repair) `auris-live` across all installed coding agents (Codex, Claude Desktop,
+Antigravity, OpenCode, and T3 Code) in one command, run:
+
+```bash
+auris mcp setup
+```
+
+Use `auris mcp setup --check` to inspect current registrations without modifying files, `--all` to
+include agents not yet installed, or `--target codex,claude,antigravity,opencode,t3` for specific
+apps.
+
+Or configure your MCP client manually to point at the installed `auris-mcp` binary with `--live`:
 
 ```json
 {

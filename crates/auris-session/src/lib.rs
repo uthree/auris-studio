@@ -57,6 +57,7 @@ pub mod conversations;
 pub mod diagnostics;
 pub mod execution_trace;
 mod export_inspection;
+pub mod external_mcp;
 pub mod issue_report;
 pub mod live_agent;
 pub mod midi_reference;

@@ -45,7 +45,7 @@ npx skills add uthree/auris-studio --skill auris-sound-design -a codex -g -y
 <a id="auris-runtime-prerequisite"></a>
 ## Auris 本体の準備
 
-[リリースページ](https://github.com/uthree/auris-studio/releases)から Auris Studio を別途インストールするか、ソースからビルドしてください。スキルが提供するのはエージェント向けの手順だけです。`auris`、`auris-mcp`、SoundFont ライブラリ、デスクトップアプリは含まれません。画面を使わずに CLI を操作する前に、`auris --help` が動くことを確認してください。`auris` が PATH にない場合、macOS では `/Applications/Auris Studio.app/Contents/MacOS/auris` または `~/Applications/Auris Studio.app/Contents/MacOS/auris`、Windows では `%LOCALAPPDATA%\Programs\Auris Studio\auris.exe` を使います。`auris-mcp` も同じディレクトリにあります。MCP を使う場合は、ホストの MCP 設定から `auris-mcp` を起動できることを確認してください。スキルは不足している実行ファイルを自動ではインストールしません。見つからない場合はリリースページから導入してください。
+[リリースページ](https://github.com/uthree/auris-studio/releases)から Auris Studio を別途インストールするか、ソースからビルドしてください。スキルが提供するのはエージェント向けの手順だけです。`auris`、`auris-mcp`、SoundFont ライブラリ、デスクトップアプリは含まれません。画面を使わずに CLI を操作する前に、`auris --help` が動くことを確認してください。`auris` が PATH にない場合、macOS では `/Applications/Auris Studio.app/Contents/MacOS/auris` または `~/Applications/Auris Studio.app/Contents/MacOS/auris`、Windows では `%LOCALAPPDATA%\Programs\Auris Studio\auris.exe` を使います。`auris-mcp` も同じディレクトリにあります。MCP を使う場合は、`auris mcp setup` を一度実行するとインストール済みの外部エージェント（Codex・Claude Desktop・Antigravity・OpenCode・T3 Code）へ `auris-live`（`auris-mcp --live`）を一括登録・修復できます（またはホストの MCP 設定から `auris-mcp --live` を起動できるよう設定してください）。スキルは不足している実行ファイルを自動ではインストールしません。見つからない場合はリリースページから導入してください。
 
 <a id="mcp-composition-group"></a>
 ## MCP のツールグループ
