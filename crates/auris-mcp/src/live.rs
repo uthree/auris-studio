@@ -8,8 +8,8 @@
 use auris_toolbox as toolbox;
 use auris_toolbox::live_bridge::{
     BridgeClient, BridgeCommandOutput, BridgePayload, BridgeRequest, LIVE_MCP_INSTRUCTIONS,
-    LiveContextArgs, LiveTransportArgs, LiveWindowsArgs, is_live_desktop_tool, is_panel_only_tool,
-    live_mcp_definitions,
+    LiveContextArgs, LiveLaunchArgs, LiveProjectArgs, LiveTransportArgs, LiveWindowsArgs,
+    is_live_desktop_tool, is_panel_only_tool, live_mcp_definitions,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
@@ -129,6 +129,36 @@ fn dispatch_live_tool(
     }
 
     match name {
+        "live_launch" => {
+            let args: LiveLaunchArgs = serde_json::from_value(arguments)
+                .map_err(|error| format!("Invalid arguments for live_launch: {error}"))?;
+            let timeout_secs = args.timeout_seconds.unwrap_or(15).clamp(2, 60);
+            let project_path = args
+                .project
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from);
+            let launched = client.launch_desktop(
+                project_path.as_deref(),
+                args.new_project,
+                std::time::Duration::from_secs(timeout_secs),
+            )?;
+            let text =
+                serde_json::to_string_pretty(&launched).map_err(|error| error.to_string())?;
+            return Ok(vec![ContentBlock::text(text)]);
+        }
+        "live_project" => {
+            let args: LiveProjectArgs = serde_json::from_value(arguments)
+                .map_err(|error| format!("Invalid arguments for live_project: {error}"))?;
+            let (target, action) = args.into_action()?;
+            let payload = client.call(BridgeRequest::Project { target, action })?;
+            let BridgePayload::Context { context } = payload else {
+                return Err("Unexpected response from Auris live bridge".into());
+            };
+            let text = serde_json::to_string_pretty(&context).map_err(|error| error.to_string())?;
+            return Ok(vec![ContentBlock::text(text)]);
+        }
         "live_windows" => {
             let _: LiveWindowsArgs = serde_json::from_value(arguments)
                 .map_err(|error| format!("Invalid arguments for live_windows: {error}"))?;
@@ -335,6 +365,42 @@ mod tests {
                                 windows: vec![info],
                             })
                         }
+                        BridgeRequest::FocusWindow { .. } => {
+                            let info = mock_window_info(&sess);
+                            BridgeResponse::ok(BridgePayload::Windows {
+                                windows: vec![info],
+                            })
+                        }
+                        BridgeRequest::Project { action, .. } => {
+                            use auris_toolbox::live_bridge::ProjectAction;
+                            let res = match action {
+                                ProjectAction::New => {
+                                    sess.new_project_with_track("Track 1");
+                                    Ok(())
+                                }
+                                ProjectAction::Open { path } => sess
+                                    .open(std::path::Path::new(&path))
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string()),
+                                ProjectAction::Save => {
+                                    if let Some(p) = sess.path().map(|p| p.to_path_buf()) {
+                                        sess.save(&p).map_err(|e| e.to_string())
+                                    } else {
+                                        Err("Project has no path yet".into())
+                                    }
+                                }
+                                ProjectAction::SaveAs { path } => sess
+                                    .save_as(std::path::Path::new(&path))
+                                    .map(|_| ())
+                                    .map_err(|e| e.to_string()),
+                            };
+                            match res {
+                                Ok(()) => BridgeResponse::ok(BridgePayload::Context {
+                                    context: mock_context(&sess),
+                                }),
+                                Err(err) => BridgeResponse::err(BridgeErrorCode::Failed, err),
+                            }
+                        }
                         BridgeRequest::GetContext { .. } => {
                             let context = mock_context(&sess);
                             BridgeResponse::ok(BridgePayload::Context { context })
@@ -406,7 +472,7 @@ mod tests {
         LiveWindowInfo {
             window_id: "tab-1".into(),
             title: "Untitled".into(),
-            project_path: None,
+            project_path: sess.path().map(|p| p.to_string_lossy().into_owned()),
             dirty: sess.is_dirty(),
             active: true,
             choosing_project: false,
@@ -522,7 +588,39 @@ mod tests {
         assert_eq!(listen_val["content"][2]["type"], "audio");
         assert_eq!(listen_val["content"][2]["mimeType"], "audio/wav");
 
-        // 5. tool_help works locally for live_transport too
+        // 5. live_launch (already running) & live_project save_as/save round-trip
+        let launch_res = client
+            .call_tool(CallToolRequestParams::new("live_launch"))
+            .await
+            .unwrap();
+        assert_ne!(launch_res.is_error, Some(true), "{launch_res:?}");
+        let launch_json: Value =
+            serde_json::from_str(&launch_res.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(launch_json["already_running"], true);
+
+        let save_dir = tempfile::tempdir().unwrap();
+        let save_target = save_dir.path().join("McpLiveSong.auris");
+        let save_as_res = client
+            .call_tool(
+                CallToolRequestParams::new("live_project").with_arguments(
+                    serde_json::json!({
+                        "action": "save_as",
+                        "path": save_target.to_string_lossy()
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_ne!(save_as_res.is_error, Some(true), "{save_as_res:?}");
+        let saved_ctx: Value =
+            serde_json::from_str(&save_as_res.content[0].as_text().unwrap().text).unwrap();
+        let saved_path = saved_ctx["window"]["project_path"].as_str().unwrap();
+        assert!(std::path::Path::new(saved_path).is_file());
+
+        // 6. tool_help works locally for live_transport too
         let help_res = client
             .call_tool(
                 CallToolRequestParams::new("tool_help").with_arguments(

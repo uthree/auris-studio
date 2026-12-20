@@ -42,6 +42,8 @@ Optional environment variables:
 
 Alongside the full live session editing, mixing, vocal, and audio listening (`listen`) tools:
 
+- `live_launch` — launch Auris Studio if it is not running (or bring it to front if already open) and wait for its live bridge. Pass `new_project: true` for a blank ready-to-edit tab, or `project: "<path>"` to open an existing `.auris` file. Set `AURIS_STUDIO_BIN` if `auris-studio` is not next to `auris-mcp` or on `PATH`.
+- `live_project` — create a new blank tab (`new`), open an existing `.auris` file (`open`), save in place (`save`), or save into a new project folder (`save_as`).
 - `live_windows` — list open Auris Studio project tabs (IDs, titles, paths, dirty state, active tab, playhead bar, track count).
 - `live_context` — read the active (or targeted) tab's selection (track, clip, selected note count), playhead, transport state, and Undo/Redo availability.
 - `live_transport` — control realtime playback on the open window (`play` with optional `from_bar`, `stop`, or `seek` to a 1-based `bar`).

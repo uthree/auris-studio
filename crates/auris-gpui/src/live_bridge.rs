@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use auris_agent::live_bridge::{
     BridgeCommandOutput, BridgeEndpoint, BridgeErrorCode, BridgePayload, BridgeRequest,
-    BridgeResponse, LiveEditorContext, LiveWindowInfo, PROTOCOL_VERSION, REQUEST_TIMEOUT,
-    TransportAction, WireRequest, constant_time_eq, is_panel_only_tool, read_json_line,
-    write_json_line,
+    BridgeResponse, LiveEditorContext, LiveWindowInfo, PROTOCOL_VERSION, ProjectAction,
+    REQUEST_TIMEOUT, TransportAction, WireRequest, constant_time_eq, is_panel_only_tool,
+    read_json_line, write_json_line,
 };
 use auris_session::agent_policy::{Decision, Operation};
 use auris_session::live_agent::{AgentJob, AgentResult, AgentStep, Command};
@@ -521,6 +521,26 @@ fn handle_request(
             let _ = reply.send(BridgeResponse::ok(BridgePayload::Windows { windows }));
             None
         }
+        BridgeRequest::FocusWindow { target } => match resolve_target(target.as_deref(), cx) {
+            Ok((entity, _active)) => {
+                crate::project_windows::activate(&entity, cx);
+                let windows = crate::project_windows::open_projects_with_active(cx)
+                    .into_iter()
+                    .map(|(item, active)| project_info(&item, active, cx))
+                    .collect();
+                let _ = reply.send(BridgeResponse::ok(BridgePayload::Windows { windows }));
+                None
+            }
+            Err((code, message)) => {
+                let _ = reply.send(BridgeResponse::err(code, message));
+                None
+            }
+        },
+        BridgeRequest::Project { target, action } => {
+            let response = handle_project_action(target.as_deref(), action, cx);
+            let _ = reply.send(response);
+            None
+        }
         BridgeRequest::GetContext { target } => match resolve_target(target.as_deref(), cx) {
             Ok((entity, active)) => {
                 let context = project_context(&entity, active, cx);
@@ -604,6 +624,247 @@ fn handle_request(
             dispatch_command(target, command, reply, None, cx)
         }
     }
+}
+
+fn handle_project_action(
+    target: Option<&str>,
+    action: ProjectAction,
+    cx: &mut App,
+) -> BridgeResponse {
+    let check_policy = |entity: &Entity<AurisApp>, action: &ProjectAction, cx: &App| {
+        let mode = entity.read(cx).settings.agent.policy.mode;
+        let is_mutating = matches!(
+            action,
+            ProjectAction::New | ProjectAction::Save | ProjectAction::SaveAs { .. }
+        );
+        if is_mutating
+            && matches!(
+                mode,
+                auris_session::agent_policy::Mode::ReadOnly
+                    | auris_session::agent_policy::Mode::Plan
+            )
+        {
+            return Err(BridgeResponse::err(
+                BridgeErrorCode::Denied,
+                format!(
+                    "Auris Studio permission mode is '{}', which blocks project creation and saving",
+                    mode.name()
+                ),
+            ));
+        }
+        Ok(())
+    };
+
+    match action {
+        ProjectAction::New => {
+            if let Ok((existing, _)) = resolve_target(target, cx)
+                && let Err(denied) = check_policy(&existing, &ProjectAction::New, cx)
+            {
+                return denied;
+            }
+            // If the front tab is just showing the start chooser with an unmodified empty project,
+            // reuse it cleanly instead of leaving a dead start-screen tab behind.
+            if let Ok((existing, active)) = resolve_target(target, cx) {
+                let reusable = existing.read(cx).project_chooser.is_some()
+                    && existing.read(cx).session.path().is_none()
+                    && !existing.read(cx).session.is_dirty();
+                if reusable {
+                    existing.update(cx, |view, cx| {
+                        view.project_chooser = None;
+                        view.new_project();
+                        cx.notify();
+                    });
+                    crate::project_windows::activate(&existing, cx);
+                    return BridgeResponse::ok(BridgePayload::Context {
+                        context: project_context(&existing, active, cx),
+                    });
+                }
+            }
+
+            // Prefer adding a fresh tab in an existing ProjectTabs window.
+            let tabs_window = cx
+                .active_window()
+                .and_then(|window| window.downcast::<crate::project_tabs::ProjectTabs>())
+                .or_else(|| {
+                    cx.windows()
+                        .into_iter()
+                        .find_map(|window| window.downcast::<crate::project_tabs::ProjectTabs>())
+                });
+            if let Some(handle) = tabs_window {
+                let created = handle.update(cx, |tabs, window, cx| {
+                    let entity = tabs.add_empty(window, cx);
+                    crate::termination::activate(window, cx);
+                    entity
+                });
+                match created {
+                    Ok(entity) => {
+                        return BridgeResponse::ok(BridgePayload::Context {
+                            context: project_context(&entity, true, cx),
+                        });
+                    }
+                    Err(error) => {
+                        return BridgeResponse::err(
+                            BridgeErrorCode::Failed,
+                            format!("Could not create project tab: {error}"),
+                        );
+                    }
+                }
+            }
+
+            // Fallback for single-window headless test harness where AurisApp is the root view.
+            match resolve_target(target, cx) {
+                Ok((entity, active)) => {
+                    entity.update(cx, |view, cx| {
+                        view.project_chooser = None;
+                        view.new_project();
+                        cx.notify();
+                    });
+                    BridgeResponse::ok(BridgePayload::Context {
+                        context: project_context(&entity, active, cx),
+                    })
+                }
+                Err((code, message)) => BridgeResponse::err(code, message),
+            }
+        }
+        ProjectAction::Open { path } => {
+            let requested = resolve_absolute_path(&path);
+            if !requested.exists() {
+                return BridgeResponse::err(
+                    BridgeErrorCode::Failed,
+                    format!("Project file does not exist: {}", requested.display()),
+                );
+            }
+            let identity = std::fs::canonicalize(&requested).unwrap_or_else(|_| requested.clone());
+
+            // Focus the existing tab if this document is already open.
+            for (entity, _) in crate::project_windows::open_projects_with_active(cx) {
+                let already = entity.read(cx).session.path().is_some_and(|existing| {
+                    std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf())
+                        == identity
+                });
+                if already {
+                    crate::project_windows::activate(&entity, cx);
+                    return BridgeResponse::ok(BridgePayload::Context {
+                        context: project_context(&entity, true, cx),
+                    });
+                }
+            }
+
+            // Reuse a start-screen tab if one is active, otherwise add a new tab (or open in the
+            // standalone AurisApp window).
+            let chosen = if let Ok((existing, _)) = resolve_target(target, cx)
+                && existing.read(cx).project_chooser.is_some()
+                && existing.read(cx).session.path().is_none()
+                && !existing.read(cx).session.is_dirty()
+            {
+                existing
+            } else if let Some(handle) = cx
+                .active_window()
+                .and_then(|window| window.downcast::<crate::project_tabs::ProjectTabs>())
+                .or_else(|| {
+                    cx.windows()
+                        .into_iter()
+                        .find_map(|window| window.downcast::<crate::project_tabs::ProjectTabs>())
+                })
+            {
+                match handle.update(cx, |tabs, window, cx| tabs.add_empty(window, cx)) {
+                    Ok(entity) => entity,
+                    Err(error) => {
+                        return BridgeResponse::err(
+                            BridgeErrorCode::Failed,
+                            format!("Could not add tab for project: {error}"),
+                        );
+                    }
+                }
+            } else {
+                match resolve_target(target, cx) {
+                    Ok((entity, _)) => entity,
+                    Err((code, message)) => return BridgeResponse::err(code, message),
+                }
+            };
+
+            let opened = chosen.update(cx, |view, cx| -> Result<(), String> {
+                view.project_chooser = None;
+                view.reset_drum_analysis();
+                view.session
+                    .open(&requested)
+                    .map_err(|error| error.to_string())?;
+                view.resync_selection();
+                view.cancel_auto_sing();
+                view.invalidate_sung_previews();
+                cx.notify();
+                Ok(())
+            });
+            match opened {
+                Ok(()) => {
+                    crate::project_windows::activate(&chosen, cx);
+                    BridgeResponse::ok(BridgePayload::Context {
+                        context: project_context(&chosen, true, cx),
+                    })
+                }
+                Err(error) => BridgeResponse::err(BridgeErrorCode::Failed, error),
+            }
+        }
+        ProjectAction::Save => {
+            let (entity, active) = match resolve_target(target, cx) {
+                Ok(found) => found,
+                Err((code, message)) => return BridgeResponse::err(code, message),
+            };
+            if let Err(denied) = check_policy(&entity, &ProjectAction::Save, cx) {
+                return denied;
+            }
+            let saved = entity.update(cx, |view, cx| -> Result<(), String> {
+                let Some(path) = view.session.path().map(std::path::Path::to_path_buf) else {
+                    return Err(
+                        "This project has not been saved yet; call live_project with action 'save_as' and a destination path"
+                            .into(),
+                    );
+                };
+                view.session
+                    .save(&path)
+                    .map_err(|error| error.to_string())?;
+                cx.notify();
+                Ok(())
+            });
+            match saved {
+                Ok(()) => BridgeResponse::ok(BridgePayload::Context {
+                    context: project_context(&entity, active, cx),
+                }),
+                Err(error) => BridgeResponse::err(BridgeErrorCode::Failed, error),
+            }
+        }
+        ProjectAction::SaveAs { path } => {
+            let (entity, active) = match resolve_target(target, cx) {
+                Ok(found) => found,
+                Err((code, message)) => return BridgeResponse::err(code, message),
+            };
+            if let Err(denied) =
+                check_policy(&entity, &ProjectAction::SaveAs { path: path.clone() }, cx)
+            {
+                return denied;
+            }
+            let dest = resolve_absolute_path(&path);
+            let saved = entity.update(cx, |view, cx| -> Result<(), String> {
+                view.session
+                    .save_as(&dest)
+                    .map_err(|error| error.to_string())?;
+                view.project_chooser = None;
+                cx.notify();
+                Ok(())
+            });
+            match saved {
+                Ok(()) => BridgeResponse::ok(BridgePayload::Context {
+                    context: project_context(&entity, active, cx),
+                }),
+                Err(error) => BridgeResponse::err(BridgeErrorCode::Failed, error),
+            }
+        }
+    }
+}
+
+fn resolve_absolute_path(raw: &str) -> PathBuf {
+    let path = PathBuf::from(raw);
+    std::path::absolute(&path).unwrap_or(path)
 }
 
 fn dispatch_command(
@@ -1344,6 +1605,114 @@ mod tests {
             panic!("expected Context");
         };
         assert_eq!(context.window.track_count, tab2_tracks_before);
+
+        cx.update(shutdown);
+        assert!(!endpoint_file.exists());
+    }
+
+    #[gpui::test]
+    fn live_bridge_creates_saves_and_reopens_projects(cx: &mut TestAppContext) {
+        let (tabs, cx_win) = crate::harness::open_tabs(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint_file = dir.path().join("live-bridge-project.json");
+        let _endpoint = cx_win.update(|_, cx| install_at(endpoint_file.clone(), cx).unwrap());
+        let client = BridgeClient::with_endpoint_file(endpoint_file.clone());
+
+        // 1. Create a new blank project tab.
+        let BridgePayload::Context { context: created } = drive_bridge_call(
+            &client,
+            BridgeRequest::Project {
+                target: None,
+                action: ProjectAction::New,
+            },
+            cx,
+        )
+        .unwrap() else {
+            panic!("expected Context from Project::New");
+        };
+        assert!(!created.window.choosing_project);
+        assert!(created.window.project_path.is_none());
+        let tab_id = created.window.window_id.clone();
+
+        // 2. Add a track, then save_as into a new project folder.
+        drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: Some(tab_id.clone()),
+                command: serde_json::json!({
+                    "action": "setup_tracks",
+                    "tracks": [{ "name": "Saved Synth", "kind": "instrument" }]
+                }),
+            },
+            cx,
+        )
+        .unwrap();
+
+        let requested_save = dir.path().join("BridgeSong.auris");
+        let BridgePayload::Context { context: saved } = drive_bridge_call(
+            &client,
+            BridgeRequest::Project {
+                target: Some(tab_id.clone()),
+                action: ProjectAction::SaveAs {
+                    path: requested_save.to_string_lossy().into_owned(),
+                },
+            },
+            cx,
+        )
+        .unwrap() else {
+            panic!("expected Context from Project::SaveAs");
+        };
+        let saved_path = PathBuf::from(saved.window.project_path.as_ref().unwrap());
+        assert!(saved_path.is_file());
+        assert!(!saved.window.dirty);
+
+        // 3. Edit again and save in place.
+        drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: Some(tab_id.clone()),
+                command: serde_json::json!({
+                    "action": "add_track",
+                    "name": "Second Track",
+                    "kind": "instrument"
+                }),
+            },
+            cx,
+        )
+        .unwrap();
+        let BridgePayload::Context { context: resaved } = drive_bridge_call(
+            &client,
+            BridgeRequest::Project {
+                target: Some(tab_id),
+                action: ProjectAction::Save,
+            },
+            cx,
+        )
+        .unwrap() else {
+            panic!("expected Context from Project::Save");
+        };
+        assert!(!resaved.window.dirty);
+
+        // 4. Opening the already-open project focuses its tab rather than duplicating it.
+        let tab_count_before = tabs.read_with(cx, |t, _| t.projects.len());
+        let BridgePayload::Context { context: reopened } = drive_bridge_call(
+            &client,
+            BridgeRequest::Project {
+                target: None,
+                action: ProjectAction::Open {
+                    path: saved_path.to_string_lossy().into_owned(),
+                },
+            },
+            cx,
+        )
+        .unwrap() else {
+            panic!("expected Context from Project::Open");
+        };
+        assert_eq!(reopened.window.window_id, resaved.window.window_id);
+        assert_eq!(
+            tabs.read_with(cx, |t, _| t.projects.len()),
+            tab_count_before
+        );
 
         cx.update(shutdown);
         assert!(!endpoint_file.exists());

@@ -110,6 +110,27 @@ impl ProjectTabs {
         self.select(id, window, cx);
     }
 
+    /// Adds a blank project tab ready for immediate editing (without showing the start chooser).
+    pub(crate) fn add_empty(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<AurisApp> {
+        let project = cx.new(AurisApp::new);
+        let owner = cx.entity().downgrade();
+        project.update(cx, |view, _| {
+            view.project_tabs = Some(owner);
+            view.project_window = Some(window.window_handle().window_id());
+            let _ = view.session.set_audio_suspended(true);
+            view.project_chooser = None;
+            view.new_project();
+        });
+        let id = project.entity_id();
+        self.projects.push(project.clone());
+        self.select(id, window, cx);
+        project
+    }
+
     pub(crate) fn request_close_tab(
         &mut self,
         id: EntityId,

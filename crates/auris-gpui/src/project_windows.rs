@@ -128,7 +128,7 @@ pub(crate) fn midi_listener<Id: Copy + PartialEq>(
         .or_else(|| projects.first().map(|(id, _)| *id))
 }
 
-fn activate(project: &Entity<AurisApp>, cx: &mut App) {
+pub(crate) fn activate(project: &Entity<AurisApp>, cx: &mut App) {
     let owner = project.read(cx).project_tabs.clone();
     let id = project.entity_id();
     if let Some(owner) = owner {

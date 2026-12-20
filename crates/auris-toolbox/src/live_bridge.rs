@@ -34,7 +34,8 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Concise FreeHand + Auris craft instructions for external MCP clients driving a live desktop window.
 pub const LIVE_MCP_INSTRUCTIONS: &str = "Control the currently open Auris Studio desktop window live over MCP. Respond in the user's language.
-Every mutating tool edits the open document immediately in the window as one ordinary Undo step and leaves it unsaved until the user saves. You can watch and coordinate with the user's editor: call live_windows to see open project tabs, live_context to see the current selection, playhead and transport state, and live_transport to play, stop or seek on the user's speakers.
+If Auris Studio is not running yet, call live_launch to launch it and wait for its live bridge (pass new_project: true to open a blank project ready to edit, or project: <path> to open an existing .auris file). Use live_project to create a new tab (new), open an existing .auris file (open), save in place (save), or save to a new project folder (save_as).
+Every mutating tool edits the open document immediately in the window as one ordinary Undo step and leaves it unsaved until saved. You can watch and coordinate with the user's editor: call live_windows to see open project tabs, live_context to see the current selection, playhead and transport state, and live_transport to play, stop or seek on the user's speakers.
 When multiple project tabs are open, pass the optional window field (tab id, path or title) to target a specific tab; omit it to act on the active tab.
 
 Use inspect_project for stable numeric track and clip IDs; copy clip IDs into read_notes and edit_notes (a track ID cannot address a clip). Pass expected_revision from read_notes into edit_notes. Musical positions are 1-based song bar, 1-based fractional beat (1, 1.5, 2.25) and length_beats; velocity is normalized 0..1. Call tool_help after any argument error or before an unfamiliar tool; use search_documentation on demand for Auris specifics.
@@ -286,6 +287,129 @@ impl LiveTransportArgs {
     }
 }
 
+/// Project lifecycle action executed on the live desktop window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ProjectAction {
+    /// Open a new empty project tab ready to edit (dismissing any start-screen chooser).
+    New,
+    /// Open an existing `.auris` project file in a tab (or focus it if already open).
+    Open {
+        /// Path to an existing `.auris` project file (or project folder).
+        path: String,
+    },
+    /// Save the target tab in place (requires an existing project path).
+    Save,
+    /// Save the target tab into a new project folder (`MySong.auris` -> `MySong/MySong.auris`).
+    SaveAs {
+        /// Destination `.auris` path; Auris Studio creates a folder for the project and its Audio/.
+        path: String,
+    },
+}
+
+/// Environment variable overriding the `auris-studio` executable path used by `live_launch`.
+pub const STUDIO_BIN_ENV: &str = "AURIS_STUDIO_BIN";
+
+/// Arguments for the `live_launch` MCP tool.
+#[derive(Clone, Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveLaunchArgs {
+    /// Optional `.auris` project path to open after launching (or in a tab if already running).
+    #[serde(default)]
+    pub project: Option<String>,
+    /// When true and no `project` path is supplied, open a fresh empty project tab ready to edit.
+    #[serde(default)]
+    pub new_project: bool,
+    /// Maximum seconds to wait for Auris Studio's live bridge to come up (2..60, default 15).
+    #[serde(default)]
+    #[schemars(range(min = 2, max = 60))]
+    pub timeout_seconds: Option<u64>,
+}
+
+/// Arguments for the `live_project` MCP tool.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LiveProjectArgs {
+    /// Optional target window/tab ID, project path, or title. Omit to use the active tab.
+    #[serde(default)]
+    pub window: Option<String>,
+    /// Project lifecycle action: `new`, `open`, `save`, or `save_as`.
+    #[schemars(extend("enum" = ["new", "open", "save", "save_as"]))]
+    pub action: String,
+    /// Required for `open` (existing `.auris` path) and `save_as` (destination `.auris` path).
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+impl LiveProjectArgs {
+    /// Validates and converts the flat MCP arguments into a canonical [`ProjectAction`].
+    pub fn into_action(self) -> Result<(Option<String>, ProjectAction), String> {
+        let action = match self.action.as_str() {
+            "new" => {
+                if self.path.is_some() {
+                    return Err(
+                        "Invalid arguments for live_project: action 'new' does not take path; use 'save_as' after creating or 'open' for an existing project"
+                            .into(),
+                    );
+                }
+                ProjectAction::New
+            }
+            "open" => {
+                let Some(path) = self
+                    .path
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(
+                        "Invalid arguments for live_project: action 'open' requires a non-empty path"
+                            .into(),
+                    );
+                };
+                ProjectAction::Open { path }
+            }
+            "save" => {
+                if self.path.is_some() {
+                    return Err(
+                        "Invalid arguments for live_project: action 'save' does not take path; use 'save_as' to save to a new path"
+                            .into(),
+                    );
+                }
+                ProjectAction::Save
+            }
+            "save_as" => {
+                let Some(path) = self
+                    .path
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Err(
+                        "Invalid arguments for live_project: action 'save_as' requires a non-empty path"
+                            .into(),
+                    );
+                };
+                ProjectAction::SaveAs { path }
+            }
+            other => {
+                return Err(format!(
+                    "Invalid arguments for live_project: action '{other}' must be new, open, save, or save_as"
+                ));
+            }
+        };
+        Ok((self.window, action))
+    }
+}
+
+/// Outcome of [`BridgeClient::launch_desktop`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LiveLaunchResult {
+    /// `true` if Auris Studio was already running and reachable before this call.
+    pub already_running: bool,
+    /// Executable path spawned when launching a new instance (`None` when already running).
+    pub launched_binary: Option<String>,
+    /// Open project tabs after launch/activation.
+    pub windows: Vec<LiveWindowInfo>,
+}
+
 /// Logical request sent from an external MCP proxy to the desktop bridge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -294,6 +418,20 @@ pub enum BridgeRequest {
     Ping,
     /// List all open project tabs/windows.
     ListWindows,
+    /// Focus/activate a specific (or active) project tab window.
+    FocusWindow {
+        /// Optional tab ID, project path or title. `None` activates the active tab.
+        #[serde(default)]
+        target: Option<String>,
+    },
+    /// Create, open, save, or save-as a project in the live desktop window.
+    Project {
+        /// Optional tab ID, project path or title. `None` uses the active tab.
+        #[serde(default)]
+        target: Option<String>,
+        /// Project lifecycle action to perform.
+        action: ProjectAction,
+    },
     /// Read detailed live editor context (selection, playhead, undo state) for one tab.
     GetContext {
         /// Optional tab ID, project path or title. `None` picks the active tab.
@@ -491,6 +629,154 @@ impl BridgeClient {
             BridgeResponse::Err { message, .. } => Err(message),
         }
     }
+
+    /// Ensures Auris Studio is running and reachable over the live bridge.
+    ///
+    /// If an instance is already running, focuses it (and optionally opens `project` or creates a
+    /// new empty tab). Otherwise locates and launches `auris-studio` detached with stdio silenced
+    /// so it never interferes with an stdio MCP channel, then waits up to `timeout` for the bridge
+    /// to answer `Ping`.
+    pub fn launch_desktop(
+        &self,
+        project: Option<&Path>,
+        new_project: bool,
+        timeout: Duration,
+    ) -> Result<LiveLaunchResult, String> {
+        let already_running = self.call(BridgeRequest::Ping).is_ok();
+        let mut launched_binary = None;
+        if !already_running {
+            let binary = find_studio_binary()?;
+            let mut cmd = std::process::Command::new(&binary);
+            cmd.stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            if let Some(file) = &self.endpoint_file {
+                cmd.env(BRIDGE_FILE_ENV, file);
+            }
+            if let Some(path) = project {
+                cmd.arg(path);
+            }
+            let mut child = cmd.spawn().map_err(|error| {
+                format!(
+                    "Failed to launch Auris Studio ({}): {error}",
+                    binary.display()
+                )
+            })?;
+            launched_binary = Some(binary.to_string_lossy().into_owned());
+
+            let deadline = std::time::Instant::now() + timeout;
+            loop {
+                if self.call(BridgeRequest::Ping).is_ok() {
+                    break;
+                }
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Err(format!(
+                        "Auris Studio ({}) exited before its live bridge became ready (status: {status})",
+                        binary.display()
+                    ));
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "Timed out after {}s waiting for Auris Studio's live bridge at {}",
+                        timeout.as_secs(),
+                        self.endpoint_path().display()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        } else {
+            let _ = self.call(BridgeRequest::FocusWindow { target: None });
+            if let Some(path) = project {
+                let _ = self.call(BridgeRequest::Project {
+                    target: None,
+                    action: ProjectAction::Open {
+                        path: path.to_string_lossy().into_owned(),
+                    },
+                })?;
+            }
+        }
+
+        if project.is_none() && new_project {
+            let _ = self.call(BridgeRequest::Project {
+                target: None,
+                action: ProjectAction::New,
+            })?;
+        }
+
+        let BridgePayload::Windows { windows } = self.call(BridgeRequest::ListWindows)? else {
+            return Err("Unexpected response from Auris live bridge".into());
+        };
+        Ok(LiveLaunchResult {
+            already_running,
+            launched_binary,
+            windows,
+        })
+    }
+}
+
+/// Resolves the `auris-studio` desktop binary to spawn for `live_launch`.
+///
+/// Search order: `AURIS_STUDIO_BIN` env var, sibling binary beside the running executable
+/// (`auris-mcp` and `auris-studio` live in the same directory in Cargo builds and installs),
+/// standard macOS application bundles, and finally `auris-studio` on `PATH`.
+pub fn find_studio_binary() -> Result<PathBuf, String> {
+    if let Some(explicit) = std::env::var_os(STUDIO_BIN_ENV)
+        && !explicit.is_empty()
+    {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "{STUDIO_BIN_ENV} points to '{}', which does not exist",
+            path.display()
+        ));
+    }
+
+    let bin_name = if cfg!(windows) {
+        "auris-studio.exe"
+    } else {
+        "auris-studio"
+    };
+
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+
+    if cfg!(target_os = "macos") {
+        let mut bundles = vec![PathBuf::from(
+            "/Applications/Auris Studio.app/Contents/MacOS/auris-studio",
+        )];
+        if let Some(home) = std::env::var_os("HOME") {
+            bundles.push(
+                PathBuf::from(home)
+                    .join("Applications/Auris Studio.app/Contents/MacOS/auris-studio"),
+            );
+        }
+        for candidate in bundles {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(format!(
+        "Could not locate {bin_name}. Install Auris Studio or set {STUDIO_BIN_ENV} to its executable path."
+    ))
 }
 
 /// Writes a single newline-terminated JSON message, enforcing [`MAX_WIRE_BYTES`].
@@ -545,12 +831,23 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Builds the model-facing tool catalog exposed by `auris-mcp --live`.
 ///
-/// Includes the three desktop-only live tools (`live_windows`, `live_context`, `live_transport`)
-/// plus the live session commands and reference tools from [`crate::live_agent::definitions`],
-/// excluding side-panel-only tools. Every live session command gains an optional `window` target
-/// parameter so multi-tab sessions can be addressed explicitly when needed.
+/// Includes the desktop-only live tools (`live_launch`, `live_project`, `live_windows`,
+/// `live_context`, `live_transport`) plus the live session commands and reference tools from
+/// [`crate::live_agent::definitions`], excluding side-panel-only tools. Every live session
+/// command gains an optional `window` target parameter so multi-tab sessions can be addressed
+/// explicitly when needed.
 pub fn live_mcp_definitions() -> Vec<crate::live_agent::Definition> {
     let mut tools = vec![
+        crate::live_agent::Definition {
+            name: "live_launch".into(),
+            description: "Launch Auris Studio desktop if it is not running (or bring it to front if already open) and wait for its live bridge. Pass new_project: true to open a blank project tab ready for editing, or project: <path> to open an existing .auris file.".into(),
+            parameters: crate::parameter_schema::<LiveLaunchArgs>(),
+        },
+        crate::live_agent::Definition {
+            name: "live_project".into(),
+            description: "Create, open, or save a project in the running Auris Studio window: action 'new' opens a blank tab, 'open' opens an existing .auris file at path, 'save' saves the current project in place, and 'save_as' saves into a new project folder at path (MySong.auris writes MySong/MySong.auris).".into(),
+            parameters: crate::parameter_schema::<LiveProjectArgs>(),
+        },
         crate::live_agent::Definition {
             name: "live_windows".into(),
             description: "List all currently open Auris Studio project windows/tabs with their IDs, titles, file paths, dirty flags, active state, playhead bar and track counts.".into(),
@@ -583,10 +880,13 @@ pub fn live_mcp_definitions() -> Vec<crate::live_agent::Definition> {
     tools
 }
 
-/// Whether `name` is one of the live-bridge-only desktop tools (`live_windows`, `live_context`,
-/// `live_transport`).
+/// Whether `name` is one of the live-bridge-only desktop tools (`live_launch`, `live_project`,
+/// `live_windows`, `live_context`, `live_transport`).
 pub fn is_live_desktop_tool(name: &str) -> bool {
-    matches!(name, "live_windows" | "live_context" | "live_transport")
+    matches!(
+        name,
+        "live_launch" | "live_project" | "live_windows" | "live_context" | "live_transport"
+    )
 }
 
 /// Whether `name` is withheld from external live MCP sessions.
@@ -687,6 +987,8 @@ mod tests {
     fn live_mcp_catalog_includes_desktop_tools_and_omits_panel_only_tools() {
         let defs = live_mcp_definitions();
         let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"live_launch"));
+        assert!(names.contains(&"live_project"));
         assert!(names.contains(&"live_windows"));
         assert!(names.contains(&"live_context"));
         assert!(names.contains(&"live_transport"));
@@ -699,5 +1001,51 @@ mod tests {
         }
         let edit_notes = defs.iter().find(|d| d.name == "edit_notes").unwrap();
         assert!(edit_notes.parameters["properties"]["window"].is_object());
+    }
+
+    #[test]
+    fn live_project_args_validate_all_actions() {
+        let (_, new_act) = LiveProjectArgs {
+            window: None,
+            action: "new".into(),
+            path: None,
+        }
+        .into_action()
+        .unwrap();
+        assert_eq!(new_act, ProjectAction::New);
+
+        assert!(
+            LiveProjectArgs {
+                window: None,
+                action: "new".into(),
+                path: Some("foo.auris".into()),
+            }
+            .into_action()
+            .is_err()
+        );
+
+        let (_, save_as) = LiveProjectArgs {
+            window: Some("tab-1".into()),
+            action: "save_as".into(),
+            path: Some("/tmp/Song.auris".into()),
+        }
+        .into_action()
+        .unwrap();
+        assert_eq!(
+            save_as,
+            ProjectAction::SaveAs {
+                path: "/tmp/Song.auris".into()
+            }
+        );
+
+        assert!(
+            LiveProjectArgs {
+                window: None,
+                action: "save_as".into(),
+                path: None,
+            }
+            .into_action()
+            .is_err()
+        );
     }
 }
