@@ -283,6 +283,115 @@ pub(crate) fn build_launch_plan(
     }
 }
 
+/// Non-interactive CLI launch specification for one autonomous AI Workshop candidate subagent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkshopSubagentPlan {
+    /// Executable path for the chosen CLI agent.
+    pub(crate) program: PathBuf,
+    /// Full argument list including the trailing prompt (passed directly to `PtySession`).
+    pub(crate) args: Vec<String>,
+}
+
+/// Builds a non-interactive, single-task CLI invocation for an autonomous AI Workshop candidate
+/// subagent pinned to `target_id` (`workshop-c<id>`).
+///
+/// Unlike [`build_launch_plan`] (which launches interactive TUI sessions for human chat), every
+/// supported CLI here runs in its documented non-interactive mode so that:
+/// - Interactive workspace/folder trust dialogs never stall parallel candidates.
+/// - Reversible `auris-live` MCP tools stay auto-approved while irreversible tools stay gated.
+/// - Each candidate receives its isolated `AURIS_LIVE_DEFAULT_WINDOW` routing (including Codex's
+///   explicit MCP `env` override and Antigravity's `--no-server` isolation).
+/// - Each process exits cleanly on completion so the workshop automatically saves and renders the
+///   finished candidate.
+pub(crate) fn build_workshop_subagent_plan(
+    app: ExternalAgentApp,
+    paths: ConfiguredCliPaths<'_>,
+    claude_mcp_config: Option<&Path>,
+    antigravity_settings: Option<&Path>,
+    codex_server_name: Option<&str>,
+    target_id: &str,
+    prompt: String,
+) -> Result<WorkshopSubagentPlan, String> {
+    let program = match app {
+        ExternalAgentApp::AntigravityCli => find_antigravity_cli(paths.antigravity)?,
+        ExternalAgentApp::ClaudeCodeCli => find_claude_cli(paths.claude)?,
+        ExternalAgentApp::CodexCli => find_codex_launcher(paths.codex)?,
+        ExternalAgentApp::OpenCodeCli => find_opencode_cli(paths.opencode)?,
+        other => return Err(format!("{} is not a CLI agent", other.display_name())),
+    };
+    let args = build_workshop_subagent_args(
+        app,
+        claude_mcp_config,
+        antigravity_settings,
+        codex_server_name,
+        target_id,
+        prompt,
+    )?;
+    Ok(WorkshopSubagentPlan { program, args })
+}
+
+/// Pure argument builder for [`build_workshop_subagent_plan`] (separated for deterministic testing).
+pub(crate) fn build_workshop_subagent_args(
+    app: ExternalAgentApp,
+    claude_mcp_config: Option<&Path>,
+    antigravity_settings: Option<&Path>,
+    codex_server_name: Option<&str>,
+    target_id: &str,
+    prompt: String,
+) -> Result<Vec<String>, String> {
+    match app {
+        ExternalAgentApp::AntigravityCli => {
+            let mut args = vec!["--no-server".to_string()];
+            if let Some(settings_path) = antigravity_settings {
+                args.push("--settings".into());
+                args.push(settings_path.to_string_lossy().into_owned());
+            }
+            args.push("-p".into());
+            args.push(prompt);
+            Ok(args)
+        }
+        ExternalAgentApp::ClaudeCodeCli => {
+            let mut args = vec!["-p".to_string(), "--no-session-persistence".to_string()];
+            if let Some(mcp_cfg) = claude_mcp_config {
+                args.push("--mcp-config".into());
+                args.push(mcp_cfg.to_string_lossy().into_owned());
+            }
+            let allowed = claude_code_live_allowed_tools("auris-live");
+            if !allowed.is_empty() {
+                args.push("--allowedTools".into());
+                args.push(allowed.join(","));
+                // `--allowedTools` is variadic in Claude Code; terminate option parsing with `--`.
+                args.push("--".into());
+            }
+            args.push(prompt);
+            Ok(args)
+        }
+        ExternalAgentApp::CodexCli => {
+            let server_name = codex_server_name.unwrap_or("auris-live");
+            let quoted_server = server_name.replace('\\', "\\\\").replace('"', "\\\"");
+            let quoted_target = target_id.replace('\\', "\\\\").replace('"', "\\\"");
+            let mut args = vec![
+                "exec".to_string(),
+                "--skip-git-repo-check".to_string(),
+                "--ephemeral".to_string(),
+                "--color".to_string(),
+                "always".to_string(),
+                "-c".to_string(),
+                format!(
+                    "mcp_servers.\"{quoted_server}\".env.AURIS_LIVE_DEFAULT_WINDOW=\"{quoted_target}\""
+                ),
+            ];
+            args.extend(codex_live_approval_config_args(server_name));
+            args.push(prompt);
+            Ok(args)
+        }
+        ExternalAgentApp::OpenCodeCli => {
+            Ok(vec!["run".to_string(), "--archived".to_string(), prompt])
+        }
+        other => Err(format!("{} is not a CLI agent", other.display_name())),
+    }
+}
+
 /// Renders a PowerShell launcher script that reads the UTF-8 handoff prompt file and launches
 /// `program` interactively inside `workspace_dir`.
 pub(crate) fn render_powershell_script(
@@ -1843,5 +1952,98 @@ mod tests {
         assert_eq!(ext_ctx.track_count, windows[0].track_count);
 
         cx.update(crate::live_bridge::shutdown);
+    }
+
+    #[test]
+    fn workshop_subagent_args_use_non_interactive_isolated_flags_for_all_four_clis() {
+        let agy = build_workshop_subagent_args(
+            ExternalAgentApp::AntigravityCli,
+            None,
+            Some(Path::new("/tmp/settings-antigravity.json")),
+            None,
+            "workshop-c1",
+            "Compose A".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            agy,
+            vec![
+                "--no-server",
+                "--settings",
+                "/tmp/settings-antigravity.json",
+                "-p",
+                "Compose A",
+            ]
+        );
+
+        let claude = build_workshop_subagent_args(
+            ExternalAgentApp::ClaudeCodeCli,
+            Some(Path::new("/tmp/claude.json")),
+            None,
+            None,
+            "workshop-c2",
+            "Compose B".into(),
+        )
+        .unwrap();
+        assert_eq!(claude[0], "-p");
+        assert_eq!(claude[1], "--no-session-persistence");
+        assert!(
+            claude
+                .windows(2)
+                .any(|w| w == ["--mcp-config", "/tmp/claude.json"])
+        );
+        assert!(claude.contains(&"--allowedTools".to_string()));
+        assert_eq!(claude[claude.len() - 2], "--");
+        assert_eq!(claude.last().unwrap(), "Compose B");
+
+        let codex = build_workshop_subagent_args(
+            ExternalAgentApp::CodexCli,
+            None,
+            None,
+            Some("auris-live"),
+            "workshop-c3",
+            "Compose C".into(),
+        )
+        .unwrap();
+        assert_eq!(
+            &codex[..5],
+            &[
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--color",
+                "always"
+            ]
+        );
+        assert!(codex.contains(
+            &"mcp_servers.\"auris-live\".env.AURIS_LIVE_DEFAULT_WINDOW=\"workshop-c3\"".to_string()
+        ));
+        assert!(codex.contains(
+            &"mcp_servers.\"auris-live\".default_tools_approval_mode=\"approve\"".to_string()
+        ));
+        assert_eq!(codex.last().unwrap(), "Compose C");
+
+        let opencode = build_workshop_subagent_args(
+            ExternalAgentApp::OpenCodeCli,
+            None,
+            None,
+            None,
+            "workshop-c4",
+            "Compose D".into(),
+        )
+        .unwrap();
+        assert_eq!(opencode, vec!["run", "--archived", "Compose D"]);
+
+        assert!(
+            build_workshop_subagent_args(
+                ExternalAgentApp::ClaudeDesktop,
+                None,
+                None,
+                None,
+                "workshop-c5",
+                "Nope".into(),
+            )
+            .is_err()
+        );
     }
 }

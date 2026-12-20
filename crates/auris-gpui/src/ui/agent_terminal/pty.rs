@@ -406,18 +406,24 @@ fn scrub_parent_agent_env(cmd: &mut CommandBuilder) {
     cmd.env_remove("CLAUDECODE");
     cmd.env_remove("CLAUDE_CODE_SSE_PORT");
     cmd.env_remove("CLAUDE_AGENT_SDK_VERSION");
+    cmd.env_remove("AGY_CLI_INTERACTIVE_HEADLESS");
+    cmd.env_remove("AGY_CLI_NONINTERACTIVE_HEADLESS");
     for (key, value) in std::env::vars() {
-        let should_remove = key.starts_with("ANTIGRAVITY_")
-            || key.starts_with("AGY_ACP_")
-            || key.starts_with("AGY_CLI_FORCE_")
-            || key.starts_with("T3_ACP_")
-            || key.starts_with("T3CODE_")
-            || (key == "GEMINI_HOME"
+        let upper = key.to_ascii_uppercase();
+        let should_remove = upper.starts_with("ANTIGRAVITY_")
+            || upper.starts_with("AGY_ACP_")
+            || upper.starts_with("AGY_CLI_FORCE_")
+            || upper.starts_with("CLAUDE_AGENT_SDK_")
+            || (upper.starts_with("CODEX_") && upper != "CODEX_HOME")
+            || upper.starts_with("T3_ACP_")
+            || upper.starts_with("T3CODE_")
+            || (upper == "GEMINI_HOME"
                 && (value.contains(".t3") || value.contains("antigravity-acp")));
         if should_remove {
             cmd.env_remove(key);
         }
     }
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 
 fn run_reader_loop(

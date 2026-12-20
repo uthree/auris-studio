@@ -46,7 +46,7 @@ use super::view::TerminalView;
 use super::{EMBEDDED_CLI_AGENTS, cli_short_label, is_cli_available};
 use crate::app::{AurisApp, Pane};
 use crate::dock::Panel;
-use crate::external_agent::{ConfiguredCliPaths, LaunchPlan, build_launch_plan};
+use crate::external_agent::{ConfiguredCliPaths, build_workshop_subagent_plan};
 use crate::settings_window::SettingsTab;
 use crate::ui::context_menu::{ContextMenu, MenuCommand, MenuEntry};
 use crate::ui::model_search::{ModelOption, cloud_notice, parse_model_list};
@@ -279,7 +279,7 @@ pub(crate) fn seconds_for_x(x: Pixels, bounds: Bounds<Pixels>, duration_seconds:
 fn build_candidate_cli_prompt(candidate: &ExternalCandidate, target_id: &str) -> String {
     format!(
         "You are an independent music-composition subagent working on ONE candidate inside Auris Studio's AI Workshop.\n\
-         Your isolated live project target is `{target_id}` (already set via AURIS_LIVE_DEFAULT_WINDOW, so every `auris-live` MCP tool automatically edits ONLY your candidate project).\n\
+         Your isolated live project target is `{target_id}` (pinned via AURIS_LIVE_DEFAULT_WINDOW, so every `auris-live` MCP tool automatically edits ONLY your candidate project; you may also pass `window: \"{target_id}\"` explicitly if a tool accepts a window argument).\n\
          Do NOT call `live_launch` or `live_project`; Auris Workshop saves and renders your candidate automatically.\n\
          \n\
          Candidate: {title}\n\
@@ -767,17 +767,23 @@ impl AurisApp {
         cli: ExternalAgentApp,
         cx: &mut Context<Self>,
     ) -> Result<Entity<TerminalView>, String> {
-        let workspace_dir = candidate.folder.join("workspace");
+        // Use the single shared Auris live workspace directory rather than a brand-new folder per
+        // candidate: every candidate edits its own in-memory project via `AURIS_LIVE_DEFAULT_WINDOW`,
+        // so creating throwaway directories only triggers unnecessary workspace-trust checks.
+        let workspace_dir = auris_session::config_dir().join("live-workspace");
         std::fs::create_dir_all(&workspace_dir)
-            .map_err(|error| format!("Could not prepare candidate workspace: {error}"))?;
+            .map_err(|error| format!("Could not prepare live workspace: {error}"))?;
 
         let mcp_config_path = ensure_mcp_registered(cli).ok().map(|(path, _)| path);
-        let launch_dir = auris_session::config_dir().join("live-workspace");
         let antigravity_settings = if cli == ExternalAgentApp::AntigravityCli {
             let server_name = resolve_antigravity_server_name(mcp_config_path.as_deref());
             let existing = default_antigravity_cli_settings_path();
-            write_antigravity_live_session_settings(&launch_dir, existing.as_deref(), &server_name)
-                .ok()
+            write_antigravity_live_session_settings(
+                &workspace_dir,
+                existing.as_deref(),
+                &server_name,
+            )
+            .ok()
         } else {
             None
         };
@@ -790,11 +796,6 @@ impl AurisApp {
         let codex_server = (cli == ExternalAgentApp::CodexCli)
             .then(|| resolve_codex_server_name(mcp_config_path.as_deref()));
 
-        let mut ctx = self.external_agent_context(cx);
-        ctx.window_id = target_id.to_string();
-        ctx.workspace_dir = workspace_dir.clone();
-        ctx.project_path = None;
-
         let paths = ConfiguredCliPaths {
             codex: &self.settings.agent.codex_path,
             claude: &self.settings.agent.claude_path,
@@ -806,29 +807,20 @@ impl AurisApp {
             .then_some(mcp_config_path.as_deref())
             .flatten();
 
-        let plan = build_launch_plan(
+        let prompt = build_candidate_cli_prompt(candidate, target_id);
+        let plan = build_workshop_subagent_plan(
             cli,
-            &ctx,
             paths,
             claude_cfg,
             antigravity_settings.as_deref(),
             codex_server.as_deref(),
+            target_id,
+            prompt,
         )?;
-        let LaunchPlan::SpawnTerminal {
-            program,
-            mut args_before_prompt,
-            ..
-        } = plan
-        else {
-            return Err(format!("{} is not a CLI agent", cli.display_name()));
-        };
-
-        let prompt = build_candidate_cli_prompt(candidate, target_id);
-        args_before_prompt.push(prompt);
 
         let session = Arc::new(PtySession::spawn_with_env(
-            &program,
-            &args_before_prompt,
+            &plan.program,
+            &plan.args,
             &workspace_dir,
             78,
             18,
