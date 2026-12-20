@@ -413,7 +413,7 @@ impl AurisApp {
             .video_export
             .score
             .as_ref()
-            .is_some_and(|(_, score)| score.notes.is_empty());
+            .is_some_and(|(_, score)| score.is_empty());
 
         // Two columns while there is room for both, one scrolling column below the split
         // width, as Atelier lays out any two panes that share a region.
@@ -457,6 +457,7 @@ impl AurisApp {
             .child(self.video_chords_section(&style, &theme, cx))
             .child(self.video_lyrics_section(&style, &theme, cx))
             .child(self.video_meter_section(&style, &theme, cx))
+            .child(self.video_visualizer_section(&style, &theme, cx))
             .child(self.video_padding_section(&style, &theme, cx));
 
         let body = if stacked {
@@ -863,7 +864,43 @@ impl AurisApp {
             }
             NoteColoring::Track => {}
         }
-        section.child(self.style_switch("video-drums", presentation::DRUMS, style, cx))
+        section
+            .child(self.style_switch("video-drums", presentation::DRUMS, style, cx))
+            .child(self.style_switch(
+                "video-audio-waveforms",
+                presentation::AUDIO_WAVEFORMS,
+                style,
+                cx,
+            ))
+    }
+
+    fn video_visualizer_section(
+        &self,
+        style: &NoteRollStyle,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut section = self
+            .section(Key::VideoVisualizerSection, theme)
+            .child(self.style_switch("video-spectrum", presentation::SPECTRUM, style, cx))
+            .child(self.style_switch("video-stereogram", presentation::STEREOGRAM, style, cx));
+        if style.spectrum || style.stereogram {
+            section = section
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(self.picker_swatch(
+                            VideoColourSlot::Visualizer,
+                            style.visualizer_color,
+                            cx,
+                        ))
+                        .child(self.note(self.t(Key::VideoVisualizerColour), theme)),
+                )
+                .children(self.video_colour_picker(VideoColourSlot::Visualizer, &CAPTIONS, cx));
+        }
+        section.child(self.note(self.t(Key::VideoVisualizerHint), theme))
     }
 
     fn video_chords_section(
@@ -1048,7 +1085,13 @@ impl AurisApp {
                         style,
                         cx,
                     ))
-                    .child(self.style_switch("video-flash", presentation::FLASH, style, cx)),
+                    .child(self.style_switch("video-flash", presentation::FLASH, style, cx))
+                    .child(self.style_switch(
+                        "video-pitch-bend",
+                        presentation::PITCH_BEND,
+                        style,
+                        cx,
+                    )),
             )
             .child(self.stepper(presentation::SINK, style, theme, cx))
             .child(self.stepper(presentation::PARTICLES, style, theme, cx))
@@ -1060,6 +1103,7 @@ impl AurisApp {
                     .pt_1()
                     .child(self.t(Key::VideoNotes).to_string()),
             )
+            .child(self.style_switch("video-velocity", presentation::VELOCITY, style, cx))
             .child(self.stepper(presentation::THICKNESS, style, theme, cx))
             .child(self.stepper(presentation::ROUNDNESS, style, theme, cx))
             .child(self.stepper(presentation::PLAYED, style, theme, cx))

@@ -30,6 +30,7 @@ mod meter;
 mod render;
 mod score;
 mod style;
+mod visualizer;
 
 pub use error::VideoError;
 pub use ffmpeg::{Ffmpeg, VideoCodec, VideoWriter, install_command, install_page};
@@ -37,8 +38,12 @@ pub use lyrics::{lyric_fit_ems, lyric_line_ems};
 #[cfg(target_os = "android")]
 pub use render::render_android_video;
 pub use render::{BackgroundImage, FrameRenderer, render_video};
-pub use score::{NoteScore, ScoreBeat, ScoreChord, ScoreLyric, ScoreNote, ScoreTempo, ScoreTrack};
+pub use score::{
+    NoteScore, ScoreAudioClip, ScoreAudioTrack, ScoreBeat, ScoreBendPoint, ScoreBendSpan,
+    ScoreChord, ScoreLyric, ScoreNote, ScoreTempo, ScoreTrack,
+};
 pub use style::{NoteColoring, NoteRollStyle, VideoSize};
+pub use visualizer::MixAudio;
 
 fn system_fonts() -> fontdb::Database {
     let mut database = fontdb::Database::new();

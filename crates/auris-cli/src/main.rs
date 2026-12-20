@@ -1595,6 +1595,11 @@ fn video(args: &[String]) -> Result<(), String> {
                     Some(PathBuf::from(value(&mut index, option, Key::CliNeedsPath)?));
             }
             "--drums" => style.include_drums = true,
+            "--no-audio-waveforms" => style.audio_waveforms = false,
+            "--no-velocity" => style.velocity = false,
+            "--no-pitch-bend" => style.pitch_bend = false,
+            "--no-spectrum" => style.spectrum = false,
+            "--no-stereogram" => style.stereogram = false,
             "--no-chords" => style.chords = false,
             "--no-lyrics" => style.lyrics = false,
             "--no-tempo" => style.tempo = false,
