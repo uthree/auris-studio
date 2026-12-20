@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use auris_i18n::{Key, Language};
 use auris_session::ExternalAgentApp;
 use auris_session::external_mcp::{
-    McpRegistration, claude_code_live_allowed_tools, default_antigravity_cli_settings_path,
-    ensure_mcp_registered, resolve_antigravity_server_name,
+    McpRegistration, claude_code_live_allowed_tools, codex_live_approval_config_args,
+    default_antigravity_cli_settings_path, ensure_mcp_registered,
+    ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
+    resolve_codex_server_name, resolve_opencode_server_name,
     write_antigravity_live_session_settings,
 };
 #[cfg(test)]
@@ -159,6 +161,7 @@ pub(crate) fn build_launch_plan(
     paths: ConfiguredCliPaths<'_>,
     claude_mcp_config: Option<&Path>,
     antigravity_settings: Option<&Path>,
+    codex_server_name: Option<&str>,
 ) -> Result<LaunchPlan, String> {
     let prompt = handoff_prompt(ctx);
     match app {
@@ -219,10 +222,11 @@ pub(crate) fn build_launch_plan(
         }
         ExternalAgentApp::CodexCli => {
             let program = find_codex_launcher(paths.codex)?;
+            let server_name = codex_server_name.unwrap_or("auris-live");
             Ok(LaunchPlan::SpawnTerminal {
                 slug: "codex",
                 program,
-                args_before_prompt: Vec::new(),
+                args_before_prompt: codex_live_approval_config_args(server_name),
                 workspace_dir: ctx.workspace_dir.clone(),
                 clipboard_prompt: prompt,
             })
@@ -927,6 +931,20 @@ impl AurisApp {
             None
         };
 
+        if matches!(
+            app,
+            ExternalAgentApp::OpenCodeDesktop | ExternalAgentApp::OpenCodeCli
+        ) && let Some(path) = mcp_config_path.as_deref()
+        {
+            let server_name = resolve_opencode_server_name(Some(path));
+            if let Err(error) = ensure_opencode_live_permissions_at(path, &server_name) {
+                log::warn!("Could not update OpenCode live permissions: {error}");
+            }
+        }
+
+        let codex_server = (app == ExternalAgentApp::CodexCli)
+            .then(|| resolve_codex_server_name(mcp_config_path.as_deref()));
+
         let paths = ConfiguredCliPaths {
             codex: &self.settings.agent.codex_path,
             claude: &self.settings.agent.claude_path,
@@ -943,6 +961,7 @@ impl AurisApp {
             paths,
             claude_cfg,
             antigravity_settings.as_deref(),
+            codex_server.as_deref(),
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -1053,8 +1072,15 @@ mod tests {
     fn launch_plans_build_expected_deep_links_for_desktop_apps() {
         let saved = sample_ctx(true, Language::English);
         let empty = ConfiguredCliPaths::default();
-        let codex =
-            build_launch_plan(ExternalAgentApp::CodexDesktop, &saved, empty, None, None).unwrap();
+        let codex = build_launch_plan(
+            ExternalAgentApp::CodexDesktop,
+            &saved,
+            empty,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = codex else {
             panic!("expected OpenUrl for Codex Desktop");
         };
@@ -1062,8 +1088,15 @@ mod tests {
         assert!(url.contains("tab-42"));
         assert!(!url.contains('+'), "spaces should use %20, not +: {url}");
 
-        let claude_saved =
-            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, empty, None, None).unwrap();
+        let claude_saved = build_launch_plan(
+            ExternalAgentApp::ClaudeDesktop,
+            &saved,
+            empty,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_saved else {
             panic!("expected OpenUrl for Claude Desktop");
         };
@@ -1072,9 +1105,15 @@ mod tests {
         assert!(url.contains("tab-42"));
 
         let unsaved = sample_ctx(false, Language::English);
-        let claude_unsaved =
-            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &unsaved, empty, None, None)
-                .unwrap();
+        let claude_unsaved = build_launch_plan(
+            ExternalAgentApp::ClaudeDesktop,
+            &unsaved,
+            empty,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_unsaved else {
             panic!("expected OpenUrl for Claude Desktop");
         };
@@ -1087,6 +1126,7 @@ mod tests {
             empty,
             None,
             None,
+            None,
         )
         .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = agy else {
@@ -1097,9 +1137,15 @@ mod tests {
         assert!(!url.contains('+'), "spaces should use %20, not +: {url}");
         assert!(url.contains("%20"));
 
-        let opencode =
-            build_launch_plan(ExternalAgentApp::OpenCodeDesktop, &saved, empty, None, None)
-                .unwrap();
+        let opencode = build_launch_plan(
+            ExternalAgentApp::OpenCodeDesktop,
+            &saved,
+            empty,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let LaunchPlan::OpenUrl {
             url,
             clipboard_prompt,
@@ -1142,8 +1188,15 @@ mod tests {
         let ctx = sample_ctx(true, Language::Japanese);
 
         // Codex CLI
-        let codex_cli =
-            build_launch_plan(ExternalAgentApp::CodexCli, &ctx, paths, None, None).unwrap();
+        let codex_cli = build_launch_plan(
+            ExternalAgentApp::CodexCli,
+            &ctx,
+            paths,
+            None,
+            None,
+            Some("auris-live"),
+        )
+        .unwrap();
         let LaunchPlan::SpawnTerminal {
             slug,
             program,
@@ -1155,7 +1208,14 @@ mod tests {
         };
         assert_eq!(slug, "codex");
         assert_eq!(program, fake_codex);
-        assert!(args_before_prompt.is_empty());
+        assert_eq!(args_before_prompt[0], "-c");
+        assert_eq!(
+            args_before_prompt[1],
+            "mcp_servers.\"auris-live\".default_tools_approval_mode=\"approve\""
+        );
+        assert!(args_before_prompt.contains(
+            &"mcp_servers.\"auris-live\".tools.live_project.approval_mode=\"prompt\"".to_string()
+        ));
 
         // Claude Code CLI
         let claude_cli = build_launch_plan(
@@ -1163,6 +1223,7 @@ mod tests {
             &ctx,
             paths,
             Some(&claude_mcp),
+            None,
             None,
         )
         .unwrap();
@@ -1193,6 +1254,7 @@ mod tests {
             paths,
             None,
             Some(&agy_settings),
+            None,
         )
         .unwrap();
         let LaunchPlan::SpawnTerminal {
@@ -1213,7 +1275,8 @@ mod tests {
 
         // OpenCode CLI
         let opencode_cli =
-            build_launch_plan(ExternalAgentApp::OpenCodeCli, &ctx, paths, None, None).unwrap();
+            build_launch_plan(ExternalAgentApp::OpenCodeCli, &ctx, paths, None, None, None)
+                .unwrap();
         let LaunchPlan::SpawnTerminal {
             slug,
             program,
@@ -1230,7 +1293,8 @@ mod tests {
         // T3 Code
         let mut t3_ctx = ctx.clone();
         t3_ctx.title = "Midnight Express — Auris Studio".into();
-        let t3 = build_launch_plan(ExternalAgentApp::T3Code, &t3_ctx, paths, None, None).unwrap();
+        let t3 =
+            build_launch_plan(ExternalAgentApp::T3Code, &t3_ctx, paths, None, None, None).unwrap();
         let LaunchPlan::LaunchT3Code {
             program,
             workspace_dir,

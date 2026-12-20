@@ -17,7 +17,9 @@ use std::sync::Arc;
 use auris_i18n::Language;
 use auris_session::ExternalAgentApp;
 use auris_session::external_mcp::{
-    default_antigravity_cli_settings_path, ensure_mcp_registered, resolve_antigravity_server_name,
+    default_antigravity_cli_settings_path, ensure_mcp_registered,
+    ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
+    resolve_codex_server_name, resolve_opencode_server_name,
     write_antigravity_live_session_settings,
 };
 use gpui::{
@@ -838,6 +840,17 @@ impl AurisApp {
             None
         };
 
+        if cli == ExternalAgentApp::OpenCodeCli
+            && let Some(path) = mcp_config_path.as_deref()
+        {
+            let server_name = resolve_opencode_server_name(Some(path));
+            if let Err(error) = ensure_opencode_live_permissions_at(path, &server_name) {
+                log::warn!("Could not update OpenCode live permissions: {error}");
+            }
+        }
+        let codex_server = (cli == ExternalAgentApp::CodexCli)
+            .then(|| resolve_codex_server_name(mcp_config_path.as_deref()));
+
         let paths = ConfiguredCliPaths {
             codex: &self.settings.agent.codex_path,
             claude: &self.settings.agent.claude_path,
@@ -855,6 +868,7 @@ impl AurisApp {
             paths,
             claude_cfg,
             antigravity_settings.as_deref(),
+            codex_server.as_deref(),
         ) {
             Ok(plan) => plan,
             Err(error) => {

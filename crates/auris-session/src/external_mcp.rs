@@ -1225,6 +1225,134 @@ pub fn claude_code_live_allowed_tools(server_name: &str) -> Vec<String> {
         .collect()
 }
 
+/// Resolves the MCP server name registered for Auris live in Codex's `config.toml`.
+///
+/// Prefers `"auris-live"`, falls back to `"auris_live"` if only that legacy section is present,
+/// and defaults to `"auris-live"`.
+pub fn resolve_codex_server_name(config_path: Option<&Path>) -> String {
+    if let Some(path) = config_path
+        && let Ok(text) = std::fs::read_to_string(path)
+    {
+        let mut has_hyphen = false;
+        let mut has_underscore = false;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed == "[mcp_servers.auris-live]" || trimmed == "[mcp_servers.\"auris-live\"]" {
+                has_hyphen = true;
+            } else if trimmed == "[mcp_servers.auris_live]"
+                || trimmed == "[mcp_servers.\"auris_live\"]"
+            {
+                has_underscore = true;
+            }
+        }
+        if has_hyphen {
+            return "auris-live".into();
+        }
+        if has_underscore {
+            return "auris_live".into();
+        }
+    }
+    "auris-live".into()
+}
+
+/// Returns session-only Codex CLI `-c` override arguments that auto-approve read-only and
+/// Undo-reversible Auris live tools while keeping [`LIVE_CONFIRMATION_TOOLS`] behind `prompt`.
+pub fn codex_live_approval_config_args(server_name: &str) -> Vec<String> {
+    let quoted_server = toml_basic_string(server_name);
+    let mut args = Vec::with_capacity((1 + LIVE_CONFIRMATION_TOOLS.len()) * 2);
+    args.push("-c".into());
+    args.push(format!(
+        "mcp_servers.\"{quoted_server}\".default_tools_approval_mode=\"approve\""
+    ));
+    for tool in LIVE_CONFIRMATION_TOOLS {
+        args.push("-c".into());
+        args.push(format!(
+            "mcp_servers.\"{quoted_server}\".tools.{tool}.approval_mode=\"prompt\""
+        ));
+    }
+    args
+}
+
+/// Resolves the MCP server name registered for Auris live in OpenCode's `opencode.json`.
+///
+/// Prefers `"auris-live"`, falls back to `"auris_live"` if only that legacy key is present, and
+/// defaults to `"auris-live"`.
+pub fn resolve_opencode_server_name(config_path: Option<&Path>) -> String {
+    if let Some(path) = config_path
+        && let Ok(Some(root)) = read_json_object(path)
+        && let Some(mcp) = root.get("mcp").and_then(serde_json::Value::as_object)
+    {
+        let servers = mcp
+            .get("servers")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or(mcp);
+        if servers.contains_key("auris-live") || mcp.contains_key("auris-live") {
+            return "auris-live".into();
+        }
+        if servers.contains_key("auris_live") || mcp.contains_key("auris_live") {
+            return "auris_live".into();
+        }
+    }
+    "auris-live".into()
+}
+
+/// Ensures OpenCode v2 `permissions` rules in `path` auto-allow reversible Auris live tools
+/// (`<server>_*` -> `allow`) while keeping [`LIVE_CONFIRMATION_TOOLS`] confirmation-gated
+/// (`<server>_<tool>` -> `ask`).
+///
+/// Any existing user rule matching the same `action` (such as a custom `deny` or `ask`) is
+/// preserved untouched. Returns `Ok(true)` if the file was updated, `Ok(false)` if already set.
+pub fn ensure_opencode_live_permissions_at(path: &Path, server_name: &str) -> Result<bool, String> {
+    let mut root = read_json_object(path)?.unwrap_or_else(|| serde_json::json!({}));
+    let Some(obj) = root.as_object_mut() else {
+        return Err(format!("{} must contain a JSON object", path.display()));
+    };
+    let perms = obj
+        .entry("permissions".to_string())
+        .or_insert_with(|| serde_json::json!([]));
+    let Some(rules) = perms.as_array_mut() else {
+        // Leave non-array legacy values untouched rather than clobbering user config.
+        return Ok(false);
+    };
+
+    let has_action = |rules: &[serde_json::Value], action: &str| {
+        rules.iter().any(|rule| {
+            rule.as_object()
+                .and_then(|o| o.get("action"))
+                .and_then(serde_json::Value::as_str)
+                == Some(action)
+        })
+    };
+
+    let mut changed = false;
+    let wildcard = format!("{server_name}_*");
+    if !has_action(rules, &wildcard) {
+        rules.push(serde_json::json!({
+            "action": wildcard,
+            "resource": "*",
+            "effect": "allow"
+        }));
+        changed = true;
+    }
+    for tool in LIVE_CONFIRMATION_TOOLS {
+        let action = format!("{server_name}_{tool}");
+        if !has_action(rules, &action) {
+            rules.push(serde_json::json!({
+                "action": action,
+                "resource": "*",
+                "effect": "ask"
+            }));
+            changed = true;
+        }
+    }
+
+    if changed {
+        let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+        write_atomic(path, &bytes)?;
+    }
+    Ok(changed)
+}
+
 fn extend_string_array(dst: &mut Vec<String>, value: Option<&serde_json::Value>) {
     let Some(items) = value.and_then(serde_json::Value::as_array) else {
         return;
@@ -1492,5 +1620,80 @@ mod tests {
                 "confirmation tool {gated} must not be pre-allowed"
             );
         }
+    }
+
+    #[test]
+    fn codex_approval_args_approve_default_and_prompt_confirmation_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, "[mcp_servers.auris_live]\ncommand = \"auris-mcp\"\n").unwrap();
+        assert_eq!(resolve_codex_server_name(Some(&cfg)), "auris_live");
+        assert_eq!(resolve_codex_server_name(None), "auris-live");
+
+        let args = codex_live_approval_config_args("auris-live");
+        assert_eq!(args[0], "-c");
+        assert_eq!(
+            args[1],
+            "mcp_servers.\"auris-live\".default_tools_approval_mode=\"approve\""
+        );
+        for gated in LIVE_CONFIRMATION_TOOLS {
+            let expected =
+                format!("mcp_servers.\"auris-live\".tools.{gated}.approval_mode=\"prompt\"");
+            assert!(
+                args.contains(&expected),
+                "missing prompt override for {gated}"
+            );
+        }
+    }
+
+    #[test]
+    fn opencode_live_permissions_merges_without_overwriting_user_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("opencode.json");
+        std::fs::write(
+            &cfg,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "mcp": {
+                    "servers": {
+                        "auris-live": {
+                            "type": "local",
+                            "command": ["auris-mcp", "--live"]
+                        }
+                    }
+                },
+                "permissions": [
+                    {
+                        "action": "auris-live_render",
+                        "resource": "*",
+                        "effect": "deny"
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        assert_eq!(resolve_opencode_server_name(Some(&cfg)), "auris-live");
+        assert!(ensure_opencode_live_permissions_at(&cfg, "auris-live").unwrap());
+        // Second call is a no-op.
+        assert!(!ensure_opencode_live_permissions_at(&cfg, "auris-live").unwrap());
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        let rules = parsed["permissions"].as_array().unwrap();
+        // Existing user `deny` on render must stay `deny` and not be duplicated.
+        let render_rules: Vec<_> = rules
+            .iter()
+            .filter(|r| r["action"] == "auris-live_render")
+            .collect();
+        assert_eq!(render_rules.len(), 1);
+        assert_eq!(render_rules[0]["effect"], "deny");
+
+        assert!(rules.iter().any(|r| {
+            r["action"] == "auris-live_*" && r["resource"] == "*" && r["effect"] == "allow"
+        }));
+        assert!(rules.iter().any(|r| {
+            r["action"] == "auris-live_live_project" && r["resource"] == "*" && r["effect"] == "ask"
+        }));
     }
 }

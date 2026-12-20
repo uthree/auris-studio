@@ -80,20 +80,22 @@ desktop GUI app or interactive CLI terminal window already targeting the current
 - **Open in T3 Code** — registers `auris-live` in `~/.t3/userdata/settings.json` if missing,
   copies the starter prompt, opens the project via `t3 app`, and starts a new thread via
   `t3 thread start --generate-title <project-folder> -`.
-- **Open in Codex CLI** — registers `auris-live` in `~/.codex/config.toml` if missing and opens a
-  new OS terminal window in the project folder running `codex "<starter prompt>"`.
+- **Open in Codex CLI** — registers `auris-live` in `~/.codex/config.toml` if missing and launches
+  `codex -c mcp_servers."auris-live".default_tools_approval_mode="approve" ... "<starter prompt>"`,
+  pre-approving read-only and Undo-reversible live edits for that session while keeping
+  disk/external tools behind `prompt`.
 - **Open in Claude Code (CLI)** — writes a dedicated `claude-mcp.json` pointing at
-  `auris-mcp --live` and opens a new OS terminal window running
-  `claude --mcp-config <claude-mcp.json> --allowedTools <reversible-tools> "<starter prompt>"`,
+  `auris-mcp --live` and launches
+  `claude --mcp-config <claude-mcp.json> --allowedTools <reversible-tools> -- "<starter prompt>"`,
   pre-approving read-only and Undo-reversible live edits while keeping disk/external tools behind
   confirmation.
 - **Open in Antigravity CLI** — registers `auris-live` in `~/.gemini/config/mcp_config.json`
   if missing, generates a session-only `--settings` file merging any existing `permissions` rules
-  with `allow: ["mcp(auris-live/*)"]` and explicit `ask` rules for disk/external tools, and opens
-  a new OS terminal window running `agy --settings <session-settings.json> -i "<starter prompt>"`.
-- **Open in OpenCode CLI** — registers `auris-live` in `~/.config/opencode/opencode.json`
-  if missing and opens a new OS terminal window in the project folder running
-  `opencode --prompt "<starter prompt>"`.
+  with `allow: ["mcp(auris-live/*)"]` and explicit `ask` rules for disk/external tools, and launches
+  `agy --settings <session-settings.json> -i "<starter prompt>"`.
+- **Open in OpenCode CLI** — registers `auris-live` and merges v2 `permissions` rules
+  (`auris-live_*` -> `allow`, disk/external tools -> `ask`, preserving existing user rules) in
+  `~/.config/opencode/opencode.json`, then launches `opencode --prompt "<starter prompt>"`.
 
 ## Tool annotations and reversible auto-approval
 
@@ -111,12 +113,13 @@ safety tiers:
   `verify_render`, `import_audio`, `import_midi`, `import_transcription`, `load_sample`,
   `audio_assets`, `execution_trace`, and `script_tools`.
 
-When launching **Antigravity CLI** or **Claude Code (CLI)** from Auris Studio, read-only and
-reversible live tools are pre-approved for that session only (existing user `deny`/`ask` rules are
-preserved), while disk/external tools stay behind explicit confirmation. To apply the same policy
-globally in Antigravity (App or CLI), add `mcp(auris-live/*)` to **Allow** and the disk/external
-tools (such as `mcp(auris-live/live_project)` and `mcp(auris-live/render)`) to **Ask** —
-Antigravity evaluates rules in `Deny > Ask > Allow` order.
+When launching **Antigravity CLI**, **Claude Code (CLI)**, **Codex CLI**, or **OpenCode CLI** from
+Auris Studio (either in the embedded Agent panel terminal or in an external terminal window),
+read-only and reversible live tools are pre-approved while disk/external tools stay behind explicit
+confirmation (existing user `deny`/`ask` rules are preserved). To apply the same policy globally in
+Antigravity App, add `mcp(auris-live/*)` to **Allow** and the disk/external tools (such as
+`mcp(auris-live/live_project)` and `mcp(auris-live/render)`) to **Ask** — Antigravity evaluates
+rules in `Deny > Ask > Allow` order.
 
 ## Safety
 
