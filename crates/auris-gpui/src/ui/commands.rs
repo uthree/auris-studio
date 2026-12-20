@@ -724,6 +724,9 @@ impl AurisApp {
 
     /// Saves to the current path, prompting when there is not one yet.
     pub(crate) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::live_bridge::take_mcp_burst(cx.entity_id(), cx) {
+            self.session.end_agent_request();
+        }
         if self.session.path().is_none() {
             self.save_as(window, cx);
             return;

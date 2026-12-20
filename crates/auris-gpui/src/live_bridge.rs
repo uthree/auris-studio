@@ -34,6 +34,18 @@ const MAX_CONCURRENT_CLIENTS: usize = 8;
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a live request waits for an in-progress mouse drag before returning `Busy`.
 const DRAG_WAIT_LIMIT: Duration = Duration::from_secs(2);
+/// Idle window after the last external MCP tool call before sealing the grouped agent request
+/// (and recording its single post-agent version in version history).
+const MCP_BURST_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Tracks one open external MCP editing burst on a project window so dozens of consecutive tool
+/// calls in one agent turn share a single `BeforeAgent` / `Agent` version pair and Undo group.
+struct ActiveMcpBurst {
+    entity: gpui::WeakEntity<AurisApp>,
+    last_activity: Instant,
+    last_revision: u64,
+    in_flight_jobs: usize,
+}
 
 struct IncomingCall {
     request: BridgeRequest,
@@ -96,6 +108,7 @@ impl PendingWork {
 struct LiveBridgeState {
     incoming: Receiver<IncomingCall>,
     pending: Vec<PendingWork>,
+    bursts: std::collections::HashMap<EntityId, ActiveMcpBurst>,
     shutdown: Arc<AtomicBool>,
     endpoint: BridgeEndpoint,
     endpoint_path: PathBuf,
@@ -210,6 +223,7 @@ pub(crate) fn install_at(endpoint_path: PathBuf, cx: &mut App) -> Result<BridgeE
     cx.set_global(LiveBridgeState {
         incoming: rx,
         pending: Vec::new(),
+        bursts: std::collections::HashMap::new(),
         shutdown,
         endpoint: endpoint.clone(),
         endpoint_path,
@@ -243,8 +257,173 @@ pub(crate) fn install_at(endpoint_path: PathBuf, cx: &mut App) -> Result<BridgeE
 
 /// Shuts down the live bridge and removes its discovery file if still owned by this process.
 pub(crate) fn shutdown(cx: &mut App) {
+    flush_all_mcp_bursts(cx);
     if cx.has_global::<LiveBridgeState>() {
         cx.global_mut::<LiveBridgeState>().stop();
+    }
+}
+
+/// Removes an active MCP edit burst for `entity_id` without re-entering `entity.update`.
+///
+/// Callers that already hold `&mut AurisApp` (such as `AurisApp::save`) call this and then
+/// invoke `self.session.end_agent_request()` when it returns `true`.
+pub(crate) fn take_mcp_burst(entity_id: EntityId, cx: &mut App) -> bool {
+    if !cx.has_global::<LiveBridgeState>() {
+        return false;
+    }
+    cx.global_mut::<LiveBridgeState>()
+        .bursts
+        .remove(&entity_id)
+        .is_some()
+}
+
+/// Seals any active MCP edit burst on `entity_id`, recording its post-agent version immediately.
+fn flush_mcp_burst(entity_id: EntityId, cx: &mut App) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    let Some(burst) = cx.global_mut::<LiveBridgeState>().bursts.remove(&entity_id) else {
+        return;
+    };
+    if let Some(entity) = burst.entity.upgrade() {
+        entity.update(cx, |view, _| {
+            if view.session.revision() == burst.last_revision {
+                view.session.end_agent_request();
+            } else {
+                view.session.discard_agent_request();
+            }
+        });
+    }
+}
+
+/// Seals every open MCP edit burst across all windows (used on shutdown and tests).
+fn flush_all_mcp_bursts(cx: &mut App) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    let ids: Vec<EntityId> = cx
+        .global::<LiveBridgeState>()
+        .bursts
+        .keys()
+        .copied()
+        .collect();
+    for id in ids {
+        flush_mcp_burst(id, cx);
+    }
+}
+
+/// Keeps an open MCP edit burst alive while the external agent performs read-only inspection,
+/// listening, or search calls between edits in the same turn.
+fn touch_mcp_burst(entity_id: EntityId, cx: &mut App) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    if let Some(burst) = cx
+        .global_mut::<LiveBridgeState>()
+        .bursts
+        .get_mut(&entity_id)
+    {
+        burst.last_activity = Instant::now();
+    }
+}
+
+/// Joins an existing MCP edit burst for `entity` or starts a new one (opening exactly one
+/// `BeforeAgent` version for the whole sequence of tool calls).
+fn enter_mcp_burst(entity: &Entity<AurisApp>, is_async_job: bool, cx: &mut App) {
+    let id = entity.entity_id();
+    let current_rev = entity.read(cx).session.revision();
+    let needs_reset = cx.has_global::<LiveBridgeState>()
+        && cx
+            .global::<LiveBridgeState>()
+            .bursts
+            .get(&id)
+            .is_some_and(|burst| burst.in_flight_jobs == 0 && burst.last_revision != current_rev);
+    if needs_reset {
+        flush_mcp_burst(id, cx);
+    }
+
+    let already_open = cx.has_global::<LiveBridgeState>()
+        && cx.global::<LiveBridgeState>().bursts.contains_key(&id);
+    if !already_open {
+        entity.update(cx, |view, _| {
+            view.session.begin_agent_request("MCP");
+        });
+        if cx.has_global::<LiveBridgeState>() {
+            cx.global_mut::<LiveBridgeState>().bursts.insert(
+                id,
+                ActiveMcpBurst {
+                    entity: entity.downgrade(),
+                    last_activity: Instant::now(),
+                    last_revision: current_rev,
+                    in_flight_jobs: usize::from(is_async_job),
+                },
+            );
+        }
+    } else if cx.has_global::<LiveBridgeState>()
+        && let Some(burst) = cx.global_mut::<LiveBridgeState>().bursts.get_mut(&id)
+    {
+        burst.last_activity = Instant::now();
+        if is_async_job {
+            burst.in_flight_jobs += 1;
+        }
+    }
+}
+
+/// Records the new document revision after one MCP step completes inside a burst.
+fn record_mcp_burst_step(
+    entity_id: EntityId,
+    new_revision: u64,
+    finished_async_job: bool,
+    cx: &mut App,
+) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    if let Some(burst) = cx
+        .global_mut::<LiveBridgeState>()
+        .bursts
+        .get_mut(&entity_id)
+    {
+        burst.last_revision = new_revision;
+        burst.last_activity = Instant::now();
+        if finished_async_job {
+            burst.in_flight_jobs = burst.in_flight_jobs.saturating_sub(1);
+        }
+    }
+}
+
+/// Closes any MCP edit burst whose idle window has elapsed or whose document was edited manually.
+fn poll_mcp_bursts(cx: &mut App) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    let now = Instant::now();
+    let candidates: Vec<(EntityId, gpui::WeakEntity<AurisApp>, u64, bool)> = cx
+        .global::<LiveBridgeState>()
+        .bursts
+        .iter()
+        .filter(|(_, burst)| burst.in_flight_jobs == 0)
+        .map(|(&id, burst)| {
+            (
+                id,
+                burst.entity.clone(),
+                burst.last_revision,
+                now.duration_since(burst.last_activity) >= MCP_BURST_IDLE_TIMEOUT,
+            )
+        })
+        .collect();
+
+    for (id, weak, last_revision, timed_out) in candidates {
+        let Some(entity) = weak.upgrade() else {
+            if cx.has_global::<LiveBridgeState>() {
+                cx.global_mut::<LiveBridgeState>().bursts.remove(&id);
+            }
+            continue;
+        };
+        let human_changed = entity.read(cx).session.revision() != last_revision;
+        if timed_out || human_changed {
+            flush_mcp_burst(id, cx);
+        }
     }
 }
 
@@ -280,6 +459,7 @@ pub(crate) fn poll(cx: &mut App) {
             .pending
             .extend(still_pending);
     }
+    poll_mcp_bursts(cx);
 }
 
 fn accept_loop(
@@ -872,6 +1052,7 @@ fn handle_project_action(
             if let Err(denied) = check_policy(&entity, &ProjectAction::Save, cx) {
                 return denied;
             }
+            flush_mcp_burst(entity.entity_id(), cx);
             let saved = entity.update(cx, |view, cx| -> Result<(), String> {
                 let Some(path) = view.session.path().map(std::path::Path::to_path_buf) else {
                     return Err(
@@ -903,6 +1084,7 @@ fn handle_project_action(
             {
                 return denied;
             }
+            flush_mcp_burst(entity.entity_id(), cx);
             let dest = resolve_absolute_path(&path);
             let saved = entity.update(cx, |view, cx| -> Result<(), String> {
                 view.session
@@ -996,32 +1178,29 @@ fn dispatch_command(
     };
 
     let should_tag_history = operation.mutating && !matches!(parsed, Command::History { .. });
+    if !should_tag_history {
+        touch_mcp_burst(entity.entity_id(), cx);
+    }
 
     if parsed.needs_worker() {
+        let mut owns_agent_request = false;
+        if should_tag_history {
+            enter_mcp_burst(&entity, true, cx);
+            owns_agent_request = true;
+        }
         let started = entity.update(cx, |view, cx| {
-            let mut owns_agent_request = false;
             if operation.mutating {
                 view.cancel_auto_sing();
                 view.project_chooser = None;
-                if should_tag_history {
-                    view.session
-                        .begin_agent_request(&format!("MCP: {action_name}"));
-                    owns_agent_request = true;
-                }
             }
             let revision = view.session.revision();
             match view.session.begin_agent_job(parsed, view.settings.clone()) {
                 Ok(job) => {
                     set_live_mcp_status(view, Key::LiveMcpRunning, &action_name);
                     cx.notify();
-                    Ok::<_, String>((revision, owns_agent_request, job))
+                    Ok::<_, (u64, String)>((revision, owns_agent_request, job))
                 }
-                Err(error) => {
-                    if owns_agent_request {
-                        view.session.end_agent_request();
-                    }
-                    Err(error)
-                }
+                Err(error) => Err((revision, error)),
             }
         });
         return match started {
@@ -1037,13 +1216,16 @@ fn dispatch_command(
                 }),
                 Err(error) => {
                     if owns_agent_request {
-                        entity.update(cx, |view, _| view.session.end_agent_request());
+                        record_mcp_burst_step(entity.entity_id(), revision, true, cx);
                     }
                     let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
                     None
                 }
             },
-            Err(error) => {
+            Err((revision, error)) => {
+                if owns_agent_request {
+                    record_mcp_burst_step(entity.entity_id(), revision, true, cx);
+                }
                 let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
                 None
             }
@@ -1166,21 +1348,17 @@ fn dispatch_command(
         };
     }
 
-    // Ordinary synchronous live command: runs on the foreground thread as one Undo step.
+    // Ordinary synchronous live command: joins the window's active MCP edit burst so consecutive
+    // tool calls share one `BeforeAgent` / `Agent` version pair and Undo group.
     let window_id = window_id_string(entity.entity_id());
+    if should_tag_history {
+        enter_mcp_burst(&entity, false, cx);
+    }
     let outcome = entity.update(cx, |view, cx| {
-        let owns_agent_request = should_tag_history;
-        if owns_agent_request {
-            view.session
-                .begin_agent_request(&format!("MCP: {action_name}"));
-        }
         let revision = view.session.revision();
         let result = view
             .session
             .agent_command_locked(parsed, None, &view.settings.plugin_paths);
-        if owns_agent_request {
-            view.session.end_agent_request();
-        }
         let new_revision = view.session.revision();
         if new_revision != revision {
             view.project_chooser = None;
@@ -1193,6 +1371,9 @@ fn dispatch_command(
         }
         (result, new_revision)
     });
+    if should_tag_history {
+        record_mcp_burst_step(entity.entity_id(), outcome.1, false, cx);
+    }
     match outcome {
         (Ok(text), revision) => {
             let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
@@ -1250,9 +1431,6 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
             let next = project.update(cx, |view, cx| {
                 let current_rev = view.session.revision();
                 if current_rev != revision {
-                    if owns_agent_request {
-                        view.session.end_agent_request();
-                    }
                     return Next::Done(
                         Err("The project changed while the live bridge operation was running; inspect again and retry".into()),
                         current_rev,
@@ -1273,41 +1451,41 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                 match step {
                     Ok(AgentStep::Work(job)) => Next::Spawn(job, after_rev),
                     Ok(AgentStep::Done(text)) => {
-                        if owns_agent_request {
-                            view.session.end_agent_request();
-                        }
                         set_live_mcp_status(view, Key::LiveMcpApplied, &action_name);
                         cx.notify();
                         Next::Done(Ok(text), after_rev)
                     }
-                    Err(error) => {
-                        if owns_agent_request {
-                            view.session.end_agent_request();
-                        }
-                        Next::Done(Err(error), after_rev)
-                    }
+                    Err(error) => Next::Done(Err(error), after_rev),
                 }
             });
             match next {
                 Next::Spawn(job, next_rev) => match spawn_job_thread(job) {
-                    Ok((next_cancel, next_rx)) => Some(PendingWork::AgentJob {
-                        project,
-                        action_name,
-                        revision: next_rev,
-                        owns_agent_request,
-                        cancel: next_cancel,
-                        receiver: next_rx,
-                        reply,
-                    }),
+                    Ok((next_cancel, next_rx)) => {
+                        if owns_agent_request {
+                            record_mcp_burst_step(project.entity_id(), next_rev, false, cx);
+                        }
+                        Some(PendingWork::AgentJob {
+                            project,
+                            action_name,
+                            revision: next_rev,
+                            owns_agent_request,
+                            cancel: next_cancel,
+                            receiver: next_rx,
+                            reply,
+                        })
+                    }
                     Err(error) => {
                         if owns_agent_request {
-                            project.update(cx, |view, _| view.session.end_agent_request());
+                            record_mcp_burst_step(project.entity_id(), next_rev, true, cx);
                         }
                         let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
                         None
                     }
                 },
                 Next::Done(Ok(text), final_rev) => {
+                    if owns_agent_request {
+                        record_mcp_burst_step(project.entity_id(), final_rev, true, cx);
+                    }
                     let _ = reply.send(BridgeResponse::ok(BridgePayload::Command {
                         output: BridgeCommandOutput::Text { text },
                         revision: final_rev,
@@ -1315,7 +1493,10 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                     }));
                     None
                 }
-                Next::Done(Err(error), _) => {
+                Next::Done(Err(error), final_rev) => {
+                    if owns_agent_request {
+                        record_mcp_burst_step(project.entity_id(), final_rev, true, cx);
+                    }
                     let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
                     None
                 }
@@ -1871,6 +2052,108 @@ mod tests {
             tabs.read_with(cx, |t, _| t.projects.len()),
             tab_count_before
         );
+
+        cx.update(shutdown);
+        assert!(!endpoint_file.exists());
+    }
+
+    #[gpui::test]
+    fn live_bridge_groups_consecutive_mcp_edits_into_one_version_pair(cx: &mut TestAppContext) {
+        let (tabs, cx_win) = crate::harness::open_tabs(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint_file = dir.path().join("live-bridge-versions.json");
+        let _endpoint = cx_win.update(|_, cx| install_at(endpoint_file.clone(), cx).unwrap());
+        let client = BridgeClient::with_endpoint_file(endpoint_file.clone());
+
+        // Create and save a project so version history is active on disk.
+        let BridgePayload::Context { context: created } = drive_bridge_call(
+            &client,
+            BridgeRequest::Project {
+                target: None,
+                action: ProjectAction::New,
+            },
+            cx,
+        )
+        .unwrap() else {
+            panic!("expected Context");
+        };
+        let tab_id = created.window.window_id;
+        let save_dest = dir.path().join("BurstSong.auris");
+        drive_bridge_call(
+            &client,
+            BridgeRequest::Project {
+                target: Some(tab_id.clone()),
+                action: ProjectAction::SaveAs {
+                    path: save_dest.to_string_lossy().into_owned(),
+                },
+            },
+            cx,
+        )
+        .unwrap();
+
+        // Make an unsaved human edit before the MCP burst so `BeforeAgent` captures it distinctly
+        // from the `Save` baseline.
+        tabs.update(cx, |t, cx| {
+            t.active().update(cx, |view, _| {
+                view.session.add_bus_track("Human Bus");
+            });
+        });
+
+        // Issue four consecutive mutating MCP edits with an inspect in between.
+        for name in ["Piano", "Bass", "Strings", "Drums"] {
+            drive_bridge_call(
+                &client,
+                BridgeRequest::ExecuteCommand {
+                    target: Some(tab_id.clone()),
+                    command: serde_json::json!({
+                        "action": "add_track",
+                        "name": name,
+                        "kind": "instrument"
+                    }),
+                },
+                cx,
+            )
+            .unwrap();
+            drive_bridge_call(
+                &client,
+                BridgeRequest::ExecuteCommand {
+                    target: Some(tab_id.clone()),
+                    command: serde_json::json!({ "action": "inspect" }),
+                },
+                cx,
+            )
+            .unwrap();
+        }
+
+        // Flushing (same as idle timeout / save / shutdown) seals the burst into one pair.
+        cx.update(flush_all_mcp_bursts);
+        let versions = tabs.read_with(cx, |t, cx| t.active().read(cx).session.versions().unwrap());
+        let reasons: Vec<_> = versions
+            .iter()
+            .map(|v| (v.reason, v.author.clone(), v.note.clone()))
+            .collect();
+        let note = Some("MCP".to_owned());
+        assert_eq!(
+            reasons,
+            vec![
+                (
+                    auris_session::versions::Reason::Save,
+                    auris_session::versions::Author::Person,
+                    None
+                ),
+                (
+                    auris_session::versions::Reason::BeforeAgent,
+                    auris_session::versions::Author::Person,
+                    note.clone()
+                ),
+                (
+                    auris_session::versions::Reason::Agent,
+                    auris_session::versions::Author::Agent,
+                    note
+                ),
+            ]
+        );
+        assert_eq!(versions[2].summary.tracks.added, 4);
 
         cx.update(shutdown);
         assert!(!endpoint_file.exists());

@@ -608,6 +608,43 @@ mod tests {
     }
 
     #[test]
+    fn multiple_agent_commands_in_one_request_leave_one_before_and_one_after_version() {
+        let scratch = Scratch::new("agent-command-versions");
+        let path = scratch.join("Song.auris");
+        let mut live = session();
+        live.save(&path).unwrap();
+        // Make an unsaved human edit so `BeforeAgent` differs from `Save`.
+        live.add_bus_track("Before");
+        live.begin_agent_request("MCP");
+        for name in ["Piano", "Bass", "Drums"] {
+            let cmd: crate::live_agent::Command = serde_json::from_value(serde_json::json!({
+                "action": "add_track",
+                "name": name,
+                "kind": "instrument"
+            }))
+            .unwrap();
+            live.agent_command_locked(cmd, None, &[]).unwrap();
+        }
+        live.end_agent_request();
+
+        let kept = live.versions().unwrap();
+        let described: Vec<_> = kept
+            .iter()
+            .map(|version| (version.reason, version.author.clone(), version.note.clone()))
+            .collect();
+        let note = Some("MCP".to_owned());
+        assert_eq!(
+            described,
+            [
+                (Reason::Save, Author::Person, None),
+                (Reason::BeforeAgent, Author::Person, note.clone()),
+                (Reason::Agent, Author::Agent, note),
+            ]
+        );
+        assert_eq!(kept[2].summary.tracks.added, 3);
+    }
+
+    #[test]
     fn save_as_carries_the_history_and_keeps_a_replaced_project_as_a_baseline() {
         let scratch = Scratch::new("save-as-versions");
         let mut first = session();
