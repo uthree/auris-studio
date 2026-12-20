@@ -116,6 +116,18 @@ pub struct NoteRollStyle {
     pub parallax: f32,
     /// Draw drum tracks as well as pitched ones.
     pub include_drums: bool,
+    /// Draw audio tracks' waveforms scrolling alongside the MIDI notes.
+    pub audio_waveforms: bool,
+    /// Draw each note's strike velocity as a bar inside it, matching the piano roll.
+    pub velocity: bool,
+    /// Shift sounding notes vertically as their track's pitch bend moves.
+    pub pitch_bend: bool,
+    /// Show the frequency spectrum of the mix in the bottom left corner.
+    pub spectrum: bool,
+    /// Show the stereo goniometer (stereogram) of the mix in the bottom right corner.
+    pub stereogram: bool,
+    /// Colour of the spectrum and stereogram visualisers.
+    pub visualizer_color: Color,
     /// Show the chord sounding now in the top corner, with the next one beside it.
     ///
     /// The chords are the ones written into the project, or — where none are written — the
@@ -183,6 +195,12 @@ impl Default for NoteRollStyle {
             sink: 1.0,
             parallax: 0.0,
             include_drums: false,
+            audio_waveforms: true,
+            velocity: true,
+            pitch_bend: true,
+            spectrum: true,
+            stereogram: true,
+            visualizer_color: Color(0xffffff),
             chords: true,
             chord_color: Color(0xffffff),
             lyrics: true,

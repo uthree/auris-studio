@@ -11,8 +11,9 @@
 use std::path::Path;
 
 pub use auris_video::{
-    BackgroundImage, Ffmpeg, FrameRenderer, NoteColoring, NoteRollStyle, NoteScore, ScoreChord,
-    VideoCodec, VideoError, VideoSize,
+    BackgroundImage, Ffmpeg, FrameRenderer, MixAudio, NoteColoring, NoteRollStyle, NoteScore,
+    ScoreAudioClip, ScoreAudioTrack, ScoreBendPoint, ScoreBendSpan, ScoreChord, VideoCodec,
+    VideoError, VideoSize,
 };
 
 use auris_analysis::AnalysisControl;
@@ -63,7 +64,7 @@ impl Session {
     /// *Detect Chords*, so the overlay works on a song nobody has charted — and a chart, once
     /// written, always wins over a guess.
     pub fn note_score(&self) -> NoteScore {
-        let mut score = NoteScore::from_project(self.project());
+        let mut score = NoteScore::from_project_with_audio(self.project(), self.bank());
         if score.chords.is_empty() && !score.notes.is_empty() {
             let spans = self.recognised_chords();
             score.set_chords(self.project(), spans);
@@ -194,7 +195,7 @@ impl VideoJob {
             &mut dyn FnMut(f32) -> bool,
         ) -> Result<u64, VideoError>,
     ) -> Result<VideoSummary, SessionError> {
-        let renderer = FrameRenderer::new(&self.score, &self.style)?;
+        let mut renderer = FrameRenderer::new(&self.score, &self.style)?;
         let folder = tempfile::tempdir().map_err(|error| SessionError::Video(error.into()))?;
         let mix = folder.path().join("mix.wav");
         let settings = WavExportSettings {
@@ -213,6 +214,9 @@ impl VideoJob {
             self.audio
                 .render_to_wav(&mix, &settings, &options, progress)
         })?;
+        if renderer.style().spectrum || renderer.style().stereogram {
+            renderer.set_audio(MixAudio::from_wav(&mix)?);
+        }
         let frames = progress.within(0.2, 0.8, |progress| {
             encode(&renderer, &mix, audio.seconds, path, &mut |fraction| {
                 progress.report(fraction);

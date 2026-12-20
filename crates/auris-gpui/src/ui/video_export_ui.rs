@@ -83,6 +83,8 @@ pub(super) enum VideoColourSlot {
     Meter,
     /// The lyric subtitles along the bottom.
     Lyrics,
+    /// The spectrum and stereogram visualisers in the bottom corners.
+    Visualizer,
 }
 
 impl VideoColourSlot {
@@ -95,6 +97,7 @@ impl VideoColourSlot {
             VideoColourSlot::Chords => Some(style.chord_color),
             VideoColourSlot::Meter => Some(style.meter_color),
             VideoColourSlot::Lyrics => Some(style.lyric_color),
+            VideoColourSlot::Visualizer => Some(style.visualizer_color),
         }
     }
 
@@ -111,6 +114,7 @@ impl VideoColourSlot {
             VideoColourSlot::Chords => style.chord_color = color,
             VideoColourSlot::Meter => style.meter_color = color,
             VideoColourSlot::Lyrics => style.lyric_color = color,
+            VideoColourSlot::Visualizer => style.visualizer_color = color,
         }
     }
 
@@ -127,6 +131,7 @@ impl VideoColourSlot {
             VideoColourSlot::Chords => style.chords,
             VideoColourSlot::Meter => style.tempo || style.beat_counter,
             VideoColourSlot::Lyrics => style.lyrics,
+            VideoColourSlot::Visualizer => style.spectrum || style.stereogram,
         }
     }
 
@@ -139,6 +144,7 @@ impl VideoColourSlot {
             VideoColourSlot::Chords => "chords".to_owned(),
             VideoColourSlot::Meter => "meter".to_owned(),
             VideoColourSlot::Lyrics => "lyrics".to_owned(),
+            VideoColourSlot::Visualizer => "visualizer".to_owned(),
         }
     }
 }
@@ -163,6 +169,11 @@ macro_rules! video_toggle {
 
 video_toggle!(PLAYHEAD, VideoPlayheadLine, playhead_line);
 video_toggle!(DRUMS, VideoDrums, include_drums);
+video_toggle!(AUDIO_WAVEFORMS, VideoAudioWaveforms, audio_waveforms);
+video_toggle!(VELOCITY, VideoVelocity, velocity);
+video_toggle!(PITCH_BEND, VideoPitchBend, pitch_bend);
+video_toggle!(SPECTRUM, VideoSpectrum, spectrum);
+video_toggle!(STEREOGRAM, VideoStereogram, stereogram);
 video_toggle!(CHORDS, VideoChords, chords);
 video_toggle!(LYRICS, VideoLyrics, lyrics);
 video_toggle!(TEMPO, VideoTempo, tempo);

@@ -10,7 +10,8 @@ use crate::chords::ChordOverlay;
 use crate::lyrics::LyricOverlay;
 use crate::meter::MeterOverlay;
 use crate::style::{NoteColoring, NoteRollStyle};
-use crate::{Ffmpeg, NoteScore, ScoreNote, VideoError, VideoWriter};
+use crate::visualizer::{MixAudio, VisualizerOverlay};
+use crate::{Ffmpeg, NoteScore, ScoreAudioClip, ScoreNote, VideoError, VideoWriter};
 
 /// How long the flash on a struck note takes to fade, in seconds.
 const FLASH_SECONDS: f64 = 0.3;
@@ -88,6 +89,10 @@ pub struct FrameRenderer {
     lyrics: Option<LyricOverlay>,
     /// The tempo and the beat counter, when the style shows either.
     meter: Option<MeterOverlay>,
+    /// The spectrum and stereogram visualisers, when the style shows either.
+    visualizer: Option<VisualizerOverlay>,
+    /// Rendered mix audio driving the visualisers, attached once the offline mix finishes.
+    audio: Option<MixAudio>,
     /// How each track sits in depth, by track index.
     layers: Vec<Layer>,
     /// The order the notes are drawn in: one pass per track from the farthest to the nearest,
@@ -100,6 +105,7 @@ pub struct FrameRenderer {
     high: f64,
     lane: f64,
     longest: f64,
+    longest_audio: f64,
     low_pitch: f64,
     pitch_span: f64,
 }
@@ -151,16 +157,20 @@ impl FrameRenderer {
             None
         };
         let meter = MeterOverlay::new(&score, &style);
+        let visualizer = VisualizerOverlay::new(&style);
         let (layers, passes) = layers(&score, style.parallax);
         let slowest = layers.iter().map(|layer| layer.speed).fold(1.0, f64::min);
         Self {
             chords,
             lyrics,
             meter,
+            visualizer,
+            audio: None,
             layers,
             passes,
             slowest,
             longest: score.longest(),
+            longest_audio: score.longest_audio(),
             low_pitch: low + PITCH_MARGIN,
             pitch_span: (high - low - 2.0 * PITCH_MARGIN).max(1.0),
             style,
@@ -169,6 +179,11 @@ impl FrameRenderer {
             high,
             lane,
         }
+    }
+
+    /// Attaches the rendered stereo mix so the spectrum and stereogram visualisers react to it.
+    pub fn set_audio(&mut self, audio: MixAudio) {
+        self.audio = Some(audio);
     }
 
     /// The style actually drawn, after [`NoteRollStyle::sanitised`].
@@ -188,6 +203,11 @@ impl FrameRenderer {
         let height = f64::from(self.style.size.height);
         let per_second = width / f64::from(self.style.seconds_visible);
         let playhead_x = f64::from(self.style.playhead) * width;
+
+        if self.style.audio_waveforms && !self.score.audio_clips.is_empty() {
+            self.draw_audio_waveforms(seconds, playhead_x, per_second, width, height, frame);
+        }
+
         // The slowest track has the widest window of time in view; each pass narrows it to its
         // own track's.
         let earliest = seconds - playhead_x / (per_second * self.slowest);
@@ -266,6 +286,155 @@ impl FrameRenderer {
         if let Some(meter) = &self.meter {
             meter.draw(&self.score, &self.style, seconds, frame);
         }
+        if let Some(visualizer) = &self.visualizer {
+            visualizer.draw(&self.style, self.audio.as_ref(), seconds, frame);
+        }
+    }
+
+    /// Draws scrolling audio-track waveforms behind the MIDI notes.
+    fn draw_audio_waveforms(
+        &self,
+        seconds: f64,
+        playhead_x: f64,
+        per_second: f64,
+        width: f64,
+        height: f64,
+        frame: &mut Pixmap,
+    ) {
+        let left = seconds - playhead_x / per_second;
+        let right = seconds + (width - playhead_x) / per_second;
+        let first = self
+            .score
+            .audio_clips
+            .partition_point(|clip| clip.start < left - self.longest_audio);
+
+        let track_count = self.score.audio_tracks.len().max(1);
+        let top_pad = height * 0.12;
+        let usable_h = (height - 2.0 * top_pad).max(1.0);
+        let lane_h = usable_h / track_count as f64;
+        let max_half = (lane_h * 0.42).min(height * 0.22).max(4.0);
+
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+
+        for clip in &self.score.audio_clips[first..] {
+            if clip.start > right {
+                break;
+            }
+            if clip.end < left || clip.peaks.is_empty() {
+                continue;
+            }
+            let lane_cy = top_pad + (clip.track as f64 + 0.5) * lane_h;
+            let (r, g, b) = self.audio_color_of(clip.track);
+
+            let clip_x0 = (playhead_x + (clip.start - seconds) * per_second).max(0.0);
+            let clip_x1 = (playhead_x + (clip.end - seconds) * per_second).min(width);
+            if clip_x1 <= clip_x0 {
+                continue;
+            }
+
+            // Subtle centre baseline across the clip's visible span.
+            let line_alpha = if clip.start <= seconds && seconds < clip.end {
+                0.35
+            } else {
+                0.18
+            };
+            paint.set_color_rgba8(
+                unit_byte(r),
+                unit_byte(g),
+                unit_byte(b),
+                unit_byte(line_alpha),
+            );
+            if let Some(base) = Rect::from_xywh(
+                clip_x0 as f32,
+                (lane_cy - 0.5) as f32,
+                (clip_x1 - clip_x0).max(1.0) as f32,
+                1.0,
+            ) {
+                frame.fill_rect(base, &paint, Transform::identity(), None);
+            }
+
+            // Split at the playhead so played audio dims and upcoming audio stays clear.
+            let played_end = clip_x1.min(playhead_x);
+            if played_end > clip_x0 {
+                let alpha = (0.48 * self.style.played_opacity).clamp(0.0, 1.0);
+                if alpha > 0.0 {
+                    paint.set_color_rgba8(
+                        unit_byte(r),
+                        unit_byte(g),
+                        unit_byte(b),
+                        unit_byte(alpha),
+                    );
+                    fill_waveform_span(
+                        clip, seconds, playhead_x, per_second, clip_x0, played_end, lane_cy,
+                        max_half, &paint, frame,
+                    );
+                }
+            }
+
+            let upcoming_start = clip_x0.max(playhead_x);
+            if clip_x1 > upcoming_start {
+                let alpha = (0.55 * self.style.upcoming_opacity).clamp(0.0, 1.0);
+                if alpha > 0.0 {
+                    paint.set_color_rgba8(
+                        unit_byte(r),
+                        unit_byte(g),
+                        unit_byte(b),
+                        unit_byte(alpha),
+                    );
+                    fill_waveform_span(
+                        clip,
+                        seconds,
+                        playhead_x,
+                        per_second,
+                        upcoming_start,
+                        clip_x1,
+                        lane_cy,
+                        max_half,
+                        &paint,
+                        frame,
+                    );
+                }
+            }
+
+            // Bright slice right at the playhead while the clip is sounding.
+            if clip.start <= seconds && seconds < clip.end {
+                let hi_x0 = (playhead_x - 3.0).max(clip_x0);
+                let hi_x1 = (playhead_x + 3.0).min(clip_x1);
+                if hi_x1 > hi_x0 {
+                    let lift = |c: f32| c + (1.0 - c) * 0.45;
+                    paint.set_color_rgba8(
+                        unit_byte(lift(r)),
+                        unit_byte(lift(g)),
+                        unit_byte(lift(b)),
+                        unit_byte(0.85),
+                    );
+                    fill_waveform_span(
+                        clip, seconds, playhead_x, per_second, hi_x0, hi_x1, lane_cy, max_half,
+                        &paint, frame,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Colour of an audio track's waveform, following the style's colouring mode.
+    fn audio_color_of(&self, track: usize) -> (f32, f32, f32) {
+        let color = match self.style.coloring {
+            NoteColoring::Track | NoteColoring::Pitch => self
+                .score
+                .audio_tracks
+                .get(track)
+                .map_or(self.style.single_color, |t| t.color),
+            NoteColoring::Palette => {
+                let offset = self.score.tracks.len() + track;
+                self.style.palette[offset % self.style.palette.len()]
+            }
+            NoteColoring::Single => self.style.single_color,
+        };
+        unit_rgb(color)
     }
 
     /// Draws one note's bar at `seconds`, on a track scrolling `per_second` pixels a second.
@@ -284,7 +453,7 @@ impl FrameRenderer {
         let x0 = playhead_x + (note.start - seconds) * per_second;
         let x1 = (playhead_x + (note.end - seconds) * per_second).max(x0 + 2.0);
         let press = self.press(note, seconds);
-        let centre = self.centre(note, press);
+        let centre = self.centre(note, seconds, press);
         let thickness = thickness * (1.0 - SINK_SQUASH * press.min(1.0));
         let y0 = centre - thickness / 2.0;
 
@@ -310,6 +479,32 @@ impl FrameRenderer {
         if let Some(path) = rounded_rect(x0, y0, x1 - x0, thickness, radius) {
             frame.fill_path(&path, paint, FillRule::Winding, Transform::identity(), None);
         }
+        if self.style.velocity {
+            draw_velocity_bar(
+                x0,
+                y0,
+                x1 - x0,
+                thickness,
+                note.velocity,
+                (r, g, b),
+                alpha,
+                paint,
+                frame,
+            );
+        }
+    }
+
+    /// Pitch bend in semitones applied to `note` at `seconds`: active while sounding, and
+    /// easing smoothly back to rest after release so notes do not snap back abruptly.
+    fn bend(&self, note: &ScoreNote, seconds: f64) -> f64 {
+        if !self.style.pitch_bend || seconds < note.start {
+            return 0.0;
+        }
+        if seconds < note.end {
+            self.score.bend_at(note.track, seconds)
+        } else {
+            self.score.bend_at(note.track, note.end) * (-(seconds - note.end) / SINK_RELEASE).exp()
+        }
     }
 
     /// How far down a note is pressed at `seconds`: 0 at rest, 1 held, briefly more just after
@@ -328,9 +523,10 @@ impl FrameRenderer {
         }
     }
 
-    /// Where a note's bar is centred, lowered by `press`.
-    fn centre(&self, note: &ScoreNote, press: f64) -> f64 {
-        let rest = (self.high - f64::from(note.pitch) + 0.5) * self.lane;
+    /// Where a note's bar is centred, shifted by active pitch bend and lowered by `press`.
+    fn centre(&self, note: &ScoreNote, seconds: f64, press: f64) -> f64 {
+        let bend = self.bend(note, seconds);
+        let rest = (self.high - (f64::from(note.pitch) + bend) + 0.5) * self.lane;
         rest + press * SINK_DEPTH * f64::from(self.style.sink) * self.lane
     }
 
@@ -357,7 +553,8 @@ impl FrameRenderer {
             ..Paint::default()
         };
         let height = f64::from(self.style.size.height);
-        let centre = self.centre(note, self.press(note, note.start + age));
+        let at = note.start + age;
+        let centre = self.centre(note, at, self.press(note, at));
         let strength = 0.35 + 0.65 * f64::from(note.velocity);
         let drift = per_second * SPARK_DRIFT * age;
 
@@ -549,6 +746,103 @@ fn backdrop(style: &NoteRollStyle, background: Option<&BackgroundImage>) -> Pixm
     pixmap
 }
 
+/// Draws the piano-roll style velocity bar horizontally across the middle of a note.
+#[allow(clippy::too_many_arguments)]
+fn draw_velocity_bar(
+    x0: f64,
+    y0: f64,
+    width: f64,
+    height: f64,
+    velocity: f32,
+    (r, g, b): (f32, f32, f32),
+    alpha: f32,
+    paint: &mut Paint,
+    frame: &mut Pixmap,
+) {
+    let inset = (height * 0.16).clamp(1.5, 4.0);
+    let span = width - inset * 2.0;
+    if span < 6.0 || height < 5.0 {
+        return;
+    }
+    let bar_h = (height / 5.0).clamp(1.0, (height * 0.3).max(1.0));
+    let filled = (span * f64::from(velocity.clamp(0.0, 1.0))).max(1.0);
+    // Match the piano roll's contrast choice: dark ink on bright notes, light ink on dark ones.
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let ink = if luma > 0.55 { 0u8 } else { 255u8 };
+    paint.set_color_rgba8(ink, ink, ink, unit_byte(alpha * 0.8));
+    if let Some(bar) = Rect::from_xywh(
+        (x0 + inset) as f32,
+        (y0 + (height - bar_h) * 0.5) as f32,
+        filled as f32,
+        bar_h as f32,
+    ) {
+        frame.fill_rect(bar, paint, Transform::identity(), None);
+    }
+}
+
+/// Fills a closed waveform envelope polygon for `clip` across screen columns `[x0, x1]`.
+#[allow(clippy::too_many_arguments)]
+fn fill_waveform_span(
+    clip: &ScoreAudioClip,
+    seconds: f64,
+    playhead_x: f64,
+    per_second: f64,
+    x0: f64,
+    x1: f64,
+    lane_cy: f64,
+    max_half: f64,
+    paint: &Paint,
+    frame: &mut Pixmap,
+) {
+    let duration = clip.end - clip.start;
+    if duration <= 0.0 || clip.peaks.is_empty() || x1 <= x0 {
+        return;
+    }
+    let buckets = clip.peaks.len();
+    let step = if x1 - x0 > 400.0 { 2.0 } else { 1.0 };
+    let count = (((x1 - x0) / step).ceil() as usize).max(1) + 1;
+    let mut cols: Vec<(f32, f32, f32)> = Vec::with_capacity(count);
+
+    for i in 0..count {
+        let x = (x0 + i as f64 * step).min(x1);
+        let t_left = seconds + (x - playhead_x) / per_second;
+        let t_right = seconds + ((x + step).min(x1) - playhead_x) / per_second;
+        let b0 = (((t_left - clip.start) / duration) * buckets as f64)
+            .floor()
+            .clamp(0.0, (buckets - 1) as f64) as usize;
+        let b1 = (((t_right - clip.start) / duration) * buckets as f64)
+            .ceil()
+            .clamp(1.0, buckets as f64) as usize;
+        let (mut lo, mut hi) = clip.peaks[b0];
+        for &(p_lo, p_hi) in &clip.peaks[b0..b1.max(b0 + 1).min(buckets)] {
+            if p_lo < lo {
+                lo = p_lo;
+            }
+            if p_hi > hi {
+                hi = p_hi;
+            }
+        }
+        let y_top = (lane_cy - f64::from(hi.clamp(-1.0, 1.0)) * max_half) as f32;
+        let y_bot = (lane_cy - f64::from(lo.clamp(-1.0, 1.0)) * max_half) as f32;
+        cols.push((x as f32, y_top.min(y_bot), y_top.max(y_bot)));
+    }
+    if cols.len() < 2 {
+        return;
+    }
+    let mut pb = PathBuilder::new();
+    pb.move_to(cols[0].0, cols[0].1);
+    for &(x, y_top, _) in &cols[1..] {
+        pb.line_to(x, y_top);
+    }
+    for &(x, _, y_bot) in cols.iter().rev() {
+        pb.line_to(x, y_bot);
+    }
+    pb.close();
+    if let Some(path) = pb.finish() {
+        frame.fill_path(&path, paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
 fn rounded_rect(x: f64, y: f64, width: f64, height: f64, radius: f64) -> Option<SkPath> {
     let (x, y, w, h) = (x as f32, y as f32, width as f32, height as f32);
     let r = (radius as f32).min(w / 2.0).min(h / 2.0).max(0.0);
@@ -717,6 +1011,7 @@ mod tests {
                 name: "Lead".into(),
                 color: Color(0xff0000),
                 drum: false,
+                bends: Vec::new(),
             }],
             notes: vec![
                 ScoreNote {
@@ -734,6 +1029,8 @@ mod tests {
                     track: 0,
                 },
             ],
+            audio_tracks: Vec::new(),
+            audio_clips: Vec::new(),
             chords: Vec::new(),
             lyrics: Vec::new(),
             tempos: Vec::new(),
@@ -754,6 +1051,11 @@ mod tests {
             played_opacity: 1.0,
             background: Color(0x000000),
             coloring: NoteColoring::Track,
+            audio_waveforms: false,
+            velocity: false,
+            pitch_bend: false,
+            spectrum: false,
+            stereogram: false,
             chords: false,
             lyrics: false,
             tempo: false,
@@ -800,6 +1102,7 @@ mod tests {
             name: "Bass".into(),
             color: Color(0x00ff00),
             drum: false,
+            bends: Vec::new(),
         });
         score.notes = vec![
             ScoreNote {
@@ -1149,6 +1452,181 @@ mod tests {
         assert!(
             (onset - 1.5).abs() < 0.08,
             "the sound starts after the lead-in: {onset}"
+        );
+    }
+
+    #[test]
+    fn velocity_bar_length_scales_with_note_velocity() {
+        let mut s = score();
+        s.notes = vec![
+            ScoreNote {
+                start: 1.0,
+                end: 2.0,
+                pitch: 60,
+                velocity: 0.25,
+                track: 0,
+            },
+            ScoreNote {
+                start: 1.0,
+                end: 2.0,
+                pitch: 72,
+                velocity: 1.0,
+                track: 0,
+            },
+        ];
+        let style = NoteRollStyle {
+            size: VideoSize::new(400, 240),
+            note_thickness: 0.85,
+            velocity: true,
+            ..style()
+        };
+        let renderer = FrameRenderer::with_background(&s, &style, None);
+        let mut frame = renderer.canvas();
+        renderer.draw(1.5, &mut frame);
+
+        // Note spans x = 150..250 (width 100). At x = 230 (80% across), the 1.0 velocity bar
+        // reaches it while the 0.25 bar stopped well before it.
+        let low_vel_row = row_of(&renderer, 60);
+        let high_vel_row = row_of(&renderer, 72);
+        let low_right = pixel(&frame, 230, low_vel_row);
+        let high_right = pixel(&frame, 230, high_vel_row);
+        // Dark red note [255, 0, 0] has luma ~0.21 -> white velocity bar lifts green/blue.
+        assert!(
+            high_right[1] > 120,
+            "full-velocity bar reaches the right side: {high_right:?}"
+        );
+        assert!(
+            low_right[1] < 20,
+            "quarter-velocity bar stops before the right side: {low_right:?}"
+        );
+    }
+
+    #[test]
+    fn pitch_bend_shifts_sounding_note_vertically() {
+        use crate::{ScoreBendPoint, ScoreBendSpan};
+        let mut s = score();
+        s.tracks[0].bends.push(ScoreBendSpan {
+            start: 1.0,
+            end: 2.0,
+            points: vec![
+                ScoreBendPoint {
+                    at: 1.0,
+                    semitones: 0.0,
+                },
+                ScoreBendPoint {
+                    at: 1.5,
+                    semitones: 4.0,
+                },
+                ScoreBendPoint {
+                    at: 2.0,
+                    semitones: 0.0,
+                },
+            ],
+        });
+        let style = NoteRollStyle {
+            size: VideoSize::new(200, 240),
+            pitch_bend: true,
+            ..style()
+        };
+        let renderer = FrameRenderer::with_background(&s, &style, None);
+        let mut frame = renderer.canvas();
+
+        // Before the note starts (t = 0.5), it is still at its rest pitch (60).
+        renderer.draw(0.5, &mut frame);
+        let rest_row = row_of(&renderer, 60);
+        let bent_row = row_of(&renderer, 64);
+        assert_eq!(pixel(&frame, 130, rest_row), [255, 0, 0, 255]);
+        assert_eq!(pixel(&frame, 130, bent_row), [0, 0, 0, 255]);
+
+        // Mid-note (t = 1.5), bend is +4 semitones so the sounding note sits at pitch 64.
+        renderer.draw(1.5, &mut frame);
+        assert_eq!(pixel(&frame, 100, bent_row), [255, 0, 0, 255]);
+        assert_eq!(pixel(&frame, 100, rest_row), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn audio_track_waveform_scrolls_with_the_playhead() {
+        use crate::{ScoreAudioClip, ScoreAudioTrack};
+        let mut s = NoteScore::default();
+        s.audio_tracks.push(ScoreAudioTrack {
+            name: "Guitar".into(),
+            color: Color(0x00ff00),
+        });
+        s.audio_clips.push(ScoreAudioClip {
+            start: 1.0,
+            end: 2.0,
+            track: 0,
+            peaks: vec![(-0.9, 0.9); 120],
+        });
+        let style = NoteRollStyle {
+            size: VideoSize::new(200, 120),
+            audio_waveforms: true,
+            ..style()
+        };
+        let renderer = FrameRenderer::with_background(&s, &style, None);
+        let mut frame = renderer.canvas();
+        // At t = 1.5, clip spans x = 75..125, centred vertically around y = 60.
+        renderer.draw(1.5, &mut frame);
+        assert!(
+            pixel(&frame, 100, 55)[1] > 80,
+            "waveform drawn at playhead: {:?}",
+            pixel(&frame, 100, 55)
+        );
+        assert_eq!(
+            pixel(&frame, 20, 55),
+            [0, 0, 0, 255],
+            "outside clip span remains background"
+        );
+    }
+
+    #[test]
+    fn spectrum_and_stereogram_react_to_mix_audio() {
+        let sample_rate = 48_000.0;
+        let frames = 48_000;
+        let mut left = Vec::with_capacity(frames);
+        let mut right = Vec::with_capacity(frames);
+        for i in 0..frames {
+            let t = i as f64 / sample_rate;
+            left.push((std::f64::consts::TAU * 440.0 * t).sin() as f32 * 0.8);
+            right.push((std::f64::consts::TAU * 880.0 * t).cos() as f32 * 0.8);
+        }
+        let style = NoteRollStyle {
+            size: VideoSize::new(640, 360),
+            spectrum: true,
+            stereogram: true,
+            visualizer_color: Color(0x00ff88),
+            ..style()
+        };
+        let mut renderer = FrameRenderer::with_background(&NoteScore::default(), &style, None);
+        let mut silent_frame = renderer.canvas();
+        renderer.draw(0.5, &mut silent_frame);
+
+        renderer.set_audio(MixAudio::new(sample_rate, left, right));
+        let mut active_frame = renderer.canvas();
+        renderer.draw(0.5, &mut active_frame);
+
+        let sum_green = |frame: &Pixmap, x0: u32, x1: u32, y0: u32, y1: u32| -> u64 {
+            let mut total = 0u64;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    total += u64::from(pixel(frame, x, y)[1]);
+                }
+            }
+            total
+        };
+        // Bottom-left spectrum region and bottom-right stereogram region both light up.
+        let spec_silent = sum_green(&silent_frame, 0, 220, 260, 360);
+        let spec_active = sum_green(&active_frame, 0, 220, 260, 360);
+        assert!(
+            spec_active > spec_silent + 5_000,
+            "spectrum lit up: active={spec_active}, silent={spec_silent}"
+        );
+
+        let stereo_silent = sum_green(&silent_frame, 520, 640, 260, 360);
+        let stereo_active = sum_green(&active_frame, 520, 640, 260, 360);
+        assert!(
+            stereo_active > stereo_silent + 2_000,
+            "stereogram lit up: active={stereo_active}, silent={stereo_silent}"
         );
     }
 
