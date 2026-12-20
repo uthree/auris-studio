@@ -1686,6 +1686,7 @@ fn clip_element(
         color
     };
     let notes = clip.notes.to_vec();
+    let glissandi = clip.glissandi.to_vec();
     #[cfg(target_os = "android")]
     let spectrum_enabled = spectrum.is_some();
     #[cfg(not(target_os = "android"))]
@@ -1808,7 +1809,14 @@ fn clip_element(
                                             ink,
                                         );
                                     } else {
-                                        clip_notes(window, content, &notes, content_length, ink);
+                                        clip_notes(
+                                            window,
+                                            content,
+                                            &notes,
+                                            &glissandi,
+                                            content_length,
+                                            ink,
+                                        );
                                     }
                                 },
                             );

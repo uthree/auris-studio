@@ -571,10 +571,16 @@ impl AurisApp {
                                     muted: true,
                                     generated: false,
                                     follows: None,
-                                    content: ClipContent::Notes(match played.shape {
-                                        Some(shape) => shape.apply(clip.notes.clone()),
-                                        None => clip.notes.clone(),
-                                    }),
+                                    content: match played.shape {
+                                        Some(shape) if !shape.is_identity() => ClipContent::Notes {
+                                            notes: shape.apply(clip.source_notes()),
+                                            glissandi: Vec::new(),
+                                        },
+                                        _ => ClipContent::Notes {
+                                            notes: clip.notes.clone(),
+                                            glissandi: clip.glissandi.clone(),
+                                        },
+                                    },
                                 })
                                 .collect()
                         })
@@ -595,7 +601,10 @@ impl AurisApp {
                             // Notes are written against the bars already; there is nothing for
                             // them to follow and no stretch to report.
                             follows: None,
-                            content: ClipContent::Notes(clip.notes.clone()),
+                            content: ClipContent::Notes {
+                                notes: clip.notes.clone(),
+                                glissandi: clip.glissandi.clone(),
+                            },
                         })
                         .collect(),
                     TrackKind::Audio(inner) => inner
@@ -730,7 +739,10 @@ impl ClipPaint {
 }
 
 pub(super) enum ClipContent {
-    Notes(Vec<Note>),
+    Notes {
+        notes: Vec<Note>,
+        glissandi: Vec<Glissando>,
+    },
     Waveform {
         source: SourceId,
         spectrum: Option<std::sync::Arc<crate::ui::spectrogram::SpectrogramImage>>,
