@@ -58,8 +58,7 @@ From **Window** (or the Command Palette), Auris Studio can launch a new thread i
 desktop GUI app or interactive CLI terminal window already targeting the current project tab:
 
 - **Open in Codex Desktop** — registers `auris-live` in `~/.codex/config.toml` if missing,
-  launches `codex app <project-folder>`, and copies a starter handoff prompt containing the
-  active `window` tab ID to the clipboard.
+  copies the starter prompt, and opens `codex://new?prompt=...` directly in a new chat.
 - **Open in Claude Desktop** — registers `auris-live` in `claude_desktop_config.json` if missing,
   copies the starter prompt, and opens `claude://code/new?q=...&folder=...` (or
   `claude://claude.ai/new?q=...` for an unsaved project).

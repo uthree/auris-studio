@@ -52,20 +52,11 @@ pub(crate) enum McpRegistration {
 /// Pure, testable launch plan produced for one external coding agent (GUI or CLI).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchPlan {
-    /// Open a custom URI scheme (`claude://...` or `antigravity://...`).
+    /// Open a custom URI scheme (`codex://...`, `claude://...`, or `antigravity://...`).
     OpenUrl {
         /// Deep-link URL to hand to the OS.
         url: String,
         /// Handoff prompt copied to clipboard as a backup.
-        clipboard_prompt: String,
-    },
-    /// Spawn a local GUI launcher command (for example `codex app <workspace_dir>`).
-    SpawnCommand {
-        /// Executable path or command name.
-        program: PathBuf,
-        /// Command-line arguments.
-        args: Vec<String>,
-        /// Handoff prompt copied to clipboard so the user can paste into the new thread.
         clipboard_prompt: String,
     },
     /// Open a fresh OS terminal window in `workspace_dir` and start an interactive CLI session
@@ -153,11 +144,9 @@ pub(crate) fn build_launch_plan(
     let prompt = handoff_prompt(ctx);
     match app {
         ExternalAgentApp::CodexDesktop => {
-            let program = find_codex_launcher(paths.codex)?;
-            let dir = ctx.workspace_dir.to_string_lossy().into_owned();
-            Ok(LaunchPlan::SpawnCommand {
-                program,
-                args: vec!["app".into(), dir],
+            let url = format!("codex://new?prompt={}", encode_query_component(&prompt));
+            Ok(LaunchPlan::OpenUrl {
+                url,
                 clipboard_prompt: prompt,
             })
         }
@@ -953,30 +942,6 @@ impl AurisApp {
                 cx.open_url(&url);
                 Ok(())
             }
-            LaunchPlan::SpawnCommand {
-                program,
-                args,
-                clipboard_prompt,
-            } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt));
-                let mut cmd = std::process::Command::new(&program);
-                cmd.args(&args)
-                    .env_remove("ELECTRON_RUN_AS_NODE")
-                    .stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    // Avoid flashing a console window when launching a console wrapper such as
-                    // `codex.exe app <dir>` from the GUI subsystem binary.
-                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                    cmd.creation_flags(CREATE_NO_WINDOW);
-                }
-                cmd.spawn()
-                    .map(|_| ())
-                    .map_err(|error| format!("{} ({error})", program.display()))
-            }
             LaunchPlan::SpawnTerminal {
                 slug,
                 program,
@@ -1051,9 +1016,17 @@ mod tests {
     }
 
     #[test]
-    fn launch_plans_build_expected_deep_links_for_claude_and_antigravity() {
+    fn launch_plans_build_expected_deep_links_for_desktop_apps() {
         let saved = sample_ctx(true, Language::English);
         let empty = ConfiguredCliPaths::default();
+        let codex = build_launch_plan(ExternalAgentApp::CodexDesktop, &saved, empty, None).unwrap();
+        let LaunchPlan::OpenUrl { url, .. } = codex else {
+            panic!("expected OpenUrl for Codex Desktop");
+        };
+        assert!(url.starts_with("codex://new?prompt="));
+        assert!(url.contains("tab-42"));
+        assert!(!url.contains('+'), "spaces should use %20, not +: {url}");
+
         let claude_saved =
             build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, empty, None).unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_saved else {
@@ -1084,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_plans_for_codex_desktop_and_all_three_clis_use_configured_binaries() {
+    fn launch_plans_for_all_three_clis_use_configured_binaries() {
         let dir = tempfile::tempdir().unwrap();
         let fake_codex = dir.path().join("codex.exe");
         let fake_claude = dir.path().join("claude.exe");
@@ -1103,20 +1076,6 @@ mod tests {
             antigravity: &agy_s,
         };
         let ctx = sample_ctx(true, Language::Japanese);
-
-        // Codex Desktop
-        let desktop = build_launch_plan(ExternalAgentApp::CodexDesktop, &ctx, paths, None).unwrap();
-        let LaunchPlan::SpawnCommand {
-            program,
-            args,
-            clipboard_prompt,
-        } = desktop
-        else {
-            panic!("expected SpawnCommand for Codex Desktop");
-        };
-        assert_eq!(program, fake_codex);
-        assert_eq!(args, vec!["app", "/songs/Midnight"]);
-        assert!(clipboard_prompt.contains("tab-42"));
 
         // Codex CLI
         let codex_cli = build_launch_plan(ExternalAgentApp::CodexCli, &ctx, paths, None).unwrap();
