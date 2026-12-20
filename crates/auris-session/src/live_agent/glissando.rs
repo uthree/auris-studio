@@ -38,17 +38,24 @@ pub enum StepSet {
     Black,
     /// All twelve pitch classes.
     Chromatic,
-    /// The song's key at the line's start, read once and stored as its pitch classes.
+    /// The song's diatonic key scale at the line's start (natural minor in minor keys — 7 pitch
+    /// classes), read once and stored as its pitch classes. Over minor-key dominants (e.g. V7) or
+    /// with high `legato` (ringing harp runs), full 7-note scales can clash on semitones or omit
+    /// the leading tone; prefer `chord` or an explicit 3..5-note pitch-class array there.
     Key,
+    /// The chord sounding at the line's start from the harmony track (falling back to `key` when
+    /// no chord is written there), read once and stored as its pitch classes. Prefer this over
+    /// `key` on minor-key dominants and high-legato ringing runs so adjacent semitones do not mud.
+    Chord,
 }
 
 /// Which pitch classes a run strikes: a named set, or the classes themselves.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum Steps {
-    /// white, black, chromatic or key.
+    /// white, black, chromatic, key or chord.
     Named(StepSet),
-    /// Pitch classes, C=0 .. B=11, such as `[0, 2, 4, 7, 9]` for a C major pentatonic run.
+    /// Pitch classes, C=0 .. B=11, such as `[0, 2, 4, 7, 9]` for a C major pentatonic run or `[3, 6, 9, 11]` for B7.
     Classes(#[schemars(length(min = 1, max = 12))] Vec<u8>),
 }
 
@@ -199,6 +206,14 @@ impl Session {
                 let (start, _) = self.glissando_span(clip)?;
                 PitchClasses::of_key(self.project().harmony.key_at(start + at))
             }
+            Steps::Named(StepSet::Chord) => {
+                let (start, _) = self.glissando_span(clip)?;
+                let position = start + at;
+                match self.project().harmony.chord_at(position) {
+                    Some(chord) => PitchClasses::of_chord(chord),
+                    None => PitchClasses::of_key(self.project().harmony.key_at(position)),
+                }
+            }
             Steps::Classes(classes) => {
                 if classes.is_empty() || classes.iter().any(|class| *class > 11) {
                     return Err("steps lists 1..12 pitch classes, C=0 .. B=11".into());
@@ -222,6 +237,16 @@ impl Session {
             })
             .collect();
         let notes = line.notes();
+        let struck_pitches = notes.iter().fold(None, |range: Option<[u8; 2]>, note| {
+            Some(match range {
+                Some([low, high]) => [low.min(note.pitch), high.max(note.pitch)],
+                None => [note.pitch, note.pitch],
+            })
+        });
+        let struck_endpoints = notes
+            .first()
+            .zip(notes.last())
+            .map(|(first, last)| [first.pitch, last.pitch]);
         serde_json::json!({
             "glissando": line.id.0,
             "path": path,
@@ -230,7 +255,8 @@ impl Session {
             "velocity_end": line.velocity_end,
             "legato": line.legato,
             "notes": notes.len(),
-            "struck_pitches": notes.first().zip(notes.last()).map(|(first, last)| [first.pitch, last.pitch]),
+            "struck_pitches": struck_pitches,
+            "struck_endpoints": struck_endpoints,
         })
     }
 

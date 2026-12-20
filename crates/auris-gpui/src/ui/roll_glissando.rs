@@ -225,14 +225,21 @@ pub(crate) fn is_silent_stub(line: &Glissando) -> bool {
 use auris_i18n::Key;
 use auris_session::prelude::PitchClasses;
 
-/// The choices of struck keys in menu order, including the key at the first point.
-pub(crate) fn step_choices(key: PitchClasses) -> [(Key, PitchClasses); 4] {
-    [
-        (Key::MenuGlissandoKey, key),
-        (Key::MenuGlissandoWhiteKeys, PitchClasses::WHITE),
-        (Key::MenuGlissandoBlackKeys, PitchClasses::BLACK),
-        (Key::MenuGlissandoChromatic, PitchClasses::CHROMATIC),
-    ]
+/// The choices of struck keys in menu order, including the chord (when one sounds at the first
+/// point) and the key at the first point.
+pub(crate) fn step_choices(
+    key: PitchClasses,
+    chord: Option<PitchClasses>,
+) -> Vec<(Key, PitchClasses)> {
+    let mut choices = Vec::with_capacity(5);
+    if let Some(chord) = chord {
+        choices.push((Key::MenuGlissandoChord, chord));
+    }
+    choices.push((Key::MenuGlissandoKey, key));
+    choices.push((Key::MenuGlissandoWhiteKeys, PitchClasses::WHITE));
+    choices.push((Key::MenuGlissandoBlackKeys, PitchClasses::BLACK));
+    choices.push((Key::MenuGlissandoChromatic, PitchClasses::CHROMATIC));
+    choices
 }
 
 /// The velocities the menu offers, first and last.

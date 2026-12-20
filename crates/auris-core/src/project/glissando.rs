@@ -78,6 +78,18 @@ impl PitchClasses {
         )
     }
 
+    /// The notes of a chord: a run that outlines the harmony without semitone clashes.
+    ///
+    /// Read once, when the run is written, and stored as the set.
+    pub fn of_chord(chord: crate::theory::chord::Chord) -> Self {
+        Self::from_classes(
+            chord
+                .classes()
+                .into_iter()
+                .map(|class| class.semitones().rem_euclid(12) as u8),
+        )
+    }
+
     /// The classes in the set, lowest first.
     pub fn classes(self) -> impl Iterator<Item = u8> {
         (0..12).filter(move |class| self.0 & 1 << class != 0)
@@ -498,6 +510,18 @@ mod tests {
         let g_major = Key::new(PitchClass::new(7), ScaleId::Major);
         let classes: Vec<u8> = PitchClasses::of_key(g_major).classes().collect();
         assert_eq!(classes, [0, 2, 4, 6, 7, 9, 11]);
+    }
+
+    #[test]
+    fn a_chord_gives_its_chord_tones_as_the_set() {
+        use crate::theory::chord::{Chord, Quality};
+        use crate::theory::pitch::PitchClass;
+        let b7 = Chord::new(PitchClass::new(11), Quality::Dominant7);
+        let classes: Vec<u8> = PitchClasses::of_chord(b7).classes().collect();
+        assert_eq!(classes, [3, 6, 9, 11]);
+        let f_sharp_dim7 = Chord::new(PitchClass::new(6), Quality::Diminished7);
+        let dim_classes: Vec<u8> = PitchClasses::of_chord(f_sharp_dim7).classes().collect();
+        assert_eq!(dim_classes, [0, 3, 6, 9]);
     }
 
     #[test]

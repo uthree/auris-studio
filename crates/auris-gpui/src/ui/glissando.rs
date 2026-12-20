@@ -248,7 +248,7 @@ impl AurisApp {
         let Some(line) = self.session.glissando(clip, id) else {
             return menu;
         };
-        let key = line
+        let (key, chord) = line
             .path
             .first()
             .map(|p| {
@@ -256,10 +256,15 @@ impl AurisApp {
                     .session
                     .midi_clip(clip)
                     .map_or(Ticks::ZERO, |c| c.start);
-                PitchClasses::of_key(self.project().harmony.key_at(start + p.at))
+                let position = start + p.at;
+                let harmony = &self.project().harmony;
+                (
+                    PitchClasses::of_key(harmony.key_at(position)),
+                    harmony.chord_at(position).map(PitchClasses::of_chord),
+                )
             })
-            .unwrap_or(PitchClasses::WHITE);
-        let sets = step_choices(key);
+            .unwrap_or((PitchClasses::WHITE, None));
+        let sets = step_choices(key, chord);
         let mut menu = menu;
         for (label, steps) in sets {
             menu = menu.toggle(
@@ -465,5 +470,18 @@ mod tests {
             (60, 64.0),
             (120, 60.0)
         ])));
+    }
+
+    #[test]
+    fn step_choices_lists_chord_first_when_present() {
+        let key = PitchClasses::from_classes([0, 2, 4, 6, 7, 9, 11]);
+        let chord = PitchClasses::from_classes([3, 6, 9, 11]);
+        let without = step_choices(key, None);
+        assert_eq!(without.len(), 4);
+        assert_eq!(without[0], (Key::MenuGlissandoKey, key));
+        let with = step_choices(key, Some(chord));
+        assert_eq!(with.len(), 5);
+        assert_eq!(with[0], (Key::MenuGlissandoChord, chord));
+        assert_eq!(with[1], (Key::MenuGlissandoKey, key));
     }
 }
