@@ -107,9 +107,7 @@ impl AurisApp {
     /// switch: a project window that is showing one is reused, and otherwise a fresh start
     /// screen opens on the guide — the same screen a launch shows, never a separate guide window.
     pub(crate) fn open_setup_guide(&mut self, cx: &mut Context<Self>) {
-        if self.song_workshop.is_none()
-            && let Some(chooser) = &mut self.project_chooser
-        {
+        if let Some(chooser) = &mut self.project_chooser {
             chooser.page = ChooserPage::Setup;
             let id = self.project_window;
             cx.notify();

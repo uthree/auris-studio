@@ -68,55 +68,13 @@ pub enum Icon {
     Undo,
     /// The song's past: Atelier's clock with its arrow turning back.
     History,
-    /// Speed: a lightning bolt, for the agent's fast mode.
-    Bolt,
     /// Step forward one edit: Undo's arrow, mirrored.
     Redo,
-    /// One star of a five-star rating, filled when the rating reaches it.
-    ///
-    /// Atelier's set has no star; this one is drawn on its grid and stroke, and the filled
-    /// form is the same outline with its inside painted, so a row of them reads as one scale.
-    Star {
-        /// Whether the rating reaches this star.
-        filled: bool,
-    },
 }
 
 /// An element that draws `icon` at `size`, centred in whatever box it is given.
 pub fn icon(icon: Icon, size: Pixels, color: Hsla) -> impl IntoElement + use<> {
     AtelierIcon::new(icon.source()).size(size).color(color)
-}
-
-/// Semantic tool identity, shared by chat logs and candidate activity summaries.
-pub(crate) fn tool_icon(name: &str) -> Icon {
-    let name = name.rsplit("__").next().unwrap_or(name);
-    if name.contains("sing") || name.contains("vocal") || name.contains("lyric") {
-        Icon::Microphone
-    } else if name.contains("instrument") || name.contains("soundfont") {
-        Icon::Keyboard
-    } else if name.contains("effect") || name.contains("mix") || name.contains("volume") {
-        Icon::Faders
-    } else if name.contains("audio") || name.contains("render") || name.contains("export") {
-        Icon::Wave
-    } else if name.contains("play") || name.contains("transport") {
-        Icon::Play
-    } else if name.contains("note")
-        || name.contains("phrase")
-        || name.contains("harmon")
-        || name.contains("compos")
-        || name.contains("track")
-        || name.contains("clip")
-    {
-        Icon::Notes
-    } else if name.contains("inspect") || name.contains("diagnos") || name.starts_with("get_") {
-        Icon::Inspector
-    } else if name.contains("read") || name.contains("record") || name.contains("reference") {
-        Icon::Log
-    } else if name.contains("search") || name.contains("list") {
-        Icon::Library
-    } else {
-        Icon::Knob
-    }
 }
 
 impl Icon {
@@ -129,15 +87,13 @@ impl Icon {
     pub fn source(self) -> IconSource {
         match self {
             Self::Sound(family) => IconSource::svg(sound_icon_path(family)),
-            Self::Star { filled: false } => IconSource::svg("icons/star.svg"),
-            Self::Star { filled: true } => IconSource::svg("icons/star-filled.svg"),
             other => other.atelier_name().into(),
         }
     }
 
     /// The Atelier symbol this icon is drawn with, for components that take an `IconName`
     /// rather than a source. A sound family's own drawing has no name; it answers with the
-    /// waveform every sound shares, and a star with the check.
+    /// waveform every sound shares.
     pub fn atelier_name(self) -> AtelierIconName {
         match self {
             Self::Sound(_) => AtelierIconName::Waveform,
@@ -170,9 +126,6 @@ impl Icon {
             Self::Undo => AtelierIconName::Undo,
             Self::History => AtelierIconName::History,
             Self::Redo => AtelierIconName::Redo,
-            Self::Bolt => AtelierIconName::Bolt,
-            // The nearest mark in the set: a rating is a judgement passed, as a check is.
-            Self::Star { .. } => AtelierIconName::Check,
         }
     }
 }

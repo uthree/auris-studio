@@ -280,6 +280,7 @@ impl TextField {
     /// What an editor opening on existing text wants: [`Self::new`] selects everything so a
     /// rename's first keystroke replaces the old name, and that is exactly wrong for a verse
     /// being extended — one key and the verse is gone.
+    #[cfg(test)]
     pub fn caret_to_end(&mut self) {
         self.move_caret(self.content.len(), false);
     }

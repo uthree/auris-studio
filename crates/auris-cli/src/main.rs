@@ -30,6 +30,7 @@ use auris_session::{
 /// from somewhere else. Text that came out of a *document* — a project's name, a track's — is
 /// still whatever the user typed, because that is their data and not this program's voice.
 const LANGUAGE: Language = Language::English;
+mod mcp_setup;
 mod music_analysis;
 
 fn main() -> ExitCode {
@@ -70,6 +71,7 @@ fn main() -> ExitCode {
         "voice-map" => voice_map(&args),
         "new" => new_project(&args),
         "collect" => with_path(&args, collect),
+        "mcp" => mcp_setup::run(&args),
         "help" | "-h" | "--help" => {
             print_usage();
             Ok(())

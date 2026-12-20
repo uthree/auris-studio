@@ -188,16 +188,6 @@ impl AssetSource for ProviderAssets {
     }
 }
 
-/// Resolve the connection provider rather than guessing from a model's name.
-pub(crate) fn provider_id<'a>(backend: &'a str, provider: &'a str) -> &'a str {
-    match backend {
-        "codex" => "openai",
-        "claude" | "opencode" | "antigravity" => backend,
-        _ if provider == "ollama" => "ollama",
-        _ => "api",
-    }
-}
-
 /// A monochrome provider mark that follows the current theme's foreground.
 pub(crate) fn provider_logo(provider: &str, color: Hsla) -> impl IntoElement + use<> {
     let path = match provider {
@@ -290,12 +280,5 @@ mod tests {
                 "{path} is empty"
             );
         }
-    }
-
-    #[test]
-    fn an_api_dialect_does_not_claim_to_be_the_openai_provider() {
-        assert_eq!(provider_id("rig", "openai"), "api");
-        assert_eq!(provider_id("codex", "ollama"), "openai");
-        assert_eq!(provider_id("claude", "openai"), "claude");
     }
 }

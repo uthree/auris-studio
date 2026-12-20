@@ -333,22 +333,28 @@ impl SettingsWindow {
         let schemes = self.scheme_choices();
         let selected = theme.scheme.clone();
         let font = self.appearance.font_family.clone();
-        let mut fonts = vec![(None, self.t(Key::UiFontDefault).to_owned(), String::new())];
-        fonts.extend(
-            self.font_families
-                .iter()
-                .cloned()
-                .map(|name| (Some(name.clone()), name, String::new())),
-        );
-        if let Some(name) = &font
-            && !self.font_families.contains(name)
-        {
-            fonts.push((
-                Some(name.clone()),
-                name.clone(),
-                self.t(Key::SettingUnavailable).to_owned(),
-            ));
-        }
+        let mono_font = self.appearance.mono_font_family.clone();
+        let font_choices = |selected_font: &Option<String>| {
+            let mut choices = vec![(None, self.t(Key::UiFontDefault).to_owned(), String::new())];
+            choices.extend(
+                self.font_families
+                    .iter()
+                    .cloned()
+                    .map(|name| (Some(name.clone()), name, String::new())),
+            );
+            if let Some(name) = selected_font
+                && !self.font_families.contains(name)
+            {
+                choices.push((
+                    Some(name.clone()),
+                    name.clone(),
+                    self.t(Key::SettingUnavailable).to_owned(),
+                ));
+            }
+            choices
+        };
+        let fonts = font_choices(&font);
+        let mono_fonts = font_choices(&mono_font);
         let custom = self
             .appearance
             .custom_schemes
@@ -372,6 +378,17 @@ impl SettingsWindow {
             |this, font, cx| {
                 let mut appearance = this.appearance.clone();
                 appearance.font_family = font;
+                this.apply_appearance_preferences(appearance, cx);
+            },
+            cx,
+        );
+        let mono_font_picker = self.dropdown(
+            "mono-font",
+            mono_fonts,
+            &mono_font,
+            |this, font, cx| {
+                let mut appearance = this.appearance.clone();
+                appearance.mono_font_family = font;
                 this.apply_appearance_preferences(appearance, cx);
             },
             cx,
@@ -433,6 +450,9 @@ impl SettingsWindow {
             .child(section_title(self.t(Key::UiFont), &theme))
             .child(font_picker)
             .child(note(self.t(Key::UiFontNote), &theme))
+            .child(section_title(self.t(Key::MonoFont), &theme))
+            .child(mono_font_picker)
+            .child(note(self.t(Key::MonoFontNote), &theme))
             .into_any_element()
     }
 

@@ -32,6 +32,7 @@ mod cancellation;
 mod catalog;
 pub mod composition_workflows;
 pub mod environment;
+pub mod live_bridge;
 pub mod phase_commands;
 pub mod runtime;
 pub mod score_input;

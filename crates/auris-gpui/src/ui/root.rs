@@ -195,16 +195,21 @@ impl Render for AurisApp {
         }
         if self.project_chooser.is_some() {
             self.main_was_active = window.is_window_active();
-            let title = self.t(if self.song_workshop.is_some() {
-                Key::WorkshopTitle
-            } else {
-                Key::ChooseProject
-            });
+            let title = self.t(Key::ChooseProject);
             if self.titled != title {
                 window.set_window_title(title);
                 self.titled = title.to_string();
             }
             return self.render_project_chooser(window, cx);
+        }
+        if self.agent_terminal.workshop.active {
+            self.main_was_active = window.is_window_active();
+            let title = self.t(Key::WorkshopTitle).trim_end_matches(['…', '.']);
+            if self.titled != title {
+                window.set_window_title(title);
+                self.titled = title.to_string();
+            }
+            return self.render_cli_workshop(window, cx);
         }
         if cfg!(target_os = "macos") && window.is_window_active() {
             let state = crate::menu::MenuState {
@@ -390,10 +395,7 @@ impl AurisApp {
     }
 
     pub(crate) fn modal_blocks_document_actions(&self) -> bool {
-        self.reference_score_claims_keys()
-            || self.export_dialog.is_some()
-            || self.export.is_some()
-            || self.prompt.is_some()
+        self.export_dialog.is_some() || self.export.is_some() || self.prompt.is_some()
     }
 
     /// Transient editors stay in the window that opened them.
@@ -518,20 +520,6 @@ impl AurisApp {
             .on_action(Self::window_listener(cx, Self::on_reveal_playhead))
             .on_action(Self::window_listener(cx, Self::on_zoom_out))
             .on_action(Self::window_listener(cx, Self::on_panic_stop))
-    }
-
-    /// Gesture and keyboard routing for an independent reference score.
-    pub(crate) fn reference_editor_input(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let root = div();
-        let root = if self.keys_are_claimed() {
-            root
-        } else {
-            self.note_editor_actions(root, cx)
-        };
-        root.on_mouse_move(cx.listener(Self::on_mouse_move))
-            .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_key_down(cx.listener(Self::on_key_down))
     }
 
     /// Shared action and gesture routing for every document window.
@@ -669,6 +657,18 @@ impl AurisApp {
                         |this, _: &actions::OpenLogFolder, _, cx| this.open_log_folder(cx),
                     ))
                     .on_action(Self::window_listener(cx, Self::on_toggle_agent))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_codex_desktop))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_claude_desktop))
+                    .on_action(Self::window_listener(
+                        cx,
+                        Self::on_open_in_antigravity_desktop,
+                    ))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_opencode_desktop))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_t3_code))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_codex_cli))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_claude_code_cli))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_antigravity_cli))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_opencode_cli))
                     .on_action(Self::window_listener(cx, Self::on_toggle_history))
                     .on_action(Self::window_listener(cx, Self::on_toggle_structure_lane))
                     .on_action(Self::window_listener(cx, Self::on_toggle_key_lane))
@@ -988,7 +988,7 @@ impl AurisApp {
             Panel::Mixer => self.render_mixer(window, cx).into_any_element(),
             Panel::Inspector => self.render_inspector(window, cx).into_any_element(),
             Panel::Log => self.render_log(window, cx).into_any_element(),
-            Panel::Agent => self.render_agent_chat(window, cx).into_any_element(),
+            Panel::Agent => self.render_agent_panel(window, cx),
             Panel::History => self.render_history(window, cx).into_any_element(),
         }
     }
@@ -1670,7 +1670,7 @@ impl AurisApp {
     /// that it is not going to be understood.
     fn render_drop_ring(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let accent = self.theme.accent;
-        let agent_bounds = self.agent_chat.drop_bounds.clone();
+        let agent_bounds = self.agent_terminal.drop_bounds.clone();
         let agent_visible =
             self.panels.is_open(Panel::Agent) && !self.panels.is_detached(Panel::Agent);
         div()
@@ -1720,12 +1720,12 @@ impl AurisApp {
         if self.panels.is_open(Panel::Agent)
             && !self.panels.is_detached(Panel::Agent)
             && self
-                .agent_chat
+                .agent_terminal
                 .drop_bounds
                 .get()
                 .is_some_and(|bounds| bounds.contains(&window.mouse_position()))
+            && self.agent_terminal_accept_drop(paths, window, cx)
         {
-            self.agent_attach_files(paths, cx);
             cx.stop_propagation();
             return;
         }
@@ -2433,11 +2433,9 @@ impl AurisApp {
             self.prompt_key(event, window, cx)
         } else if self.timbre_map.open && self.timbre_map.search_focused {
             self.timbre_search_key(event, cx)
-        } else if self.library_search_focused {
-            // Atelier's input takes the search box's keys before they get here.
-            false
         } else {
-            self.agent_key(event, window, cx)
+            // Atelier's search input and the embedded CLI terminal handle their own keys/IME.
+            false
         };
         if handled {
             cx.stop_propagation();
@@ -3988,6 +3986,87 @@ impl AurisApp {
     ) {
         self.toggle_panel(Panel::Agent);
         cx.notify();
+    }
+
+    fn on_open_in_codex_desktop(
+        &mut self,
+        _: &actions::OpenInCodexDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::CodexDesktop, cx);
+    }
+
+    fn on_open_in_claude_desktop(
+        &mut self,
+        _: &actions::OpenInClaudeDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::ClaudeDesktop, cx);
+    }
+
+    fn on_open_in_antigravity_desktop(
+        &mut self,
+        _: &actions::OpenInAntigravityDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityDesktop, cx);
+    }
+
+    fn on_open_in_opencode_desktop(
+        &mut self,
+        _: &actions::OpenInOpenCodeDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeDesktop, cx);
+    }
+
+    fn on_open_in_t3_code(
+        &mut self,
+        _: &actions::OpenInT3Code,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::T3Code, cx);
+    }
+
+    fn on_open_in_codex_cli(
+        &mut self,
+        _: &actions::OpenInCodexCli,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::CodexCli, cx);
+    }
+
+    fn on_open_in_claude_code_cli(
+        &mut self,
+        _: &actions::OpenInClaudeCodeCli,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::ClaudeCodeCli, cx);
+    }
+
+    fn on_open_in_antigravity_cli(
+        &mut self,
+        _: &actions::OpenInAntigravityCli,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityCli, cx);
+    }
+
+    fn on_open_in_opencode_cli(
+        &mut self,
+        _: &actions::OpenInOpenCodeCli,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeCli, cx);
     }
 
     fn on_toggle_history(

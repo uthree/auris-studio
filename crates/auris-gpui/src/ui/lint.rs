@@ -149,8 +149,6 @@ impl AurisApp {
             && !self.choosing_export
             && self.export.as_ref().is_none_or(|e| e.result.is_some())
             && self.auto_sing.is_none()
-            && !self.agent_chat.busy
-            && !self.agent_vocal_busy()
             && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2)
     }
 
@@ -319,22 +317,18 @@ impl AurisApp {
         cx.notify();
     }
 
-    /// Hands one problem to the agent as an ordinary message, opening its panel.
+    /// Hands one problem to the embedded CLI agent panel.
     pub(crate) fn ask_agent_about_lint(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(diagnostic) = self.lint.report.find(id).cloned() else {
             return;
         };
         let text = self.problems_ui().agent_prompt(&diagnostic);
-        self.show_panel(crate::dock::Panel::Agent);
-        let length = self.agent_chat.input.content().len();
-        self.agent_chat.input.replace(0..length, &text);
-        self.agent_send();
-        cx.notify();
+        self.agent_terminal_send_prompt(&text, cx);
     }
 
-    /// Whether an agent could be asked: a model is configured.
+    /// Whether a CLI coding agent is available to ask about a problem.
     pub(crate) fn lint_agent_available(&self) -> bool {
-        self.settings.agent.is_configured()
+        self.any_cli_agent_available()
     }
 
     /// Selects the problem's track and clip and scrolls the lanes to it.

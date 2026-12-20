@@ -52,11 +52,7 @@ impl SettingsWindow {
                         this.personalization.digest = None;
                         if save {
                             this.status = this.t(Key::PreferenceSaved).to_owned();
-                            let _ = this.app.update(cx, |app, cx| {
-                                if let Some(workshop) = &app.song_workshop {
-                                    workshop
-                                        .send(auris_agent::workshop::Command::ReloadPreferences);
-                                }
+                            let _ = this.app.update(cx, |_, cx| {
                                 cx.notify();
                             });
                         }

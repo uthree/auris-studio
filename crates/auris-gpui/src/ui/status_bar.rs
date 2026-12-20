@@ -147,7 +147,7 @@ impl AurisApp {
                     cx.listener(|this, _, window, cx| {
                         if let Some(path) = this.external_change.take() {
                             this.set_status(String::new());
-                            this.accept_agent_changes(path, cx);
+                            this.reload_external_changes_at(path, cx);
                             window.focus(&this.focus);
                         }
                         cx.notify();
@@ -221,13 +221,8 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let open = self.panels.is_open(panel);
-        let agent_status = match panel {
-            Panel::Agent if !open => {
-                let status = self.agent_chat.panel_status();
-                (status != crate::ui::agent_chat::AgentPanelStatus::Idle).then_some(status)
-            }
-            _ => None,
-        };
+        let agent_running =
+            panel == Panel::Agent && !open && self.agent_terminal.has_running_tab(cx);
         // The log is the one panel that is closed by default, so it is the one panel that has to
         // be able to say *look at me*. Nothing else on screen reports a warning, and a warning
         // nobody sees is the same as one that was never written: a font that could not be found,
@@ -246,14 +241,7 @@ impl AurisApp {
                 theme.warning
             });
         let open_problems = lint_mark.is_some() && !unread;
-        let tooltip_label = match agent_status {
-            Some(status) => format!(
-                "{} · {}",
-                self.t(self.shown_panel_label(panel)),
-                self.t(status.label())
-            ),
-            None => self.t(self.shown_panel_label(panel)).to_string(),
-        };
+        let tooltip_label = self.t(self.shown_panel_label(panel)).to_string();
         let shortcut = self.keystroke_for(panel.command());
 
         let id = ("panel-switch", panel as usize);
@@ -277,30 +265,16 @@ impl AurisApp {
                         cx.notify();
                     })),
             )
-            .when_some(agent_status, |switch, status| {
-                let colour = match status {
-                    crate::ui::agent_chat::AgentPanelStatus::Running
-                    | crate::ui::agent_chat::AgentPanelStatus::Completed => theme.accent,
-                    crate::ui::agent_chat::AgentPanelStatus::Pending => theme.warning,
-                    crate::ui::agent_chat::AgentPanelStatus::Failed => theme.danger,
-                    crate::ui::agent_chat::AgentPanelStatus::Idle => theme.text_faint,
-                };
-                let selector = format!("agent-panel-state-{}", status.slug());
+            .when(agent_running, |switch| {
                 switch.child(
                     div()
-                        .debug_selector(move || selector.clone())
+                        .debug_selector(|| "agent-panel-state-running".to_owned())
                         .absolute()
                         .top(px(-1.0))
                         .right(px(-1.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(10.0))
+                        .size(px(8.0))
                         .rounded_full()
-                        .bg(colour)
-                        .text_size(px(7.0))
-                        .text_color(theme.text_on(colour))
-                        .child(status.mark()),
+                        .bg(theme.accent),
                 )
             })
             .when_some(lint_mark.filter(|_| !unread), |switch, colour| {

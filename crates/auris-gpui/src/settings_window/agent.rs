@@ -1589,7 +1589,7 @@ pub(super) mod tests {
             .unwrap();
         app.read_with(cx, |this, _| {
             assert_eq!(this.settings.agent.max_tool_failures, Some(8));
-            assert_eq!(this.agent_chat.preferences().tool_failure_limit(), 8);
+            assert_eq!(this.settings.agent.tool_failure_limit(), 8);
         });
     }
 
@@ -1619,7 +1619,7 @@ pub(super) mod tests {
             })
             .unwrap();
         app.read_with(cx, |this, _| {
-            assert_eq!(this.agent_chat.preferences().tool_call_limit(), 2000);
+            assert_eq!(this.settings.agent.tool_call_limit(), 2000);
         });
     }
 
@@ -1715,8 +1715,6 @@ pub(super) mod tests {
                 url: "https://example.invalid/v1".into(),
                 ..Default::default()
             };
-            this.agent_chat
-                .load_preferences(&this.settings.agent.clone());
             this.open_settings(cx);
         });
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
@@ -1736,10 +1734,7 @@ pub(super) mod tests {
             assert_eq!(this.settings.agent.backend, "antigravity");
             assert_eq!(this.settings.agent.model, "agy-fixture");
             assert_eq!(this.settings.agent.opencode_path, "C:/Tools/opencode.exe");
-            assert_eq!(
-                this.agent_chat.preferences().antigravity_path,
-                "C:/Tools/agy.exe"
-            );
+            assert_eq!(this.settings.agent.antigravity_path, "C:/Tools/agy.exe");
             assert_eq!(this.settings.agent.url, "https://example.invalid/v1");
         });
     }
@@ -1801,8 +1796,6 @@ pub(super) mod tests {
             this.settings.agent.system_prompt = "Original instructions".into();
             this.settings.agent.opencode_path = "C:/Tools/opencode.exe".into();
             this.settings.agent.antigravity_path = "C:/Tools/agy.exe".into();
-            this.agent_chat
-                .load_preferences(&this.settings.agent.clone());
             this.open_settings(cx);
         });
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
@@ -1840,7 +1833,6 @@ pub(super) mod tests {
             .unwrap();
         app.read_with(cx, |this, _| {
             assert_eq!(this.settings.agent.system_prompt, expected);
-            assert_eq!(this.agent_chat.preferences().system_prompt, expected);
             assert_eq!(this.settings.agent.opencode_path, "C:/Tools/opencode.exe");
             assert_eq!(this.settings.agent.antigravity_path, "C:/Tools/agy.exe");
         });
@@ -1898,11 +1890,6 @@ pub(super) mod tests {
             assert_eq!(this.settings.agent.url, "https://example.invalid/v1");
             assert_eq!(this.settings.agent.api_key_env, "RIG_KEY");
             assert_eq!(this.settings.agent.model, "codex-model");
-            assert_eq!(this.agent_chat.backend, "codex");
-            assert_eq!(
-                this.agent_chat.preferences().codex_path,
-                "C:\\Tools\\codex.exe"
-            );
         });
     }
 
@@ -1941,10 +1928,7 @@ pub(super) mod tests {
         app.read_with(cx, |this, _| {
             assert_eq!(this.settings.agent.backend, "claude");
             assert_eq!(this.settings.agent.model, "claude-model");
-            assert_eq!(
-                this.agent_chat.preferences().claude_path,
-                "C:/Tools/claude.exe"
-            );
+            assert_eq!(this.settings.agent.claude_path, "C:/Tools/claude.exe");
             assert_eq!(this.settings.agent.codex_path, "C:/Tools/codex.exe");
             assert_eq!(this.settings.agent.url, "https://example.invalid/v1");
             assert_eq!(
@@ -1982,10 +1966,7 @@ pub(super) mod tests {
             assert_eq!(this.settings.agent.backend, "opencode");
             assert_eq!(this.settings.agent.model, "provider/model");
             assert_eq!(this.settings.agent.url, "https://example.invalid/v1");
-            assert_eq!(
-                this.agent_chat.preferences().opencode_path,
-                "C:/Tools/opencode.exe"
-            );
+            assert_eq!(this.settings.agent.opencode_path, "C:/Tools/opencode.exe");
         });
     }
 
@@ -2000,14 +1981,10 @@ pub(super) mod tests {
                 url: "http://127.0.0.1:1".into(),
                 ..Default::default()
             };
-            this.agent_chat
-                .load_preferences(&this.settings.agent.clone());
-            this.agent_chat.models_error = Some("offline fixture".into());
             this.panels.show(crate::dock::Panel::Agent);
             this.open_settings(cx);
         });
         crate::harness::paint(&app, cx);
-        assert!(cx.debug_bounds("agent-model").is_some());
         assert!(cx.debug_bounds("agent-url").is_none());
         assert!(cx.debug_bounds("agent-provider").is_none());
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
@@ -2052,7 +2029,6 @@ pub(super) mod tests {
         app.update(cx, |this, _| {
             this.settings.agent.model = "second".into();
             this.settings.agent.policy.mode = auris_session::agent_policy::Mode::Plan;
-            this.agent_chat.busy = true;
         });
         click_visible_control("agent-apply", cx);
         app.read_with(cx, |this, _| {
@@ -2068,11 +2044,6 @@ pub(super) mod tests {
                 this.settings.agent.policy.mode,
                 auris_session::agent_policy::Mode::Plan
             );
-            assert!(
-                this.agent_chat.busy,
-                "applying settings keeps the current turn running"
-            );
-            assert_eq!(this.agent_chat.chosen_model, "second");
         });
         handle
             .update(cx, |this, _, cx| {
@@ -2189,8 +2160,6 @@ pub(super) mod tests {
                 url: "http://127.0.0.1:11434".to_string(),
                 ..Default::default()
             };
-            this.agent_chat
-                .load_preferences(&this.settings.agent.clone());
             this.open_settings(cx);
         });
         let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
@@ -2226,15 +2195,8 @@ pub(super) mod tests {
                 (
                     this.settings.agent.provider.as_str(),
                     this.settings.agent.url.as_str(),
-                    this.agent_chat.provider_openai,
-                    this.agent_chat.url_field.content(),
                 ),
-                (
-                    "ollama",
-                    "http://127.0.0.1:11434",
-                    false,
-                    "http://127.0.0.1:11434",
-                )
+                ("ollama", "http://127.0.0.1:11434")
             );
         });
     }

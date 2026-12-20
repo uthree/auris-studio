@@ -673,11 +673,11 @@ fn validate_servers(status: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_tools(message: &Value) -> Result<(), String> {
+fn validate_tools(message: &Value, expect_tools: bool) -> Result<(), String> {
     let tools = message["tools"]
         .as_array()
         .ok_or("Claude Code did not return its tool catalog")?;
-    if tools.is_empty()
+    if (expect_tools && tools.is_empty())
         || tools
             .iter()
             .any(|tool| tool.as_str().is_none_or(|name| tool_name(name).is_none()))
@@ -804,7 +804,10 @@ async fn receive_turn_tracked(
             continue;
         }
         match message["type"].as_str().unwrap_or_default() {
-            "system" if message["subtype"] == "init" => validate_tools(&message)?,
+            "system" if message["subtype"] == "init" => {
+                let expect_tools = !ToolHost::new(bridge.clone()).offered().is_empty();
+                validate_tools(&message, expect_tools)?;
+            }
             "system" if message["subtype"] == "compact_boundary" => {
                 let meta = &message["compact_metadata"];
                 // Keep only counters and the trigger, never the summary or message IDs.
@@ -1073,17 +1076,20 @@ mod tests {
         }
         assert!(
             validate_tools(
-                &json!({"tools":["mcp__auris_live__add_track", "mcp__auris_live__generate_phrase", "mcp__auris_live__inspect_performance", "mcp__auris_live__set_performance"]})
+                &json!({"tools":["mcp__auris_live__add_track", "mcp__auris_live__generate_phrase", "mcp__auris_live__inspect_performance", "mcp__auris_live__set_performance"]}),
+                true,
             )
             .is_ok()
         );
+        assert!(validate_tools(&json!({"tools":[]}), false).is_ok());
+        assert!(validate_tools(&json!({"tools":["mcp__other__add_track"]}), false).is_err());
         for tools in [
             json!([]),
             json!(["Agent"]),
             json!(["mcp__other__add_track"]),
             json!(["mcp__auris_live__missing"]),
         ] {
-            assert!(validate_tools(&json!({"tools":tools})).is_err());
+            assert!(validate_tools(&json!({"tools":tools}), true).is_err());
         }
     }
 
@@ -1160,7 +1166,8 @@ mod tests {
         assert!(!prompt(&args).contains("Native shell and file tools are available"));
         assert!(
             validate_tools(
-                &json!({"tools":["Bash","Read","Edit","mcp__auris_live__inspect_project"]})
+                &json!({"tools":["Bash","Read","Edit","mcp__auris_live__inspect_project"]}),
+                true,
             )
             .is_ok()
         );

@@ -636,10 +636,68 @@ pub struct AgentPreferences {
     pub url: String,
     /// Environment variable holding the API key. Empty means no key.
     pub api_key_env: String,
+    /// Preferred external coding agent desktop app launched from Auris Studio.
+    #[serde(default)]
+    pub external_agent: ExternalAgentApp,
     /// Live tools left out of the catalog a worker offers its model, by tool name. Never saved:
     /// a caller that runs a narrower agent, such as a workshop composer, sets it on its own copy.
     #[serde(skip)]
     pub withheld_tools: Vec<String>,
+}
+
+/// Preferred external coding agent opened from Auris Studio for live MCP collaboration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalAgentApp {
+    /// OpenAI Codex Desktop app (`codex://new?prompt=...`).
+    #[default]
+    CodexDesktop,
+    /// Anthropic Claude Desktop app (`claude://code/new` / `claude://claude.ai/new`).
+    ClaudeDesktop,
+    /// Google Antigravity Desktop app (`antigravity://open?prompt=...`).
+    AntigravityDesktop,
+    /// OpenCode Desktop app (`opencode://open-project?directory=...`).
+    OpenCodeDesktop,
+    /// T3 Code desktop app (`t3 app` + `t3 thread start`).
+    T3Code,
+    /// OpenAI Codex CLI opened in a fresh terminal window (`codex <prompt>`).
+    CodexCli,
+    /// Anthropic Claude Code CLI opened in a fresh terminal window (`claude --mcp-config ... <prompt>`).
+    ClaudeCodeCli,
+    /// Google Antigravity CLI opened in a fresh terminal window (`agy -i <prompt>`).
+    AntigravityCli,
+    /// OpenCode CLI opened in a fresh terminal window (`opencode --prompt <prompt>`).
+    OpenCodeCli,
+}
+
+impl ExternalAgentApp {
+    /// All supported external agents in priority order (desktop apps first, then CLIs).
+    pub const ALL: [Self; 9] = [
+        Self::CodexDesktop,
+        Self::ClaudeDesktop,
+        Self::AntigravityDesktop,
+        Self::OpenCodeDesktop,
+        Self::T3Code,
+        Self::CodexCli,
+        Self::ClaudeCodeCli,
+        Self::AntigravityCli,
+        Self::OpenCodeCli,
+    ];
+
+    /// Display name (product names stay in English across locales).
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::CodexDesktop => "Codex Desktop",
+            Self::ClaudeDesktop => "Claude Desktop",
+            Self::AntigravityDesktop => "Antigravity Desktop",
+            Self::OpenCodeDesktop => "OpenCode Desktop",
+            Self::T3Code => "T3 Code",
+            Self::CodexCli => "Codex CLI",
+            Self::ClaudeCodeCli => "Claude Code (CLI)",
+            Self::AntigravityCli => "Antigravity CLI",
+            Self::OpenCodeCli => "OpenCode CLI",
+        }
+    }
 }
 
 /// A configured API connection, independent of the currently selected model's runtime.

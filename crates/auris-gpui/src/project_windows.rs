@@ -56,6 +56,60 @@ fn projects(cx: &App) -> Vec<Entity<AurisApp>> {
         .collect()
 }
 
+/// Every open project document across all windows, paired with whether it is the active tab in
+/// the active window (falling back to the first window's active tab when unfocused).
+pub(crate) fn open_projects_with_active(cx: &App) -> Vec<(Entity<AurisApp>, bool)> {
+    let active_window = cx.active_window().map(|handle| handle.window_id());
+    let mut result = Vec::new();
+    let mut marked_active = false;
+    for window in cx.windows() {
+        let is_front_window = Some(window.window_id()) == active_window;
+        if let Some(tabs_handle) = window.downcast::<ProjectTabs>() {
+            if let Ok(tabs) = tabs_handle.read(cx) {
+                for (index, entity) in tabs.projects.iter().enumerate() {
+                    let is_active = is_front_window && index == tabs.active;
+                    if is_active {
+                        marked_active = true;
+                    }
+                    result.push((entity.clone(), is_active));
+                }
+            }
+        } else if let Some(app_handle) = window.downcast::<AurisApp>() {
+            let entity = app_handle.entity(cx);
+            if let Ok(entity) = entity {
+                let is_active = is_front_window;
+                if is_active {
+                    marked_active = true;
+                }
+                result.push((entity, is_active));
+            }
+        }
+    }
+    if !marked_active
+        && let Some(first_active) = cx.windows().into_iter().find_map(|window| {
+            if let Some(tabs_handle) = window.downcast::<ProjectTabs>() {
+                tabs_handle
+                    .read(cx)
+                    .ok()
+                    .map(|tabs| tabs.active().entity_id())
+            } else {
+                window
+                    .downcast::<AurisApp>()
+                    .and_then(|handle| handle.entity(cx).ok())
+                    .map(|entity| entity.entity_id())
+            }
+        })
+    {
+        for (entity, active) in &mut result {
+            if entity.entity_id() == first_active {
+                *active = true;
+                break;
+            }
+        }
+    }
+    result
+}
+
 /// Which project listens to the MIDI keyboards, out of every open one and whether its audio
 /// output is asleep.
 ///
@@ -74,7 +128,7 @@ pub(crate) fn midi_listener<Id: Copy + PartialEq>(
         .or_else(|| projects.first().map(|(id, _)| *id))
 }
 
-fn activate(project: &Entity<AurisApp>, cx: &mut App) {
+pub(crate) fn activate(project: &Entity<AurisApp>, cx: &mut App) {
     let owner = project.read(cx).project_tabs.clone();
     let id = project.entity_id();
     if let Some(owner) = owner {
@@ -136,10 +190,7 @@ pub(crate) fn open_in(path: Option<PathBuf>, preferred: Option<WindowId>, cx: &m
             let _ = target.update(cx, |tabs, window, cx| {
                 if let Some(path) = path.as_ref() {
                     let reused = tabs.active().update(cx, |view, cx| {
-                        if view.project_chooser.is_some()
-                            && view.song_workshop.is_none()
-                            && view.opening_project.is_none()
-                        {
+                        if view.project_chooser.is_some() && view.opening_project.is_none() {
                             view.open_project_at(path.clone(), cx);
                             true
                         } else {
@@ -309,9 +360,6 @@ impl AurisApp {
                 .session
                 .set_japanese_dictionary(settings.japanese_dictionary.as_deref());
         }
-        if !self.agent_operation_busy() && self.agent_chat.preferences() == self.settings.agent {
-            self.agent_chat.load_preferences(&settings.agent);
-        }
         *self.settings_baseline.borrow_mut() = settings.clone();
         self.settings = settings;
         self.settings.window = placement;
@@ -401,45 +449,6 @@ impl AurisApp {
         let frontmost = front(cx.active_window(), cx)
             .or_else(|| front(windows(cx).first().map(|window| (*window).into()), cx));
         midi_listener(&open, frontmost).is_none_or(|listener| listener == me)
-    }
-
-    /// Puts every project's realtime audio to sleep, this one's included, so that something
-    /// outside them all — a reference editor recording — can hold the hardware.
-    pub(crate) fn release_all_audio(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Err(error) = self.session.set_audio_suspended(true) {
-            self.report_session_error(&error);
-            return false;
-        }
-        self.stop_audition();
-        self.release_physical_preview();
-        self.session.set_midi_input(false);
-        if !installed(cx) {
-            return true;
-        }
-        for project in projects(cx) {
-            if project.entity_id() == cx.entity_id() {
-                continue;
-            }
-            let result = project.update(cx, |view, cx| {
-                let result = view.session.set_audio_suspended(true);
-                if result.is_ok() {
-                    view.stop_audition();
-                    view.release_physical_preview();
-                }
-                cx.notify();
-                result
-            });
-            if let Err(error) = result {
-                let message = if matches!(error, auris_session::SessionError::RecordingInProgress) {
-                    self.t(auris_i18n::Key::OtherProjectRecording).to_string()
-                } else {
-                    crate::i18n::error_text(&error, self.language())
-                };
-                self.set_failed_status(message);
-                return false;
-            }
-        }
-        true
     }
 
     pub(crate) fn acquire_audio(&mut self, cx: &mut Context<Self>) -> bool {
