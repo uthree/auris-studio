@@ -18,6 +18,7 @@ use auris_agent::live_bridge::{
     REQUEST_TIMEOUT, TransportAction, WireRequest, constant_time_eq, is_panel_only_tool,
     read_json_line, write_json_line,
 };
+use auris_i18n::Key;
 use auris_session::agent_policy::{Decision, Operation};
 use auris_session::live_agent::{AgentJob, AgentResult, AgentStep, Command};
 use auris_session::prelude::*;
@@ -47,6 +48,7 @@ enum PendingWork {
     },
     AgentJob {
         project: Entity<AurisApp>,
+        action_name: String,
         revision: u64,
         owns_agent_request: bool,
         cancel: Arc<AtomicBool>,
@@ -344,6 +346,10 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sen
     let _ = write_json_line(&mut stream, &response);
 }
 
+fn set_live_mcp_status(view: &mut AurisApp, key: Key, action: &str) {
+    view.set_status(view.t(key).replace("{action}", action));
+}
+
 pub(crate) fn window_id_string(id: EntityId) -> String {
     format!("tab-{}", id.as_u64())
 }
@@ -583,11 +589,13 @@ fn handle_request(
                                 }
                                 view.session.play();
                             }
+                            set_live_mcp_status(view, Key::LiveMcpApplied, "play");
                             cx.notify();
                             Ok((sought, Some(true)))
                         }
                         TransportAction::Stop => {
                             view.session.stop();
+                            set_live_mcp_status(view, Key::LiveMcpApplied, "stop");
                             cx.notify();
                             Ok((None, Some(false)))
                         }
@@ -595,6 +603,7 @@ fn handle_request(
                             let tick = bar_to_tick(&view.session.project().signatures, *bar)?;
                             view.seek(tick);
                             view.reveal_playhead();
+                            set_live_mcp_status(view, Key::LiveMcpApplied, "seek");
                             cx.notify();
                             Ok((Some(tick), None))
                         }
@@ -674,6 +683,7 @@ fn handle_project_action(
                     existing.update(cx, |view, cx| {
                         view.project_chooser = None;
                         view.new_project();
+                        set_live_mcp_status(view, Key::LiveMcpApplied, "new");
                         cx.notify();
                     });
                     crate::project_windows::activate(&existing, cx);
@@ -700,6 +710,10 @@ fn handle_project_action(
                 });
                 match created {
                     Ok(entity) => {
+                        entity.update(cx, |view, cx| {
+                            set_live_mcp_status(view, Key::LiveMcpApplied, "new");
+                            cx.notify();
+                        });
                         return BridgeResponse::ok(BridgePayload::Context {
                             context: project_context(&entity, true, cx),
                         });
@@ -719,6 +733,7 @@ fn handle_project_action(
                     entity.update(cx, |view, cx| {
                         view.project_chooser = None;
                         view.new_project();
+                        set_live_mcp_status(view, Key::LiveMcpApplied, "new");
                         cx.notify();
                     });
                     BridgeResponse::ok(BridgePayload::Context {
@@ -794,6 +809,7 @@ fn handle_project_action(
                 view.resync_selection();
                 view.cancel_auto_sing();
                 view.invalidate_sung_previews();
+                set_live_mcp_status(view, Key::LiveMcpApplied, "open");
                 cx.notify();
                 Ok(())
             });
@@ -825,6 +841,7 @@ fn handle_project_action(
                 view.session
                     .save(&path)
                     .map_err(|error| error.to_string())?;
+                set_live_mcp_status(view, Key::LiveMcpApplied, "save");
                 cx.notify();
                 Ok(())
             });
@@ -851,6 +868,7 @@ fn handle_project_action(
                     .save_as(&dest)
                     .map_err(|error| error.to_string())?;
                 view.project_chooser = None;
+                set_live_mcp_status(view, Key::LiveMcpApplied, "save_as");
                 cx.notify();
                 Ok(())
             });
@@ -939,7 +957,7 @@ fn dispatch_command(
     let should_tag_history = operation.mutating && !matches!(parsed, Command::History { .. });
 
     if parsed.needs_worker() {
-        let started = entity.update(cx, |view, _| {
+        let started = entity.update(cx, |view, cx| {
             let mut owns_agent_request = false;
             if operation.mutating {
                 view.cancel_auto_sing();
@@ -952,7 +970,11 @@ fn dispatch_command(
             }
             let revision = view.session.revision();
             match view.session.begin_agent_job(parsed, view.settings.clone()) {
-                Ok(job) => Ok::<_, String>((revision, owns_agent_request, job)),
+                Ok(job) => {
+                    set_live_mcp_status(view, Key::LiveMcpRunning, &action_name);
+                    cx.notify();
+                    Ok::<_, String>((revision, owns_agent_request, job))
+                }
                 Err(error) => {
                     if owns_agent_request {
                         view.session.end_agent_request();
@@ -965,6 +987,7 @@ fn dispatch_command(
             Ok((revision, owns_agent_request, job)) => match spawn_job_thread(job) {
                 Ok((cancel, receiver)) => Some(PendingWork::AgentJob {
                     project: entity,
+                    action_name,
                     revision,
                     owns_agent_request,
                     cancel,
@@ -1018,9 +1041,11 @@ fn dispatch_command(
     }
 
     if let Some(request) = parsed.listening_request() {
-        let started = entity.update(cx, |view, _| {
+        let started = entity.update(cx, |view, cx| {
             let revision = view.session.revision();
             let job = view.session.begin_listening_request(&request)?;
+            set_live_mcp_status(view, Key::LiveMcpRunning, "listen");
+            cx.notify();
             Ok::<_, String>((revision, job))
         });
         return match started {
@@ -1122,6 +1147,7 @@ fn dispatch_command(
             view.cancel_auto_sing();
             view.invalidate_sung_previews();
             view.reset_drum_analysis();
+            set_live_mcp_status(view, Key::LiveMcpApplied, &action_name);
             cx.notify();
         }
         (result, new_revision)
@@ -1151,6 +1177,7 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
         PendingWork::DeferredDrag { request, reply, .. } => handle_request(request, reply, cx),
         PendingWork::AgentJob {
             project,
+            action_name,
             revision,
             owns_agent_request,
             cancel,
@@ -1162,6 +1189,7 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                 Err(TryRecvError::Empty) => {
                     return Some(PendingWork::AgentJob {
                         project,
+                        action_name,
                         revision,
                         owns_agent_request,
                         cancel,
@@ -1207,6 +1235,8 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                         if owns_agent_request {
                             view.session.end_agent_request();
                         }
+                        set_live_mcp_status(view, Key::LiveMcpApplied, &action_name);
+                        cx.notify();
                         Next::Done(Ok(text), after_rev)
                     }
                     Err(error) => {
@@ -1221,6 +1251,7 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                 Next::Spawn(job, next_rev) => match spawn_job_thread(job) {
                     Ok((next_cancel, next_rx)) => Some(PendingWork::AgentJob {
                         project,
+                        action_name,
                         revision: next_rev,
                         owns_agent_request,
                         cancel: next_cancel,
@@ -1339,7 +1370,7 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
             };
             let window_id = window_id_string(project.entity_id());
             let final_outcome: Result<(serde_json::Value, u64), String> =
-                project.update(cx, |view, _| {
+                project.update(cx, |view, cx| {
                     if view.session.revision() != revision {
                         return Err(
                             "The project changed while listen was rendering; retry listen".into(),
@@ -1347,6 +1378,8 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                     }
                     let audition = outcome.and_then(|res| view.session.continue_listening(res))?;
                     let value = serde_json::to_value(audition).map_err(|e| e.to_string())?;
+                    set_live_mcp_status(view, Key::LiveMcpApplied, "listen");
+                    cx.notify();
                     Ok((value, view.session.revision()))
                 });
             match final_outcome {
@@ -1771,6 +1804,11 @@ mod tests {
             panic!("expected Context from Project::Save");
         };
         assert!(!resaved.window.dirty);
+        let active_status = tabs.read_with(cx, |t, cx| t.active().read(cx).status.clone());
+        assert!(
+            active_status.contains("save"),
+            "expected live MCP status after save, got: {active_status:?}"
+        );
 
         // 4. Opening the already-open project focuses its tab rather than duplicating it.
         let tab_count_before = tabs.read_with(cx, |t, _| t.projects.len());
