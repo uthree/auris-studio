@@ -1340,7 +1340,31 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
-            return panel.child(self.render_startup(cx));
+            let colors = crate::gpui_android::palette();
+            return panel
+                .bg(rgb(colors.background))
+                .text_color(rgb(colors.text))
+                // Android draws light system icons over our edge-to-edge surface.
+                // Keep the same dark safe areas as the editor, including on API 29.
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(top)
+                        .bg(rgb(0x171b24)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_0()
+                        .w_full()
+                        .h(bottom)
+                        .bg(rgb(0x171b24)),
+                )
+                .child(self.render_startup(colors, cx));
         }
         #[cfg(target_os = "android")]
         if self.projects.is_some()

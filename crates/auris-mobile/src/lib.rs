@@ -73,6 +73,9 @@ mod attachment_feedback;
 mod gpui_agent;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/glass_palette.rs"]
+mod glass_palette;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_android;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 #[path = "../../auris-gpui/src/log_ring.rs"]

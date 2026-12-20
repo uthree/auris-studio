@@ -53,7 +53,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static native void previewSearch(String value);
-    private static native void updateTextConfiguration(float logicalPixels, String languageTag);
+    private static native void updateTextConfiguration(float logicalPixels, String languageTag, boolean dark);
     private static native void composerHeight(int heightDp);
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
@@ -210,9 +210,11 @@ public final class SketchActivity extends NativeActivity {
     // Convert a 16sp body size to GPUI logical pixels using Android's current font curve.
     private void publishTextConfiguration() {
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+        boolean dark = isDarkMode(this);
+        refreshComposerColors(dark);
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
-            getResources().getConfiguration().getLocales().get(0).toLanguageTag());
+            getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark);
     }
 
     @Override
@@ -994,13 +996,17 @@ public final class SketchActivity extends NativeActivity {
         AgentCredentials.write(this, endpoint, credential);
     }
 
+    private static boolean isDarkMode(Context context) {
+        return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                != Configuration.UI_MODE_NIGHT_NO;
+    }
+
     // The Activity handles uiMode without restarting. Resolve the theme for each
     // new dialog, keeping any in-progress IME composition in the existing one.
     static AlertDialog.Builder systemDialog(Context context) {
-        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        int theme = mode == Configuration.UI_MODE_NIGHT_NO
-                ? android.R.style.Theme_Material_Light_Dialog_Alert
-                : android.R.style.Theme_Material_Dialog_Alert;
+        int theme = isDarkMode(context)
+                ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert;
         return new AlertDialog.Builder(context, theme);
     }
 
@@ -1047,6 +1053,18 @@ public final class SketchActivity extends NativeActivity {
     // NativeActivity owns the surface input queue. Give the focused composer a
     // separate input connection so Japanese composition and selection stay native.
     private android.widget.PopupWindow composer;
+    private java.util.function.Consumer<int[]> applyComposerColors;
+
+    private static native int[] composerColors(boolean dark);
+
+    private void refreshComposerColors(boolean dark) {
+        if (applyComposerColors != null) applyComposerColors.accept(composerColors(dark));
+    }
+
+    private static void tintComposerButton(android.widget.TextView button, int ink, int fill) {
+        button.setTextColor(ink);
+        ((android.graphics.drawable.GradientDrawable) button.getBackground()).setColor(fill);
+    }
 
     private static native void requestBriefSuggestion(long id, String draft);
     private static long nextBriefRequest;
@@ -1077,7 +1095,7 @@ public final class SketchActivity extends NativeActivity {
             android.widget.LinearLayout row = new android.widget.LinearLayout(this);
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad, pad, pad, pad);
-            row.setBackgroundColor(0xff171b24);
+
             EditText input = new EditText(this);
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
             if (search) {
@@ -1095,17 +1113,14 @@ public final class SketchActivity extends NativeActivity {
             input.setTextSize(16);
             minimumTouchTarget(input);
             input.setHint(hint);
-            input.setTextColor(0xffe0e8f5);
-            input.setHintTextColor(0xffa8b5c9);
+
             input.setText(current);
             input.setSelection(input.length());
             row.addView(input, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
             android.widget.Button send = new android.widget.Button(this);
             send.setText(action);
             send.setAllCaps(false);
-            send.setTextColor(0xffffffff);
             android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
-            background.setColor(0xff26635f);
             background.setCornerRadius(24 * density);
             send.setBackground(background);
             send.setSingleLine(true);
@@ -1154,6 +1169,7 @@ public final class SketchActivity extends NativeActivity {
             panel.addView(suggestions, -1, -2);
             panel.addView(row, -1, -2);
             android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
+            final int[] colors = new int[6];
             java.util.List<String[]> entries = new java.util.ArrayList<>();
             try {
                 org.json.JSONArray list = new org.json.JSONArray(commands);
@@ -1177,15 +1193,14 @@ public final class SketchActivity extends NativeActivity {
                     option.setSingleLine(false);
                     option.setFocusable(true);
 
-                    option.setTextColor(0xffe0e8f5);
                     option.setTextSize(14);
                     option.setGravity(android.view.Gravity.CENTER_VERTICAL);
                     option.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.8));
                     option.setPadding(pad, pad, pad, pad);
                     android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
-                    pill.setColor(0xff252e40);
                     pill.setCornerRadius(14 * density);
                     option.setBackground(pill);
+                    tintComposerButton(option, colors[1], colors[3]);
                     minimumTouchTarget(option);
                     option.setOnClickListener(v -> {
                         input.setText((String)v.getTag());
@@ -1227,16 +1242,14 @@ public final class SketchActivity extends NativeActivity {
                     if (bar.isShowing()) bar.update();
                 }
             };
-            if (!suggest.isEmpty()) {
-                android.widget.Button assist = new android.widget.Button(this);
+            final Button assist = suggest.isEmpty() ? null : new Button(this);
+            if (assist != null) {
                 assist.setAllCaps(false);
                 assist.setMaxLines(3);
                 assist.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                assist.setTextColor(0xffe0e8f5);
                 assist.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
                 android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
                 pill.setCornerRadius(22 * density);
-                pill.setColor(0xff354760);
                 assist.setBackground(pill);
                 minimumTouchTarget(assist);
                 assist.setPadding(pad, pad, pad, pad);
@@ -1319,7 +1332,23 @@ public final class SketchActivity extends NativeActivity {
             composer = bar;
             bar.setOutsideTouchable(true);
             bar.setTouchModal(false);
-            bar.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xff171b24));
+            android.graphics.drawable.ColorDrawable popupBackground =
+                    new android.graphics.drawable.ColorDrawable();
+            bar.setBackgroundDrawable(popupBackground);
+            applyComposerColors = palette -> {
+                System.arraycopy(palette, 0, colors, 0, colors.length);
+                popupBackground.setColor(colors[0]);
+                row.setBackgroundColor(colors[0]);
+                input.setTextColor(colors[1]);
+                input.setHintTextColor(colors[2]);
+                input.setBackgroundTintList(android.content.res.ColorStateList.valueOf(colors[2]));
+                tintComposerButton(send, colors[5], colors[4]);
+                if (assist != null) tintComposerButton(assist, colors[1], colors[3]);
+                for (int i = 0; i < options.getChildCount(); i++) {
+                    tintComposerButton((android.widget.TextView) options.getChildAt(i), colors[1], colors[3]);
+                }
+            };
+            refreshComposerColors(isDarkMode(this));
             bar.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
             bar.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
@@ -1330,6 +1359,7 @@ public final class SketchActivity extends NativeActivity {
             });
             bar.setOnDismissListener(() -> {
                 composer = null;
+                applyComposerColors = null;
                 if (briefResult != null) requestBriefSuggestion(0, "");
                 briefResult = null;
                 finishTextInput(true, (search ? "" : submitted[0] ? "S" : "D") + input.getText().toString());

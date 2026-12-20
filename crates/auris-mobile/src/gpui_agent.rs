@@ -4224,7 +4224,9 @@ pub(crate) fn inline_composer(
             .flex_shrink_0()
             .h(px(if height > 0 { height as f32 } else { 58. }));
     }
+    let colors = crate::gpui_android::palette();
     div()
+        .bg(rgb(colors.background))
         .flex()
         .items_end()
         .gap(px(6.))
@@ -4239,8 +4241,12 @@ pub(crate) fn inline_composer(
                 .overflow_y_scroll()
                 .rounded(px(14.))
                 .p(px(10.))
-                .bg(rgb(0x252e40))
-                .text_color(rgb(if text.is_empty() { 0xa8b5c9 } else { 0xe0e8f5 }))
+                .bg(rgb(colors.raised))
+                .text_color(rgb(if text.is_empty() {
+                    colors.muted
+                } else {
+                    colors.text
+                }))
                 .child(if text.is_empty() {
                     placeholder.get(ui_language()).to_owned()
                 } else {
@@ -4252,7 +4258,8 @@ pub(crate) fn inline_composer(
             button("agent-send", action)
                 .min_h(px(44.))
                 .rounded_full()
-                .bg(rgb(0x26635f))
+                .bg(rgb(colors.accent))
+                .text_color(rgb(colors.on_accent))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     send(view, cx);
                 })),

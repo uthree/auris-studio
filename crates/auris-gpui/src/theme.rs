@@ -1520,8 +1520,46 @@ impl Metrics {
 }
 
 #[cfg(test)]
+#[path = "glass_palette.rs"]
+mod glass_palette;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_glass_colors_match_desktop() {
+        for id in ["glass-dark", "glass-light"] {
+            let theme = Theme::named(id);
+            let colors = [
+                theme.background,
+                theme.text,
+                theme.text_muted,
+                theme.surface_raised,
+                theme.accent,
+                theme.text_on_accent,
+                theme.surface,
+                theme.accent_soft,
+            ]
+            .map(|color| {
+                let rgb = color.to_rgb();
+                let byte = |v: f32| (v * 255.).round() as u32;
+                (byte(rgb.r) << 16) | (byte(rgb.g) << 8) | byte(rgb.b)
+            });
+            let p = glass_palette::GlassPalette::new(id == "glass-dark");
+            let mobile = [
+                p.background,
+                p.text,
+                p.muted,
+                p.raised,
+                p.accent,
+                p.on_accent,
+                p.surface,
+                p.soft,
+            ];
+            assert_eq!(mobile, colors, "{id}: {colors:06x?}");
+        }
+    }
 
     #[test]
     fn no_scheme_bezels_its_buttons() {

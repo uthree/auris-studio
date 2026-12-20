@@ -4,7 +4,13 @@ use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 
 use super::{Panel, PianoRoll, button, ui_language};
 
-fn entry(id: &'static str, title: Key, description: Key, background: u32) -> Stateful<Div> {
+fn entry(
+    id: &'static str,
+    title: Key,
+    description: Key,
+    background: u32,
+    muted: u32,
+) -> Stateful<Div> {
     let lang = ui_language();
     div()
         .id(id)
@@ -19,7 +25,7 @@ fn entry(id: &'static str, title: Key, description: Key, background: u32) -> Sta
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(0xdbe4f1))
+                .text_color(rgb(muted))
                 .child(description.get(lang)),
         )
 }
@@ -74,7 +80,11 @@ impl PianoRoll {
         cx.notify();
     }
 
-    pub(super) fn render_startup(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_startup(
+        &self,
+        colors: crate::glass_palette::GlassPalette,
+        cx: &Context<Self>,
+    ) -> Div {
         let lang = ui_language();
         let resume = self.editor.as_ref().ok().map(|editor| {
             let name = editor
@@ -87,6 +97,8 @@ impl PianoRoll {
                 .gap(px(8.))
                 .child(
                     button("startup-resume", Key::ResumeProject.get(lang))
+                        .bg(rgb(colors.raised))
+                        .text_color(rgb(colors.text))
                         .flex_none()
                         .h(px(44.))
                         .on_click(cx.listener(|view, _, _, cx| {
@@ -120,7 +132,8 @@ impl PianoRoll {
                                 "startup-empty",
                                 Key::ChooseEmpty,
                                 Key::ChooseEmptyHelp,
-                                0x354760,
+                                colors.surface,
+                                colors.muted,
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.new_empty_project(cx))),
                         )
@@ -129,17 +142,22 @@ impl PianoRoll {
                                 "startup-workshop",
                                 Key::WorkshopTitle,
                                 Key::ChooseAiHelp,
-                                0x603d61,
+                                colors.soft,
+                                colors.text,
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.open_workshop(cx))),
                         )
                         .child(
                             button("startup-projects", Key::MobileProjects.get(lang))
+                                .bg(rgb(colors.raised))
+                                .text_color(rgb(colors.text))
                                 .h(px(44.))
                                 .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                         )
                         .child(
                             button("startup-recent", Key::ChooseRecent.get(lang))
+                                .bg(rgb(colors.raised))
+                                .text_color(rgb(colors.text))
                                 .h(px(44.))
                                 .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
                         )
