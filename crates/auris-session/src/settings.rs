@@ -641,7 +641,7 @@ pub struct AgentPreferences {
     pub withheld_tools: Vec<String>,
 }
 
-/// Preferred external desktop coding agent opened from Auris Studio for live MCP collaboration.
+/// Preferred external coding agent opened from Auris Studio for live MCP collaboration.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalAgentApp {
@@ -652,14 +652,23 @@ pub enum ExternalAgentApp {
     ClaudeDesktop,
     /// Google Antigravity Desktop app (`antigravity://open?prompt=...`).
     AntigravityDesktop,
+    /// OpenAI Codex CLI opened in a fresh terminal window (`codex <prompt>`).
+    CodexCli,
+    /// Anthropic Claude Code CLI opened in a fresh terminal window (`claude --mcp-config ... <prompt>`).
+    ClaudeCodeCli,
+    /// Google Antigravity CLI opened in a fresh terminal window (`agy -i <prompt>`).
+    AntigravityCli,
 }
 
 impl ExternalAgentApp {
-    /// All supported external desktop apps in priority order.
-    pub const ALL: [Self; 3] = [
+    /// All supported external agents in priority order (desktop apps first, then CLIs).
+    pub const ALL: [Self; 6] = [
         Self::CodexDesktop,
         Self::ClaudeDesktop,
         Self::AntigravityDesktop,
+        Self::CodexCli,
+        Self::ClaudeCodeCli,
+        Self::AntigravityCli,
     ];
 
     /// Display name (product names stay in English across locales).
@@ -668,6 +677,9 @@ impl ExternalAgentApp {
             Self::CodexDesktop => "Codex Desktop",
             Self::ClaudeDesktop => "Claude Desktop",
             Self::AntigravityDesktop => "Antigravity Desktop",
+            Self::CodexCli => "Codex CLI",
+            Self::ClaudeCodeCli => "Claude Code (CLI)",
+            Self::AntigravityCli => "Antigravity CLI",
         }
     }
 }

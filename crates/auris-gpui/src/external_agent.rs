@@ -1,6 +1,6 @@
-//! Launch an external desktop coding agent (Codex Desktop, Claude Desktop, or Antigravity
-//! Desktop) in a new thread bound to the currently open Auris Studio project tab over
-//! `auris-mcp --live`.
+//! Launch an external coding agent — either a desktop GUI app (Codex Desktop, Claude Desktop,
+//! Antigravity Desktop) or a CLI in a fresh terminal window (Codex CLI, Claude Code, Antigravity
+//! CLI) — bound to the currently open Auris Studio project tab over `auris-mcp --live`.
 
 use std::path::{Path, PathBuf};
 
@@ -9,6 +9,14 @@ use auris_session::ExternalAgentApp;
 use gpui::{ClipboardItem, Context};
 
 use crate::app::AurisApp;
+
+/// Configured executable path overrides from `Settings → Agent`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ConfiguredCliPaths<'a> {
+    pub(crate) codex: &'a str,
+    pub(crate) claude: &'a str,
+    pub(crate) antigravity: &'a str,
+}
 
 /// Snapshot of the open Auris Studio tab handed off to an external coding agent.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +49,7 @@ pub(crate) enum McpRegistration {
     Registered,
 }
 
-/// Pure, testable launch plan produced for one external desktop agent app.
+/// Pure, testable launch plan produced for one external coding agent (GUI or CLI).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchPlan {
     /// Open a custom URI scheme (`claude://...` or `antigravity://...`).
@@ -51,13 +59,27 @@ pub(crate) enum LaunchPlan {
         /// Handoff prompt copied to clipboard as a backup.
         clipboard_prompt: String,
     },
-    /// Spawn a local launcher command (for example `codex app <workspace_dir>`).
+    /// Spawn a local GUI launcher command (for example `codex app <workspace_dir>`).
     SpawnCommand {
         /// Executable path or command name.
         program: PathBuf,
         /// Command-line arguments.
         args: Vec<String>,
         /// Handoff prompt copied to clipboard so the user can paste into the new thread.
+        clipboard_prompt: String,
+    },
+    /// Open a fresh OS terminal window in `workspace_dir` and start an interactive CLI session
+    /// with the handoff prompt pre-supplied.
+    SpawnTerminal {
+        /// Stable filename slug (`codex`, `claude`, `antigravity`).
+        slug: &'static str,
+        /// CLI executable path.
+        program: PathBuf,
+        /// Arguments placed before the initial interactive prompt argument.
+        args_before_prompt: Vec<String>,
+        /// Working directory for the terminal session.
+        workspace_dir: PathBuf,
+        /// Handoff prompt passed to the CLI and copied to clipboard as backup.
         clipboard_prompt: String,
     },
 }
@@ -125,12 +147,13 @@ pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
 pub(crate) fn build_launch_plan(
     app: ExternalAgentApp,
     ctx: &ExternalAgentContext,
-    configured_codex_path: &str,
+    paths: ConfiguredCliPaths<'_>,
+    claude_mcp_config: Option<&Path>,
 ) -> Result<LaunchPlan, String> {
     let prompt = handoff_prompt(ctx);
     match app {
         ExternalAgentApp::CodexDesktop => {
-            let program = find_codex_launcher(configured_codex_path)?;
+            let program = find_codex_launcher(paths.codex)?;
             let dir = ctx.workspace_dir.to_string_lossy().into_owned();
             Ok(LaunchPlan::SpawnCommand {
                 program,
@@ -166,10 +189,45 @@ pub(crate) fn build_launch_plan(
                 clipboard_prompt: prompt,
             })
         }
+        ExternalAgentApp::CodexCli => {
+            let program = find_codex_launcher(paths.codex)?;
+            Ok(LaunchPlan::SpawnTerminal {
+                slug: "codex",
+                program,
+                args_before_prompt: Vec::new(),
+                workspace_dir: ctx.workspace_dir.clone(),
+                clipboard_prompt: prompt,
+            })
+        }
+        ExternalAgentApp::ClaudeCodeCli => {
+            let program = find_claude_cli(paths.claude)?;
+            let mut args_before_prompt = Vec::new();
+            if let Some(mcp_cfg) = claude_mcp_config {
+                args_before_prompt.push("--mcp-config".into());
+                args_before_prompt.push(mcp_cfg.to_string_lossy().into_owned());
+            }
+            Ok(LaunchPlan::SpawnTerminal {
+                slug: "claude",
+                program,
+                args_before_prompt,
+                workspace_dir: ctx.workspace_dir.clone(),
+                clipboard_prompt: prompt,
+            })
+        }
+        ExternalAgentApp::AntigravityCli => {
+            let program = find_antigravity_cli(paths.antigravity)?;
+            Ok(LaunchPlan::SpawnTerminal {
+                slug: "antigravity",
+                program,
+                args_before_prompt: vec!["-i".into()],
+                workspace_dir: ctx.workspace_dir.clone(),
+                clipboard_prompt: prompt,
+            })
+        }
     }
 }
 
-/// Locates the `auris-mcp` binary to register in external desktop app MCP configs.
+/// Locates the `auris-mcp` binary to register in external agent MCP configs.
 pub(crate) fn find_mcp_binary() -> String {
     let bin_name = if cfg!(windows) {
         "auris-mcp.exe"
@@ -184,22 +242,29 @@ pub(crate) fn find_mcp_binary() -> String {
             return sibling.to_string_lossy().into_owned();
         }
     }
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(bin_name);
-            if candidate.is_file() {
-                return candidate.to_string_lossy().into_owned();
-            }
-        }
+    if let Some(candidate) = find_on_path(bin_name) {
+        return candidate.to_string_lossy().into_owned();
     }
     "auris-mcp".into()
 }
 
-/// Default MCP configuration file path for each supported external desktop app.
+/// Default MCP configuration file path for each supported external agent.
+///
+/// `ClaudeCodeCli` uses a dedicated Auris-managed MCP config file passed via `--mcp-config`
+/// instead of editing the user's global Claude Code configuration.
 pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> {
+    if app == ExternalAgentApp::ClaudeCodeCli {
+        return Some(
+            auris_session::config_dir()
+                .join("live-workspace")
+                .join("claude-mcp.json"),
+        );
+    }
     let home = user_home_dir()?;
     match app {
-        ExternalAgentApp::CodexDesktop => Some(home.join(".codex").join("config.toml")),
+        ExternalAgentApp::CodexDesktop | ExternalAgentApp::CodexCli => {
+            Some(home.join(".codex").join("config.toml"))
+        }
         ExternalAgentApp::ClaudeDesktop => {
             if cfg!(target_os = "macos") {
                 Some(
@@ -220,22 +285,26 @@ pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> 
                 )
             }
         }
-        ExternalAgentApp::AntigravityDesktop => Some(
+        ExternalAgentApp::AntigravityDesktop | ExternalAgentApp::AntigravityCli => Some(
             home.join(".gemini")
                 .join("antigravity")
                 .join("mcp_config.json"),
         ),
+        ExternalAgentApp::ClaudeCodeCli => unreachable!(),
     }
 }
 
-/// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s standard MCP config file
-/// without clobbering any existing user entries.
-pub(crate) fn ensure_mcp_registered(app: ExternalAgentApp) -> Result<McpRegistration, String> {
+/// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s MCP config file without
+/// clobbering any existing user entries.
+pub(crate) fn ensure_mcp_registered(
+    app: ExternalAgentApp,
+) -> Result<(PathBuf, McpRegistration), String> {
     let Some(path) = default_mcp_config_path(app) else {
         return Err("Could not determine home/config directory for MCP registration".into());
     };
     let mcp_bin = find_mcp_binary();
-    ensure_mcp_registered_at(app, &path, &mcp_bin)
+    let status = ensure_mcp_registered_at(app, &path, &mcp_bin)?;
+    Ok((path, status))
 }
 
 /// Testable core of [`ensure_mcp_registered`] operating on an explicit config file path.
@@ -245,11 +314,35 @@ pub(crate) fn ensure_mcp_registered_at(
     mcp_bin: &str,
 ) -> Result<McpRegistration, String> {
     match app {
-        ExternalAgentApp::CodexDesktop => upsert_codex_toml_mcp(path, mcp_bin),
-        ExternalAgentApp::ClaudeDesktop | ExternalAgentApp::AntigravityDesktop => {
-            upsert_json_mcp_servers(path, mcp_bin)
+        ExternalAgentApp::CodexDesktop | ExternalAgentApp::CodexCli => {
+            upsert_codex_toml_mcp(path, mcp_bin)
         }
+        ExternalAgentApp::ClaudeDesktop
+        | ExternalAgentApp::AntigravityDesktop
+        | ExternalAgentApp::AntigravityCli => upsert_json_mcp_servers(path, mcp_bin),
+        ExternalAgentApp::ClaudeCodeCli => write_claude_cli_mcp_file(path, mcp_bin),
     }
+}
+
+fn write_claude_cli_mcp_file(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
+    let desired = serde_json::json!({
+        "mcpServers": {
+            "auris-live": {
+                "command": mcp_bin,
+                "args": ["--live"]
+            }
+        }
+    });
+    let already_same = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .is_some_and(|existing| existing == desired);
+    if already_same {
+        return Ok(McpRegistration::AlreadyConfigured);
+    }
+    let bytes = serde_json::to_vec_pretty(&desired).map_err(|error| error.to_string())?;
+    write_atomic(path, &bytes)?;
+    Ok(McpRegistration::Registered)
 }
 
 fn upsert_codex_toml_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
@@ -317,6 +410,191 @@ fn upsert_json_mcp_servers(path: &Path, mcp_bin: &str) -> Result<McpRegistration
     Ok(McpRegistration::Registered)
 }
 
+/// Renders a PowerShell launcher script that reads the UTF-8 handoff prompt file and launches
+/// `program` interactively inside `workspace_dir`.
+pub(crate) fn render_powershell_script(
+    workspace_dir: &Path,
+    prompt_file: &Path,
+    program: &Path,
+    args_before_prompt: &[String],
+) -> String {
+    let ps_quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let mut call_args = String::new();
+    for arg in args_before_prompt {
+        call_args.push(' ');
+        call_args.push_str(&ps_quote(arg));
+    }
+    format!(
+        "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n\
+         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n\
+         Set-Location -LiteralPath {}\r\n\
+         $prompt = [System.IO.File]::ReadAllText({}, [System.Text.UTF8Encoding]::new($false))\r\n\
+         & {}{} $prompt\r\n",
+        ps_quote(&workspace_dir.to_string_lossy()),
+        ps_quote(&prompt_file.to_string_lossy()),
+        ps_quote(&program.to_string_lossy()),
+        call_args,
+    )
+}
+
+/// Renders a POSIX shell launcher script (`.command` on macOS, `.sh` on Linux) that reads the
+/// UTF-8 handoff prompt file and replaces the shell with `program` inside `workspace_dir`.
+pub(crate) fn render_posix_script(
+    workspace_dir: &Path,
+    prompt_file: &Path,
+    program: &Path,
+    args_before_prompt: &[String],
+) -> String {
+    let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let mut call_args = String::new();
+    for arg in args_before_prompt {
+        call_args.push(' ');
+        call_args.push_str(&sh_quote(arg));
+    }
+    format!(
+        "#!/bin/sh\n\
+         cd {} || exit 1\n\
+         prompt=\"$(cat {})\"\n\
+         exec {}{} \"$prompt\"\n",
+        sh_quote(&workspace_dir.to_string_lossy()),
+        sh_quote(&prompt_file.to_string_lossy()),
+        sh_quote(&program.to_string_lossy()),
+        call_args,
+    )
+}
+
+/// Writes the UTF-8 handoff prompt file and platform launcher script under `launch_dir`, returning
+/// the path to the generated script.
+pub(crate) fn prepare_cli_launcher_files(
+    launch_dir: &Path,
+    slug: &str,
+    workspace_dir: &Path,
+    program: &Path,
+    args_before_prompt: &[String],
+    prompt: &str,
+) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(launch_dir)
+        .map_err(|error| format!("Could not create {}: {error}", launch_dir.display()))?;
+    let prompt_file = launch_dir.join(format!("prompt-{slug}.txt"));
+    write_atomic(&prompt_file, prompt.as_bytes())?;
+
+    if cfg!(windows) {
+        let script_path = launch_dir.join(format!("launch-{slug}.ps1"));
+        let script =
+            render_powershell_script(workspace_dir, &prompt_file, program, args_before_prompt);
+        // UTF-8 with BOM ensures Windows PowerShell 5.1 parses non-ASCII paths cleanly.
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(script.as_bytes());
+        write_atomic(&script_path, &bytes)?;
+        Ok(script_path)
+    } else {
+        let ext = if cfg!(target_os = "macos") {
+            "command"
+        } else {
+            "sh"
+        };
+        let script_path = launch_dir.join(format!("launch-{slug}.{ext}"));
+        let script = render_posix_script(workspace_dir, &prompt_file, program, args_before_prompt);
+        write_atomic(&script_path, script.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700));
+        }
+        Ok(script_path)
+    }
+}
+
+fn spawn_terminal_script(workspace_dir: &Path, script_path: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        let shell = find_on_path("pwsh.exe")
+            .or_else(|| find_on_path("powershell.exe"))
+            .unwrap_or_else(|| PathBuf::from("powershell.exe"));
+        if let Some(wt) = find_on_path("wt.exe") {
+            let mut cmd = std::process::Command::new(&wt);
+            cmd.arg("-d")
+                .arg(workspace_dir)
+                .arg(&shell)
+                .arg("-NoExit")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-File")
+                .arg(script_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            return cmd
+                .spawn()
+                .map(|_| ())
+                .map_err(|error| format!("{} ({error})", wt.display()));
+        }
+        let mut cmd = std::process::Command::new(&shell);
+        cmd.arg("-NoExit")
+            .arg("-ExecutionPolicy")
+            .arg("Bypass")
+            .arg("-File")
+            .arg(script_path)
+            .current_dir(workspace_dir);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+            cmd.creation_flags(CREATE_NEW_CONSOLE);
+        }
+        return cmd
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("{} ({error})", shell.display()));
+    }
+
+    if cfg!(target_os = "macos") {
+        return std::process::Command::new("open")
+            .arg("-a")
+            .arg("Terminal")
+            .arg(script_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("open -a Terminal ({error})"));
+    }
+
+    for (term, flag) in [
+        ("x-terminal-emulator", "-e"),
+        ("gnome-terminal", "--"),
+        ("konsole", "-e"),
+        ("alacritty", "-e"),
+        ("kitty", "--"),
+        ("xterm", "-e"),
+    ] {
+        if let Some(bin) = find_on_path(term) {
+            return std::process::Command::new(&bin)
+                .arg(flag)
+                .arg(script_path)
+                .current_dir(workspace_dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map(|_| ())
+                .map_err(|error| format!("{} ({error})", bin.display()));
+        }
+    }
+    Err("Could not find a terminal emulator to launch the external CLI".into())
+}
+
+fn find_on_path(bin_name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(bin_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
     let configured = configured.trim();
     if !configured.is_empty() {
@@ -330,13 +608,8 @@ fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
         ));
     }
     let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            let candidate = dir.join(bin_name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
+    if let Some(found) = find_on_path(bin_name) {
+        return Ok(found);
     }
     if cfg!(windows)
         && let Some(local) = std::env::var_os("LOCALAPPDATA")
@@ -361,7 +634,92 @@ fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    Err("Could not find `codex` CLI to launch Codex Desktop. Install Codex Desktop or set the Codex path in Settings → Agent.".into())
+    Err(
+        "Could not find `codex` CLI. Install Codex or set the Codex path in Settings → Agent."
+            .into(),
+    )
+}
+
+fn find_claude_cli(configured: &str) -> Result<PathBuf, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "Configured Claude Code path '{}' does not exist",
+            path.display()
+        ));
+    }
+    let bin_name = if cfg!(windows) {
+        "claude.exe"
+    } else {
+        "claude"
+    };
+    if let Some(found) = find_on_path(bin_name) {
+        return Ok(found);
+    }
+    if let Some(home) = user_home_dir() {
+        let candidate = home.join(".local").join("bin").join(bin_name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        for candidate in [
+            PathBuf::from("/opt/homebrew/bin/claude"),
+            PathBuf::from("/usr/local/bin/claude"),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("Could not find `claude` CLI. Install Claude Code or set the Claude path in Settings → Agent.".into())
+}
+
+fn find_antigravity_cli(configured: &str) -> Result<PathBuf, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "Configured Antigravity CLI path '{}' does not exist",
+            path.display()
+        ));
+    }
+    let bin_name = if cfg!(windows) { "agy.exe" } else { "agy" };
+    if let Some(found) = find_on_path(bin_name) {
+        return Ok(found);
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        let candidate = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    if let Some(home) = user_home_dir() {
+        let candidate = home.join(".local").join("bin").join(bin_name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        for candidate in [
+            PathBuf::from("/opt/homebrew/bin/agy"),
+            PathBuf::from("/usr/local/bin/agy"),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("Could not find `agy` CLI. Install Antigravity CLI or set the Antigravity path in Settings → Agent.".into())
 }
 
 fn user_home_dir() -> Option<PathBuf> {
@@ -419,7 +777,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 impl AurisApp {
     /// Captures the live-bridge context snapshot of this open tab for handing off to an external
-    /// desktop coding agent.
+    /// coding agent.
     pub(crate) fn external_agent_context(&self, cx: &Context<Self>) -> ExternalAgentContext {
         let project_path = self.session.path().map(Path::to_path_buf);
         let workspace_dir = project_path
@@ -449,8 +807,8 @@ impl AurisApp {
         }
     }
 
-    /// Opens the requested external desktop coding agent in a new thread bound to this open Auris
-    /// Studio tab over `auris-mcp --live`.
+    /// Opens the requested external coding agent (GUI desktop app or CLI terminal window) in a
+    /// new thread bound to this open Auris Studio tab over `auris-mcp --live`.
     pub(crate) fn open_in_external_agent(&mut self, app: ExternalAgentApp, cx: &mut Context<Self>) {
         let ctx = self.external_agent_context(cx);
         if let Err(error) = std::fs::create_dir_all(&ctx.workspace_dir) {
@@ -460,18 +818,26 @@ impl AurisApp {
             );
         }
 
-        let mcp_status = match ensure_mcp_registered(app) {
-            Ok(status) => Some(status),
+        let (mcp_config_path, mcp_status) = match ensure_mcp_registered(app) {
+            Ok((path, status)) => (Some(path), Some(status)),
             Err(error) => {
                 log::warn!(
                     "Could not auto-register auris-live MCP for {}: {error}",
                     app.display_name()
                 );
-                None
+                (None, None)
             }
         };
 
-        let plan = match build_launch_plan(app, &ctx, &self.settings.agent.codex_path) {
+        let paths = ConfiguredCliPaths {
+            codex: &self.settings.agent.codex_path,
+            claude: &self.settings.agent.claude_path,
+            antigravity: &self.settings.agent.antigravity_path,
+        };
+        let claude_cfg = (app == ExternalAgentApp::ClaudeCodeCli)
+            .then_some(mcp_config_path.as_deref())
+            .flatten();
+        let plan = match build_launch_plan(app, &ctx, paths, claude_cfg) {
             Ok(plan) => plan,
             Err(error) => {
                 self.set_failed_status(
@@ -507,6 +873,25 @@ impl AurisApp {
                     .spawn()
                     .map(|_| ())
                     .map_err(|error| format!("{} ({error})", program.display()))
+            }
+            LaunchPlan::SpawnTerminal {
+                slug,
+                program,
+                args_before_prompt,
+                workspace_dir,
+                clipboard_prompt,
+            } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt.clone()));
+                let launch_dir = auris_session::config_dir().join("live-workspace");
+                prepare_cli_launcher_files(
+                    &launch_dir,
+                    slug,
+                    &workspace_dir,
+                    &program,
+                    &args_before_prompt,
+                    &clipboard_prompt,
+                )
+                .and_then(|script| spawn_terminal_script(&workspace_dir, &script))
             }
         };
 
@@ -565,7 +950,9 @@ mod tests {
     #[test]
     fn launch_plans_build_expected_deep_links_for_claude_and_antigravity() {
         let saved = sample_ctx(true, Language::English);
-        let claude_saved = build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, "").unwrap();
+        let empty = ConfiguredCliPaths::default();
+        let claude_saved =
+            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, empty, None).unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_saved else {
             panic!("expected OpenUrl for Claude Desktop");
         };
@@ -575,14 +962,15 @@ mod tests {
 
         let unsaved = sample_ctx(false, Language::English);
         let claude_unsaved =
-            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &unsaved, "").unwrap();
+            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &unsaved, empty, None).unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_unsaved else {
             panic!("expected OpenUrl for Claude Desktop");
         };
         assert!(url.starts_with("claude://claude.ai/new?q="));
         assert!(!url.contains("&folder="));
 
-        let agy = build_launch_plan(ExternalAgentApp::AntigravityDesktop, &saved, "").unwrap();
+        let agy =
+            build_launch_plan(ExternalAgentApp::AntigravityDesktop, &saved, empty, None).unwrap();
         let LaunchPlan::OpenUrl { url, .. } = agy else {
             panic!("expected OpenUrl for Antigravity Desktop");
         };
@@ -593,40 +981,143 @@ mod tests {
     }
 
     #[test]
-    fn launch_plan_for_codex_desktop_uses_configured_binary_and_workspace_dir() {
+    fn launch_plans_for_codex_desktop_and_all_three_clis_use_configured_binaries() {
         let dir = tempfile::tempdir().unwrap();
         let fake_codex = dir.path().join("codex.exe");
+        let fake_claude = dir.path().join("claude.exe");
+        let fake_agy = dir.path().join("agy.exe");
+        let claude_mcp = dir.path().join("claude-mcp.json");
         std::fs::write(&fake_codex, b"").unwrap();
+        std::fs::write(&fake_claude, b"").unwrap();
+        std::fs::write(&fake_agy, b"").unwrap();
+
+        let codex_s = fake_codex.to_string_lossy().into_owned();
+        let claude_s = fake_claude.to_string_lossy().into_owned();
+        let agy_s = fake_agy.to_string_lossy().into_owned();
+        let paths = ConfiguredCliPaths {
+            codex: &codex_s,
+            claude: &claude_s,
+            antigravity: &agy_s,
+        };
         let ctx = sample_ctx(true, Language::Japanese);
-        let plan = build_launch_plan(
-            ExternalAgentApp::CodexDesktop,
-            &ctx,
-            &fake_codex.to_string_lossy(),
-        )
-        .unwrap();
+
+        // Codex Desktop
+        let desktop = build_launch_plan(ExternalAgentApp::CodexDesktop, &ctx, paths, None).unwrap();
         let LaunchPlan::SpawnCommand {
             program,
             args,
             clipboard_prompt,
-        } = plan
+        } = desktop
         else {
             panic!("expected SpawnCommand for Codex Desktop");
         };
         assert_eq!(program, fake_codex);
         assert_eq!(args, vec!["app", "/songs/Midnight"]);
         assert!(clipboard_prompt.contains("tab-42"));
+
+        // Codex CLI
+        let codex_cli = build_launch_plan(ExternalAgentApp::CodexCli, &ctx, paths, None).unwrap();
+        let LaunchPlan::SpawnTerminal {
+            slug,
+            program,
+            args_before_prompt,
+            ..
+        } = codex_cli
+        else {
+            panic!("expected SpawnTerminal for Codex CLI");
+        };
+        assert_eq!(slug, "codex");
+        assert_eq!(program, fake_codex);
+        assert!(args_before_prompt.is_empty());
+
+        // Claude Code CLI
+        let claude_cli = build_launch_plan(
+            ExternalAgentApp::ClaudeCodeCli,
+            &ctx,
+            paths,
+            Some(&claude_mcp),
+        )
+        .unwrap();
+        let LaunchPlan::SpawnTerminal {
+            slug,
+            program,
+            args_before_prompt,
+            ..
+        } = claude_cli
+        else {
+            panic!("expected SpawnTerminal for Claude Code CLI");
+        };
+        assert_eq!(slug, "claude");
+        assert_eq!(program, fake_claude);
+        assert_eq!(
+            args_before_prompt,
+            vec!["--mcp-config", claude_mcp.to_string_lossy().as_ref()]
+        );
+
+        // Antigravity CLI
+        let agy_cli =
+            build_launch_plan(ExternalAgentApp::AntigravityCli, &ctx, paths, None).unwrap();
+        let LaunchPlan::SpawnTerminal {
+            slug,
+            program,
+            args_before_prompt,
+            ..
+        } = agy_cli
+        else {
+            panic!("expected SpawnTerminal for Antigravity CLI");
+        };
+        assert_eq!(slug, "antigravity");
+        assert_eq!(program, fake_agy);
+        assert_eq!(args_before_prompt, vec!["-i"]);
+    }
+
+    #[test]
+    fn terminal_launcher_scripts_quote_paths_and_preserve_utf8_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = PathBuf::from(r"C:\Users\o'neil\My Song");
+        let prompt_file = dir.path().join("prompt-claude.txt");
+        let prog = PathBuf::from(r"C:\bin\claude.exe");
+        let args = vec!["--mcp-config".into(), r"C:\cfg\claude-mcp.json".into()];
+
+        let ps = render_powershell_script(&ws, &prompt_file, &prog, &args);
+        assert!(ps.contains("Set-Location -LiteralPath 'C:\\Users\\o''neil\\My Song'"));
+        assert!(ps.contains("--mcp-config"));
+        assert!(ps.contains("$prompt"));
+
+        let sh = render_posix_script(
+            Path::new("/tmp/o'neil/My Song"),
+            &prompt_file,
+            Path::new("/usr/local/bin/agy"),
+            &["-i".into()],
+        );
+        assert!(sh.starts_with("#!/bin/sh\n"));
+        assert!(sh.contains("cd '/tmp/o'\\''neil/My Song'"));
+        assert!(sh.contains("exec '/usr/local/bin/agy' '-i' \"$prompt\""));
+
+        let prepared = prepare_cli_launcher_files(
+            dir.path(),
+            "codex",
+            dir.path(),
+            &prog,
+            &args,
+            "日本語プロンプト tab-42",
+        )
+        .unwrap();
+        assert!(prepared.is_file());
+        let saved_prompt = std::fs::read_to_string(dir.path().join("prompt-codex.txt")).unwrap();
+        assert_eq!(saved_prompt, "日本語プロンプト tab-42");
     }
 
     #[test]
     fn mcp_registration_preserves_existing_codex_claude_and_antigravity_configs() {
         let dir = tempfile::tempdir().unwrap();
 
-        // Codex TOML: preserves existing keys and does not duplicate on second call.
+        // Codex TOML (shared by CodexDesktop and CodexCli).
         let codex_cfg = dir.path().join("config.toml");
         std::fs::write(&codex_cfg, "model = \"gpt-6.3-astra\"\n").unwrap();
         assert_eq!(
             ensure_mcp_registered_at(
-                ExternalAgentApp::CodexDesktop,
+                ExternalAgentApp::CodexCli,
                 &codex_cfg,
                 r"C:\bin\auris-mcp.exe"
             )
@@ -648,10 +1139,32 @@ mod tests {
             McpRegistration::AlreadyConfigured
         );
 
-        // Claude / Antigravity JSON: preserves existing servers and upserts auris-live cleanly.
+        // Claude Code CLI dedicated MCP config file.
+        let claude_cli_cfg = dir.path().join("claude-mcp.json");
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::ClaudeCodeCli,
+                &claude_cli_cfg,
+                "/usr/local/bin/auris-mcp"
+            )
+            .unwrap(),
+            McpRegistration::Registered
+        );
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::ClaudeCodeCli,
+                &claude_cli_cfg,
+                "/usr/local/bin/auris-mcp"
+            )
+            .unwrap(),
+            McpRegistration::AlreadyConfigured
+        );
+
+        // Claude Desktop / Antigravity JSON: preserves existing servers and upserts auris-live.
         for app in [
             ExternalAgentApp::ClaudeDesktop,
             ExternalAgentApp::AntigravityDesktop,
+            ExternalAgentApp::AntigravityCli,
         ] {
             let json_cfg = dir.path().join(format!("{}.json", app.display_name()));
             std::fs::write(
