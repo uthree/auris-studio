@@ -335,7 +335,7 @@ impl Session {
     ///
     /// Each event is moved earlier by the latency a tap-along measured, so a note lands where
     /// the player meant it rather than where it reached the computer.
-    fn drain_midi(&mut self) {
+    pub(super) fn drain_midi(&mut self) {
         let rate = self.engine.sample_rate().max(1.0);
         let lag = self.midi_lag_ms() / 1000.0 * rate;
         for event in self.midi.inputs.drain() {
@@ -420,7 +420,7 @@ mod tests {
         // A silent engine's clock stands still, so the wheel is left where it was pushed: a
         // move back at the same instant would be the same tick, and only the last one stays.
         keyboard.receive(&[0x90, 67, 0]);
-        session.drain_midi();
+        // Stop is allowed to arrive before the frontend has polled any of these events.
         let report = session.stop_recording().unwrap();
         let clip = report.takes[0].clip.expect("a clip was written");
         let (_, written) = session.project().midi_clip(clip).unwrap();

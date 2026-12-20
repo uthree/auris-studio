@@ -4,25 +4,18 @@
 //! The menu that offers all this is the harmony lane's, in `context_menu::timeline`, because a
 //! tuning is the same kind of fact as a key. What is here is the work the menu sends for.
 
-use auris_i18n::{Key, messages};
+use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::Context;
 
 use crate::app::AurisApp;
-use crate::ui::context_menu::tuning_name;
 
 impl AurisApp {
     /// Says what the tuning now is, on the status line, and which tracks will not follow it.
     pub(crate) fn announce_tuning(&mut self) {
-        let name = tuning_name(&self.project().tuning, self.language());
-        let mut line = messages::tuning_set(self.language(), name);
-        let untuned = self.session.tracks_playing_untuned();
-        if !untuned.is_empty() {
-            line = format!(
-                "{line} · {}",
-                messages::tuning_untuned_tracks(self.language(), untuned.len())
-            );
-        }
+        let lang = self.language();
+        let count = self.session.tracks_playing_untuned().len();
+        let line = crate::ui::tuning_ui::status(self.session.tuning(), count, lang);
         self.set_status(line);
     }
 

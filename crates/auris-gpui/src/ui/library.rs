@@ -33,6 +33,7 @@ use crate::theme::{Metrics, Theme};
 use crate::ui::icons::Icon;
 use crate::ui::inspector::{audio_name, panel_header};
 use crate::ui::scrollbars::ScrollPanel;
+use crate::ui::soundfont_picker::{PERCUSSION_BANK, by_bank};
 use crate::ui::widgets::{ButtonStyle, button, divider};
 
 /// How far one level of the tree is indented.
@@ -263,23 +264,6 @@ fn browser_order(category: PluginCategory) -> usize {
         .iter()
         .position(|listed| *listed == category)
         .unwrap_or(PluginCategory::ALL.len())
-}
-
-/// The sounds of one font, split into the banks it declares, in bank order.
-///
-/// A bank number is the font's own metadata rather than a reading of it, so this grouping is
-/// true of any font rather than only of a General MIDI one: a GM set arrives as bank 0 and bank
-/// 128, and a font that uses neither is grouped by whatever it does use.
-pub(crate) fn by_bank(presets: Vec<SoundFontPreset>) -> Vec<(i32, Vec<SoundFontPreset>)> {
-    let mut banks: Vec<(i32, Vec<SoundFontPreset>)> = Vec::new();
-    for preset in presets {
-        match banks.iter_mut().find(|(bank, _)| *bank == preset.bank) {
-            Some((_, members)) => members.push(preset),
-            None => banks.push((preset.bank, vec![preset])),
-        }
-    }
-    banks.sort_by_key(|(bank, _)| *bank);
-    banks
 }
 
 /// A library row's second line: the timbre cluster's name (with the agent's mark when the agent
@@ -2760,9 +2744,6 @@ impl AurisApp {
             .into_any_element()
     }
 }
-
-/// MIDI's percussion bank, which a General MIDI font keeps its kits in.
-const PERCUSSION_BANK: i32 = 128;
 
 /// A stable per-branch element key, so gpui tracks hover across frames as branches open and shut.
 ///

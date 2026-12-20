@@ -626,7 +626,7 @@ impl SettingsWindow {
                                     .w(px(90.0))
                                     .flex_shrink_0()
                                     .text_xs()
-                                    .child(crate::theme::palette_label(self.language, index)),
+                                    .child(auris_i18n::track_palette_label(self.language, index)),
                             )
                             .child(self.theme_text_field(ThemeField::Palette(index), cx))
                     })),

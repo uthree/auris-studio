@@ -1,0 +1,8 @@
+char_def.bin
+dict.da
+dict.vals
+dict.words
+dict.wordsidx
+matrix.mtx
+unk.bin
+metadata.json

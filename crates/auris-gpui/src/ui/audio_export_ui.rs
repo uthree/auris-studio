@@ -1,0 +1,929 @@
+//! Choices and labels shared by the desktop and mobile audio export forms.
+
+#[cfg(target_os = "android")]
+use crate::gpui;
+use auris_i18n::{Key, Language, messages};
+use auris_session::prelude::{
+    AudioExportFormat, AudioPreferences, ExportNormalize, ExportPreferences, Mp3Bitrate,
+    OfflineOptions, Project, VorbisQuality, WavBitDepth,
+};
+use auris_session::{RenderJob, stem_tracks};
+use gpui::{Div, IntoElement, div, prelude::*};
+
+/// The part of a song to be written by the audio export form.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum AudioExportTarget {
+    /// The complete arrangement as a single file.
+    Mix,
+    /// The marked cycle region as a single file.
+    Cycle,
+    /// Each audible non-bus track as a separate file.
+    Stems,
+    /// Each named section of the arrangement as a separate file.
+    Sections,
+}
+
+impl AudioExportTarget {
+    /// The command name for this target.
+    pub(crate) fn command(self) -> Key {
+        match self {
+            Self::Mix => Key::CmdExportWav,
+            Self::Cycle => Key::CmdExportCycle,
+            Self::Stems => Key::CmdExportStems,
+            Self::Sections => Key::CmdExportSections,
+        }
+    }
+
+    /// A reason to refuse the requested export before offering a destination.
+    pub(crate) fn unavailable(self, project: &Project) -> Option<Key> {
+        match self {
+            Self::Cycle
+                if project
+                    .loop_region
+                    .is_none_or(|(start, end)| end.max_zero() <= start.max_zero()) =>
+            {
+                Some(Key::NoCycleToExport)
+            }
+            Self::Stems if stem_tracks(project).is_empty() => Some(Key::ErrorNothingToStem),
+            Self::Sections
+                if project
+                    .sections
+                    .spans_in(auris_session::prelude::Ticks::ZERO, project.end_tick())
+                    .is_empty() =>
+            {
+                Some(Key::NoSectionsToExport)
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolves the range at the rate the encoder will actually use.
+    pub(crate) fn options(
+        self,
+        job: &RenderJob,
+        settings: ExportPreferences,
+    ) -> Option<OfflineOptions> {
+        let whole = OfflineOptions {
+            sample_rate: settings.sample_rate.map(f64::from),
+            ..OfflineOptions::whole_project()
+        };
+        if self == Self::Cycle {
+            job.loop_options(whole)
+        } else {
+            Some(whole)
+        }
+    }
+
+    /// Suggests a file name distinct from the full mix when exporting the cycle.
+    pub(crate) fn file_name(self, title: &str, format: AudioExportFormat) -> String {
+        let ext = format.extension();
+        if self == Self::Cycle {
+            format!("{title} (cycle).{ext}")
+        } else {
+            format!("{title}.{ext}")
+        }
+    }
+}
+
+pub(crate) const FORMATS: [AudioExportFormat; 4] = [
+    AudioExportFormat::Wav,
+    AudioExportFormat::Flac,
+    AudioExportFormat::Mp3,
+    AudioExportFormat::Ogg,
+];
+
+pub(crate) const VORBIS_QUALITIES: [VorbisQuality; 3] =
+    [VorbisQuality::Q3, VorbisQuality::Q5, VorbisQuality::Q8];
+
+pub(crate) fn vorbis_quality_label(quality: VorbisQuality) -> String {
+    format!("Q{}", quality.level())
+}
+
+pub(super) const MP3_BITRATES: [Mp3Bitrate; 4] = [
+    Mp3Bitrate::Kbps128,
+    Mp3Bitrate::Kbps192,
+    Mp3Bitrate::Kbps256,
+    Mp3Bitrate::Kbps320,
+];
+
+pub(crate) fn depths(format: AudioExportFormat) -> &'static [WavBitDepth] {
+    match format {
+        AudioExportFormat::Wav => &[WavBitDepth::Int16, WavBitDepth::Int24, WavBitDepth::Float32],
+        AudioExportFormat::Flac => &[WavBitDepth::Int16, WavBitDepth::Int24],
+        AudioExportFormat::Mp3 | AudioExportFormat::Ogg => &[],
+    }
+}
+
+pub(super) fn rates(settings: ExportPreferences, project_rate: f64) -> Vec<Option<u32>> {
+    let rate_choices: &[u32] = if settings.format == AudioExportFormat::Mp3 {
+        &ExportPreferences::MP3_RATE_CHOICES
+    } else {
+        &AudioPreferences::RATE_CHOICES
+    };
+    let mut rates = Vec::new();
+    if settings
+        .format
+        .supports_sample_rate(project_rate.round().max(1.0) as u32)
+    {
+        rates.push(None);
+    }
+    rates.extend(
+        rate_choices
+            .iter()
+            .copied()
+            .filter(|rate| settings.format.supports_sample_rate(*rate))
+            .map(Some),
+    );
+    if let Some(custom) = settings.sample_rate
+        && settings.format.supports_sample_rate(custom)
+        && !rate_choices.contains(&custom)
+    {
+        rates.push(Some(custom));
+    }
+    rates
+}
+
+pub(super) fn rate_label(language: Language, rate: Option<u32>, project_rate: f64) -> String {
+    match rate {
+        Some(rate) => messages::rate_single(language, f64::from(rate) / 1_000.0),
+        None => format!(
+            "{} · {}",
+            Key::ProjectRate.get(language),
+            messages::rate_single(language, project_rate / 1_000.0)
+        ),
+    }
+}
+
+/// The same loudness and peak presets appear in both export dialogs.
+pub(crate) fn normalize_key(preset: ExportNormalize) -> Key {
+    match preset {
+        ExportNormalize::Off => Key::ValueOff,
+        ExportNormalize::PeakMinus1 => Key::NormalizePeak1,
+        ExportNormalize::PeakMinus3 => Key::NormalizePeak3,
+        ExportNormalize::Lufs16 => Key::NormalizeLufs16,
+        ExportNormalize::Lufs23 => Key::NormalizeLufs23,
+    }
+}
+
+pub(crate) fn format_key(format: AudioExportFormat) -> Key {
+    match format {
+        AudioExportFormat::Wav => Key::FormatWav,
+        AudioExportFormat::Flac => Key::FormatFlac,
+        AudioExportFormat::Mp3 => Key::FormatMp3,
+        AudioExportFormat::Ogg => Key::FormatOgg,
+    }
+}
+
+pub(crate) fn depth_key(depth: WavBitDepth) -> Key {
+    match depth {
+        WavBitDepth::Int16 => Key::WavPcm16,
+        WavBitDepth::Int24 => Key::WavPcm24,
+        WavBitDepth::Float32 => Key::WavFloat32,
+    }
+}
+
+// Each stem is rendered in isolation, regardless of the listening solo switches.
+// Mix, cycle and section renders use the graph's routing-aware solo resolution.
+// Archives (None) also include muted and non-solo tracks.
+fn export_tracks(
+    project: &Project,
+    target: Option<AudioExportTarget>,
+) -> impl Iterator<Item = &auris_session::prelude::Track> {
+    let solo = (target.is_some_and(|t| t != AudioExportTarget::Stems) && project.has_solo())
+        .then(|| project.solo_resolution());
+    project
+        .tracks
+        .iter()
+        .enumerate()
+        .filter_map(move |(index, track)| {
+            (target.is_none()
+                || !track.mixer.mute && solo.as_ref().is_none_or(|heard| heard[index]))
+            .then_some(track)
+        })
+}
+
+fn credit_tracks(
+    project: &Project,
+    target: AudioExportTarget,
+) -> impl Iterator<Item = &auris_session::prelude::Track> {
+    export_tracks(project, Some(target)).filter(|track| track.kind.is_singer())
+}
+
+/// A reviewable draft, since the selected voice may have changed since the last take.
+pub(crate) fn voice_credits<E: IntoElement>(
+    session: &auris_session::Session,
+    target: AudioExportTarget,
+    format: Option<AudioExportFormat>,
+    language: Language,
+    copy: impl Fn(&'static str, Key, String) -> E,
+) -> Option<Div> {
+    let project = session.project();
+    let mut draft = CreditDraft::collect(project, Some(target))?;
+    if target == AudioExportTarget::Stems
+        && let Some(format) = format
+    {
+        draft.record_stems(project, format);
+    }
+    let review = take_review(project, target, language);
+    Some(
+        draft
+            .panel(language, Key::ExportVoiceCreditHelp, copy)
+            .children(review.into_iter().map(|line| div().text_xs().child(line))),
+    )
+}
+
+// Read only the stored performance. Loading a model or contacting an Engine
+// from a redraw would make this depend on which libraries are available.
+pub(crate) fn take_voice_note(
+    singer: &auris_session::prelude::SingerTrack,
+    lang: Language,
+) -> Option<String> {
+    let (backend, credit) = rendered_credit(singer)?;
+    // Credits omit the VOICEVOX style. Here a change of style matters.
+    let style = rendered_voicevox_style(singer);
+    let name = style.unwrap_or(&credit);
+    let captured = || format!("{} {backend}:{name}", Key::ExportTakeVoice.get(lang));
+    let Some(voice) = &singer.voice else {
+        return Some(captured());
+    };
+    let selected = match voice.speaker.as_deref() {
+        Some(speaker) if style.is_some() && !speaker.is_empty() => speaker.to_owned(),
+        Some(speaker) if !speaker.is_empty() && speaker != voice.name => {
+            format!("{} ({speaker})", voice.name)
+        }
+        _ => voice.name.clone(),
+    };
+    (name != selected).then(|| {
+        format!(
+            "{} · {} {selected}",
+            captured(),
+            Key::ExportSelectedVoice.get(lang)
+        )
+    })
+}
+
+// A take starts at timeline zero. Its stored length can prove it ended
+// before a cut, but does not tell us about silence or downstream effect tails.
+// Keep these hints separate from the text copied to the clipboard.
+fn take_review(project: &Project, target: AudioExportTarget, lang: Language) -> Vec<String> {
+    use auris_session::prelude::Ticks;
+    let cuts: Vec<_> = match target {
+        AudioExportTarget::Cycle => project
+            .loop_region
+            .into_iter()
+            .filter(|(start, end)| end.max_zero() > start.max_zero())
+            .map(|(start, _)| (start.max_zero(), target.command().get(lang).to_owned()))
+            .collect(),
+        AudioExportTarget::Sections => project
+            .sections
+            .spans_in(Ticks::ZERO, project.end_tick())
+            .into_iter()
+            .map(|span| {
+                let label = if project.sections.repeats(&span.label) > 1 {
+                    format!("{} {}", span.label, span.instance)
+                } else {
+                    span.label
+                };
+                (span.start, label)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let mut review = Vec::new();
+    for track in credit_tracks(project, target) {
+        let Some(singer) = track.kind.as_singer() else {
+            continue;
+        };
+        let Some(take) = &singer.take else {
+            continue;
+        };
+        if let Some(note) = take_voice_note(singer, lang) {
+            review.push(format!("{} · {note}", track.name));
+        }
+        if cuts.is_empty() {
+            continue;
+        }
+        let Some(source) = project.audio_sources.get(&take.source) else {
+            continue;
+        };
+        if !source.sample_rate.is_finite() || source.sample_rate <= 0.0 {
+            continue;
+        }
+        let end = source.frame_count as f64 / source.sample_rate;
+        let outside: Vec<_> = cuts
+            .iter()
+            .filter(|(start, _)| project.tempo_map.ticks_to_seconds(*start).0 >= end)
+            .map(|(_, label)| label.as_str())
+            .collect();
+        if !outside.is_empty() {
+            review.push(format!(
+                "{} · {} · {}",
+                track.name,
+                outside.join(", "),
+                Key::ExportTakeBeforeCut.get(lang)
+            ));
+        }
+    }
+    review
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct AudioCredit {
+    name: String,
+    page: String,
+    author: String,
+    license: String,
+}
+
+impl AudioCredit {
+    fn text(&self, language: Language) -> String {
+        let mut parts = vec![self.name.as_str()];
+        if !self.author.is_empty() {
+            parts.push(&self.author);
+        }
+        parts.push(if self.license.is_empty() {
+            Key::AgentAudioNoLicense.get(language)
+        } else {
+            &self.license
+        });
+        if !self.page.is_empty() {
+            parts.push(&self.page);
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Credit information captured alongside the project snapshot being exported.
+#[derive(Default)]
+pub(crate) struct CreditDraft {
+    audio: std::collections::BTreeSet<AudioCredit>,
+    lines: Vec<String>,
+    unknown: Vec<String>,
+    by_track: Vec<(String, Option<String>)>,
+}
+
+impl CreditDraft {
+    fn collect(project: &Project, target: Option<AudioExportTarget>) -> Option<Self> {
+        let tracks = || export_tracks(project, target);
+        let mut draft = credit_draft(tracks()).unwrap_or_default();
+        let mut seen = std::collections::BTreeSet::new();
+        for clip in tracks()
+            .filter_map(|track| track.kind.as_audio())
+            .flat_map(|audio| &audio.clips)
+        {
+            if target == Some(AudioExportTarget::Cycle)
+                && let Some((start, end)) = project.loop_region
+                && (clip.start >= end
+                    || clip.start + project.audio_clip_sounding_ticks(clip) <= start)
+            {
+                continue;
+            }
+            if !seen.insert(clip.source) {
+                continue;
+            }
+            let Some(source) = project.audio_sources.get(&clip.source) else {
+                continue;
+            };
+            let metadata = &source.provenance;
+            let Some(url) = metadata.get("source_url") else {
+                continue;
+            };
+            let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let field = |key: &str| metadata.get(key).map_or_else(String::new, |s| clean(s));
+            // Never copy signed download queries into public credits.
+            let page = metadata
+                .get("source_page")
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(url);
+            let page = page.split(['?', '#']).next().unwrap_or_default();
+            draft.audio.insert(AudioCredit {
+                name: clean(&source.name),
+                page: clean(page),
+                author: field("attribution"),
+                license: field("license"),
+            });
+        }
+        (!draft.lines.is_empty() || !draft.unknown.is_empty() || !draft.audio.is_empty())
+            .then_some(draft)
+    }
+
+    /// A project archive includes saved takes even on muted or non-solo tracks.
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn archive(project: &Project) -> Option<Self> {
+        let mut draft = Self::collect(project, None)?;
+        for (index, track) in project.tracks.iter().enumerate() {
+            draft.record_track(track, format!("{} · {}", index + 1, track.name));
+        }
+        Some(draft)
+    }
+
+    fn record_stems(&mut self, project: &Project, format: AudioExportFormat) {
+        for (track, name) in auris_session::stem_files(project, format) {
+            self.record_track(track, name);
+        }
+    }
+
+    fn record_track(&mut self, track: &auris_session::prelude::Track, label: String) {
+        let Some(singer) = track.kind.as_singer().filter(|s| s.take.is_some()) else {
+            return;
+        };
+        let credit = rendered_credit(singer).map(|(backend, name)| format!("{backend}:{name}"));
+        self.by_track
+            .push((label.replace(['\r', '\n'], " "), credit));
+    }
+
+    fn track_text(&self, language: Language) -> String {
+        self.by_track
+            .iter()
+            .map(|(label, credit)| {
+                format!(
+                    "{label} — {}",
+                    credit
+                        .as_deref()
+                        .unwrap_or_else(|| Key::ExportCheckSinger.get(language))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Show known singers separately from tracks that require manual attribution.
+    pub(crate) fn panel<E: IntoElement>(
+        &self,
+        language: Language,
+        help: Key,
+        copy: impl Fn(&'static str, Key, String) -> E,
+    ) -> Div {
+        let Self { lines, unknown, .. } = self;
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_shrink_0()
+            .text_sm()
+            .when(!lines.is_empty() || !unknown.is_empty(), |panel| {
+                panel.child(help.get(language))
+            });
+        if !unknown.is_empty() {
+            panel = panel.child(format!(
+                "{}: {}",
+                Key::ExportVoiceCreditUnknown.get(language),
+                unknown.join(", ")
+            ));
+        }
+        if !lines.is_empty() {
+            let text = lines.join("\n");
+            panel = panel.child(div().child(text.clone())).child(copy(
+                "copy-voice-credits",
+                Key::ExportVoiceCredits,
+                text,
+            ));
+        }
+        if !self.by_track.is_empty() {
+            let text = self.track_text(language);
+            panel = panel.child(div().text_xs().child(text.clone())).child(copy(
+                "copy-track-credits",
+                Key::ExportTrackCredits,
+                text,
+            ));
+        }
+        if !self.audio.is_empty() {
+            let text = self
+                .audio
+                .iter()
+                .map(|item| item.text(language))
+                .collect::<Vec<_>>()
+                .join("\n");
+            panel = panel
+                .child(Key::ExportAudioCreditHelp.get(language))
+                .child(div().text_xs().child(text.clone()))
+                .child(copy("copy-audio-credits", Key::ExportAudioCredits, text));
+        }
+        panel
+    }
+}
+
+fn credit_draft<'a>(
+    tracks: impl IntoIterator<Item = &'a auris_session::prelude::Track>,
+) -> Option<CreditDraft> {
+    let mut lines = Vec::new();
+    let mut unknown = Vec::new();
+    for track in tracks {
+        let Some(singer) = track.kind.as_singer() else {
+            continue;
+        };
+        // Without a take the graph plays the preview instrument. A later voice
+        // selection is never evidence of who sang an existing take.
+        if singer.take.is_none() {
+            continue;
+        }
+        if let Some((backend, label)) = rendered_credit(singer) {
+            let line = format!("{backend}:{label}");
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        } else {
+            unknown.push(track.name.clone());
+        }
+    }
+    (!lines.is_empty() || !unknown.is_empty()).then_some(CreditDraft {
+        lines,
+        unknown,
+        ..Default::default()
+    })
+}
+
+// Product names in copied credits must not inherit translated setup labels.
+fn rendered_credit(singer: &auris_session::prelude::SingerTrack) -> Option<(&'static str, String)> {
+    let evidence = singer.take.as_ref()?.provenance.as_deref()?;
+    let backend = match evidence.identity.backend.as_str() {
+        "voicevox" => {
+            return Some(("VOICEVOX", rendered_voicevox_credit(singer)?.to_owned()));
+        }
+        "diffsinger" => "DiffSinger",
+        "leapsinger" => "LeapSinger",
+        _ => return None,
+    };
+    let read = |key: &str| {
+        evidence
+            .settings
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(char::is_control))
+    };
+    let label = match (read("voice_display_name"), read("voice_speaker_name")) {
+        (Some(name), Some(speaker)) if name != speaker => format!("{name} ({speaker})"),
+        (Some(name), _) | (_, Some(name)) => name.to_owned(),
+        _ => return None,
+    };
+    Some((backend, label))
+}
+
+fn rendered_voicevox_credit(singer: &auris_session::prelude::SingerTrack) -> Option<&str> {
+    rendered_voicevox_style(singer).map(voicevox_credit_name)
+}
+
+fn rendered_voicevox_style(singer: &auris_session::prelude::SingerTrack) -> Option<&str> {
+    let evidence = singer.take.as_ref()?.provenance.as_deref()?;
+    if evidence.identity.backend != "voicevox" {
+        return None;
+    }
+    let label = evidence.settings.get("voicevox_style_name")?.trim();
+    if label.is_empty() || label.len() > 512 || label.contains(char::is_control) {
+        return None;
+    }
+    Some(label)
+}
+
+// VoicevoxStyle::label combines the character and style for selection. A character
+// shared by several styles should only appear once in the credit draft.
+fn voicevox_credit_name(label: &str) -> &str {
+    label
+        .split_once(" / ")
+        .filter(|(singer, style)| !singer.trim().is_empty() && !style.trim().is_empty())
+        .map_or(label, |(singer, _)| singer.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AudioExportTarget, Project, credit_tracks, rendered_voicevox_credit, voicevox_credit_name,
+    };
+
+    #[test]
+    fn partial_export_reviews_waveform_boundaries_without_replacing_recorded_credits() {
+        use auris_session::prelude::Ticks;
+        let lang = super::Language::Japanese;
+        let mut project = Project::new("Review", 48000.0);
+        let track = project.add_singer_track("Lead", "preview");
+        let beat = Ticks::QUARTER;
+        project
+            .add_midi_clip(track, "Song", Ticks::ZERO, beat * 16)
+            .unwrap();
+        let frames = project.tempo_map.ticks_to_samples(beat * 4, 48000.0).raw();
+        let source = project.add_audio_source(
+            "Take",
+            serde_json::from_value(serde_json::json!({"inside":"Audio/take.wav"})).unwrap(),
+            frames,
+            48000.0,
+            1,
+        );
+        let singer = project.tracks[0].kind.as_singer_mut().unwrap();
+        singer.voice = Some(
+            serde_json::from_value(
+                serde_json::json!({"path":{"inside":"Voice/current"},"name":"New voice"}),
+            )
+            .unwrap(),
+        );
+        singer.take = Some(
+            serde_json::from_value(serde_json::json!({"source":source,"fingerprint":1,"seed":2}))
+                .unwrap(),
+        );
+        let evidence = singer
+            .take
+            .as_mut()
+            .unwrap()
+            .provenance
+            .get_or_insert_with(Default::default);
+        evidence.identity.backend = "voicevox".into();
+        evidence
+            .settings
+            .insert("voicevox_style_name".into(), "Old voice / Style".into());
+        project.loop_region = Some((beat * 4, beat * 8));
+        let review = super::take_review(&project, AudioExportTarget::Cycle, lang);
+        assert_eq!(review.len(), 2);
+        assert!(review[0].contains("Old voice") && review[0].contains("New voice"));
+        let draft = super::credit_draft(credit_tracks(&project, AudioExportTarget::Cycle)).unwrap();
+        assert_eq!(draft.lines, ["VOICEVOX:Old voice"]);
+        let current = project.tracks[0]
+            .kind
+            .as_singer_mut()
+            .unwrap()
+            .voice
+            .as_mut()
+            .unwrap();
+        current.speaker = Some("Old voice / Style".into());
+        assert!(super::take_review(&project, AudioExportTarget::Mix, lang).is_empty());
+        project.tracks[0]
+            .kind
+            .as_singer_mut()
+            .unwrap()
+            .voice
+            .as_mut()
+            .unwrap()
+            .speaker = Some("Old voice / Another".into());
+        let comparison = super::take_review(&project, AudioExportTarget::Mix, lang);
+        assert!(
+            comparison[0].contains("Old voice / Style")
+                && comparison[0].contains("Old voice / Another")
+        );
+        project.loop_region = Some((beat * 3, beat * 8));
+        assert_eq!(
+            super::take_review(&project, AudioExportTarget::Cycle, lang).len(),
+            1
+        );
+        project
+            .sections
+            .set_point(Ticks::ZERO, Some("Intro".into()));
+        project.sections.set_point(beat * 8, Some("Outro".into()));
+        let review = super::take_review(&project, AudioExportTarget::Sections, lang);
+        assert!(review[1].contains("Outro") && !review[1].contains("Intro"));
+        project.tracks[0].mixer.mute = true;
+        assert!(super::take_review(&project, AudioExportTarget::Sections, lang).is_empty());
+    }
+
+    #[test]
+    fn imported_audio_credits_deduplicate_and_respect_export_scope() {
+        use auris_session::prelude::Ticks;
+        let mut project = Project::new("Credits", 48000.0);
+        let track = project.add_audio_track("Rain");
+        let source = project.add_audio_source(
+            "Rain",
+            serde_json::from_value(serde_json::json!({"inside":"Audio/rain.wav"})).unwrap(),
+            48000,
+            48000.0,
+            1,
+        );
+        project.add_audio_clip(track, source, Ticks::ZERO).unwrap();
+        project
+            .add_audio_clip(track, source, Ticks::QUARTER)
+            .unwrap();
+        assert!(super::CreditDraft::archive(&project).is_none());
+        project
+            .audio_sources
+            .get_mut(&source)
+            .unwrap()
+            .provenance
+            .extend([
+                (
+                    "source_url".into(),
+                    "https://example.org/file?secret".into(),
+                ),
+                (
+                    "source_page".into(),
+                    "https://example.org/page#fragment".into(),
+                ),
+                ("attribution".into(), "Test\nAuthor".into()),
+                ("license".into(), "CC0".into()),
+            ]);
+        let export = |p: &Project, target| super::CreditDraft::collect(p, Some(target));
+        let draft = export(&project, AudioExportTarget::Mix).unwrap();
+        assert_eq!(draft.audio.len(), 1);
+        assert_eq!(
+            draft.audio.first().unwrap().text(super::Language::English),
+            "Rain · Test Author · CC0 · https://example.org/page"
+        );
+        project.loop_region = Some((Ticks::QUARTER * 8, Ticks::QUARTER * 9));
+        assert!(export(&project, AudioExportTarget::Cycle).is_none());
+        project.loop_region = Some((Ticks::ZERO, Ticks::QUARTER));
+        assert!(export(&project, AudioExportTarget::Cycle).is_some());
+        project.add_audio_track("Other");
+        project.tracks[1].mixer.solo = true;
+        assert!(export(&project, AudioExportTarget::Mix).is_none());
+        assert!(export(&project, AudioExportTarget::Stems).is_some());
+        project.tracks[0].mixer.mute = true;
+        assert!(export(&project, AudioExportTarget::Stems).is_none());
+        let meta = &mut project.audio_sources.get_mut(&source).unwrap().provenance;
+        meta.remove("license");
+        meta.remove("source_page");
+        let draft = super::CreditDraft::archive(&project).unwrap();
+        let ja = super::Language::Japanese;
+        let text = draft.audio.first().unwrap().text(ja);
+        assert!(text.contains(super::Key::AgentAudioNoLicense.get(ja)));
+        assert!(text.ends_with("https://example.org/file"));
+    }
+
+    #[test]
+    fn export_credits_follow_solo_except_when_writing_separate_stems() {
+        let mut project = Project::new("Credits", 48_000.0);
+        let lead = project.add_singer_track("Lead", "preview");
+        let harmony = project.add_singer_track("Harmony", "preview");
+        let muted = project.add_singer_track("Muted", "preview");
+        project.add_audio_track("Drums");
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == muted)
+            .unwrap()
+            .mixer
+            .mute = true;
+        let ids = |p: &Project, target| credit_tracks(p, target).map(|t| t.id).collect::<Vec<_>>();
+        assert_eq!(ids(&project, AudioExportTarget::Mix), [lead, harmony]);
+        project
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == lead)
+            .unwrap()
+            .mixer
+            .solo = true;
+        for target in [
+            AudioExportTarget::Mix,
+            AudioExportTarget::Cycle,
+            AudioExportTarget::Sections,
+        ] {
+            assert_eq!(ids(&project, target), [lead]);
+        }
+        assert_eq!(ids(&project, AudioExportTarget::Stems), [lead, harmony]);
+    }
+
+    #[test]
+    fn stem_credit_names_include_instrument_collisions_and_recorded_singers() {
+        let mut project = Project::new("Stems", 48000.0);
+        project.add_audio_track("Lead");
+        project.add_singer_track("Lead", "preview");
+        project.add_singer_track("Lead", "preview");
+        project.add_singer_track("Lead", "preview");
+        project.tracks[0].mixer.solo = true;
+        project.tracks[2].mixer.mute = true;
+        for track in &mut project.tracks[1..] {
+            let singer = track.kind.as_singer_mut().unwrap();
+            singer.take = Some(
+                serde_json::from_value(serde_json::json!({"source":11,"fingerprint":1,"seed":2}))
+                    .unwrap(),
+            );
+            let evidence = singer
+                .take
+                .as_mut()
+                .unwrap()
+                .provenance
+                .get_or_insert_with(Default::default);
+            evidence.identity.backend = "voicevox".into();
+            evidence
+                .settings
+                .insert("voicevox_style_name".into(), "Singer / Style".into());
+        }
+        let mut draft =
+            super::credit_draft(credit_tracks(&project, AudioExportTarget::Stems)).unwrap();
+        draft.record_stems(&project, super::AudioExportFormat::Flac);
+        assert_eq!(draft.lines, ["VOICEVOX:Singer"]);
+        assert_eq!(
+            draft.by_track,
+            [
+                (
+                    "Lead 2.flac".to_string(),
+                    Some("VOICEVOX:Singer".to_string())
+                ),
+                (
+                    "Lead 3.flac".to_string(),
+                    Some("VOICEVOX:Singer".to_string())
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn credit_copy_excludes_preview_and_flags_unidentified_takes() {
+        let mut project = Project::new("Credits", 48_000.0);
+        project.add_singer_track("Legacy", "preview");
+        project.add_singer_track("Preview", "preview");
+        project.add_singer_track("Lead", "preview");
+        for index in [0, 2] {
+            let singer = project.tracks[index].kind.as_singer_mut().unwrap();
+            singer.take = Some(
+                serde_json::from_value(serde_json::json!({
+                    "source":11,"fingerprint":1,"seed":2
+                }))
+                .unwrap(),
+            );
+        }
+        let take = project.tracks[2]
+            .kind
+            .as_singer_mut()
+            .unwrap()
+            .take
+            .as_mut()
+            .unwrap();
+        let evidence = take.provenance.get_or_insert_with(Default::default);
+        evidence.identity.backend = "voicevox".into();
+        evidence
+            .settings
+            .insert("voicevox_style_name".into(), "Singer / Style".into());
+        let super::CreditDraft { lines, unknown, .. } =
+            super::credit_draft(credit_tracks(&project, AudioExportTarget::Mix)).unwrap();
+        assert_eq!(unknown, ["Legacy"]);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with(":Singer"));
+        project.tracks[0].mixer.mute = true;
+        project.tracks[1].mixer.solo = true;
+        assert!(super::credit_draft(credit_tracks(&project, AudioExportTarget::Mix)).is_none());
+        let archive = super::CreditDraft::archive(&project).unwrap();
+        project.tracks.clear();
+        assert_eq!(
+            archive.track_text(super::Language::English),
+            "1 · Legacy — Check singer manually\n3 · Lead — VOICEVOX:Singer"
+        );
+        assert!(super::CreditDraft::archive(&project).is_none());
+        assert_eq!(archive.lines, lines);
+        assert_eq!(archive.unknown, unknown);
+    }
+
+    #[test]
+    fn export_preserves_rendered_voice_without_a_current_model() {
+        let mut singer: auris_session::prelude::SingerTrack =
+            serde_json::from_value(serde_json::json!({
+                "instrument_id":"preview", "clips":[],
+                "take":{"source":11,"fingerprint":1,"seed":2}
+            }))
+            .unwrap();
+        assert_eq!(rendered_voicevox_credit(&singer), None);
+        let take = singer.take.as_mut().unwrap();
+        take.provenance = Some(Default::default());
+        let evidence = take.provenance.as_mut().unwrap();
+        evidence.identity.backend = "voicevox".into();
+        evidence
+            .settings
+            .insert("voicevox_style_name".into(), "四国めたん / ノーマル".into());
+        assert_eq!(rendered_voicevox_credit(&singer), Some("四国めたん"));
+        let lang = super::Language::Japanese;
+        let note = super::take_voice_note(&singer, lang).unwrap();
+        assert!(note.contains("四国めたん / ノーマル"));
+        assert!(!note.contains(super::Key::ExportSelectedVoice.get(lang)));
+        singer.take = None;
+        assert_eq!(super::take_voice_note(&singer, lang), None);
+    }
+
+    #[test]
+    fn export_credits_use_frozen_local_names_without_a_voice_library() {
+        let mut singer: auris_session::prelude::SingerTrack =
+            serde_json::from_value(serde_json::json!({
+                "instrument_id":"preview","clips":[],"take":{"source":11,"fingerprint":1,"seed":2}
+            }))
+            .unwrap();
+        for (backend, key) in [("diffsinger", "DiffSinger"), ("leapsinger", "LeapSinger")] {
+            let evidence = singer
+                .take
+                .as_mut()
+                .unwrap()
+                .provenance
+                .insert(Default::default());
+            evidence.identity.backend = backend.into();
+            evidence
+                .settings
+                .insert("voice_display_name".into(), "Lead".into());
+            evidence
+                .settings
+                .insert("voice_speaker_name".into(), "Soft".into());
+            assert_eq!(
+                super::rendered_credit(&singer),
+                Some((key, "Lead (Soft)".into()))
+            );
+            let evidence = singer.take.as_mut().unwrap().provenance.as_mut().unwrap();
+            evidence
+                .settings
+                .insert("voice_speaker_name".into(), "bad\nlabel".into());
+            assert_eq!(super::rendered_credit(&singer), Some((key, "Lead".into())));
+        }
+    }
+
+    #[test]
+    fn voicevox_credit_uses_the_character_across_styles() {
+        for label in [
+            "ずんだもん / ノーマル",
+            "ずんだもん / あまあま (3001)",
+            "ずんだもん",
+        ] {
+            assert_eq!(voicevox_credit_name(label), "ずんだもん");
+        }
+        assert_eq!(voicevox_credit_name("Legacy/Custom"), "Legacy/Custom");
+    }
+}

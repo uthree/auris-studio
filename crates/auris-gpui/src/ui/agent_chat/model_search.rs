@@ -1,6 +1,173 @@
 //! Ranked model-name completion, shared by keyboard candidates and command submission.
 
-use super::ModelOption;
+use auris_session::{AgentPreferences, ReasoningEffort};
+
+#[cfg(target_os = "android")]
+use crate::gpui;
+
+/// Only identify explicit routes. A LAN endpoint can still forward requests to the cloud.
+pub(crate) fn ollama_cloud(backend: &str, provider: &str, endpoint: &str, model: &str) -> bool {
+    let model = model.trim();
+    if !matches!(backend, "" | "rig")
+        || !matches!(provider, "" | "ollama" | "openai")
+        || model.is_empty()
+    {
+        return false;
+    }
+    if matches!(provider, "" | "ollama")
+        && model.rsplit_once(':').is_some_and(|(name, tag)| {
+            !name.is_empty() && (tag == "cloud" || tag.ends_with("-cloud"))
+        })
+    {
+        return true;
+    }
+    url::Url::parse(endpoint.trim()).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("ollama.com")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+    })
+}
+
+/// Explain the execution site before the user sends a brief or a message.
+pub(crate) fn cloud_notice(
+    prefs: &AgentPreferences,
+    language: auris_i18n::Language,
+) -> Option<gpui::Div> {
+    use gpui::prelude::*;
+    ollama_cloud(&prefs.backend, &prefs.provider, &prefs.url, &prefs.model).then(|| {
+        gpui::div()
+            .w_full()
+            .flex_shrink_0()
+            .text_sm()
+            .child(auris_i18n::Key::AgentOllamaCloud.get(language))
+    })
+}
+
+/// One model a provider reported serving.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ModelOption {
+    /// The name the provider answers to.
+    pub(crate) name: String,
+    /// Its context window, when the provider says.
+    pub(crate) context_length: Option<u64>,
+    /// Human-readable model name supplied by the provider.
+    pub(crate) display_name: Option<String>,
+    /// Provider route when the option came from automatic discovery.
+    pub(crate) connection: Option<auris_agent::ModelConnection>,
+    /// Provider-reported reasoning levels, when present.
+    pub(crate) efforts: Option<Vec<ReasoningEffort>>,
+}
+
+impl ModelOption {
+    pub(crate) fn label(&self) -> String {
+        let name = self.display_name.as_deref().unwrap_or(&self.name);
+        let name = if let Some(suffix) = name.strip_prefix("gpt-") {
+            let mut words = suffix.split('-');
+            let version = words.next().unwrap_or_default();
+            let rest = words
+                .map(|word| {
+                    let mut chars = word.chars();
+                    chars.next().map_or_else(String::new, |first| {
+                        first.to_uppercase().chain(chars).collect::<String>()
+                    })
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("GPT-{version} {rest}").trim().to_owned()
+        } else {
+            name.to_owned()
+        };
+        match &self.connection {
+            Some(connection) => format!("{name} ({})", connection.label()),
+            None => name,
+        }
+    }
+
+    /// Discovery may mix local and remote routes for the same model name.
+    pub(crate) fn picker_label(&self, fallback: &AgentPreferences) -> String {
+        let cloud = if let Some(route) = &self.connection {
+            ollama_cloud(&route.backend, &route.provider, &route.url, &self.name)
+        } else {
+            ollama_cloud(
+                &fallback.backend,
+                &fallback.provider,
+                &fallback.url,
+                &self.name,
+            )
+        };
+        let mut label = self.label();
+        if cloud {
+            label.push_str(" · Ollama Cloud");
+        }
+        label
+    }
+
+    pub(crate) fn matches(&self, prefs: &AgentPreferences) -> bool {
+        self.name == prefs.model
+            && self
+                .connection
+                .as_ref()
+                .is_none_or(|route| route.matches(prefs))
+    }
+
+    /// Makes this model the choice in `prefs`: its route, its name, and an effort it accepts.
+    pub(crate) fn apply_to(&self, prefs: &mut AgentPreferences) {
+        if let Some(route) = &self.connection {
+            route.apply_to(prefs);
+        }
+        prefs.model.clone_from(&self.name);
+        if self
+            .efforts
+            .as_ref()
+            .is_some_and(|levels| !levels.contains(&prefs.effort))
+        {
+            prefs.effort = ReasoningEffort::Default;
+        }
+    }
+}
+
+/// Reads the one line `auris-agent models` prints into the picker's options.
+///
+/// A free function because it is a decision — what counts as a model, what counts as the
+/// provider having failed — and the worker thread should carry none.
+pub(crate) fn parse_model_list(line: &str) -> Result<Vec<ModelOption>, String> {
+    let parsed: serde_json::Value =
+        serde_json::from_str(line).map_err(|error| format!("not JSON: {error}"))?;
+    if let Some(error) = parsed.get("error").and_then(|value| value.as_str()) {
+        return Err(error.to_string());
+    }
+    let models = parsed
+        .get("models")
+        .and_then(|value| value.as_array())
+        .ok_or("no models in the answer")?;
+    Ok(models
+        .iter()
+        .filter_map(|model| {
+            Some(ModelOption {
+                name: model.get("name")?.as_str()?.to_string(),
+                context_length: model.get("context_length").and_then(|value| value.as_u64()),
+                display_name: model
+                    .get("display_name")
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned),
+                connection: model
+                    .get("connection")
+                    .and_then(|value| serde_json::from_value(value.clone()).ok()),
+                efforts: model
+                    .get("efforts")
+                    .and_then(|value| value.as_array())
+                    .map(|values| {
+                        values
+                            .iter()
+                            .filter_map(|value| value.as_str().and_then(ReasoningEffort::named))
+                            .collect()
+                    }),
+            })
+        })
+        .collect())
+}
 
 /// Qualify duplicate names so completing a row preserves its provider route.
 pub(crate) fn command_name(index: usize, models: &[ModelOption]) -> String {
@@ -111,9 +278,52 @@ pub(crate) fn matches(query: &str, models: &[ModelOption]) -> Vec<usize> {
     matches.into_iter().map(|(_, _, index)| index).collect()
 }
 
+/// A bare /model opens the picker. Only an argument can select a ranked result.
+pub(crate) fn command_match(query: &str, models: &[ModelOption]) -> Option<usize> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    matches(query, models).into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_cloud_routes_do_not_confuse_other_providers_or_relay_hosts() {
+        for model in ["gemma4:cloud", "gpt-oss:120b-cloud"] {
+            assert!(ollama_cloud(
+                "rig",
+                "ollama",
+                "http://localhost:11434",
+                model
+            ));
+            assert!(!ollama_cloud("codex", "ollama", "", model));
+            assert!(!ollama_cloud(
+                "rig",
+                "openai",
+                "https://relay.example/v1",
+                model
+            ));
+        }
+        assert!(ollama_cloud(
+            "",
+            "openai",
+            "https://OLLAMA.com/v1",
+            "gemma4:31b"
+        ));
+        assert!(!ollama_cloud("rig", "ollama", "", "cloud-model:latest"));
+        assert!(!ollama_cloud("rig", "ollama", "https://ollama.com", ""));
+        for url in [
+            "https://ollama.com.example/v1",
+            "https://ollama.com@relay.example/v1",
+            "https://relay.example/ollama.com",
+            "http://localhost:11434",
+        ] {
+            assert!(!ollama_cloud("rig", "openai", url, "gemma4:31b"));
+        }
+    }
 
     fn models() -> Vec<ModelOption> {
         [
@@ -128,6 +338,18 @@ mod tests {
             ..Default::default()
         })
         .collect()
+    }
+
+    #[test]
+    fn model_command_requires_an_argument_and_a_ranked_result() {
+        let list = models();
+        for query in ["", "  ", "???", "nonexistent-model"] {
+            assert_eq!(command_match(query, &list), None);
+        }
+        assert_eq!(command_match("gemma4:26b", &list), Some(2));
+        assert_eq!(command_match("lfm3-auido", &list), Some(1));
+        assert_eq!(command_match("lfm3", &list), Some(0));
+        assert_eq!(command_match("lfm3", &[]), None);
     }
 
     #[test]

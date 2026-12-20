@@ -1,0 +1,60 @@
+[package]
+name = "auris-mobile"
+description = "Native session bridge for the Auris Studio Android editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "auris-drum-probe-android"
+path = "src/bin/drum_probe.rs"
+required-features = ["gpui-experiment"]
+test = false
+
+[features]
+gpui-experiment = ["dep:android_logger", "dep:android-activity", "dep:async-channel", "dep:auris-agent", "dep:auris-i18n", "dep:auris-toolbox", "dep:gpui-flow", "dep:gpui-mobile", "dep:pulldown-cmark", "dep:image", "dep:serde", "dep:url"]
+gpui-desktop-probe = ["dep:auris-i18n", "dep:gpui"]
+
+[[example]]
+name = "gpui_desktop_probe"
+required-features = ["gpui-desktop-probe"]
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+auris-i18n = { workspace = true, optional = true }
+gpui = { version = "=0.2.2", features = ["runtime_shaders"], optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+android_logger = { version = "0.15", optional = true }
+android-activity = { version = "0.6", features = ["native-activity"], optional = true }
+async-channel = { version = "2.5", optional = true }
+auris-agent = { workspace = true, optional = true }
+auris-i18n = { workspace = true, optional = true }
+auris-session.workspace = true
+auris-toolbox = { workspace = true, optional = true }
+gpui-flow = { path = "../../vendor/gpui-flow", optional = true }
+gpui-mobile = { path = "../../vendor/gpui-mobile", default-features = false, features = ["path_provider"], optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+jni = { version = "0.22", default-features = false }
+log.workspace = true
+ndk-context = "0.1"
+serde = { workspace = true, optional = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+url = { workspace = true, optional = true }
+
+[dev-dependencies]
+auris-i18n.workspace = true
+auris-toolbox.workspace = true
+serde = { workspace = true, features = ["derive"] }
+url.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
+auris-session.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+hound.workspace = true

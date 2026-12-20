@@ -229,7 +229,21 @@ fn scan_roots_with_budget(
         // separate plugins and spends the traversal budget on implementation details. A terminal
         // plugin symlink/reparse point is itself a valid library entry, but remains opaque so its
         // target is never traversed by discovery.
-        if let Some(format) = discovered_format(&path) {
+        let format = if cfg!(target_os = "android")
+            && depth == 0
+            && policy.report_errors
+            && metadata.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("so"))
+        {
+            // Android's import picker also accepts explicitly installed CLAP libraries as .so.
+            // Files inside scanned directories still need an unambiguous plugin extension.
+            Some(DiscoveredFormat::Clap)
+        } else {
+            discovered_format(&path)
+        };
+        if let Some(format) = format {
             let found = match format {
                 DiscoveredFormat::Clap if policy.formats.clap => Some(&mut clap),
                 DiscoveredFormat::Vst3 if policy.formats.vst3 => Some(&mut vst3),

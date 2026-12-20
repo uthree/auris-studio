@@ -1,49 +1,14 @@
 //! Controls for a continuous strumming hand and partial upstrokes.
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::performance::{PerformDial, rank};
+use crate::ui::performance::PerformDial;
 use crate::ui::widgets::disclosure;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, prelude::*};
 
-/// Reads a configurable strum stage.
-pub(crate) fn strum_settings(stack: &[NoteTransform]) -> Strum {
-    stack
-        .iter()
-        .find_map(|t| match t {
-            NoteTransform::Strum { settings } => Some(settings.clone()),
-            _ => None,
-        })
-        .unwrap_or_default()
-}
-
-/// Replaces a strumming stage in its original stack position.
-pub(crate) fn with_strum_settings(stack: &[NoteTransform], settings: Strum) -> Vec<NoteTransform> {
-    let mut out = stack.to_vec();
-    let stage = NoteTransform::Strum { settings };
-    let at = out
-        .iter()
-        .position(|t| matches!(t, NoteTransform::Strum { .. }));
-    if let Some(at) = at {
-        out[at] = stage;
-    } else {
-        let at = out
-            .iter()
-            .position(|t| rank(t) > rank(&stage))
-            .unwrap_or(out.len());
-        out.insert(at, stage);
-    }
-    out
-}
-
-fn clock_key(clock: StrumClock) -> Key {
-    match clock {
-        StrumClock::Attacks => Key::PerformStrumAttacks,
-        StrumClock::Eighths => Key::PerformStrumEighths,
-        StrumClock::Sixteenths => Key::PerformStrumSixteenths,
-    }
-}
+use super::performance_dials::{STRUM_CLOCKS, UPSTROKE_COUNTS, clock_key, upstroke_label};
+pub(crate) use super::performance_dials::{strum_settings, with_strum_settings};
 
 impl AurisApp {
     pub(crate) fn strum_detail_rows(
@@ -94,13 +59,9 @@ impl AurisApp {
                 self.t(clock_key(settings.clock)).to_string(),
                 Self::opens_menu(cx, move |this, at| {
                     let settings =
-                        strum_settings(this.session.clip_transforms(clip).unwrap_or(&[]));
+                        strum_settings(&this.session.clip_transforms(clip).unwrap_or_default());
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformStrumClock));
-                    for clock in [
-                        StrumClock::Attacks,
-                        StrumClock::Eighths,
-                        StrumClock::Sixteenths,
-                    ] {
+                    for clock in STRUM_CLOCKS {
                         menu = menu.toggle(
                             this.t(clock_key(clock)),
                             MenuCommand::SetStrumSettings {
@@ -122,22 +83,14 @@ impl AurisApp {
             self.picker_row(
                 "perform-strum-up-notes",
                 Key::PerformStrumUpNotes,
-                if settings.up_notes == 0 {
-                    self.t(Key::PerformStrumAllNotes).to_string()
-                } else {
-                    settings.up_notes.to_string()
-                },
+                upstroke_label(settings.up_notes, self.language()),
                 Self::opens_menu(cx, move |this, at| {
                     let settings =
-                        strum_settings(this.session.clip_transforms(clip).unwrap_or(&[]));
+                        strum_settings(&this.session.clip_transforms(clip).unwrap_or_default());
                     let mut menu = ContextMenu::new(at, this.t(Key::PerformStrumUpNotes));
-                    for up_notes in [0, 1, 2, 3, 4] {
+                    for up_notes in UPSTROKE_COUNTS {
                         menu = menu.toggle(
-                            if up_notes == 0 {
-                                this.t(Key::PerformStrumAllNotes).to_string()
-                            } else {
-                                up_notes.to_string()
-                            },
+                            upstroke_label(up_notes, this.language()),
                             MenuCommand::SetStrumSettings {
                                 clip,
                                 settings: Strum {
@@ -166,7 +119,7 @@ mod tests {
     #[gpui::test]
     fn partial_upstroke_and_clock_pickers_refresh_the_read_only_preview(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = with_a_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             for start in [0, 240] {
                 for pitch in [48, 60, 64, 67] {
@@ -176,23 +129,26 @@ mod tests {
                 }
             }
             this.open_clip_in_editor(clip);
-            this.set_perform_dial(clip, PerformDial::Stroke, 0.2);
+            this.add_performance_slot(clip, PerformanceKind::Strum);
+            this.session.clip_performance_slots(clip).unwrap()[0].id
         });
         resize(&app, cx, size(px(1920.0), px(1800.0)));
         click("score-performed", cx);
-        click("perform-strum-details", cx);
         paint(&app, cx);
-        click("perform-strum-up-notes", cx);
+        assert_eq!(slot, PerformanceSlotId(1));
+        let b7 = cx.debug_bounds("perf-slot-1-param-7").unwrap();
+        let p7 = gpui::point(b7.right() - px(12.0), b7.center().y);
+        crate::harness::press(cx, p7);
+        crate::harness::release(cx, p7);
         paint(&app, cx);
         choose(
             &app,
             cx,
-            &MenuCommand::SetStrumSettings {
+            &MenuCommand::SetPerformanceParam {
                 clip,
-                settings: Strum {
-                    up_notes: 2,
-                    ..Strum::default()
-                },
+                slot,
+                param: ParamId(7), // up_notes = 2
+                value: 2.0,
             },
         );
         paint(&app, cx);
@@ -200,18 +156,19 @@ mod tests {
             assert_eq!(this.score_preview_notes().unwrap().len(), 6);
             assert_eq!(this.session.midi_clip(clip).unwrap().notes.len(), 8);
         });
-        click("perform-strum-clock", cx);
+        let b6 = cx.debug_bounds("perf-slot-1-param-6").unwrap();
+        let p6 = gpui::point(b6.right() - px(12.0), b6.center().y);
+        crate::harness::press(cx, p6);
+        crate::harness::release(cx, p6);
         paint(&app, cx);
         choose(
             &app,
             cx,
-            &MenuCommand::SetStrumSettings {
+            &MenuCommand::SetPerformanceParam {
                 clip,
-                settings: Strum {
-                    up_notes: 2,
-                    clock: StrumClock::Eighths,
-                    ..Strum::default()
-                },
+                slot,
+                param: ParamId(6), // clock = Eighths (1)
+                value: 1.0,
             },
         );
         paint(&app, cx);

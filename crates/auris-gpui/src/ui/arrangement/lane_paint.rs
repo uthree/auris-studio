@@ -35,7 +35,8 @@ pub(super) fn paint_automation(
     view: &crate::ui::timeline::TimelineView,
     theme: &Theme,
 ) {
-    use crate::ui::automation::{curve_polyline, point_positions, value_to_y};
+    use crate::ui::automation::value_to_y;
+    use crate::ui::automation_geometry::paint_curve;
 
     paint::rect(window, bounds, theme.surface_sunken);
     // Where the parameter rests with nothing written, so the eye has a datum to read the curve
@@ -51,24 +52,15 @@ pub(super) fn paint_automation(
 
     match &row.lane {
         None => paint::hline(window, bounds, datum, theme.text_faint),
-        Some(lane) => {
-            paint::polyline(
-                window,
-                &curve_polyline(lane, row.range, view, bounds),
-                px(1.5),
-                row.color,
-            );
-            for at in point_positions(lane, row.range, view, bounds) {
-                paint::rect(
-                    window,
-                    Bounds {
-                        origin: point(at.x - POINT_RADIUS, at.y - POINT_RADIUS),
-                        size: size(POINT_RADIUS * 2.0, POINT_RADIUS * 2.0),
-                    },
-                    row.color,
-                );
-            }
-        }
+        Some(lane) => paint_curve(
+            window,
+            lane,
+            row.range,
+            |tick| view.tick_to_x(tick),
+            bounds,
+            row.color,
+            None,
+        ),
     }
 
     paint::label(
@@ -80,12 +72,6 @@ pub(super) fn paint_automation(
         theme.text_faint,
     );
 }
-
-/// Half the side of the square drawn at each automation point.
-///
-/// Smaller than the grab: a handle that filled its own tolerance would leave no lane between two
-/// points to add a third one in.
-const POINT_RADIUS: Pixels = px(3.0);
 
 /// The name strip and its ink, including the body underneath a muted strip.
 fn clip_title_colors(
@@ -197,19 +183,12 @@ pub(super) fn paint_lane(
                 );
             }
         }
-        // A brighter top strip carries the clip name and doubles as the grab area. It is the
-        // clip's own rounded shape masked to the strip's height, rather than a strip rounded on
-        // its own: a quad's corners are clamped to half its height, so a 14 px strip could only
-        // ever round its top corners to 7 px while the clip's bottom corners kept the full
-        // radius — two different corners on one block, and the outline's curve showing through
-        // the gap at the top.
-        paint::clipped(
+        crate::ui::arrangement_paint::clip_title_strip(
             window,
-            Bounds {
-                origin: clip_bounds.origin,
-                size: size(clip_bounds.size.width, TITLE_HEIGHT),
-            },
-            |window| paint::rounded_rect(window, clip_bounds, radius, title_fill),
+            clip_bounds,
+            radius,
+            TITLE_HEIGHT,
+            title_fill,
         );
         // A selected clip gets an outline as well as a lit title bar, so the selection reads
         // at a glance on a lane packed with clips.
@@ -318,25 +297,14 @@ pub(super) fn paint_lane(
                             );
                         }
                     } else if let Some(peaks) = peaks.get(source) {
-                        // Peaks are stored channel-major, so take the first channel's run only —
-                        // passing the whole vector would draw the right channel's data as if it
-                        // were the tail of the left.
-                        let per_channel = peaks.bucket_count();
-                        if per_channel > 0 {
-                            let per_bucket = peaks.samples_per_bucket.max(1) as f64;
-                            let first = (*offset_frames as f64 / per_bucket) as usize;
-                            let buckets = (*length_frames as f64 / per_bucket).max(1.0);
-                            let columns = f32::from(content_bounds.size.width).max(1.0);
-                            paint::waveform(
-                                window,
-                                content_bounds,
-                                &peaks.min[..per_channel],
-                                &peaks.max[..per_channel],
-                                first,
-                                (buckets / columns as f64) as f32,
-                                ink,
-                            );
-                        }
+                        crate::ui::arrangement_paint::clip_waveform(
+                            window,
+                            content_bounds,
+                            peaks,
+                            *offset_frames,
+                            *length_frames,
+                            ink,
+                        );
                     }
                     // Fades are drawn as a fraction of the clip's frames, exactly as the waveform
                     // above spreads its frames across the width — the ramp ends over the sample it
@@ -349,21 +317,23 @@ pub(super) fn paint_lane(
                             |frames: u64| width * (frames as f64 / *length_frames as f64) as f32;
                         let last =
                             clip.start + offset + span >= clip.start + clip.sounding_length();
-                        paint::clip_fades(
+                        crate::ui::arrangement_paint::clip_fades(
                             window,
                             content_bounds,
-                            if index == 0 {
-                                fraction(*fade_in_frames)
-                            } else {
-                                0.0
-                            },
-                            if last {
-                                fraction(*fade_out_frames)
-                            } else {
-                                0.0
-                            },
+                            (
+                                Some(if index == 0 {
+                                    fraction(*fade_in_frames)
+                                } else {
+                                    0.0
+                                }),
+                                Some(if last {
+                                    fraction(*fade_out_frames)
+                                } else {
+                                    0.0
+                                }),
+                            ),
                             (*fade_in_curve, *fade_out_curve),
-                            theme,
+                            (theme.clip_fade_scrim, theme.text_muted, Some(theme.accent)),
                         );
                     }
                 }

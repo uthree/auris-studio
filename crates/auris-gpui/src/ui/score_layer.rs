@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, div, prelude::*};
 
@@ -10,25 +9,7 @@ use crate::app::{AurisApp, Pane};
 use crate::theme::Metrics;
 use crate::ui::widgets::{ButtonStyle, button};
 
-/// The score shown by either MIDI editor.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(crate) enum ScoreLayer {
-    /// Stored notes, with all editing gestures available.
-    #[default]
-    Source,
-    /// Editable stored notes with playback notes layered over them for comparison.
-    Overlay,
-    /// Playback notes, including generated articulations and loop passes.
-    Performed,
-}
-
-/// One selected clip's performance, shared by paints until the document changes.
-pub(crate) struct ScorePreview {
-    revision: u64,
-    clip: ClipId,
-    notes: Arc<Vec<Note>>,
-    bend: Arc<Vec<CurvePoint>>,
-}
+pub(crate) use super::score_preview::{ScoreLayer, ScorePreview};
 
 impl AurisApp {
     /// The cached playback bend, including every loop pass.
@@ -48,7 +29,7 @@ impl AurisApp {
 
     /// Whether note and curve editing gestures act on the stored score.
     pub(crate) fn editable_score(&self) -> bool {
-        !self.performed_score()
+        self.score_layer.editable()
     }
 
     /// Whether the primary layer contains the stored notes.
@@ -89,32 +70,9 @@ impl AurisApp {
         {
             return preview.notes.clone();
         }
-        let notes: Arc<Vec<Note>> = Arc::new(
-            clip.sounding_notes_with_meter(
-                self.project().tempo_map.bpm_at(clip.start),
-                self.project().signatures.clone(),
-            )
-            .collect(),
-        );
-        let bend = Arc::new(
-            clip.sounding_performance_curve_events(
-                ClipCurve::Bend,
-                auris_session::prelude::CURVE_STEP,
-                &self.project().tempo_map,
-                &self.project().signatures,
-            )
-            .into_iter()
-            .collect::<std::collections::BTreeMap<_, _>>()
-            .into_iter()
-            .map(|(at, value)| CurvePoint { at, value })
-            .collect(),
-        );
-        self.score_preview = Some(ScorePreview {
-            revision,
-            clip: clip.id,
-            notes: notes.clone(),
-            bend,
-        });
+        let preview = ScorePreview::new(clip, self.project(), revision);
+        let notes = preview.notes.clone();
+        self.score_preview = Some(preview);
         notes
     }
 
@@ -137,8 +95,8 @@ impl AurisApp {
     pub(crate) fn score_performance_overlay(&mut self) -> Arc<Vec<Note>> {
         let has_performance = self
             .selected_midi_clip()
-            .is_some_and(|clip| clip.is_looped() || !clip.transforms.is_empty());
-        if !self.overlay_score() || !has_performance {
+            .is_some_and(|clip| self.score_layer.compares(clip));
+        if !has_performance {
             return Arc::default();
         }
         self.performed_score_notes()
@@ -156,41 +114,30 @@ impl AurisApp {
             .bg(theme.surface_raised)
             .border_b_1()
             .border_color(theme.border)
-            .children(
-                [
-                    (ScoreLayer::Source, "score-source", Key::ScoreSource),
-                    (ScoreLayer::Overlay, "score-overlay", Key::ScoreOverlay),
-                    (
-                        ScoreLayer::Performed,
-                        "score-performed",
-                        Key::ScorePerformed,
-                    ),
-                ]
-                .map(|(layer, id, label)| {
-                    button(
-                        id,
-                        self.t(label),
-                        ButtonStyle::Ghost,
-                        self.score_layer == layer,
-                        theme.accent_soft,
-                        theme,
-                        cx.listener(move |this, _, window, cx| {
-                            if this.score_layer != layer {
-                                let preserve_selection =
-                                    this.editable_score() && layer != ScoreLayer::Performed;
-                                this.end_drag(window, cx);
-                                if !preserve_selection {
-                                    this.selected_notes.clear();
-                                }
-                                this.menu = None;
-                                this.score_layer = layer;
+            .children(ScoreLayer::TABS.map(|(layer, id, label)| {
+                button(
+                    id,
+                    self.t(label),
+                    ButtonStyle::Ghost,
+                    self.score_layer == layer,
+                    theme.accent_soft,
+                    theme,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.score_layer != layer {
+                            let preserve_selection =
+                                this.editable_score() && layer != ScoreLayer::Performed;
+                            this.end_drag(window, cx);
+                            if !preserve_selection {
+                                this.selected_notes.clear();
                             }
-                            this.focus_pane(Pane::PianoRoll, window);
-                            cx.notify();
-                        }),
-                    )
-                }),
-            )
+                            this.menu = None;
+                            this.score_layer = layer;
+                        }
+                        this.focus_pane(Pane::PianoRoll, window);
+                        cx.notify();
+                    }),
+                )
+            }))
             .into_any_element()
     }
 }
@@ -208,7 +155,7 @@ mod tests {
     #[gpui::test]
     fn preview_tracks_live_dials_undo_loops_and_clip_selection(cx: &mut TestAppContext) {
         let (app, cx, track, clip) = with_a_clip(cx);
-        let original = app.update(cx, |this, _| {
+        let (strum, original) = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             for pitch in [60, 64, 67] {
                 this.session
@@ -232,8 +179,15 @@ mod tests {
                 )
                 .unwrap();
             this.open_clip_in_editor(clip);
-            this.show_techniques(clip, &[crate::ui::techniques::Technique::Strum]);
-            this.session.midi_clip(clip).unwrap().notes.clone()
+            this.add_performance_slot(clip, PerformanceKind::Strum);
+            let strum = this
+                .session
+                .clip_performance_slots(clip)
+                .unwrap()
+                .last()
+                .unwrap()
+                .id;
+            (strum, this.session.midi_clip(clip).unwrap().notes.clone())
         });
         paint(&app, cx);
         click("score-performed", cx);
@@ -250,7 +204,8 @@ mod tests {
                 &this.score_preview.as_ref().unwrap().notes
             ));
         });
-        let at = cx.debug_bounds("perform-dial-3").unwrap().center();
+        assert_eq!(strum, PerformanceSlotId(2));
+        let at = cx.debug_bounds("perf-slot-2-param-0").unwrap().center();
         press(cx, at);
         drag_to(cx, point(at.x + px(24.0), at.y));
         paint(&app, cx);

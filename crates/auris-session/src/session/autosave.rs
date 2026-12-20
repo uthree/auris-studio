@@ -226,12 +226,15 @@ fn create_unregistered_recovery_workspace() -> Result<SessionWorkspace, SessionE
     Ok(SessionWorkspace::anonymous(directory))
 }
 
-pub(super) fn create_session_workspace(autosave: bool) -> Result<SessionWorkspace, SessionError> {
+pub(super) fn create_session_workspace(
+    autosave: bool,
+    directory: Option<&Path>,
+) -> Result<SessionWorkspace, SessionError> {
     if !autosave {
         return create_temporary_workspace();
     }
 
-    let primary = recovery_dir();
+    let primary = directory.map_or_else(recovery_dir, Path::to_path_buf);
     create_registered_workspace(&primary, &fallback_recovery_dir())
 }
 
@@ -584,11 +587,10 @@ fn recovery_snapshots_in(root: &Path) -> Result<Vec<RecoverySnapshot>, SessionEr
 }
 
 fn recovery_snapshots_from_known_roots() -> Result<Vec<RecoverySnapshot>, SessionError> {
-    recovery_snapshots_from_roots(&known_recovery_roots())
+    recovery_snapshots_from_roots(&known_recovery_roots(recovery_dir()))
 }
 
-fn known_recovery_roots() -> Vec<PathBuf> {
-    let primary = recovery_dir();
+fn known_recovery_roots(primary: PathBuf) -> Vec<PathBuf> {
     let fallback = fallback_recovery_dir();
     if primary == fallback {
         vec![primary]
@@ -710,6 +712,12 @@ fn migrate_private_assets_with_cancel(
         if !source.is_file() || !copied.insert(destination.clone()) {
             continue;
         }
+        if super::voice_banks::is_managed_entry(&source, from) {
+            if !super::voice_banks::copy_private_bank(&source, &destination, cancelled)? {
+                return Ok(false);
+            }
+            continue;
+        }
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
         }
@@ -804,6 +812,7 @@ pub struct AutosaveJob {
     source_document: Option<PathBuf>,
     current_workspace: PathBuf,
     promote_workspace: bool,
+    recovery_directory: Option<PathBuf>,
 }
 
 /// A private recovery generation waiting for validation and atomic publication.
@@ -916,12 +925,13 @@ impl AutosaveJob {
             source_document,
             current_workspace,
             promote_workspace,
+            recovery_directory,
         } = self;
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
         let replacement = if promote_workspace {
-            let workspace = create_registered_workspace(&recovery_dir(), &fallback_recovery_dir())?;
+            let workspace = create_session_workspace(true, recovery_directory.as_deref())?;
             if cancelled.load(Ordering::Relaxed) {
                 return Ok(None);
             }
@@ -1109,10 +1119,11 @@ impl RecoveryQuarantineCleanupJob {
 
 /// Whether a recovery snapshot should be written now.
 pub fn should_autosave(state: AutosaveState) -> bool {
-    state.enabled
-        && state.dirty
-        && !state.gesture_open
-        && state.since_last_save >= AUTOSAVE_INTERVAL
+    should_autosave_after(state, AUTOSAVE_INTERVAL)
+}
+
+fn should_autosave_after(state: AutosaveState, interval: Duration) -> bool {
+    state.enabled && state.dirty && !state.gesture_open && state.since_last_save >= interval
 }
 
 impl Session {
@@ -1125,7 +1136,7 @@ impl Session {
         let due = self.autosave
             && self.dirty
             && self.transaction.is_none()
-            && self.last_save.elapsed() >= AUTOSAVE_INTERVAL;
+            && self.last_save.elapsed() >= self.autosave_interval;
         if !due {
             return Ok(None);
         }
@@ -1145,6 +1156,7 @@ impl Session {
             source_document: source_document(self.path.as_deref()),
             current_workspace: self.work_dir.path().to_path_buf(),
             promote_workspace: !self.work_dir.registered,
+            recovery_directory: self.recovery_directory.clone(),
         }))
     }
 
@@ -1155,6 +1167,26 @@ impl Session {
     /// or cancelled generation is dropped without touching the last published snapshot and makes
     /// dirty work immediately eligible for another attempt.
     pub fn continue_autosave(&mut self, result: AutosaveResult, cancelled: &AtomicBool) -> bool {
+        match self.try_continue_autosave(result, cancelled) {
+            Ok(published) => published,
+            Err(error) => {
+                log::warn!("could not publish recovery snapshot: {error}");
+                self.reschedule_autosave();
+                false
+            }
+        }
+    }
+
+    /// Publishes a recovery write, reporting any I/O error to its frontend.
+    ///
+    /// A stale generation returns `Ok(false)` and leaves the last snapshot intact.
+    /// A failed publication also leaves the last snapshot intact, and waits the configured
+    /// interval before trying again.
+    pub fn try_continue_autosave(
+        &mut self,
+        result: AutosaveResult,
+        cancelled: &AtomicBool,
+    ) -> Result<bool, SessionError> {
         let expected_workspace = result
             .replacement
             .as_ref()
@@ -1171,7 +1203,7 @@ impl Session {
             // remove the last accepted snapshot, unlike deleting `Autosave.auris` by name.
             drop(result);
             self.reschedule_autosave();
-            return false;
+            return Ok(false);
         }
 
         let AutosaveResult {
@@ -1181,18 +1213,12 @@ impl Session {
             replacement,
             ..
         } = result;
-        let destination = workspace.join(AUTOSAVE_FILE);
         if let Err(error) = document.publish() {
-            log::warn!(
-                "could not publish recovery snapshot {}: {error}",
-                destination.display()
-            );
             // Close staged handles before a promoted temporary workspace tries to remove itself;
             // Windows cannot delete their parent while either handle is open.
             drop(metadata);
             drop(replacement);
-            self.reschedule_autosave();
-            return false;
+            return Err(error.into());
         }
 
         // The document rename is the commit boundary. Metadata is only a display aid and is
@@ -1210,14 +1236,14 @@ impl Session {
             let previous = std::mem::replace(&mut self.work_dir, replacement);
             drop(previous);
         }
-        true
+        Ok(true)
     }
 
     /// Makes a cancelled or stale autosave eligible on the next poll while work is still dirty.
     pub fn reschedule_autosave(&mut self) {
         if self.dirty {
             self.last_save = Instant::now()
-                .checked_sub(AUTOSAVE_INTERVAL)
+                .checked_sub(self.autosave_interval)
                 .unwrap_or_else(Instant::now);
         }
     }
@@ -1226,7 +1252,7 @@ impl Session {
         if workspace_prepared_for_autosave(self.work_dir.path()) {
             return Ok(());
         }
-        let primary = recovery_dir();
+        let primary = self.recovery_directory.clone().unwrap_or_else(recovery_dir);
         self.ensure_recovery_workspace_in(&primary, &fallback_recovery_dir())
     }
 
@@ -1255,12 +1281,24 @@ impl Session {
         recovery_snapshots_from_known_roots()
     }
 
+    /// Lists recoverable documents for a frontend's custom registry and the temporary fallback.
+    pub fn recovery_snapshots_at(directory: &Path) -> Result<Vec<RecoverySnapshot>, SessionError> {
+        recovery_snapshots_from_roots(&known_recovery_roots(directory.to_path_buf()))
+    }
+
     /// Captures cleanup of logically discarded recovery workspaces for a background executor.
     ///
     /// Constructing the job only records the known registry paths and performs no filesystem I/O.
     pub fn begin_recovery_quarantine_cleanup() -> RecoveryQuarantineCleanupJob {
         RecoveryQuarantineCleanupJob {
-            roots: known_recovery_roots(),
+            roots: known_recovery_roots(recovery_dir()),
+        }
+    }
+
+    /// Captures cleanup for a frontend's custom registry and the temporary fallback.
+    pub fn begin_recovery_quarantine_cleanup_at(directory: &Path) -> RecoveryQuarantineCleanupJob {
+        RecoveryQuarantineCleanupJob {
+            roots: known_recovery_roots(directory.to_path_buf()),
         }
     }
 
@@ -1432,7 +1470,7 @@ impl Session {
     /// somebody's disk, and a method whose name promises the first should never quietly do the
     /// second.
     pub fn autosave(&mut self) -> Option<Result<(), SessionError>> {
-        if !should_autosave(self.autosave_state()) {
+        if !should_autosave_after(self.autosave_state(), self.autosave_interval) {
             return None;
         }
         // Stamped whether or not the write succeeds: a disk that is refusing should be retried at
@@ -1442,6 +1480,29 @@ impl Session {
             self.ensure_recovery_workspace()
                 .and_then(|()| self.save_autosave()),
         )
+    }
+
+    /// Close an interrupted editing session without overwriting the user's document.
+    ///
+    /// A replacement window can already be running when the previous one closes.
+    /// Release the lease only after publishing the last committed edit, even before
+    /// the periodic autosave is due. Retain any previous snapshot if writing fails.
+    pub fn close_for_recovery(mut self) -> Result<bool, SessionError> {
+        if !self.autosave {
+            return Ok(false);
+        }
+        self.revert_transaction();
+        if !self.is_dirty() {
+            return Ok(false);
+        }
+        let saved = self
+            .ensure_recovery_workspace()
+            .and_then(|()| self.save_autosave());
+        let retained = self.work_dir.registered && self.autosave_path().is_file();
+        if retained {
+            self.work_dir.keep_for_recovery();
+        }
+        saved.map(|()| retained)
     }
 
     /// The private recovery document autosave writes.
@@ -2217,6 +2278,36 @@ mod tests {
             Some(std::path::absolute(saved).unwrap().as_path())
         );
         assert_eq!(snapshots[0].document(), document);
+    }
+
+    #[test]
+    fn closing_for_recovery_preserves_only_unsaved_work_before_the_first_timer() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = tempfile::tempdir().unwrap();
+        let mut options = crate::SessionOptions::headless();
+        options.autosave = true;
+        options.recovery_directory = Some(registry.path().to_owned());
+        options.autosave_interval = Duration::from_secs(3600);
+        let mut session = Session::new(options.clone()).unwrap();
+        let path = session
+            .save_as(&root.path().join("Original.auris"))
+            .unwrap()
+            .document;
+        let bytes = std::fs::read(&path).unwrap();
+        session.add_default_instrument_track("Last edit").unwrap();
+        assert!(session.begin_autosave_job().unwrap().is_none());
+        assert!(session.close_for_recovery().unwrap());
+        let snapshots = recovery_snapshots_in(registry.path()).unwrap();
+        assert_eq!(snapshots.len(), 1);
+        let mut next = Session::new(options.clone()).unwrap();
+        next.recover_autosave(&snapshots[0]).unwrap();
+        assert_eq!(next.project().tracks.last().unwrap().name, "Last edit");
+        assert!(next.path().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut clean = Session::new(options).unwrap();
+        clean.open(&path).unwrap();
+        assert!(!clean.close_for_recovery().unwrap());
+        assert!(recovery_snapshots_in(registry.path()).unwrap().is_empty());
     }
 
     #[test]

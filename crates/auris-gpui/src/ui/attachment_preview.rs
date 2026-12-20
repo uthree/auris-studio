@@ -5,7 +5,9 @@ use super::audio_player::{PlayerState, PlayerTarget};
 use crate::app::AurisApp;
 use auris_i18n::Key;
 use gpui::{Context, IntoElement, Window, div, prelude::*};
-use std::{io::Read, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
+
+use auris_agent::{AttachmentPreview as DecodedPreview, load_attachment_preview};
 
 enum Content {
     Text(String),
@@ -24,63 +26,21 @@ pub(crate) struct AttachmentPreview {
 }
 
 fn load(path: &std::path::Path, rate: f64) -> Result<Content, String> {
-    if !path.is_absolute() {
-        return Err("Attachment path is not absolute".into());
-    }
-    let kind = auris_agent::attachment_kind(path).ok_or("Unsupported file type")?;
-    match kind {
-        auris_agent::AttachmentKind::Midi => {
-            let score = auris_session::midi_reference::MidiReference::read(path)?;
-            Ok(Content::Midi(score))
-        }
-        auris_agent::AttachmentKind::Text => {
-            let bytes = read_bounded(path, 256 * 1024)?;
-            Ok(Content::Text(
-                String::from_utf8(bytes).map_err(|e| e.to_string())?,
-            ))
-        }
-        auris_agent::AttachmentKind::Image => {
-            decode_picture(read_bounded(path, 32 * 1024 * 1024)?).map(Content::Image)
-        }
-        auris_agent::AttachmentKind::Audio => {
-            if std::fs::metadata(path).map_err(|e| e.to_string())?.len() > 512 * 1024 * 1024 {
-                return Err("Audio exceeds the 512 MiB file limit".into());
-            }
-            auris_session::decode_audio(path, rate)
-                .map(|audio| Content::Audio(Arc::new(audio)))
-                .map_err(|e| e.to_string())
-        }
-    }
+    Ok(match load_attachment_preview(path, rate)? {
+        DecodedPreview::Text(text) => Content::Text(text),
+        DecodedPreview::Picture(pixels) => Content::Image(render_image(pixels)),
+        DecodedPreview::Audio(audio) => Content::Audio(audio),
+        DecodedPreview::Midi(score) => Content::Midi(score),
+    })
 }
 
-/// Decodes a PNG, JPEG, WebP or GIF into the form gpui draws, upright and at most 1024 px on its
-/// longer side, refusing a picture whose header claims more than a preview could ever need.
+/// Decode a bounded reference image into the form gpui draws.
 pub(crate) fn decode_picture(bytes: Vec<u8>) -> Result<Arc<gpui::RenderImage>, String> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(64 * 1024 * 1024);
-    reader.limits(limits);
-    use image::ImageDecoder;
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
-    let orientation = decoder.orientation().map_err(|e| e.to_string())?;
-    let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    image.apply_orientation(orientation);
-    // `thumbnail` fits to the box in both directions, so a small picture would come back
-    // enlarged to 1024 px; only a larger one is brought down.
-    if image.width() > 1024 || image.height() > 1024 {
-        image = image.thumbnail(1024, 1024);
-    }
-    let mut decoded = image.into_rgba8();
-    for pixel in decoded.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Ok(Arc::new(gpui::RenderImage::new(vec![image::Frame::new(
-        decoded,
-    )])))
+    auris_agent::decode_preview_picture(bytes).map(render_image)
+}
+
+fn render_image(pixels: image::RgbaImage) -> Arc<gpui::RenderImage> {
+    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(pixels)]))
 }
 
 /// A picture in the frame every picture in a conversation sits in — rounded, bordered, on the
@@ -106,19 +66,6 @@ pub(crate) fn framed_picture(
                 .max_w_full()
                 .object_fit(gpui::ObjectFit::Contain),
         )
-}
-
-fn read_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() as u64 > limit {
-        return Err("File is too large to preview".into());
-    }
-    Ok(bytes)
 }
 
 /// Where an embedded reference is drawn, which decides how much room it may take.

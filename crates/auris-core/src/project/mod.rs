@@ -57,6 +57,7 @@ pub use strum::{MAX_STRING_MS, Strum, StrumClock};
 mod ornament;
 mod performance;
 mod performance_preset;
+mod performance_slot;
 mod pitch_performance;
 pub use ghost::{GhostNotes, GhostPattern};
 pub use glissando::{Glissando, GlissandoId, PitchClasses};
@@ -75,7 +76,7 @@ mod fixtures;
 pub use clip::{
     AudioClip, AudioSource, AudioSourceBank, FadeCurve, JoinRefusal, MAX_STRETCH, MIN_STRETCH,
     MidiClip, Note, UNSTRETCHED, default_loop_end, loop_passes, notes_digest,
-    notes_trimmed_from_front, quantised_stretch, sounding_length, stretch_key,
+    notes_trimmed_from_front, quantised_stretch, released_value, sounding_length, stretch_key,
     validated_loop_pass_count,
 };
 pub use curve::{
@@ -86,6 +87,9 @@ pub use ornament::{Fall, Scoop, Vibrato};
 pub use performance::{PerformanceContext, performed_note_slots, performed_notes};
 pub use performance_preset::{
     PerformancePreset, PresetFamily, builtin_performance_preset, builtin_performance_presets,
+};
+pub use performance_slot::{
+    PerformanceKind, PerformanceSlot, PerformanceSlotId, active_transforms, slots_from_transforms,
 };
 pub use recipe::{
     CHORD_VOICES, ClipPreset, ClipRecipe, DEFAULT_CHORD_CENTRE, DrumVoiceRecipe, PerformanceStyle,
@@ -330,6 +334,9 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 43 wraps each clip performance transform in a [`PerformanceSlot`] carrying a
+    /// clip-local id and bypass switch so score processors share the same chain mechanics as
+    /// audio effects.
     /// Version 42 simplifies clip performance transforms (merging humanize/lean into expression,
     /// brush into ghost, stroke into strum, contour/voicing/articulate into interpretation, and
     /// sustain into pedal; dropping octaves, slide, mute, groove, transpose and volume contour).
@@ -352,7 +359,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 42;
+    pub const FORMAT_VERSION: u32 = 43;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";

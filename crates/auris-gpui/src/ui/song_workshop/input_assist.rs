@@ -5,21 +5,12 @@ use auris_agent::input_suggestion::{self, SuggestionJob};
 use auris_session::AgentPreferences;
 use std::time::{Duration, Instant};
 
-const EXAMPLES: &[Key] = &[
-    Key::WorkshopBriefHint,
-    Key::WorkshopBriefHintGame,
-    Key::WorkshopBriefHintVocal,
-    Key::WorkshopBriefHintAmbient,
-    Key::WorkshopBriefHintDance,
-    Key::WorkshopBriefHintLoop,
-];
-const EXAMPLE_INTERVAL: Duration = Duration::from_secs(8);
+use super::super::workshop_ui::BriefExamples;
 const DEBOUNCE: Duration = Duration::from_millis(1000);
 const REQUEST_INTERVAL: Duration = Duration::from_secs(4);
 
 pub(super) struct InputAssist {
-    example: usize,
-    example_since: Instant,
+    examples: BriefExamples,
     draft: String,
     preferences: Option<AgentPreferences>,
     changed: Instant,
@@ -34,8 +25,7 @@ pub(super) struct InputAssist {
 impl InputAssist {
     pub(super) fn new(opening: u64, now: Instant) -> Self {
         Self {
-            example: opening as usize % EXAMPLES.len(),
-            example_since: now,
+            examples: BriefExamples::new(opening, now),
             draft: String::new(),
             preferences: None,
             changed: now,
@@ -49,7 +39,7 @@ impl InputAssist {
     }
 
     pub(super) fn placeholder(&self) -> Key {
-        EXAMPLES[self.example]
+        self.examples.placeholder()
     }
 
     pub(super) fn edited(&mut self) {
@@ -93,14 +83,9 @@ impl InputAssist {
         language: &str,
         now: Instant,
     ) -> bool {
-        let mut changed = false;
-        if !field.content().is_empty() || field.marked().is_some() {
-            self.example_since = now;
-        } else if now.duration_since(self.example_since) >= EXAMPLE_INTERVAL {
-            self.example = (self.example + 1) % EXAMPLES.len();
-            self.example_since = now;
-            changed = true;
-        }
+        let mut changed = self
+            .examples
+            .tick(field.content().is_empty() && field.marked().is_none(), now);
         let eligible = focused_idle
             && field.marked().is_none()
             && field.selection() == (field.content().len()..field.content().len())
@@ -219,11 +204,17 @@ mod tests {
             &prefs,
             false,
             "en",
-            now + EXAMPLE_INTERVAL
+            now + BriefExamples::INTERVAL
         ));
         assert_eq!(assist.placeholder(), Key::WorkshopBriefHintGame);
         let filled = TextField::new("A piano song");
-        assist.tick(&filled, &prefs, false, "en", now + EXAMPLE_INTERVAL * 3);
+        assist.tick(
+            &filled,
+            &prefs,
+            false,
+            "en",
+            now + BriefExamples::INTERVAL * 3,
+        );
         assert_eq!(assist.placeholder(), Key::WorkshopBriefHintGame);
     }
 

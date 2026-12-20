@@ -307,12 +307,13 @@ pub struct MidiClip {
     pub loop_end: Ticks,
     /// How the notes are performed, without the notes themselves changing.
     ///
-    /// Applied in order by [`Self::sounding_notes`], so playback and export hear the stack while
-    /// the piano roll keeps showing the text as written — see
-    /// [`NoteTransform`](super::NoteTransform) for what each one does. An empty stack is the
+    /// Stored as an ordered chain of [`PerformanceSlot`](super::PerformanceSlot)s, mirroring a
+    /// mixer strip's effect chain so each stage carries a clip-local id and a bypass switch.
+    /// Enabled slots are applied in order by [`Self::sounding_notes`], so playback and export hear
+    /// the stack while the piano roll keeps showing the text as written. An empty stack is the
     /// identity, and is what every clip carried before this field existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub transforms: Vec<super::NoteTransform>,
+    pub transforms: Vec<super::PerformanceSlot>,
     /// Runs written as lines rather than as notes, in no particular order.
     ///
     /// Text, like the notes beside them: a glissando moves, copies and splits with the clip.
@@ -399,7 +400,8 @@ impl MidiClip {
             let written: &mut u128 = voices.entry(String::new()).or_insert(0);
             *written = (*written).saturating_add(struck);
         }
-        let notes_per_pass = performed_note_bound(&mut voices, &self.transforms, self.length);
+        let active = self.active_transforms();
+        let notes_per_pass = performed_note_bound(&mut voices, &active, self.length);
         let instances = notes_per_pass.saturating_mul(passes as u128);
         if instances > MAX_LOOP_NOTE_INSTANCES as u128 {
             return Err(CoreError::LoopNoteLimit {
@@ -516,6 +518,46 @@ impl MidiClip {
         self.sounding_notes_with_meter(bpm, SignatureMap::default())
     }
 
+    /// Allocates the next clip-local performance slot id.
+    pub fn next_performance_slot_id(&self) -> super::PerformanceSlotId {
+        let highest = self.transforms.iter().map(|s| s.id.0).max().unwrap_or(0);
+        super::PerformanceSlotId(highest + 1)
+    }
+
+    /// Active (enabled) transforms in chain order.
+    pub fn active_transforms(&self) -> Vec<super::NoteTransform> {
+        super::active_transforms(&self.transforms)
+    }
+
+    /// Replaces the performance chain with enabled slots wrapping `transforms`.
+    pub fn set_transforms(&mut self, transforms: impl IntoIterator<Item = super::NoteTransform>) {
+        self.transforms = super::slots_from_transforms(transforms);
+    }
+
+    /// Appends an enabled performance slot and returns its clip-local id.
+    pub fn push_transform(&mut self, transform: super::NoteTransform) -> super::PerformanceSlotId {
+        let id = self.next_performance_slot_id();
+        self.transforms
+            .push(super::PerformanceSlot::new(id, transform));
+        id
+    }
+
+    /// Looks up one performance slot by its clip-local id.
+    pub fn performance_slot(
+        &self,
+        id: super::PerformanceSlotId,
+    ) -> Option<&super::PerformanceSlot> {
+        self.transforms.iter().find(|slot| slot.id == id)
+    }
+
+    /// Mutably looks up one performance slot by its clip-local id.
+    pub fn performance_slot_mut(
+        &mut self,
+        id: super::PerformanceSlotId,
+    ) -> Option<&mut super::PerformanceSlot> {
+        self.transforms.iter_mut().find(|slot| slot.id == id)
+    }
+
     /// The performed notes using the project's meter for brush placement.
     ///
     /// Playback and export use this entry point; [`Self::sounding_notes`] assumes 4/4.
@@ -525,12 +567,13 @@ impl MidiClip {
         bpm: f64,
         signatures: SignatureMap,
     ) -> impl Iterator<Item = Note> + '_ {
+        let active = self.active_transforms();
         loop_passes(self.length, self.loop_end)
             .enumerate()
             .flat_map(move |(pass, (offset, span))| {
                 super::performed_notes(
                     self.source_notes(),
-                    &self.transforms,
+                    &active,
                     super::PerformanceContext {
                         bpm,
                         pass: pass as u64,
@@ -1532,10 +1575,14 @@ impl Project {
         if pieces.iter().any(|clip| clip.muted != first.muted) {
             return Some(JoinRefusal::MixedMute);
         }
-        if pieces
-            .iter()
-            .any(|clip| clip.transforms != first.transforms)
-        {
+        if pieces.iter().any(|clip| {
+            clip.transforms.len() != first.transforms.len()
+                || clip
+                    .transforms
+                    .iter()
+                    .zip(&first.transforms)
+                    .any(|(a, b)| a.enabled != b.enabled || a.transform != b.transform)
+        }) {
             return Some(JoinRefusal::DifferentTransforms);
         }
         None
@@ -1868,7 +1915,8 @@ pub enum JoinRefusal {
 /// What a curve reads where nothing has been written: what [`MidiClip::sounding_curve_events`]
 /// lets go to at a clip's end. The channel volume rests at full rather than at silence, and
 /// brightness at the middle, where a sound plays as it was recorded.
-pub(super) fn released_value(which: ClipCurve) -> f32 {
+/// The value a clip releases this MIDI curve to when its phrase ends.
+pub fn released_value(which: ClipCurve) -> f32 {
     match which {
         ClipCurve::Controller(7) => 1.0,
         ClipCurve::BRIGHTNESS => 0.5,
@@ -2557,9 +2605,8 @@ mod tests {
             note.drum_voice = if index % 2 == 0 { "kick" } else { "snare" }.into();
             clip.notes.push(note);
         }
-        clip.transforms = ["kick", "snare"]
-            .into_iter()
-            .map(|voice| crate::NoteTransform::ForDrumVoice {
+        clip.set_transforms(["kick", "snare"].into_iter().map(|voice| {
+            crate::NoteTransform::ForDrumVoice {
                 voice: voice.into(),
                 transforms: vec![crate::NoteTransform::Ghost {
                     settings: crate::GhostNotes {
@@ -2570,8 +2617,8 @@ mod tests {
                         ..crate::GhostNotes::default()
                     },
                 }],
-            })
-            .collect();
+            }
+        }));
         clip.loop_end = length * 20;
 
         assert!(clip.looped_note_instances().is_ok());
@@ -2707,7 +2754,7 @@ mod tests {
         // The whole point of the stack: playback and export move, the text does not.
         let mut clip = MidiClip::new(ClipId(1), "swung", Ticks::ZERO, Ticks::QUARTER * 4);
         clip.notes.push(Note::new(60, Ticks(480), Ticks(240)));
-        clip.transforms.push(crate::NoteTransform::Swing {
+        clip.push_transform(crate::NoteTransform::Swing {
             percent: 67,
             subdivision: crate::Subdivision::Eighth,
         });
@@ -2724,7 +2771,7 @@ mod tests {
         let mut clip = MidiClip::new(ClipId(1), "loose", Ticks::ZERO, bar);
         clip.notes.push(Note::new(60, Ticks(480), Ticks(240)));
         clip.loop_end = bar * 4;
-        clip.transforms.push(crate::NoteTransform::Expression {
+        clip.push_transform(crate::NoteTransform::Expression {
             settings: crate::Expression {
                 timing: 1.0,
                 velocity: 1.0,
@@ -3537,8 +3584,10 @@ mod tests {
         );
         project.midi_clip_mut(right).unwrap().muted = false;
 
-        project.midi_clip_mut(right).unwrap().transforms =
-            vec![super::super::NoteTransform::Gate { amount: 0.5 }];
+        project
+            .midi_clip_mut(right)
+            .unwrap()
+            .set_transforms([super::super::NoteTransform::Gate { amount: 0.5 }]);
         assert_eq!(
             project.midi_join_refusal(&[left, right]),
             Some(JoinRefusal::DifferentTransforms)

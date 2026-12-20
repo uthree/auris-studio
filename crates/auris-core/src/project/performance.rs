@@ -191,7 +191,7 @@ mod tests {
     fn clip(notes: Vec<Note>, transforms: Vec<NoteTransform>) -> MidiClip {
         MidiClip {
             notes,
-            transforms,
+            transforms: crate::slots_from_transforms(transforms),
             ..MidiClip::new(ClipId(1), "Phrase", Ticks::ZERO, Ticks(3840))
         }
     }

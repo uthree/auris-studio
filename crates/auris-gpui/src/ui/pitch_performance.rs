@@ -7,145 +7,7 @@ use auris_i18n::Key;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Context, IntoElement, prelude::*};
 
-/// One parameter of a derived pitch contour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PitchDial {
-    /// Scoop depth.
-    Scoop,
-    /// Scoop duration.
-    ScoopTime,
-    /// Vibrato depth.
-    Vibrato,
-    /// Vibrato rate.
-    VibratoRate,
-    /// Vibrato onset delay.
-    VibratoDelay,
-    /// Fall depth.
-    Fall,
-    /// Fall duration.
-    FallTime,
-    /// Connection duration on each side of the note boundary.
-    Glide,
-    /// How far soft playing darkens the sound.
-    Brightness,
-    /// How unevenly the vibrato is played.
-    VibratoVariation,
-    /// How far each note's intonation leans off equal temperament.
-    Intonation,
-}
-
-impl PitchDial {
-    pub(crate) fn label(self) -> Key {
-        match self {
-            Self::Scoop => Key::PerformPitchScoop,
-            Self::ScoopTime => Key::PerformPitchScoopTime,
-            Self::Vibrato => Key::PerformPitchVibrato,
-            Self::VibratoRate => Key::PerformPitchRate,
-            Self::VibratoDelay => Key::PerformPitchDelay,
-            Self::Fall => Key::PerformPitchFall,
-            Self::FallTime => Key::PerformPitchFallTime,
-            Self::Glide => Key::PerformPitchGlide,
-            Self::Brightness => Key::PerformBrightness,
-            Self::VibratoVariation => Key::PerformVibratoVariation,
-            Self::Intonation => Key::PerformIntonation,
-        }
-    }
-    fn range(self) -> (f32, f32) {
-        match self {
-            Self::Scoop => (0.0, 4.0),
-            Self::ScoopTime => (10.0, 300.0),
-            Self::Vibrato => (0.0, 1.0),
-            Self::VibratoRate => (2.0, 9.0),
-            Self::VibratoDelay => (0.0, 1000.0),
-            Self::Fall => (0.0, 12.0),
-            Self::FallTime => (10.0, 500.0),
-            Self::Glide => (0.0, 250.0),
-            Self::Brightness | Self::VibratoVariation | Self::Intonation => (0.0, 1.0),
-        }
-    }
-    fn value(self, settings: &PitchPerformance) -> f32 {
-        match self {
-            Self::Scoop => settings.scoop,
-            Self::ScoopTime => settings.scoop_ms,
-            Self::Vibrato => settings.vibrato,
-            Self::VibratoRate => settings.vibrato_hz,
-            Self::VibratoDelay => settings.vibrato_delay_ms,
-            Self::Fall => settings.fall,
-            Self::FallTime => settings.fall_ms,
-            Self::Glide => settings.glide_ms,
-            Self::Brightness => settings.brightness,
-            Self::VibratoVariation => settings.vibrato_variation,
-            Self::Intonation => settings.intonation,
-        }
-    }
-    pub(crate) fn fraction(self, stack: &[NoteTransform]) -> f32 {
-        let (min, max) = self.range();
-        (self.value(&pitch_settings(stack)).clamp(min, max) - min) / (max - min)
-    }
-    pub(crate) fn text(self, stack: &[NoteTransform]) -> String {
-        if matches!(
-            self,
-            Self::Brightness | Self::VibratoVariation | Self::Intonation
-        ) {
-            return format!("{:.0}%", self.fraction(stack) * 100.0);
-        }
-        let value = self.value(&pitch_settings(stack));
-        match self {
-            Self::Scoop | Self::Vibrato | Self::Fall => format!("{value:.2} st"),
-            Self::VibratoRate => format!("{value:.1} Hz"),
-            _ => format!("{value:.0} ms"),
-        }
-    }
-    pub(crate) fn change(self, stack: &[NoteTransform], fraction: f32) -> Vec<NoteTransform> {
-        let mut settings = pitch_settings(stack);
-        let (min, max) = self.range();
-        let value = min + (max - min) * fraction.clamp(0.0, 1.0);
-        match self {
-            Self::Scoop => settings.scoop = value,
-            Self::ScoopTime => settings.scoop_ms = value,
-            Self::Vibrato => settings.vibrato = value,
-            Self::VibratoRate => settings.vibrato_hz = value,
-            Self::VibratoDelay => settings.vibrato_delay_ms = value,
-            Self::Fall => settings.fall = value,
-            Self::FallTime => settings.fall_ms = value,
-            Self::Glide => settings.glide_ms = value,
-            Self::Brightness => settings.brightness = value,
-            Self::VibratoVariation => settings.vibrato_variation = value,
-            Self::Intonation => settings.intonation = value,
-        }
-        with_pitch_settings(stack, settings)
-    }
-}
-
-pub(crate) fn with_pitch_settings(
-    stack: &[NoteTransform],
-    settings: PitchPerformance,
-) -> Vec<NoteTransform> {
-    let mut out = stack.to_vec();
-    if let Some(stage) = out
-        .iter_mut()
-        .find(|t| matches!(t, NoteTransform::Pitch { .. }))
-    {
-        *stage = NoteTransform::Pitch { settings };
-    } else {
-        out.push(NoteTransform::Pitch { settings });
-    }
-    out
-}
-
-pub(crate) fn pitch_settings(stack: &[NoteTransform]) -> PitchPerformance {
-    stack
-        .iter()
-        .find_map(|t| {
-            if let NoteTransform::Pitch { settings } = t {
-                Some(settings.clone())
-            } else {
-                None
-            }
-        })
-        .unwrap_or_default()
-}
-
+pub(crate) use super::performance_dials::PitchDial;
 impl AurisApp {
     pub(crate) fn pitch_detail_rows(
         &self,
@@ -186,19 +48,7 @@ impl AurisApp {
             .into_any_element(),
         ];
         if self.performance_details[3] {
-            for dial in [
-                PitchDial::Scoop,
-                PitchDial::ScoopTime,
-                PitchDial::Vibrato,
-                PitchDial::VibratoRate,
-                PitchDial::VibratoDelay,
-                PitchDial::VibratoVariation,
-                PitchDial::Intonation,
-                PitchDial::Fall,
-                PitchDial::FallTime,
-                PitchDial::Glide,
-                PitchDial::Brightness,
-            ] {
+            for dial in super::performance_dials::PITCH_DIALS {
                 if !offered(dial) {
                     continue;
                 }
@@ -220,19 +70,20 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.session
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks(3840)))
                 .unwrap();
             this.open_clip_in_editor(clip);
-            this.show_techniques(clip, &[crate::ui::techniques::Technique::Pitch]);
+            this.add_performance_slot(clip, PerformanceKind::Pitch);
+            this.session.clip_performance_slots(clip).unwrap()[0].id
         });
         resize(&app, cx, size(px(1920.0), px(3000.0)));
         click("score-performed", cx);
-        click("perform-pitch-details", cx);
         paint(&app, cx);
-        let at = cx.debug_bounds("perform-dial-28").unwrap().center();
+        assert_eq!(slot, PerformanceSlotId(1));
+        let at = cx.debug_bounds("perf-slot-1-param-9").unwrap().center();
         let end = point(at.x + px(60.0), at.y);
         press(cx, at);
         drag_to(cx, end);
@@ -240,7 +91,7 @@ mod tests {
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             let source = this.session.midi_clip(clip).unwrap();
-            assert!(PitchDial::Brightness.fraction(&source.transforms) > 0.0);
+            assert!(PitchDial::Brightness.fraction(&source.active_transforms()) > 0.0);
             assert!(source.controllers.is_empty());
             assert_eq!(source.notes.len(), 1);
             assert!(source.has_generated_curve(ClipCurve::BRIGHTNESS));
@@ -248,7 +99,7 @@ mod tests {
         app.update(cx, |this, _| this.undo());
         app.read_with(cx, |this, _| {
             assert_eq!(
-                PitchDial::Brightness.fraction(this.session.clip_transforms(clip).unwrap()),
+                PitchDial::Brightness.fraction(&this.session.clip_transforms(clip).unwrap()),
                 0.0
             )
         });
@@ -257,19 +108,25 @@ mod tests {
     #[gpui::test]
     fn pitch_controls_refresh_the_read_only_curve_during_drag_and_undo(cx: &mut TestAppContext) {
         let (app, cx, _, clip) = crate::harness::with_a_synth_clip(cx);
-        app.update(cx, |this, _| {
+        let slot = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.session
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks(1920)))
                 .unwrap();
             this.open_clip_in_editor(clip);
-            this.show_techniques(clip, &[crate::ui::techniques::Technique::Pitch]);
+            this.add_performance_slot(clip, PerformanceKind::Pitch);
+            let slot = this.session.clip_performance_slots(clip).unwrap()[0].id;
+            // Start from zero vibrato so undo returns to an empty generated bend curve.
+            let _ = this
+                .session
+                .set_performance_param(clip, slot, ParamId(2), 0.0);
+            slot
         });
         resize(&app, cx, size(px(1920.0), px(2200.0)));
         click("score-performed", cx);
-        click("perform-pitch-details", cx);
         paint(&app, cx);
-        let at = cx.debug_bounds("perform-dial-20").unwrap().center();
+        assert_eq!(slot, PerformanceSlotId(1));
+        let at = cx.debug_bounds("perf-slot-1-param-0").unwrap().center();
         let end = point(at.x + px(60.0), at.y);
         press(cx, at);
         drag_to(cx, end);

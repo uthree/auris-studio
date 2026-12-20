@@ -32,6 +32,7 @@ use crate::error::SessionError;
 use crate::history::Edit;
 
 use super::Session;
+use super::clip_time::CopiedClipTime;
 
 /// What was last copied.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,16 +42,52 @@ pub enum Clipboard {
     Empty,
     /// Notes out of one clip, their starts measured from the earliest of them.
     Notes(Vec<Note>),
+    /// One span of authored MIDI content, including leading and trailing rests.
+    ClipTime(Box<CopiedClipTime>),
     /// Clips off the timeline.
     Clips(Vec<CopiedClip>),
 }
 
 impl Clipboard {
+    /// Copy notes relative to the first onset. An empty selection leaves the clipboard unchanged.
+    pub fn copy_selection(&mut self, notes: &[Note], indices: &[usize]) -> usize {
+        let mut chosen: Vec<Note> = indices
+            .iter()
+            .filter_map(|index| notes.get(*index).cloned())
+            .collect();
+        let Some(first) = chosen.iter().map(|note| note.start).min() else {
+            return 0;
+        };
+        for note in &mut chosen {
+            note.start -= first;
+        }
+        let count = chosen.len();
+        *self = Clipboard::Notes(chosen);
+        count
+    }
+
+    /// Position the copied notes in a project clip or a detached conversational score.
+    pub fn notes_at(&self, at: Ticks) -> Vec<Note> {
+        let Clipboard::Notes(notes) = self else {
+            return Vec::new();
+        };
+        let at = at.max_zero();
+        notes
+            .iter()
+            .cloned()
+            .map(|mut n| {
+                n.start += at;
+                n
+            })
+            .collect()
+    }
+
     /// `true` when there is nothing to paste.
     pub fn is_empty(&self) -> bool {
         match self {
             Clipboard::Empty => true,
             Clipboard::Notes(notes) => notes.is_empty(),
+            Clipboard::ClipTime(_) => false,
             Clipboard::Clips(clips) => clips.is_empty(),
         }
     }
@@ -60,6 +97,7 @@ impl Clipboard {
         match self {
             Clipboard::Empty => 0,
             Clipboard::Notes(notes) => notes.len(),
+            Clipboard::ClipTime(_) => 1,
             Clipboard::Clips(clips) => clips.len(),
         }
     }
@@ -110,19 +148,7 @@ impl Session {
         let Some((_, midi)) = self.project.midi_clip(clip) else {
             return 0;
         };
-        let mut chosen: Vec<Note> = indices
-            .iter()
-            .filter_map(|index| midi.notes.get(*index).cloned())
-            .collect();
-        let Some(first) = chosen.iter().map(|note| note.start).min() else {
-            return 0;
-        };
-        for note in &mut chosen {
-            note.start -= first;
-        }
-        let count = chosen.len();
-        self.clipboard = Clipboard::Notes(chosen);
-        count
+        self.clipboard.copy_selection(&midi.notes, indices)
     }
 
     /// Copies notes and then removes them.
@@ -148,15 +174,10 @@ impl Session {
         if self.project.midi_clip(clip).is_none() {
             return Err(SessionError::UnknownClip(clip.0));
         }
-        let Clipboard::Notes(notes) = &self.clipboard else {
-            return Ok(Vec::new());
-        };
+        let notes = self.clipboard.notes_at(at);
         if notes.is_empty() {
             return Ok(Vec::new());
         }
-        let notes = notes.clone();
-        let at = at.max_zero();
-
         let grid = self.project.grid;
         let mut candidate = self
             .project
@@ -164,12 +185,7 @@ impl Session {
             .map(|(_, target)| target.clone())
             .ok_or(SessionError::UnknownClip(clip.0))?;
         let base = candidate.notes.len();
-        for note in notes {
-            candidate.notes.push(Note {
-                start: at + note.start,
-                ..note
-            });
-        }
+        candidate.notes.extend(notes);
         candidate.fit_length_to_notes(grid);
         candidate.looped_note_instances()?;
         let pasted = (base..candidate.notes.len()).collect();
@@ -244,6 +260,35 @@ impl Session {
         Ok(count)
     }
 
+    /// Whether any clipboard clip has a compatible destination starting at this track.
+    pub fn can_paste_clips(&self, track: TrackId) -> bool {
+        let (Some(base), Clipboard::Clips(clips)) =
+            (self.project.track_index(track), &self.clipboard)
+        else {
+            return false;
+        };
+        clips
+            .iter()
+            .any(|clip| self.clip_landing_row(base, clip).is_some())
+    }
+
+    fn clip_landing_row(&self, base: usize, copied: &CopiedClip) -> Option<usize> {
+        let row = base.checked_add(copied.lane)?;
+        let kind = &self.project.tracks.get(row)?.kind;
+        let fits = match (&copied.content, kind) {
+            // "Holds notes" rather than "is an instrument track", the same test every
+            // other clip command asks: a melody pastes onto a singer track as freely as
+            // it moves there, lyrics and all.
+            (CopiedContent::Midi(_), kind) => kind.holds_notes() && !kind.is_drum(),
+            (CopiedContent::Drum(_), kind) => kind.is_drum(),
+            (CopiedContent::Audio(audio), TrackKind::Audio(_)) => {
+                self.project.audio_sources.contains_key(&audio.source)
+            }
+            _ => false,
+        };
+        fits.then_some(row)
+    }
+
     /// Lays the clipboard's clips down from `track` and `at`, and returns the new clips' ids.
     ///
     /// `track` is where the topmost copied clip lands; everything below it lands that many rows
@@ -268,20 +313,8 @@ impl Session {
         let landing: Vec<(usize, CopiedClip)> = clips
             .into_iter()
             .filter_map(|copied| {
-                let row = base + copied.lane;
-                let kind = &self.project.tracks.get(row)?.kind;
-                let fits = match (&copied.content, kind) {
-                    // "Holds notes" rather than "is an instrument track", the same test every
-                    // other clip command asks: a melody pastes onto a singer track as freely as
-                    // it moves there, lyrics and all.
-                    (CopiedContent::Midi(_), kind) => kind.holds_notes() && !kind.is_drum(),
-                    (CopiedContent::Drum(_), kind) => kind.is_drum(),
-                    (CopiedContent::Audio(audio), TrackKind::Audio(_)) => {
-                        self.project.audio_sources.contains_key(&audio.source)
-                    }
-                    _ => false,
-                };
-                fits.then_some((row, copied))
+                self.clip_landing_row(base, &copied)
+                    .map(|row| (row, copied))
             })
             .collect();
         if landing.is_empty() {

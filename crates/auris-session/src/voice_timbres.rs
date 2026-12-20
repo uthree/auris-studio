@@ -402,6 +402,7 @@ pub struct VoiceMapJob {
     pub(crate) voices: Vec<VoiceMapSource>,
     pub(crate) book: VoiceTimbreBook,
     pub(crate) refresh: bool,
+    pub(crate) retain_models: bool,
 }
 
 /// One speaker on the map.
@@ -529,7 +530,18 @@ impl VoiceMapJob {
                 limited = true;
                 break;
             }
-            let stamp = file_stamp(&source.path);
+            let fail = |reason: String| VoiceMapFailure {
+                voice: source.name.clone(),
+                speaker: None,
+                reason,
+            };
+            let stamp = match source.load.entry_path() {
+                Ok(path) => file_stamp(&path),
+                Err(error) => {
+                    failures.push(fail(error.to_string()));
+                    continue;
+                }
+            };
             let kept: Vec<_> = self
                 .book
                 .for_voice(&source.path)
@@ -543,11 +555,6 @@ impl VoiceMapJob {
                 points.extend(kept.into_iter().map(VoicePoint::from_entry));
                 continue;
             }
-            let fail = |reason: String| VoiceMapFailure {
-                voice: source.name.clone(),
-                speaker: None,
-                reason,
-            };
             let result = match source.load.run(stop) {
                 Ok(Some(result)) => result,
                 Ok(None) => return Err(auris_singer::SingError::Cancelled.into()),
@@ -605,7 +612,9 @@ impl VoiceMapJob {
             if !finished {
                 return Err(auris_singer::SingError::Cancelled.into());
             }
-            loaded.push(result);
+            if self.retain_models {
+                loaded.push(result);
+            }
         }
         points.truncate(MAX_MAPPED_VOICES);
         Ok(VoiceMapResult {

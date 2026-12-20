@@ -11,14 +11,34 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+// Keep provider-facing diagnostics independent of URLs, local paths and parser input.
+fn access_problem(error: &auris_singer::SingError) -> &'static str {
+    match error {
+        auris_singer::SingError::UnsafeAutomaticAccess { .. } => {
+            "Automatic access refused. Ask the user to review the voice path or use the Sound panel to confirm a remote VOICEVOX Engine."
+        }
+        _ => "Cannot read this voice. Ask the user to check the voice files and settings.",
+    }
+}
+
+#[cfg(target_os = "android")]
+const MISSING_CORE: &str =
+    "Import the VOICEVOX CORE model folder before selecting or singing with this voice.";
+
 /// Owned vocal work safe to move off the document/UI thread.
 pub struct VocalJob {
     work: Work,
 }
 
+enum Catalog {
+    Settings(Box<crate::Settings>),
+    Installed(Vec<(String, std::path::PathBuf)>),
+}
+
 enum Work {
     Discover {
-        settings: Box<crate::Settings>,
+        catalog: Catalog,
+        speaker_offset: usize,
         offset: usize,
         ranges: Vec<crate::voice_ranges::VoiceRangeEntry>,
     },
@@ -83,9 +103,33 @@ pub enum VocalStep {
 }
 
 impl VocalJob {
+    /// Page through exactly the entries offered by a frontend's restricted voice picker.
+    pub fn from_catalog(
+        voices: Vec<(String, std::path::PathBuf)>,
+        offset: usize,
+        speaker_offset: usize,
+    ) -> Self {
+        Self {
+            work: Work::Discover {
+                catalog: Catalog::Installed(voices),
+                speaker_offset,
+                offset,
+                ranges: Vec::new(),
+            },
+        }
+    }
+
     /// Runs discovery, loading, inference and staging with cooperative cancellation.
     /// No live document is accessed or changed here.
     pub fn run(self, cancelled: &AtomicBool) -> Result<VocalResult, String> {
+        self.run_with_progress(cancelled, |_| {})
+    }
+
+    pub(super) fn run_with_progress(
+        self,
+        cancelled: &AtomicBool,
+        mut progress: impl FnMut(Option<(usize, usize)>),
+    ) -> Result<VocalResult, String> {
         let check = || {
             if cancelled.load(Ordering::Relaxed) {
                 Err("Vocal operation cancelled".to_string())
@@ -96,21 +140,71 @@ impl VocalJob {
         check()?;
         let outcome = match self.work {
             Work::Discover {
-                settings,
+                catalog,
                 offset,
+                speaker_offset,
                 ranges,
             } => {
-                let voices = crate::library::voices_with_settings(&settings);
+                let voices = match catalog {
+                    Catalog::Settings(settings) => crate::library::voices_with_settings(&settings),
+                    Catalog::Installed(voices) => voices,
+                };
                 if offset > voices.len() {
                     return Err("offset exceeds voice count".into());
                 }
                 let book = crate::voice_ranges::VoiceRangeBook::from_entries(ranges);
-                let page: Vec<_> = voices.iter().skip(offset).take(16).map(|(name,path)| {
-                    let ranges: Vec<_> = book.for_voice(path).into_iter().map(crate::voice_ranges::describe).collect();
-                    serde_json::json!({"name":name,"voice":path,"validated":false,"ranges":ranges})
-                }).collect();
+                let mut page = Vec::new();
+                for (name, path) in voices.iter().skip(offset).take(16) {
+                    check()?;
+                    let voice_ranges: Vec<_> = book
+                        .for_voice(path)
+                        .into_iter()
+                        .map(crate::voice_ranges::describe)
+                        .collect();
+                    let mut entry = serde_json::json!({"name":name,"voice":path,"validated":false,"ranges":voice_ranges});
+                    // Only VOICEVOX loads metadata without opening a neural model or
+                    // contacting the Engine. Never expose its URL or a raw load error.
+                    if auris_singer::BackendKind::from_path(path)
+                        == Some(auris_singer::BackendKind::Voicevox)
+                    {
+                        let model = auris_singer::VoiceModel::load_for_automatic_access(
+                            path,
+                            auris_singer::Acceleration::Cpu,
+                        );
+                        entry["automatic_access"] = model.is_ok().into();
+                        if let Err(error) = &model {
+                            entry["access_problem"] = access_problem(error).into();
+                        }
+                        if let Ok(model) = model {
+                            entry["runtime"] = if model.uses_voicevox_core() {
+                                "voicevox_core"
+                            } else {
+                                "voicevox_engine"
+                            }
+                            .into();
+                            #[cfg(target_os = "android")]
+                            if model.uses_voicevox_core()
+                                && !auris_singer::voicevox_core_installed()
+                            {
+                                entry["automatic_access"] = false.into();
+                                entry["missing_models"] = true.into();
+                                entry["access_problem"] = MISSING_CORE.into();
+                                page.push(entry);
+                                continue;
+                            }
+                            let speakers = model.info().speakers();
+                            entry["speaker_count"] = speakers.len().into();
+                            let start = speaker_offset.min(speakers.len());
+                            let end = start.saturating_add(8).min(speakers.len());
+                            entry["next_speaker_offset"] =
+                                (end < speakers.len()).then_some(end).into();
+                            entry["speakers"] = serde_json::json!(&speakers[start..end]);
+                        }
+                    }
+                    page.push(entry);
+                }
                 let next = offset + page.len();
-                Outcome::Discovery(serde_json::json!({"voices":page,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Choose a returned voice path with set_singer_voice; inspect_singer returns speakers after validation. A voice with no ranges has not been measured: measure_voice_range measures the speakers you are choosing between."}).to_string())
+                Outcome::Discovery(serde_json::json!({"voices":page,"offset":offset,"speaker_offset":speaker_offset,"total":voices.len(),"next_offset":(next < voices.len()).then_some(next),"usage":"Skip automatic_access=false entries and explain access_problem for a requested voice. A saved connection does not prove the style is installed. Use set_singer_voice with a returned voice path and optional exact speaker name. For more VOICEVOX styles call list_voices at the same offset with speaker_offset set to that voice’s next_speaker_offset. Reset speaker_offset to zero when advancing to next_offset. Ranges are empty until measure_voice_range has run. For other models use inspect_singer after selection."}).to_string())
             }
             Work::LoadForRange { job, speakers } => {
                 let voice = job
@@ -141,10 +235,40 @@ impl VocalJob {
                 select,
                 seed,
             } => {
+                progress(None);
+                check()?;
                 let voice = job
                     .run(cancelled)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| match e {
+                        crate::SessionError::Sing(
+                            error @ (auris_singer::SingError::UnsafeAutomaticAccess { .. }
+                            | auris_singer::SingError::Metadata(_)),
+                        ) => access_problem(&error).to_owned(),
+                        other => other.to_string(),
+                    })?
                     .ok_or("Vocal operation cancelled")?;
+                #[cfg(target_os = "android")]
+                {
+                    let model = voice.model();
+                    let model = model
+                        .lock()
+                        .map_err(|_| "Singer worker stopped unexpectedly")?;
+                    if model.uses_voicevox_core() {
+                        if !auris_singer::voicevox_core_installed() {
+                            return Err(MISSING_CORE.into());
+                        }
+                        let id = voice
+                            .speaker_id(speaker.as_deref())
+                            .map_err(|e| e.to_string())?;
+                        let (query, decode) =
+                            model.voicevox_style_ids(id).ok_or("Unknown CORE speaker")?;
+                        drop(model);
+                        check()?;
+                        let catalog=crate::fetch_voicevox_catalog("voicevox://local").map_err(|_|"Cannot read installed CORE voices. Check the imported model folder.")?;
+                        catalog.validate_style_ids(query,decode).map_err(|_|format!("Installed CORE models do not offer this singing pair (query {query}, decode {decode}). Refresh the voice in Sound or import the matching models."))?;
+                    }
+                }
+                check()?;
                 Outcome::Loaded {
                     voice,
                     track,
@@ -167,7 +291,10 @@ impl VocalJob {
                         &plan.score,
                         plan.speaker,
                         plan.seed,
-                        |_, _| !cancelled.load(Ordering::Relaxed),
+                        |done, total| {
+                            progress(Some((done, total)));
+                            !cancelled.load(Ordering::Relaxed)
+                        },
                     )
                     .map_err(|e| e.to_string())?;
                 check()?;
@@ -194,9 +321,38 @@ impl Session {
         command: Command,
         settings: crate::Settings,
     ) -> Result<VocalJob, String> {
+        self.vocal_for_catalog(command, Catalog::Settings(Box::new(settings)))
+    }
+
+    /// List or measure only the voices offered by a frontend's local picker.
+    pub fn begin_catalog_query(
+        &mut self,
+        command: Command,
+        voices: Vec<(String, std::path::PathBuf)>,
+    ) -> Result<VocalJob, String> {
+        match &command {
+            Command::ListVoices { .. } | Command::SearchVoices { .. } => {}
+            Command::MeasureVoiceRange { voice, .. }
+                if voices
+                    .iter()
+                    .any(|(_, path)| path.to_str() == Some(voice.as_str())) => {}
+            _ => return Err("Choose an installed voice returned by list_voices.".into()),
+        }
+        self.vocal_for_catalog(command, Catalog::Installed(voices))
+    }
+
+    fn vocal_for_catalog(
+        &mut self,
+        command: Command,
+        catalog: Catalog,
+    ) -> Result<VocalJob, String> {
         let work = match command {
-            Command::ListVoices { offset } => Work::Discover {
-                settings: Box::new(settings),
+            Command::ListVoices {
+                offset,
+                speaker_offset,
+            } => Work::Discover {
+                speaker_offset,
+                catalog,
                 offset,
                 ranges: self.voice_ranges().entries().cloned().collect(),
             },
@@ -232,7 +388,12 @@ impl Session {
                     return Err("melody.low must not be above melody.high".into());
                 }
                 Work::SearchVoices {
-                    job: Box::new(self.voice_map_job_for_automatic_access(&settings, refresh)),
+                    job: Box::new(match catalog {
+                        Catalog::Settings(settings) => {
+                            self.voice_map_job_for_automatic_access(&settings, refresh)
+                        }
+                        Catalog::Installed(voices) => self.catalog_voice_map_job(voices, refresh),
+                    }),
                     request: Box::new(VoiceRequest {
                         name,
                         targets: targets.unwrap_or_default(),
@@ -297,7 +458,12 @@ impl Session {
                         .begin_singer_voice_load_for_automatic_access(track)
                         .map_err(|e| e.to_string())?,
                     track,
-                    speaker: None,
+                    speaker: self
+                        .project()
+                        .track(track)
+                        .and_then(|t| t.kind.as_singer())
+                        .and_then(|s| s.voice.as_ref())
+                        .and_then(|v| v.speaker.clone()),
                     select: false,
                     seed,
                 }
@@ -409,6 +575,15 @@ impl Session {
             "speaker":info.speaker,"speakers":info.speakers.iter().skip(offset).take(128).collect::<Vec<_>>(),
             "speakers_total":info.speakers.len()
         }));
+        let audio = singer.take.as_ref().map(|take| {
+            let source = self.project().audio_sources.get(&take.source);
+            serde_json::json!({
+                "loaded": self.source_is_loaded(take.source),
+                "seconds": source.filter(|s| s.sample_rate > 0.0).map(|s| s.frame_count as f64 / s.sample_rate),
+                "sample_rate": source.map(|s| s.sample_rate),
+                "channels": source.map(|s| s.channel_count)
+            })
+        });
         let seed = singer.take.as_ref().map(|take| take.seed);
         let range = match self.singer_voice_range(track) {
             Some(entry) => crate::voice_ranges::describe(entry),
@@ -417,7 +592,7 @@ impl Session {
             }
             None => serde_json::Value::Null,
         };
-        Ok(serde_json::json!({"track":track.0,"voice":voice,"range":range,"take_seed":seed,"next_offset":(next < total).then_some(next),
+        Ok(serde_json::json!({"track":track.0,"voice":voice,"range":range,"take_audio":audio,"take_seed":seed,"next_offset":(next < total).then_some(next),
             "section_coverage":section_coverage,"track_muted":owner.mixer.mute,
             "capabilities":{"manual_phonemes":capabilities.manual_phonemes,"phoneme_timing":capabilities.phoneme_timing,"frame_hop_seconds":frame_hop},
             "take_state":match self.singer_take_state(track).map_err(|e|e.to_string())? {

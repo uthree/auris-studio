@@ -405,30 +405,7 @@ fn presets_for_track(kind: &TrackKind) -> impl Iterator<Item = ClipPreset> + '_ 
         .filter(|preset| kind.holds_notes() && preset.is_drums() == kind.is_drum())
 }
 
-/// The name a preset goes by on screen.
-pub(crate) fn preset_key(preset: ClipPreset) -> Key {
-    match preset {
-        ClipPreset::Lead => Key::PresetLead,
-        ClipPreset::Chords => Key::PresetChords,
-        ClipPreset::Pad => Key::PresetPad,
-        ClipPreset::Arp => Key::PresetArp,
-        ClipPreset::Bass => Key::PresetBass,
-        ClipPreset::Drums => Key::PresetDrums,
-        ClipPreset::Kick => Key::PresetKick,
-        ClipPreset::Snare => Key::PresetSnare,
-        ClipPreset::Hat => Key::PresetHat,
-    }
-}
-
-/// The note value a subdivision goes by on screen.
-pub(crate) fn subdivision_key(subdivision: Subdivision) -> Key {
-    match subdivision {
-        Subdivision::Eighth => Key::SubdivisionEighth,
-        Subdivision::Sixteenth => Key::SubdivisionSixteenth,
-        Subdivision::EighthTriplet => Key::SubdivisionEighthTriplet,
-        Subdivision::SixteenthTriplet => Key::SubdivisionSixteenthTriplet,
-    }
-}
+pub(crate) use crate::ui::part_recipe::{preset_key, subdivision_key};
 
 /// Adds the rows that only mean something on a clip the composer wrote.
 ///

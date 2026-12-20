@@ -1,7 +1,10 @@
 //! Automatic acoustic kit measurements and their explicit application to a drum track.
 
+mod display;
 mod state;
 
+pub(crate) use display::role_key;
+use display::{analysis_controls, measured_roles};
 pub(crate) use state::DrumAnalysisState;
 use state::{CHECK_INTERVAL, Outcome};
 
@@ -16,18 +19,6 @@ use crate::app::AurisApp;
 use crate::ui::context_menu::MenuCommand;
 use crate::ui::widgets::{ButtonStyle, button};
 
-/// The shared label for a measured sound or an independent kit writer.
-pub(crate) fn role_key(role: DrumRole) -> Key {
-    match role {
-        DrumRole::Kick => Key::RoleKick,
-        DrumRole::Snare => Key::RoleSnare,
-        DrumRole::ClosedHat => Key::DrumClosedHat,
-        DrumRole::OpenHat => Key::DrumOpenHat,
-        DrumRole::Crash => Key::RoleCrash,
-        DrumRole::Tom => Key::DrumTom,
-    }
-}
-
 impl AurisApp {
     /// Requests another attempt for this sound, without competing with an active worker.
     pub(crate) fn begin_drum_analysis(&mut self, track: TrackId, cx: &mut Context<Self>) {
@@ -39,17 +30,7 @@ impl AurisApp {
     }
 
     fn observe_drum_sources(&mut self, now: Instant) {
-        let sources = self
-            .project()
-            .tracks
-            .iter()
-            .filter_map(|track| {
-                self.session
-                    .drum_analysis_source_key(track.id)
-                    .map(|key| (track.id, key))
-            })
-            .collect();
-        self.drum_analysis.observe(sources, now);
+        self.drum_analysis.observe_session(&self.session, now);
     }
 
     /// Debounces sound changes and runs at most one isolated probe in the background.
@@ -122,29 +103,9 @@ impl AurisApp {
         cancel: &Arc<AtomicBool>,
         report: Result<auris_session::DrumKitAnalysis, SessionError>,
     ) {
-        self.observe_drum_sources(Instant::now());
-        let Some((track, source)) = self.drum_analysis.take_finished(cancel) else {
-            return;
-        };
-        let outcome = match report {
-            Ok(report) => match self
-                .session
-                .drum_probe_request(report.track, &report.options)
-            {
-                Ok(current)
-                    if current.track == track
-                        && current.source_fingerprint == report.source_fingerprint
-                        && current.sample_rate == report.sample_rate
-                        && current.bpm == report.bpm =>
-                {
-                    Outcome::Ready(Box::new(report))
-                }
-                Ok(_) => Outcome::Failed(self.t(Key::DrumAnalysisObsolete).to_string()),
-                Err(error) => Outcome::Failed(error.to_string()),
-            },
-            Err(error) => Outcome::Failed(error.to_string()),
-        };
-        self.drum_analysis.finish(track, source, outcome);
+        let language = self.language();
+        self.drum_analysis
+            .finish_report(&mut self.session, cancel, report, language);
     }
 
     /// Cancels this track's queued or active attempt without requeuing the unchanged sound.
@@ -191,37 +152,11 @@ impl AurisApp {
         }
         let theme = self.theme.clone();
         let mut rows = Vec::new();
-        let (status, label, action) = match self.drum_analysis.outcome(track) {
-            Some(Outcome::Running) => (
-                Key::DrumAnalysisRunning,
-                Key::MenuCancelDrumAnalysis,
-                MenuCommand::CancelDrumAnalysis(track),
-            ),
-            Some(Outcome::Ready(_)) => (
-                Key::DrumAnalysisReady,
-                Key::MenuAnalyzeDrums,
-                MenuCommand::AnalyzeDrums(track),
-            ),
-            Some(Outcome::Failed(_)) => (
-                Key::DrumAnalysisFailed,
-                Key::MenuRetryDrumAnalysis,
-                MenuCommand::AnalyzeDrums(track),
-            ),
-            Some(Outcome::Cancelled) => (
-                Key::DrumAnalysisCancelled,
-                Key::MenuRetryDrumAnalysis,
-                MenuCommand::AnalyzeDrums(track),
-            ),
-            Some(Outcome::Pending) => (
-                Key::DrumAnalysisQueued,
-                Key::MenuCancelDrumAnalysis,
-                MenuCommand::CancelDrumAnalysis(track),
-            ),
-            None => (
-                Key::DrumAnalysisNotStarted,
-                Key::MenuAnalyzeDrums,
-                MenuCommand::AnalyzeDrums(track),
-            ),
+        let (status, label, cancel) = analysis_controls(self.drum_analysis.outcome(track));
+        let action = if cancel {
+            MenuCommand::CancelDrumAnalysis(track)
+        } else {
+            MenuCommand::AnalyzeDrums(track)
         };
         rows.push(
             div()
@@ -290,38 +225,8 @@ impl AurisApp {
                 .into_any_element(),
             );
         }
-        for role in DrumRole::ALL {
-            let label = self.t(role_key(role));
-            let detail = report
-                .proposed_map
-                .voices
-                .get(&role)
-                .and_then(|note| report.voices.iter().find(|voice| voice.note == *note))
-                .map(|voice| {
-                    let count = voice.samples.len().max(1) as f64;
-                    let centroid = voice
-                        .samples
-                        .iter()
-                        .map(|sample| sample.acoustics.spectrum.centroid_hz)
-                        .sum::<f64>()
-                        / count;
-                    let duration = voice
-                        .samples
-                        .iter()
-                        .map(|sample| sample.acoustics.energy_duration_seconds)
-                        .sum::<f64>()
-                        * 1000.0
-                        / count;
-                    format!(
-                        "{} · {} {:.2} · {:.0} Hz · {:.0} ms",
-                        voice.note,
-                        self.t(Key::DrumFit),
-                        voice.fitness.get(&role).copied().unwrap_or(0.0),
-                        centroid,
-                        duration
-                    )
-                })
-                .unwrap_or_else(|| self.t(Key::DrumNoMatch).to_string());
+        for (label, detail) in measured_roles(report, self.language()) {
+            let label = self.t(label);
             rows.push(
                 div()
                     .flex()

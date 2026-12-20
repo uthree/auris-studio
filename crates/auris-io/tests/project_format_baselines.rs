@@ -122,7 +122,7 @@ fn recipe_and_ordered_seeded_performance_are_preserved_without_regeneration() {
         assert_eq!((recipe.preset, recipe.seed), (ClipPreset::Lead, 1234));
         assert_eq!(clip.transforms.len(), 2);
         assert_eq!(
-            clip.transforms[0],
+            clip.transforms[0].transform,
             NoteTransform::Expression {
                 settings: auris_core::Expression {
                     timing: 0.25,
@@ -133,7 +133,7 @@ fn recipe_and_ordered_seeded_performance_are_preserved_without_regeneration() {
             }
         );
         assert!(
-            matches!(&clip.transforms[1], NoteTransform::Pitch { .. }),
+            matches!(&clip.transforms[1].transform, NoteTransform::Pitch { .. }),
             "format {version} lost the pitch stage"
         );
         let kit = project

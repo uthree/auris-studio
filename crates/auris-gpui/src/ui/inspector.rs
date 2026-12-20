@@ -15,8 +15,8 @@ use crate::theme::Metrics;
 use crate::theme::Theme;
 use crate::ui::icons::Icon;
 use crate::ui::plugin_editor::{
-    KNOB_CELL_WIDTH, ParamControl, button_row, control_for, knob_value_after_turn,
-    next_discrete_value, param_knob, slider_keyboard_step, slider_row, value_after_drag,
+    KNOB_CELL_WIDTH, ParamControl, button_row, control_for, knob_value_after_turn, param_knob,
+    slider_keyboard_step, slider_row, value_after_drag,
 };
 use crate::ui::plugin_window::PluginSubject;
 use crate::ui::scrollbars::ScrollPanel;
@@ -107,11 +107,8 @@ pub(crate) fn insert_rows(chain: &[(EffectSlotId, String, bool)]) -> Vec<Insert>
 /// `None` when nothing should happen: the pointer is over the row it set off from, or over a row
 /// belonging to some other strip — the mixer draws a chain per channel, and a drag that wandered
 /// sideways must not reorder the one it wandered into.
-pub(crate) fn reorder_delta(
-    chain: &[EffectSlotId],
-    held: EffectSlotId,
-    over: Option<EffectSlotId>,
-) -> Option<isize> {
+/// Computes the index delta needed to move `held` onto `over` (or the end when `over` is `None`).
+pub(crate) fn reorder_delta<T: PartialEq>(chain: &[T], held: T, over: Option<T>) -> Option<isize> {
     let from = chain.iter().position(|slot| *slot == held)?;
     let to = match over {
         Some(slot) => chain.iter().position(|candidate| *candidate == slot)?,
@@ -427,7 +424,7 @@ impl AurisApp {
                             self.language(),
                             stack.len(),
                         );
-                        let swing = crate::ui::performance::swing_percent(stack);
+                        let swing = crate::ui::performance::swing_percent(&stack);
                         if swing > crate::ui::performance::SWING_MIN {
                             format!("{} {swing}% · {summary}", self.t(Key::PartSwing))
                         } else {
@@ -573,27 +570,144 @@ impl AurisApp {
                 name.clone()
             };
             let subject = PluginSubject::Instrument(track_id);
-            sound_rows.push(
-                div()
-                    .debug_selector(|| "instrument-editor-row".into())
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .id("inst-name")
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .child(shown)
-                            .tooltip(crate::ui::tooltip::text_tip(name.clone())),
-                    )
-                    .child(self.plugin_editor_button("inst-open", subject, cx))
-                    .child(self.plugin_menu_button("inst-menu", subject, name, cx))
-                    .into_any_element(),
-            );
+            let is_hosted = self
+                .project()
+                .track(track_id)
+                .and_then(|t| t.kind.as_instrument())
+                .is_some_and(|inner| inner.file.is_some());
+            let expanded = self.expanded_instruments.contains(&track_id);
+            let inline_body = if expanded {
+                const HOSTED_INLINE_PARAM_LIMIT: usize = 24;
+                let descriptors = self.session.instrument_controls(track_id);
+                let shown_count = if is_hosted {
+                    descriptors.len().min(HOSTED_INLINE_PARAM_LIMIT)
+                } else {
+                    descriptors.len()
+                };
+                let mut body = self.param_controls(
+                    &descriptors[..shown_count],
+                    move |param| ParamTarget::Instrument {
+                        track: track_id,
+                        param,
+                    },
+                    "inst-inline",
+                    cx,
+                );
+                if descriptors.len() > shown_count {
+                    let remaining = descriptors.len() - shown_count;
+                    let more_label = match self.language() {
+                        auris_i18n::Language::Japanese => {
+                            format!("すべてのパラメータを開く (+{remaining})")
+                        }
+                        auris_i18n::Language::English => {
+                            format!("Open all parameters (+{remaining})")
+                        }
+                    };
+                    body.push(
+                        crate::ui::widgets::button(
+                            "inst-inline-all",
+                            more_label,
+                            crate::ui::widgets::ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_plugin_window(subject);
+                                cx.notify();
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                (!body.is_empty()).then_some(body)
+            } else {
+                None
+            };
+
+            let header = div()
+                .debug_selector(|| "instrument-editor-row".into())
+                .flex()
+                .flex_shrink_0()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .h(Metrics::CONTROL_HEIGHT)
+                .px_1()
+                .rounded(Metrics::RADIUS_SM)
+                .when(expanded, |this| {
+                    this.bg(theme.surface_sunken)
+                        .border_1()
+                        .border_color(theme.accent)
+                })
+                .child(
+                    div()
+                        .id("inst-expand")
+                        .debug_selector(|| "inst-expand".into())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(gpui::px(18.0))
+                        .h(gpui::px(18.0))
+                        .rounded(Metrics::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_raised))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_instrument_expanded(track_id);
+                            cx.notify();
+                        }))
+                        .child(crate::ui::icons::icon(
+                            if expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            },
+                            gpui::px(12.0),
+                            theme.text_muted,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("inst-name")
+                        .debug_selector(|| "inst-name".into())
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .truncate()
+                        .text_xs()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_instrument_expanded(track_id);
+                            cx.notify();
+                        }))
+                        .child(shown)
+                        .tooltip(crate::ui::tooltip::text_tip(name.clone())),
+                )
+                .child(self.plugin_editor_button("inst-open", subject, cx))
+                .child(self.plugin_menu_button("inst-menu", subject, name, cx));
+
+            let mut inst_box = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_1()
+                .child(header);
+            if let Some(body) = inline_body {
+                inst_box = inst_box.child(
+                    div()
+                        .pl_2()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .gap_1()
+                        .children(body),
+                );
+            }
+            sound_rows.push(inst_box.into_any_element());
             sound_rows.push(
                 crate::ui::widgets::bounded_button_enabled(
                     "save-user-sound",
@@ -677,91 +791,225 @@ impl AurisApp {
                 track: Some(track_id),
                 slot: slot_id,
             };
-
-            // One row per insert, and its parameters live in the plugin editor rather than
-            // underneath it. Expanding every effect in place pushed the rest of the chain down
-            // the panel, so a four-effect strip could not be read without scrolling — and the
-            // slot you were about to reach for kept moving.
-            insert_controls.push(
-                div()
-                    .debug_selector(move || format!("insert-editor-row-{slot_index}"))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .h(Metrics::CONTROL_HEIGHT)
-                    // A row in hand is lifted off the list, the way a track header is: what
-                    // follows the pointer is the chain itself rather than a line predicting it.
-                    .when(self.dragging_effect(slot_id), |this| {
-                        this.bg(theme.surface_raised).opacity(0.8)
-                    })
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            // Row controls handle their press first; the parent can begin a
-                            // reorder only when no other drag has claimed the gesture.
-                            if this.drag.is_none() {
-                                this.begin_drag(Drag::EffectReorder {
-                                    track: Some(track_id),
-                                    slot: slot_id,
-                                });
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
-                        this.drag_effect_onto(Some(track_id), Some(slot_id), cx);
-                    }))
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            let menu = this.effect_menu(
-                                event.position,
-                                Some(track_id),
-                                slot_id,
-                                menu_name.clone(),
-                            );
-                            this.open_menu(menu);
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(
+            let is_hosted = self
+                .project()
+                .track(track_id)
+                .and_then(|t| t.mixer.effects.iter().find(|s| s.id == slot_id))
+                .is_some_and(EffectSlot::is_hosted);
+            let expanded = self.expanded_effect_slots.contains(&slot_id);
+            let inline_body = if expanded {
+                const HOSTED_INLINE_PARAM_LIMIT: usize = 24;
+                let descriptors = self.session.effect_descriptors(slot_id);
+                let shown = if is_hosted {
+                    descriptors.len().min(HOSTED_INLINE_PARAM_LIMIT)
+                } else {
+                    descriptors.len()
+                };
+                let mut body = Vec::new();
+                if self.session.effect_wants_sidechain(Some(track_id), slot_id) {
+                    let source_name = self
+                        .session
+                        .effect_sidechain(Some(track_id), slot_id)
+                        .and_then(|id| self.project().track(id))
+                        .map(|entry| entry.name.clone())
+                        .unwrap_or_else(|| self.t(Key::ValueNotSet).to_string());
+                    body.push(
+                        crate::ui::widgets::picker_row(
+                            ("fx-inline-sidechain", slot_index),
+                            self.t(Key::MenuSidechain),
+                            source_name,
+                            crate::ui::widgets::RowColumn::Equal,
+                            crate::ui::widgets::PickerBehavior::Menu,
+                            &theme,
+                            Self::opens_menu(cx, move |this, at| {
+                                this.sidechain_menu(at, Some(track_id), slot_id)
+                            }),
+                        )
+                        .into_any_element(),
+                    );
+                }
+                body.extend(self.param_controls(
+                    &descriptors[..shown],
+                    move |param| ParamTarget::Effect {
+                        track: Some(track_id),
+                        slot: slot_id,
+                        param,
+                    },
+                    "fx-inline",
+                    cx,
+                ));
+                if descriptors.len() > shown {
+                    let remaining = descriptors.len() - shown;
+                    let more_label = match self.language() {
+                        auris_i18n::Language::Japanese => {
+                            format!("すべてのパラメータを開く (+{remaining})")
+                        }
+                        auris_i18n::Language::English => {
+                            format!("Open all parameters (+{remaining})")
+                        }
+                    };
+                    body.push(
                         crate::ui::widgets::button(
-                            ("fx-enabled", slot_index),
-                            self.t(if enabled { Key::ValueOn } else { Key::ValueOff }),
-                            crate::ui::widgets::ButtonStyle::Ghost,
-                            enabled,
-                            theme.accent_soft,
+                            ("fx-inline-all", slot_index),
+                            more_label,
+                            crate::ui::widgets::ButtonStyle::Normal,
+                            false,
+                            theme.accent,
                             &theme,
                             cx.listener(move |this, _, _, cx| {
-                                this.toggle_effect(Some(track_id), slot_id);
+                                this.open_plugin_window(subject);
                                 cx.notify();
                             }),
                         )
-                        .flex_shrink_0()
-                        .tooltip(self.tip(
-                            if enabled {
-                                Key::MenuEnabled
+                        .into_any_element(),
+                    );
+                }
+                Some(body)
+            } else {
+                None
+            };
+
+            let header = div()
+                .debug_selector(move || format!("insert-editor-row-{slot_index}"))
+                .flex()
+                .flex_shrink_0()
+                .min_w_0()
+                .items_center()
+                .gap_1()
+                .h(Metrics::CONTROL_HEIGHT)
+                .px_1()
+                .rounded(Metrics::RADIUS_SM)
+                .cursor_pointer()
+                .when(expanded, |this| {
+                    this.bg(theme.surface_sunken)
+                        .border_1()
+                        .border_color(theme.accent)
+                })
+                // A row in hand is lifted off the list, the way a track header is: what
+                // follows the pointer is the chain itself rather than a line predicting it.
+                .when(self.dragging_effect(slot_id), |this| {
+                    this.bg(theme.surface_raised).opacity(0.8)
+                })
+                .on_mouse_down(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        // Row controls handle their press first; the parent can begin a
+                        // reorder (or toggle expansion on click) when no other drag claimed it.
+                        if this.drag.is_none() {
+                            this.begin_drag(Drag::EffectReorder {
+                                track: Some(track_id),
+                                slot: slot_id,
+                                toggle_on_click: true,
+                                moved: false,
+                            });
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
+                    this.drag_effect_onto(Some(track_id), Some(slot_id), cx);
+                }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        let menu = this.effect_menu(
+                            event.position,
+                            Some(track_id),
+                            slot_id,
+                            menu_name.clone(),
+                        );
+                        this.open_menu(menu);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id(("fx-expand", slot_index))
+                        .debug_selector(move || format!("fx-expand-{slot_index}"))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(gpui::px(18.0))
+                        .h(gpui::px(18.0))
+                        .rounded(Metrics::RADIUS_SM)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_raised))
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.toggle_effect_slot_expanded(slot_id);
+                            cx.notify();
+                        }))
+                        .child(crate::ui::icons::icon(
+                            if expanded {
+                                Icon::ChevronDown
                             } else {
-                                Key::PluginBypassed
+                                Icon::ChevronRight
                             },
-                            "",
+                            gpui::px(12.0),
+                            theme.text_muted,
                         )),
+                )
+                .child(
+                    crate::ui::widgets::button(
+                        ("fx-enabled", slot_index),
+                        self.t(if enabled { Key::ValueOn } else { Key::ValueOff }),
+                        crate::ui::widgets::ButtonStyle::Ghost,
+                        enabled,
+                        theme.accent_soft,
+                        &theme,
+                        cx.listener(move |this, _, _, cx| {
+                            this.toggle_effect(Some(track_id), slot_id);
+                            cx.notify();
+                        }),
                     )
-                    .child(
-                        div()
-                            .id(("insert-name", slot_index))
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .child(name.clone())
-                            .tooltip(crate::ui::tooltip::text_tip(name.clone())),
-                    )
-                    .child(self.plugin_editor_button(("insert-open", slot_index), subject, cx))
-                    .child(self.plugin_menu_button(("insert-menu", slot_index), subject, name, cx))
-                    .into_any_element(),
-            );
+                    .flex_shrink_0()
+                    .tooltip(self.tip(
+                        if enabled {
+                            Key::MenuEnabled
+                        } else {
+                            Key::PluginBypassed
+                        },
+                        "",
+                    )),
+                )
+                .child(
+                    div()
+                        .id(("insert-name", slot_index))
+                        .debug_selector(move || format!("insert-name-{slot_index}"))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .child(name.clone())
+                        .tooltip(crate::ui::tooltip::text_tip(name.clone())),
+                )
+                .child(self.plugin_editor_button(("insert-open", slot_index), subject, cx))
+                .child(self.plugin_menu_button(("insert-menu", slot_index), subject, name, cx));
+
+            let mut slot_box = div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .min_w_0()
+                .gap_1()
+                .child(header);
+            if let Some(body) = inline_body {
+                slot_box = slot_box.child(
+                    div()
+                        .pl_2()
+                        .pb_1()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .gap_1()
+                        .children(body),
+                );
+            }
+            insert_controls.push(slot_box.into_any_element());
         }
 
         let summary = auris_i18n::messages::inspector_effects(
@@ -1052,11 +1300,12 @@ impl AurisApp {
                     &theme,
                     cx.listener(move |this, _, _, cx| {
                         let current = this.session.param_value(target, &owned);
-                        let next = next_discrete_value(&owned, current);
+                        let next = owned.next_discrete_value(current);
                         this.session.set_param(target, next);
                         cx.notify();
                     }),
                 )
+                .debug_selector(move || format!("{id_prefix}-param-{param_id}"))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     Self::opens_menu(cx, move |this, at| {
@@ -1078,6 +1327,7 @@ impl AurisApp {
                         this.param_choice_menu(at, target, &owned)
                     }),
                 )
+                .debug_selector(move || format!("{id_prefix}-param-{param_id}"))
                 .on_mouse_down(
                     gpui::MouseButton::Right,
                     Self::opens_menu(cx, move |this, at| {
@@ -1271,8 +1521,13 @@ impl AurisApp {
     /// a track strip can be on screen at once, and neither should have to move the selection to
     /// say which one it is.
     pub(crate) fn add_effect_to(&mut self, track: Option<TrackId>, effect_id: &str) {
-        if let Err(error) = self.session.add_effect(track, effect_id) {
-            self.set_failed_status(self.failure(Key::MenuAddEffect, &error));
+        match self.session.add_effect(track, effect_id) {
+            Ok(slot_id) => {
+                self.expanded_effect_slots.insert(slot_id);
+            }
+            Err(error) => {
+                self.set_failed_status(self.failure(Key::MenuAddEffect, &error));
+            }
         }
     }
 
@@ -1388,7 +1643,7 @@ impl AurisApp {
         over: Option<EffectSlotId>,
         cx: &mut gpui::Context<Self>,
     ) {
-        let Some(Drag::EffectReorder { track, slot }) = self.drag else {
+        let Some(Drag::EffectReorder { track, slot, .. }) = self.drag else {
             return;
         };
         if over_track != track {
@@ -1397,6 +1652,9 @@ impl AurisApp {
         let Some(delta) = reorder_delta(&self.chain_slots(track), slot, over) else {
             return;
         };
+        if let Some(Drag::EffectReorder { moved, .. }) = self.drag.as_mut() {
+            *moved = true;
+        }
         self.move_effect(track, slot, delta);
         cx.notify();
     }
@@ -1408,7 +1666,277 @@ impl AurisApp {
 
     /// Removes an effect from wherever it is.
     pub(crate) fn remove_effect(&mut self, slot: EffectSlotId) {
+        self.expanded_effect_slots.remove(&slot);
         self.session.remove_effect(slot);
+    }
+
+    /// Toggles whether an effect slot's parameters are expanded inline in the inspector.
+    pub(crate) fn toggle_effect_slot_expanded(&mut self, slot: EffectSlotId) {
+        if !self.expanded_effect_slots.remove(&slot) {
+            self.expanded_effect_slots.insert(slot);
+        }
+    }
+
+    /// Toggles whether a track's instrument parameters are expanded inline in the inspector.
+    pub(crate) fn toggle_instrument_expanded(&mut self, track: TrackId) {
+        if !self.expanded_instruments.remove(&track) {
+            self.expanded_instruments.insert(track);
+        }
+    }
+
+    /// Toggles whether a performance slot's parameters are expanded inline in the inspector.
+    pub(crate) fn toggle_performance_slot_expanded(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+    ) {
+        if !self.expanded_performance_slots.remove(&(clip, slot)) {
+            self.expanded_performance_slots.insert((clip, slot));
+        }
+    }
+
+    /// Appends a new performance processor to `clip` and expands it inline for immediate editing.
+    pub(crate) fn add_performance_slot(&mut self, clip: ClipId, kind: PerformanceKind) {
+        if let Ok(id) = self.session.add_performance_slot(clip, kind) {
+            self.expanded_performance_slots.insert((clip, id));
+        }
+    }
+
+    /// Bypasses or re-enables one performance slot on `clip`.
+    pub(crate) fn toggle_performance_slot(&mut self, clip: ClipId, slot: PerformanceSlotId) {
+        let enabled = self
+            .session
+            .clip_performance_slots(clip)
+            .ok()
+            .and_then(|slots| slots.iter().find(|s| s.id == slot))
+            .map(|s| s.enabled)
+            .unwrap_or(true);
+        let _ = self
+            .session
+            .set_performance_slot_enabled(clip, slot, !enabled);
+    }
+
+    /// Moves a performance slot up or down its clip's chain.
+    pub(crate) fn move_performance_slot(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        delta: isize,
+    ) {
+        let _ = self.session.move_performance_slot(clip, slot, delta);
+    }
+
+    /// Removes one performance slot from `clip`.
+    pub(crate) fn remove_performance_slot(&mut self, clip: ClipId, slot: PerformanceSlotId) {
+        self.expanded_performance_slots.remove(&(clip, slot));
+        let _ = self.session.remove_performance_slot(clip, slot);
+    }
+
+    /// Carries a dragged performance slot onto the row the pointer has just entered.
+    pub(crate) fn drag_performance_onto(
+        &mut self,
+        over_clip: ClipId,
+        over: Option<PerformanceSlotId>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let Some(Drag::PerformanceReorder { clip, slot, .. }) = self.drag else {
+            return;
+        };
+        if over_clip != clip {
+            return;
+        }
+        let chain: Vec<PerformanceSlotId> = self
+            .session
+            .clip_performance_slots(clip)
+            .map(|slots| slots.iter().map(|s| s.id).collect())
+            .unwrap_or_default();
+        let Some(delta) = reorder_delta(&chain, slot, over) else {
+            return;
+        };
+        if let Some(Drag::PerformanceReorder { moved, .. }) = self.drag.as_mut() {
+            *moved = true;
+        }
+        self.move_performance_slot(clip, slot, delta);
+        cx.notify();
+    }
+
+    /// Whether a performance slot is the one currently being dragged.
+    pub(crate) fn dragging_performance(&self, clip: ClipId, slot: PerformanceSlotId) -> bool {
+        matches!(
+            self.drag,
+            Some(Drag::PerformanceReorder {
+                clip: held_clip,
+                slot: held_slot,
+                ..
+            }) if held_clip == clip && held_slot == slot
+        )
+    }
+
+    /// Builds inline parameter rows for one performance slot, using the same `slider_row` and
+    /// `button_row` controls as audio effects.
+    pub(crate) fn performance_param_controls(
+        &self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        kind: PerformanceKind,
+        descriptors: &[ParamDescriptor],
+        cx: &mut gpui::Context<Self>,
+    ) -> Vec<AnyElement> {
+        let theme = self.theme.clone();
+        descriptors
+            .iter()
+            .map(|descriptor| {
+                let param = descriptor.id;
+                let value = self
+                    .session
+                    .performance_param_value(clip, slot, param)
+                    .unwrap_or(descriptor.default);
+                let label = self.performance_param_label(kind, descriptor);
+                let value_text = self.format_performance_param(kind, descriptor, value);
+                let element_key =
+                    ((clip.0 as usize) << 24) ^ ((slot.0 as usize) << 8) ^ (param.0 as usize);
+                let element_id = ("perf-inline-param", element_key);
+                let keyboard_descriptor = descriptor.clone();
+
+                match control_for(descriptor) {
+                    ParamControl::Slider => slider_row(
+                        element_id,
+                        descriptor,
+                        label,
+                        value_text,
+                        value,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count >= 2 {
+                                this.reset_performance_param(clip, slot, param);
+                                cx.notify();
+                                return;
+                            }
+                            this.begin_drag(Drag::PerformanceParam {
+                                clip,
+                                slot,
+                                param,
+                                start_value: value,
+                                start_x: event.position.x,
+                                fine: event.modifiers.shift,
+                            });
+                        }),
+                        cx.listener(
+                            move |this, event: &crate::ui::widgets::SliderKeyboardEvent, _, cx| {
+                                let _ = this.session.set_performance_param(
+                                    clip,
+                                    slot,
+                                    param,
+                                    keyboard_descriptor.denormalize(event.fraction),
+                                );
+                                cx.notify();
+                            },
+                        ),
+                    )
+                    .debug_selector(move || format!("perf-slot-{}-param-{}", slot.0, param.0))
+                    .into_any_element(),
+                    ParamControl::Toggle => {
+                        let owned = descriptor.clone();
+                        button_row(
+                            element_id,
+                            descriptor,
+                            label,
+                            value_text,
+                            value,
+                            &theme,
+                            cx.listener(move |this, _, _, cx| {
+                                let current = this
+                                    .session
+                                    .performance_param_value(clip, slot, param)
+                                    .unwrap_or(owned.default);
+                                let next = owned.next_discrete_value(current);
+                                let _ = this.session.set_performance_param(clip, slot, param, next);
+                                cx.notify();
+                            }),
+                        )
+                        .debug_selector(move || format!("perf-slot-{}-param-{}", slot.0, param.0))
+                        .into_any_element()
+                    }
+                    ParamControl::Choice => {
+                        let owned = descriptor.clone();
+                        button_row(
+                            element_id,
+                            descriptor,
+                            label,
+                            value_text,
+                            value,
+                            &theme,
+                            Self::opens_menu(cx, move |this, at| {
+                                this.performance_param_choice_menu(at, clip, slot, kind, &owned)
+                            }),
+                        )
+                        .debug_selector(move || format!("perf-slot-{}-param-{}", slot.0, param.0))
+                        .into_any_element()
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Updates a performance slot parameter during a horizontal bar drag.
+    pub(crate) fn drag_performance_param(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        param: ParamId,
+        start_value: f32,
+        delta_x: f32,
+    ) {
+        let Ok(descriptors) = self.session.performance_slot_descriptors(clip, slot) else {
+            return;
+        };
+        let Some(descriptor) = descriptors.get(param.index()) else {
+            return;
+        };
+        let start = descriptor.normalize(start_value);
+        let next = descriptor
+            .denormalize((start + delta_x / crate::ui::widgets::DRAG_RANGE_PIXELS).clamp(0.0, 1.0));
+        let _ = self.session.set_performance_param(clip, slot, param, next);
+    }
+
+    /// Reanchors a performance parameter drag when Shift is pressed or released mid-drag.
+    pub(crate) fn reanchor_performance_param_drag(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        param: ParamId,
+        x: Pixels,
+        fine: bool,
+    ) {
+        let Ok(current) = self.session.performance_param_value(clip, slot, param) else {
+            return;
+        };
+        self.drag = Some(Drag::PerformanceParam {
+            clip,
+            slot,
+            param,
+            start_value: current,
+            start_x: x,
+            fine,
+        });
+    }
+
+    /// Resets one performance slot parameter back to its descriptor default.
+    pub(crate) fn reset_performance_param(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        param: ParamId,
+    ) {
+        let Ok(descriptors) = self.session.performance_slot_descriptors(clip, slot) else {
+            return;
+        };
+        if let Some(descriptor) = descriptors.get(param.index()) {
+            let _ = self
+                .session
+                .set_performance_param(clip, slot, param, descriptor.default);
+        }
     }
 
     /// Points an effect at a track to key from, or stops it listening to one.

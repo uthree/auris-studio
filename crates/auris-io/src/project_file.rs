@@ -343,7 +343,7 @@ pub fn stage_file_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile> {
 ///
 /// Every version bump must decide whether the version it replaces joins this range. Version 32
 /// forgot to, and a project saved the day before would not open at all.
-const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=41;
+const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=42;
 
 /// Reads a project from `path`.
 ///
@@ -379,7 +379,7 @@ pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
         });
     }
 
-    let mut project: Project = if probe.format_version < PERFORMANCE_SIMPLIFIED {
+    let mut project: Project = if probe.format_version < PERFORMANCE_SLOTS {
         let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
         if probe.format_version < SENDS_FOLDED {
             fold_sends_into_outputs(&mut document);
@@ -390,7 +390,10 @@ pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
         if probe.format_version < SAMPLERS_MERGED {
             merge_samplers(&mut document);
         }
-        migrate_performance_transforms(&mut document);
+        if probe.format_version < PERFORMANCE_SIMPLIFIED {
+            migrate_performance_transforms(&mut document);
+        }
+        wrap_performance_slots(&mut document);
         serde_json::from_value(document)?
     } else {
         serde_json::from_slice(bytes)?
@@ -431,6 +434,41 @@ const SAMPLERS_MERGED: u32 = 40;
 
 /// The first format version with the simplified clip performance transform schema.
 const PERFORMANCE_SIMPLIFIED: u32 = 42;
+
+/// The first format version in which clip transforms are wrapped in [`auris_core::PerformanceSlot`]s.
+const PERFORMANCE_SLOTS: u32 = 43;
+
+/// Wraps pre-v43 clip `NoteTransform` arrays into enabled `PerformanceSlot` objects.
+fn wrap_performance_slots(document: &mut serde_json::Value) {
+    use serde_json::{Map, Value};
+    match document {
+        Value::Array(items) => items.iter_mut().for_each(wrap_performance_slots),
+        Value::Object(map) => {
+            if map.contains_key("notes")
+                && let Some(Value::Array(transforms)) = map.get_mut("transforms")
+            {
+                for (index, item) in transforms.iter_mut().enumerate() {
+                    if item
+                        .as_object()
+                        .is_some_and(|obj| obj.contains_key("transform"))
+                    {
+                        continue;
+                    }
+                    let raw = std::mem::replace(item, Value::Null);
+                    let mut slot = Map::new();
+                    slot.insert("id".into(), Value::from((index + 1) as u64));
+                    slot.insert("enabled".into(), Value::from(true));
+                    slot.insert("transform".into(), raw);
+                    *item = Value::Object(slot);
+                }
+            }
+            for value in map.values_mut() {
+                wrap_performance_slots(value);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// Migrates pre-v42 clip performance transforms in place on the parsed project JSON.
 fn migrate_performance_transforms(document: &mut serde_json::Value) {
@@ -1553,8 +1591,7 @@ mod tests {
         expected
             .midi_clip_mut(clip)
             .unwrap()
-            .transforms
-            .push(auris_core::NoteTransform::Pitch {
+            .push_transform(auris_core::NoteTransform::Pitch {
                 settings: auris_core::PitchPerformance {
                     vibrato: 0.2,
                     ..Default::default()
@@ -1562,6 +1599,83 @@ mod tests {
             });
         let mut value = serde_json::to_value(&expected).unwrap();
         value["format_version"] = serde_json::json!(27);
+        // Version 27 stored raw NoteTransform entries rather than PerformanceSlot wrappers.
+        if let Some(tracks) = value
+            .get_mut("tracks")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for t in tracks {
+                if let Some(clips) = t
+                    .get_mut("kind")
+                    .and_then(|k| k.get_mut("clips"))
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for c in clips {
+                        if let Some(arr) = c
+                            .get_mut("transforms")
+                            .and_then(serde_json::Value::as_array_mut)
+                        {
+                            for item in arr.iter_mut() {
+                                if let Some(inner) = item.get("transform").cloned() {
+                                    *item = inner;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::write(file.path(), serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = load_project(file.path()).unwrap();
+        assert_eq!(loaded.format_version, Project::FORMAT_VERSION);
+        assert_eq!(
+            loaded.midi_clip(clip).unwrap().1.transforms,
+            expected.midi_clip(clip).unwrap().1.transforms
+        );
+    }
+
+    #[test]
+    fn version_42_transforms_migrate_into_enabled_performance_slots() {
+        let file = TempFile::new("version-42.auris");
+        let mut expected = demo_project();
+        let track = expected.add_instrument_track("Guitar", "auris.synth.pulse");
+        let clip = expected
+            .add_midi_clip(track, "Strum", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        expected.midi_clip_mut(clip).unwrap().set_transforms([
+            auris_core::NoteTransform::Swing {
+                percent: 62,
+                subdivision: auris_core::Subdivision::Eighth,
+            },
+            auris_core::NoteTransform::Gate { amount: 0.8 },
+        ]);
+        let mut value = serde_json::to_value(&expected).unwrap();
+        value["format_version"] = serde_json::json!(42);
+        if let Some(tracks) = value
+            .get_mut("tracks")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for t in tracks {
+                if let Some(clips) = t
+                    .get_mut("kind")
+                    .and_then(|k| k.get_mut("clips"))
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for c in clips {
+                        if let Some(arr) = c
+                            .get_mut("transforms")
+                            .and_then(serde_json::Value::as_array_mut)
+                        {
+                            for item in arr.iter_mut() {
+                                if let Some(inner) = item.get("transform").cloned() {
+                                    *item = inner;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         std::fs::write(file.path(), serde_json::to_vec(&value).unwrap()).unwrap();
         let loaded = load_project(file.path()).unwrap();
         assert_eq!(loaded.format_version, Project::FORMAT_VERSION);

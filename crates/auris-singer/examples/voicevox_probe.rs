@@ -4,6 +4,8 @@
 //! `<n>-auris<velocity>.wav` and `<n>-direct.wav` per phrase plus `phrases.json`, for
 //! `tools/eval/voicevox_intelligibility.py` to compare. `AURIS_VOICEVOX_TEST_URL` names the
 //! Engine (default `http://127.0.0.1:50021`).
+//! On Android, set `AURIS_VOICEVOX_CORE_DIR` to a model folder for an offline
+//! smoke test of the first phrase. No Engine comparison is made in this mode.
 
 use std::path::{Path, PathBuf};
 
@@ -52,9 +54,30 @@ fn main() {
     );
     let decode: u32 = args.next().map_or(3002, |style| style.parse().unwrap());
     let length: i64 = args.next().map_or(480, |ticks| ticks.parse().unwrap());
-    let url = std::env::var("AURIS_VOICEVOX_TEST_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:50021".into());
+    let local = std::env::var_os("AURIS_VOICEVOX_CORE_DIR");
     std::fs::create_dir_all(&out).unwrap();
+    #[cfg(target_os = "android")]
+    let lifecycle = local
+        .as_ref()
+        .filter(|_| std::env::var_os("AURIS_CORE_TEST_INSTALL").is_some())
+        .map(|source| {
+            let scratch = tempfile::tempdir_in(&out).unwrap();
+            auris_singer::set_voicevox_core_directory(scratch.path().join("installed"));
+            install_copy(Path::new(source), scratch.path(), false);
+            scratch
+        });
+    let url = if let Some(root) = &local {
+        #[cfg(target_os = "android")]
+        if lifecycle.is_none() {
+            auris_singer::set_voicevox_core_directory(PathBuf::from(root));
+        }
+        if !cfg!(target_os = "android") {
+            panic!("CORE is Android-only: {root:?}");
+        }
+        "voicevox://local".to_owned()
+    } else {
+        std::env::var("AURIS_VOICEVOX_TEST_URL").unwrap_or_else(|_| "http://127.0.0.1:50021".into())
+    };
     let connection = out.join("probe.voicevox.json");
     std::fs::write(
         &connection,
@@ -67,7 +90,13 @@ fn main() {
         .unwrap(),
     )
     .unwrap();
-    let mut model = VoiceModel::load(&connection, Acceleration::Cpu).unwrap();
+    let mut model = if local.is_some() {
+        VoiceModel::load_for_automatic_access(&connection, Acceleration::Cpu)
+    } else {
+        VoiceModel::load(&connection, Acceleration::Cpu)
+    }
+    .unwrap();
+    assert_eq!(model.uses_voicevox_core(), local.is_some());
     let tempo = TempoMap::constant(100.0);
     let mut manifest = Vec::new();
     for (index, phrase) in PHRASES.iter().enumerate() {
@@ -78,8 +107,54 @@ fn main() {
             let track = track(&moras, *velocity, length, model.info().hop_seconds());
             let notes = render_score(&track, &tempo, &auris_core::Tuning::standard());
             let frames = render_expression_frames(&track, &tempo, &auris_core::Tuning::standard());
+            let started = std::time::Instant::now();
             let auris = model.sing_score(&frames, &notes, 0, 0).unwrap();
+            let elapsed = started.elapsed();
             write_wav(&out.join(format!("{stem}-auris{velocity:.1}.wav")), &auris);
+            if local.is_some() {
+                assert!(!auris.is_empty() && auris.iter().all(|sample| sample.is_finite()));
+                let peak = auris.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+                assert!(peak > 0.0001, "silent take");
+                #[cfg(target_os = "android")]
+                if let Some(scratch) = &lifecycle {
+                    let saved = out.join(format!("{stem}-auris{velocity:.1}.wav"));
+                    let bytes = std::fs::read(&saved).unwrap();
+                    let invalid = tempfile::tempdir_in(scratch.path()).unwrap();
+                    assert!(
+                        auris_singer::install_voicevox_core_models(
+                            invalid.path(),
+                            true,
+                            |_| Ok(())
+                        )
+                        .is_err()
+                    );
+                    assert!(auris_singer::voicevox_core_installed());
+                    install_copy(Path::new(local.as_ref().unwrap()), scratch.path(), true);
+                    let replaced = model.sing_score(&frames, &notes, 0, 0).unwrap();
+                    assert_eq!(replaced.len(), auris.len());
+                    assert!(replaced.iter().any(|x| x.abs() > 0.0001));
+                    auris_singer::remove_voicevox_core_models().unwrap();
+                    assert!(!auris_singer::voicevox_core_installed());
+                    assert!(
+                        model.sing_score(&frames, &notes, 0, 0).is_err(),
+                        "cache survived removal"
+                    );
+                    assert_eq!(std::fs::read(saved).unwrap(), bytes);
+                    eprintln!(
+                        "CORE install, rejected invalid replacement, exchanged, rendered, removed, saved WAV retained"
+                    );
+                }
+                let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+                let peak_memory = status
+                    .lines()
+                    .find(|line| line.starts_with("VmHWM:"))
+                    .unwrap_or("unknown");
+                eprintln!(
+                    "CORE samples={} peak={peak} elapsed={elapsed:?} {peak_memory}",
+                    auris.len()
+                );
+                return;
+            }
             score = Some(notes);
         }
         let direct = direct(&url, decode, &score.unwrap().notes);
@@ -91,6 +166,36 @@ fn main() {
         out.join("phrases.json"),
         serde_json::to_vec_pretty(&manifest).unwrap(),
     )
+    .unwrap();
+}
+
+/// Exercise the Android publication path using only disposable copies of the fixture.
+#[cfg(target_os = "android")]
+fn install_copy(source: &Path, scratch: &Path, replace: bool) {
+    let stage = tempfile::tempdir_in(scratch).unwrap();
+    let models = stage.path().join("models");
+    let dict = models.join("open_jtalk_dic");
+    std::fs::create_dir_all(&dict).unwrap();
+    for entry in std::fs::read_dir(source).unwrap().map(Result::unwrap) {
+        if entry.path().extension().is_some_and(|ext| ext == "vvm") {
+            std::fs::copy(entry.path(), models.join(entry.file_name())).unwrap();
+        }
+    }
+    for entry in std::fs::read_dir(source.join("open_jtalk_dic"))
+        .unwrap()
+        .map(Result::unwrap)
+    {
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), dict.join(entry.file_name())).unwrap();
+        }
+    }
+    auris_singer::install_voicevox_core_models(&models, replace, |metas| {
+        if metas.as_array().is_some_and(|items| !items.is_empty()) {
+            Ok(())
+        } else {
+            Err("no character metadata".into())
+        }
+    })
     .unwrap();
 }
 

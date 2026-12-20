@@ -22,7 +22,7 @@ use crate::error::{IoError, Result};
 ///
 /// The 512 MiB ceiling leaves room for large orchestral fonts while preventing an unchecked file
 /// selection from consuming the process address space before chunk validation can run.
-const MAX_SOUNDFONT_FILE_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_SOUNDFONT_FILE_BYTES: usize = 512 * 1024 * 1024;
 
 /// File extensions the SoundFont importer accepts, for a file-picker filter.
 pub fn soundfont_extensions() -> &'static [&'static str] {

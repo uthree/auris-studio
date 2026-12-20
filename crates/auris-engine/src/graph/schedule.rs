@@ -488,7 +488,7 @@ mod tests {
             Note::new(60, Ticks::ZERO, Ticks(480)),
             Note::new(64, Ticks::ZERO, Ticks(480)),
         ];
-        clip.transforms = vec![
+        clip.transforms = auris_core::slots_from_transforms([
             NoteTransform::Ghost {
                 settings: GhostNotes {
                     density: 1.0,
@@ -515,7 +515,7 @@ mod tests {
                     ..Expression::default()
                 },
             },
-        ];
+        ]);
         clip.loop_end = Ticks(4500);
         let meter = SignatureMap::constant(TimeSignature::new(6, 8));
         let tempo = TempoMap::default();
@@ -618,13 +618,16 @@ mod tests {
     fn generated_pitch_is_scheduled_before_the_attack_and_resets_at_the_end() {
         let mut project = quarter_note_project();
         let clip = project.tracks[0].kind.as_instrument().unwrap().clips[0].id;
-        project.midi_clip_mut(clip).unwrap().transforms = vec![auris_core::NoteTransform::Pitch {
-            settings: auris_core::PitchPerformance {
-                scoop: 1.0,
-                fall: 4.0,
-                ..auris_core::PitchPerformance::default()
-            },
-        }];
+        project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms([auris_core::NoteTransform::Pitch {
+                settings: auris_core::PitchPerformance {
+                    scoop: 1.0,
+                    fall: 4.0,
+                    ..auris_core::PitchPerformance::default()
+                },
+            }]);
         let graph =
             RenderGraph::build(&project, &AudioSourceBank::new(), &testkit::registry(), 512);
         let RenderSource::Instrument { events, .. } = &graph.tracks()[0].source else {

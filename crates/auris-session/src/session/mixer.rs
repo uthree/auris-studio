@@ -421,13 +421,17 @@ impl Session {
             }
         }
         let plugin_id = self.plugin_id_for(target)?;
-        let index = match target {
-            ParamTarget::Instrument { param, .. } | ParamTarget::Effect { param, .. } => {
-                param.index()
-            }
+        let id = match target {
+            ParamTarget::Instrument { param, .. } | ParamTarget::Effect { param, .. } => param,
             _ => return None,
         };
-        self.param_descriptors(&plugin_id).get(index).cloned()
+        // Built-ins can omit controls while keeping stable IDs (e.g. drum key tracking).
+        let descriptors = self.param_descriptors(&plugin_id);
+        descriptors
+            .get(id.index())
+            .filter(|d| d.id == id)
+            .or_else(|| descriptors.iter().find(|d| d.id == id))
+            .cloned()
     }
 
     /// The synthesised descriptor for a mixer control, or `None` for a plugin parameter.
@@ -883,7 +887,8 @@ impl Session {
     /// CLAP plugin renumbers its whole list the moment its author inserts a parameter, and a
     /// built-in one does the same on any in-house edit to its `parameters()`. So a document that
     /// has been away is asked, once, where each key sits now — and a lane whose parameter no longer
-    /// exists is dropped rather than left driving whatever took its place.
+    /// exists is dropped rather than left driving whatever took its place. When the plugin itself
+    /// is unavailable, its lanes stay in the document for the next machine that can load it.
     ///
     /// Called from [`Session::open`](Session::open) after the graph is built, because a hosted
     /// plugin cannot be asked for its parameter list until it has been placed. Returns whether the
@@ -904,36 +909,68 @@ impl Session {
         // One list per *plugin*, not per lane: reading a hosted plugin's parameters is a call into
         // somebody else's binary per parameter, and a strip with thirty automated knobs is one
         // plugin, asked once.
-        let mut lists: Vec<(ParamTarget, Arc<Vec<ParamDescriptor>>)> = Vec::new();
+        let mut lists = Vec::new();
         for (target, _) in &asking {
             let plugin = target.with_param(ParamId(0));
             if lists.iter().any(|(seen, _)| *seen == plugin) {
                 continue;
             }
-            let list = match *target {
-                ParamTarget::Instrument { track, .. } => self.instrument_descriptors(track),
-                ParamTarget::Effect { slot, .. } => self.effect_descriptors(slot),
-                _ => continue,
-            };
-            lists.push((plugin, list));
+            lists.push((plugin, self.automation_plugin_descriptors(plugin)));
         }
 
         let mut automation = std::mem::take(&mut self.project.automation);
         let changed = automation.realign_by_key(|target, key| {
             let plugin = target.with_param(ParamId(0));
-            lists
-                .iter()
-                .find(|(seen, _)| *seen == plugin)?
-                .1
-                .iter()
-                .find(|descriptor| descriptor.key == key)
-                .map(|descriptor| descriptor.id)
+            match &lists.iter().find(|(seen, _)| *seen == plugin)?.1 {
+                Some(list) => list
+                    .iter()
+                    .find(|descriptor| descriptor.key == key)
+                    .map(|descriptor| descriptor.id),
+                None => target.param(),
+            }
         });
         self.project.automation = automation;
         if changed {
             self.dirty = true;
         }
         changed
+    }
+
+    /// `None` means the saved plugin cannot be queried. An empty list is authoritative.
+    fn automation_plugin_descriptors(
+        &mut self,
+        target: ParamTarget,
+    ) -> Option<Arc<Vec<ParamDescriptor>>> {
+        match target {
+            ParamTarget::Instrument { track, .. } => {
+                let unavailable = self
+                    .project
+                    .track(track)
+                    .and_then(|track| track.kind.as_instrument())
+                    .is_some_and(|instrument| {
+                        if instrument.is_hosted() {
+                            self.hosted_instrument_name(track).is_none()
+                        } else {
+                            !self.registry.has_instrument(&instrument.instrument_id)
+                        }
+                    });
+                (!unavailable).then(|| self.instrument_descriptors(track))
+            }
+            ParamTarget::Effect { track, slot, .. } => {
+                let unavailable = self
+                    .strip(track)
+                    .and_then(|strip| strip.effects.iter().find(|effect| effect.id == slot))
+                    .is_some_and(|effect| {
+                        if effect.is_hosted() {
+                            self.hosted_name(slot).is_none()
+                        } else {
+                            !self.registry.has_effect(&effect.effect_id)
+                        }
+                    });
+                (!unavailable).then(|| self.effect_descriptors(slot))
+            }
+            _ => Some(Arc::default()),
+        }
     }
 
     /// The descriptor for a target this document can actually automate.
@@ -1773,6 +1810,109 @@ mod tests {
         assert!(
             session.is_dirty(),
             "a repair worth keeping leaves the document unsaved, as a relocated sample does"
+        );
+    }
+
+    #[test]
+    fn opening_and_copying_a_project_keeps_lanes_for_missing_plugins() {
+        use auris_core::{AssetPath, EffectSlot};
+        use std::sync::atomic::AtomicBool;
+
+        let scratch = Scratch::new("unavailable-plugin-automation");
+        let mut author = session();
+        let track = author
+            .add_default_instrument_track("External synth")
+            .unwrap();
+        let built_in = author
+            .add_default_instrument_track("Built-in synth")
+            .unwrap();
+        let missing_file = AssetPath::external(scratch.join("missing.clap"));
+        let instrument = author
+            .project
+            .track_mut(track)
+            .unwrap()
+            .kind
+            .as_instrument_mut()
+            .unwrap();
+        instrument.instrument_id = "clap:unavailable.synth".into();
+        instrument.file = Some(missing_file.clone());
+        instrument
+            .instrument_state
+            .set_hosted_bytes(b"saved synth patch");
+        let slot = author.project.next_effect_slot_id();
+        let mut effect = EffectSlot::hosted(slot, "clap:unavailable.effect", missing_file);
+        effect.state.set_hosted_bytes(b"saved effect patch");
+        author.project.master.effects.push(effect);
+
+        let instrument_lane = ParamTarget::Instrument {
+            track,
+            param: ParamId(5),
+        };
+        let master_lane = ParamTarget::Effect {
+            track: None,
+            slot,
+            param: ParamId(7),
+        };
+        let removed_knob = ParamTarget::Instrument {
+            track: built_in,
+            param: ParamId(99),
+        };
+        for (target, key) in [
+            (instrument_lane, "cutoff"),
+            (master_lane, "mix"),
+            (removed_knob, "old-knob"),
+        ] {
+            author.project.automation.set_point(
+                target,
+                Some(key.into()),
+                AutomationCurve::Linear,
+                Ticks::ZERO,
+                0.25,
+            );
+            author.project.automation.set_point(
+                target,
+                Some(key.into()),
+                AutomationCurve::Linear,
+                Ticks::from_beats(2.0),
+                0.75,
+            );
+        }
+        let source = scratch.join("Original.auris");
+        author.save(&source).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let mut mobile = session();
+        let read = mobile
+            .begin_open_project(&source)
+            .run(&cancelled)
+            .unwrap()
+            .unwrap();
+        mobile.continue_open_project(read).unwrap();
+        assert!(mobile.automation().lane(removed_knob).is_none());
+        mobile.rename_track(built_in, "Edited on mobile").unwrap();
+        mobile.save_in_place().unwrap();
+        let copied = mobile
+            .begin_save_as(&scratch.join("Round Trip.auris"))
+            .unwrap()
+            .write_copy(&cancelled)
+            .unwrap()
+            .unwrap();
+
+        let mut desktop = session();
+        desktop.open(&copied.document).unwrap();
+        for target in [instrument_lane, master_lane] {
+            assert_eq!(
+                desktop.automation().lane(target),
+                author.automation().lane(target)
+            );
+        }
+        assert_eq!(desktop.project.track(track), author.project.track(track));
+        assert_eq!(
+            desktop.project.master.effects,
+            author.project.master.effects
+        );
+        assert_eq!(
+            desktop.project.track(built_in).unwrap().name,
+            "Edited on mobile"
         );
     }
 

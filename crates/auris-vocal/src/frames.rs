@@ -512,7 +512,8 @@ fn timed_notes_with_origins<'a>(
         let swung = |position: Ticks| {
             clip.transforms
                 .iter()
-                .fold(position, |position, transform| match transform {
+                .filter(|slot| slot.enabled)
+                .fold(position, |position, slot| match &slot.transform {
                     NoteTransform::Swing {
                         percent,
                         subdivision,
@@ -846,10 +847,10 @@ mod tests {
             sung(64, 1.0, 0.5, &["u"]),
         ];
         let mut track = track(notes);
-        track.clips[0].transforms = vec![NoteTransform::Swing {
+        track.clips[0].set_transforms([NoteTransform::Swing {
             percent: 67,
             subdivision: auris_core::Subdivision::Eighth,
-        }];
+        }]);
         let timed = timed_notes(&track, &map(), &Tuning::standard());
         let seconds = |ticks: i64| ticks as f64 / 960.0 * 0.5;
         // The offbeat lands at 643 ticks, and the note before it holds until it does.

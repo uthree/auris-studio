@@ -88,14 +88,22 @@ pub(super) async fn compact(
         );
     }
     let agent = build_with(options, compactor)?;
-    let summary = tokio::time::timeout(
-        std::time::Duration::from_secs(90),
-        agent.prompt(&text).add_hook(CompleteSummary),
-    )
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        if let Some(token) = chatgpt::token(options) {
+            chatgpt::complete_text(&agent, &text, token).await
+        } else {
+            agent
+                .prompt(&text)
+                .add_hook(CompleteSummary)
+                .await
+                .map(|response| response.output())
+                .map_err(|error| error.to_string())
+        }
+    })
     .await
     .map_err(|_| "Compaction timed out. Conversation unchanged.")?
     .map_err(|e| format!("Compaction failed: {e}. Conversation unchanged."))?;
-    apply(memory, count, &summary.output(), &text)?;
+    apply(memory, count, &summary, &text)?;
     Ok(format!(
         "Summarized {count} earlier exchanges; the latest {KEEP} exchanges are unchanged."
     ))

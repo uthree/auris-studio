@@ -154,7 +154,7 @@ fn page_url(value: &str) -> Result<Url, String> {
 
 /// A client whose only route to the URL's host is an address checked to be public.
 async fn pinned_client(url: &Url) -> Result<reqwest::Client, String> {
-    let builder = reqwest::Client::builder()
+    let builder = crate::http_client_builder()
         .timeout(PATIENCE)
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("auris-agent/", env!("CARGO_PKG_VERSION")));

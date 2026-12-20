@@ -21,18 +21,7 @@ impl ReferencePianoRoll {
         let app = cx.new(AurisApp::new_reference_editor);
         let clips = app.update(cx, |app, _| {
             app.panels = PanelLayout::default();
-            let origin = Ticks(score.source_origin_ticks);
-            app.session
-                .set_tempo_at(Ticks::ZERO, score.tempo_map.bpm_at(origin));
-            app.session
-                .set_signature_at(Ticks::ZERO, score.signatures.signature_at(origin));
-            for point in score.tempo_map.points().iter().filter(|p| p.tick > origin) {
-                app.session.set_tempo_point(point.tick - origin, point.bpm);
-            }
-            for point in score.signatures.points().iter().filter(|p| p.tick > origin) {
-                app.session
-                    .set_signature_point(point.tick - origin, point.signature);
-            }
+            app.session.set_reference_timeline(score, Ticks::ZERO)?;
             let mut clips = Vec::with_capacity(score.tracks.len());
             for track in &score.tracks {
                 let id = app.session.add_singer_track(&track.name);

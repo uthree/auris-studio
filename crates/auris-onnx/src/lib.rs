@@ -16,6 +16,18 @@ use std::sync::Mutex;
 
 static ENVIRONMENT: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
 
+/// Failure to prepare the process's inference environment.
+#[derive(Debug, thiserror::Error)]
+pub enum EnvironmentError {
+    /// ONNX Runtime refused to build the environment.
+    #[error(transparent)]
+    Build(#[from] ort::Error),
+    /// The requested shared library could not be loaded.
+    #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+    #[error(transparent)]
+    Load(#[from] ort::LoadDynamicError),
+}
+
 /// The process's ONNX Runtime environment, built the first time anything asks for it.
 ///
 /// A failed build is not remembered, so a later call tries again — the runtime library may have
@@ -24,14 +36,22 @@ static ENVIRONMENT: Mutex<Option<ort::environment::Environment>> = Mutex::new(No
 /// # Errors
 ///
 /// Whatever ONNX Runtime reports when it cannot create the environment.
-pub fn environment() -> ort::Result<ort::environment::Environment> {
+pub fn environment() -> Result<ort::environment::Environment, EnvironmentError> {
     let mut slot = ENVIRONMENT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(environment) = slot.as_ref() {
         return Ok(environment.clone());
     }
-    let environment = ort::init().with_name("auris").build()?;
+    #[cfg(all(target_os = "android", target_arch = "x86_64"))]
+    let builder = ort::init_from(
+        std::env::var_os("ORT_DYLIB_PATH")
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| "libonnxruntime.so".into()),
+    )?;
+    #[cfg(not(all(target_os = "android", target_arch = "x86_64")))]
+    let builder = ort::init();
+    let environment = builder.with_name("auris").build()?;
     *slot = Some(environment.clone());
     Ok(environment)
 }

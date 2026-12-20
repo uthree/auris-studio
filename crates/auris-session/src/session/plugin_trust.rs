@@ -26,6 +26,7 @@ impl Session {
     /// names that was refused before is tried again on the rebuild this triggers.
     pub fn set_plugin_paths(&mut self, paths: &[PathBuf]) {
         if self.plugin_trust.set_extra(paths) {
+            self.refresh_portable_plugins();
             self.invalidate_graph();
         }
     }

@@ -467,6 +467,31 @@ mod tests {
     }
 
     #[test]
+    fn drum_envelope_edits_resolve_sparse_parameter_ids() {
+        use auris_core::{ParamId, ParamTarget};
+        let mut session = session();
+        let track = session.add_default_drum_track("Kit").unwrap();
+        session
+            .set_track_instrument(track, DRUM_SAMPLER_ID)
+            .unwrap();
+        let target = |param| ParamTarget::Instrument { track, param };
+        assert!(session.descriptor_for(target(ParamId(2))).is_none());
+        let controls = session.instrument_controls(track);
+        for (key, value) in [
+            ("attack", 0.12),
+            ("decay", 0.25),
+            ("sustain", 0.65),
+            ("release", 0.4),
+        ] {
+            let control = controls.iter().find(|d| d.key == key).unwrap();
+            let knob = target(control.id);
+            assert_eq!(session.descriptor_for(knob).unwrap().key, key);
+            session.set_param(knob, value);
+            assert_eq!(session.track_state(track).params.get(key), Some(&value));
+        }
+    }
+
+    #[test]
     fn choosing_the_drum_sampler_keeps_the_lanes_as_empty_pads() {
         let mut session = session();
         let track = session.add_default_drum_track("Kit").unwrap();

@@ -149,7 +149,7 @@ pub struct SingerFramesExportResult {
 pub struct SingerVoiceLoadJob {
     owner: Arc<auris_core::PluginRegistry>,
     revision: u64,
-    generation: u64,
+    generation: Option<u64>,
     path: PathBuf,
     acceleration: auris_singer::Acceleration,
     access: VoicePathAccess,
@@ -160,7 +160,7 @@ pub struct SingerVoiceLoadJob {
 pub struct SingerVoiceLoadResult {
     owner: Arc<auris_core::PluginRegistry>,
     revision: u64,
-    generation: u64,
+    generation: Option<u64>,
     path: PathBuf,
     acceleration: auris_singer::Acceleration,
     access: VoicePathAccess,
@@ -239,7 +239,26 @@ fn voice_entry_for_access<'a>(
     .map_err(SessionError::from)
 }
 
+/// A compiled dictionary prepared away from the editor thread.
+pub struct PreparedDictionary(Option<JapaneseDictionary>);
+
+impl PreparedDictionary {
+    /// Read the selected directory or prepare the kana-only fallback.
+    pub fn load(folder: Option<&Path>) -> Result<Self, SessionError> {
+        let dictionary = folder.map(JapaneseDictionary::load).transpose()?;
+        if let Some(loaded) = &dictionary {
+            loaded.phonemes("歌")?;
+        }
+        Ok(Self(dictionary))
+    }
+}
+
 impl Session {
+    /// Replace the dictionary without doing file I/O or modifying saved lyrics.
+    pub fn apply_prepared_dictionary(&mut self, prepared: PreparedDictionary) {
+        self.japanese = prepared.0;
+    }
+
     /// Reads model-specific capabilities from the immutable cache, with cold format defaults.
     fn capabilities_for_singer(&self, singer: &auris_core::SingerTrack) -> VoiceCapabilities {
         let Some(voice) = &singer.voice else {
@@ -333,12 +352,30 @@ impl Session {
         self.japanese.as_ref().map(JapaneseDictionary::path)
     }
 
+    /// The note sung after `index`, in the order the words go by: start, then pitch.
+    ///
+    /// What Return advances along, so a verse can be typed word after word without touching
+    /// the mouse. Indices break ties so two notes struck together are each visited once.
+    pub fn next_sung_note(&self, clip: ClipId, index: usize) -> Option<usize> {
+        let notes = &self.midi_clip(clip)?.notes;
+        let current = notes.get(index)?;
+        let key = (current.start, current.pitch, index);
+        notes
+            .iter()
+            .enumerate()
+            .filter(|(at, note)| (note.start, note.pitch, *at) > key)
+            .min_by_key(|(at, note)| (note.start, note.pitch, *at))
+            .map(|(at, _)| at)
+    }
+
     /// Writes one note's lyric, and the phonemes it will be sung as.
     ///
     /// Both fields in one command, because that is what typing a word *means*: the phonemes are
     /// derived on the spot — kana through the built-in table, anything else through the
     /// dictionary — and a text that cannot be read fails the whole command, leaving the note
     /// exactly as it was. An empty lyric clears both, which is how a word is taken off a note.
+    /// A lone `+` continues the written word and keeps this note's stored pronunciation.
+    /// Like any lyric assignment it clears duration pins.
     pub fn set_note_lyric(
         &mut self,
         clip: ClipId,
@@ -346,7 +383,9 @@ impl Session {
         lyric: &str,
     ) -> Result<(), SessionError> {
         self.require_note(clip, index)?;
-        let phonemes = lyric_phonemes(lyric, self.japanese.as_ref())?;
+        let phonemes = (!super::lyric_lines::continues_word(lyric))
+            .then(|| lyric_phonemes(lyric, self.japanese.as_ref()))
+            .transpose()?;
         self.record(Edit::SetLyric);
         if let Some(note) = self
             .project
@@ -354,7 +393,9 @@ impl Session {
             .and_then(|target| target.notes.get_mut(index))
         {
             note.lyric = lyric.trim().to_string();
-            note.phonemes = phonemes;
+            if let Some(phonemes) = phonemes {
+                note.phonemes = phonemes;
+            }
             // A pin belongs to the phoneme it was placed on; the new word has new ones.
             note.phoneme_seconds.clear();
         }
@@ -875,6 +916,44 @@ impl Session {
         Ok(portions)
     }
 
+    /// Largest duration a dragged boundary may give the preceding phoneme,
+    /// reserving room for the following sound.
+    pub fn phoneme_duration_limit(remaining: f64) -> f64 {
+        (remaining - MIN_PHONEME_SECONDS).max(MIN_PHONEME_SECONDS)
+    }
+
+    /// Effective duration and drag limit in seconds for each interior boundary.
+    /// The final phoneme has no movable right edge.
+    pub fn phoneme_boundaries(&self, clip: ClipId, index: usize) -> Vec<(f64, f64)> {
+        let Some((track, target)) = self.project.midi_clip(clip) else {
+            return Vec::new();
+        };
+        let Some(note) = target.notes.get(index) else {
+            return Vec::new();
+        };
+        if note.phonemes.len() < 2
+            || !self
+                .singer_capabilities(track)
+                .is_ok_and(|c| c.phoneme_timing)
+        {
+            return Vec::new();
+        }
+        let widths = self
+            .project
+            .track(track)
+            .and_then(|t| t.kind.as_singer())
+            .and_then(|s| s.voice.as_ref())
+            .and_then(|v| v.consonants.as_ref());
+        let tempo = &self.project.tempo_map;
+        let length = tempo.ticks_to_seconds(target.start + note.end()).0
+            - tempo.ticks_to_seconds(target.start + note.start).0;
+        auris_vocal::phoneme_layout(&note.phonemes, &note.phoneme_seconds, length, widths)
+            .into_iter()
+            .take(note.phonemes.len() - 1)
+            .map(|(start, end)| (end - start, Self::phoneme_duration_limit(length - start)))
+            .collect()
+    }
+
     /// Pins one phoneme of one note to `seconds` of sung time, or hands it back to the rule.
     ///
     /// The hand adjustment behind dragging a boundary in the roll: the pin rides the note in
@@ -1324,11 +1403,7 @@ impl Session {
         &mut self,
         result: SingerVoiceLoadResult,
     ) -> Option<SingerVoiceLoadResult> {
-        if !Arc::ptr_eq(&self.registry, &result.owner)
-            || self.revision != result.revision
-            || self.acceleration != result.acceleration
-            || self.voice_load_generations.get(&result.path).copied() != Some(result.generation)
-        {
+        if !self.voice_load_is_current(&result) {
             return None;
         }
         if result.loaded.stamp.is_some() {
@@ -1338,24 +1413,62 @@ impl Session {
         Some(result)
     }
 
+    fn voice_load_is_current(&self, result: &SingerVoiceLoadResult) -> bool {
+        Arc::ptr_eq(&self.registry, &result.owner)
+            && self.revision == result.revision
+            && self.acceleration == result.acceleration
+            && result.generation.is_some_and(|generation| {
+                self.voice_load_generations.get(&result.path).copied() == Some(generation)
+            })
+    }
+
+    /// Detaches other resident voice models so a memory-constrained frontend can release them
+    /// on its worker before loading another voice. Drop the returned value on that worker.
+    pub fn release_other_singer_models(&mut self, keep: &Path) -> impl Send + use<> {
+        let mut released = Vec::new();
+        self.voices.retain(|path, voice| {
+            if path == keep {
+                return true;
+            }
+            released.push(Arc::clone(&voice.model));
+            false
+        });
+        released
+    }
+
     fn begin_singer_voice_load_with_access(
         &mut self,
         file: &Path,
         access: VoicePathAccess,
     ) -> SingerVoiceLoadJob {
-        let generation = self
+        let generation = *self
             .voice_load_generations
             .entry(file.to_path_buf())
             .and_modify(|generation| *generation = generation.wrapping_add(1))
             .or_insert(1);
+        self.capture_singer_voice_load(file, access, Some(generation))
+    }
+
+    // Catalog scans open and release each model on their worker. They neither hold the cache
+    // alive nor supersede a load that can return a lease to the session.
+    pub(super) fn begin_catalog_scan_voice_load(&self, file: &Path) -> SingerVoiceLoadJob {
+        self.capture_singer_voice_load(file, VoicePathAccess::Automatic, None)
+    }
+
+    fn capture_singer_voice_load(
+        &self,
+        file: &Path,
+        access: VoicePathAccess,
+        generation: Option<u64>,
+    ) -> SingerVoiceLoadJob {
         SingerVoiceLoadJob {
             owner: Arc::clone(&self.registry),
             revision: self.revision,
-            generation: *generation,
+            generation,
             path: file.to_path_buf(),
             acceleration: self.acceleration,
             access,
-            cached: self.voices.get(file).cloned(),
+            cached: generation.and_then(|_| self.voices.get(file).cloned()),
         }
     }
 
@@ -1406,12 +1519,7 @@ impl Session {
         speaker: Option<&str>,
     ) -> Result<(), SessionError> {
         self.require_singer(track)?;
-        if !Arc::ptr_eq(&self.registry, &voice_load.owner)
-            || self.revision != voice_load.revision
-            || self.acceleration != voice_load.acceleration
-            || self.voice_load_generations.get(&voice_load.path).copied()
-                != Some(voice_load.generation)
-        {
+        if !self.voice_load_is_current(voice_load) {
             return Err(auris_singer::SingError::Cancelled.into());
         }
         voice_load.speaker_id(speaker)?;
@@ -1717,6 +1825,16 @@ impl Session {
         Ok(self.singer_metadata(track)?.speakers())
     }
 
+    /// Returns the next name in model order, wrapping at the end. The default
+    /// speaker is the first entry. A voice with no alternative returns None.
+    pub fn next_singer_speaker(&mut self, track: TrackId) -> Result<Option<String>, SessionError> {
+        let names = self.singer_speakers(track)?;
+        let selected = self
+            .singer_voice(track)?
+            .and_then(|voice| voice.speaker.as_deref());
+        Ok(next_speaker_name(&names, selected).cloned())
+    }
+
     /// The id the track's chosen speaker has in its voice model, for a caller's own render.
     ///
     /// The audition half of the speaker rule, the way [`Session::singer_voice_model`] is of
@@ -1812,11 +1930,7 @@ impl Session {
         seed: Option<u64>,
         voice_load: &SingerVoiceLoadResult,
     ) -> Result<SingPlan, SessionError> {
-        if !Arc::ptr_eq(&self.registry, &voice_load.owner)
-            || self.revision != voice_load.revision
-            || self.acceleration != voice_load.acceleration
-            || self.voice_load_generations.get(&voice_load.path).copied()
-                != Some(voice_load.generation)
+        if !self.voice_load_is_current(voice_load)
             || matches!(voice_load.access, VoicePathAccess::Automatic)
                 && !voice_load.loaded.automatic_access_safe
         {
@@ -2053,6 +2167,24 @@ impl Session {
             });
         }
         SingerScore { notes }
+    }
+
+    /// Capture one note for background synthesis. The returned worker owns the score
+    /// and takes the model lock only when invoked off the UI thread.
+    pub fn prepare_sung_preview(
+        &self,
+        track: TrackId,
+        pitch: u8,
+        phonemes: &[String],
+        seed: u64,
+    ) -> Result<SungPreviewJob, SessionError> {
+        let frames = self.preview_note_frames(track, pitch, phonemes)?;
+        let score = self.preview_note_score(&frames, pitch);
+        Ok(SungPreviewJob {
+            frames,
+            score,
+            seed,
+        })
     }
 
     /// Turns a preview render into the buffer the engine plays.
@@ -2633,6 +2765,10 @@ fn loaded_voice(model: VoiceModel, stamp: Option<VoiceStamp>) -> LoadedVoice {
 }
 
 impl SingerVoiceLoadJob {
+    pub(crate) fn entry_path(&self) -> Result<Cow<'_, Path>, SessionError> {
+        voice_entry_for_access(&self.path, self.access)
+    }
+
     /// Loads or revalidates the captured voice without blocking the session thread.
     pub fn run(
         self,
@@ -2678,6 +2814,15 @@ impl SingerVoiceLoadJob {
 }
 
 impl SingerVoiceLoadResult {
+    /// Checks the loaded LeapSinger acoustic model and vocoder on a worker thread.
+    /// A busy model is left alone. No take is created and no song audio is used.
+    pub fn check_leapsinger(&self) -> Result<crate::LeapSingerCheck, crate::VoiceSetupError> {
+        let mut model = self.loaded.model.try_lock().map_err(|_| {
+            crate::VoiceSetupError::Invalid("The singer model is unavailable or busy".into())
+        })?;
+        crate::voice_setup::check_leapsinger_model(&mut model)
+    }
+
     /// Resolved voice path this lease loaded and validated.
     pub fn path(&self) -> &Path {
         &self.path
@@ -2718,7 +2863,59 @@ impl SingerVoiceLoadResult {
     }
 }
 
+/// A detached single-note audition. Rendering does not commit a take or change the song.
+pub struct SungPreviewJob {
+    frames: SingerFrames,
+    score: SingerScore,
+    seed: u64,
+}
+
+impl SungPreviewJob {
+    /// Run on a worker thread and return mono samples at the voice model's native rate.
+    pub fn run(
+        self,
+        model: Arc<Mutex<VoiceModel>>,
+        speaker: u32,
+    ) -> Result<(Vec<f32>, f64), String> {
+        let mut model = model
+            .lock()
+            .map_err(|_| "Voice model unavailable".to_owned())?;
+        let rate = f64::from(model.info().sample_rate);
+        model
+            .sing_score(&self.frames, &self.score, speaker, self.seed)
+            .map(|samples| (samples, rate))
+            .map_err(|error| error.to_string())
+    }
+}
+
 impl SingerLandingJob {
+    /// Renders and stages a take on a worker with the same cancellation boundaries for each GUI.
+    pub fn render(
+        self,
+        plan: &SingPlan,
+        model: &Mutex<VoiceModel>,
+        cancelled: &AtomicBool,
+        mut progress: impl FnMut(usize, usize),
+    ) -> Result<Option<SingerLandingResult>, SessionError> {
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let render = model
+            .lock()
+            .expect("no thread panics holding a voice")
+            .sing_render_with(
+                &plan.frames,
+                &plan.score,
+                plan.speaker,
+                plan.seed,
+                |done, total| {
+                    progress(done, total);
+                    !cancelled.load(Ordering::Relaxed)
+                },
+            )?;
+        self.run(render, cancelled)
+    }
+
     /// Encodes and imports the take through a private sibling without changing the destination.
     pub fn run(
         self,
@@ -3059,6 +3256,16 @@ fn voice_name(info: &VoiceInfo, file: &Path) -> String {
             .unwrap_or_else(|| "Voice".to_string()),
         false => card.to_string(),
     }
+}
+
+fn next_speaker_name<'a>(names: &'a [String], selected: Option<&str>) -> Option<&'a String> {
+    if names.len() < 2 {
+        return None;
+    }
+    let current = selected
+        .and_then(|name| names.iter().position(|item| item == name))
+        .unwrap_or(0);
+    names.get((current + 1) % names.len())
 }
 
 /// The id a speaker's name has in a model, `None` being the first speaker.
@@ -4312,6 +4519,24 @@ mod tests {
     }
 
     #[test]
+    fn phoneme_controls_follow_pins_reset_and_note_length() {
+        let (mut session, _, clip) = sung(1);
+        session.set_note_lyric(clip, 0, "か").unwrap();
+        let original = session.phoneme_boundaries(clip, 0);
+        assert_eq!(original.len(), 1);
+        let duration = original[0].1 * 0.5;
+        session
+            .set_phoneme_duration(clip, 0, 0, Some(duration))
+            .unwrap();
+        let adjusted = session.phoneme_boundaries(clip, 0);
+        assert!((adjusted[0].0 - duration).abs() < 1e-6);
+        session.clear_phoneme_timing(clip, 0).unwrap();
+        assert_eq!(session.phoneme_boundaries(clip, 0), original);
+        session.set_note_lyric(clip, 0, "あ").unwrap();
+        assert!(session.phoneme_boundaries(clip, 0).is_empty());
+    }
+
+    #[test]
     fn a_pinned_phoneme_moves_the_frames_and_a_new_word_takes_the_pin_off() {
         let (mut session, track, clip) = sung(1);
         session.set_note_lyric(clip, 0, "か").unwrap();
@@ -4475,6 +4700,20 @@ mod tests {
     }
 
     #[test]
+    fn detached_preview_captures_phonemes_pitch_and_seed_without_editing() {
+        let (session, track, _) = sung(1);
+        let revision = session.revision();
+        let words = ["r".to_owned(), "a".to_owned()];
+        let frames = session.preview_note_frames(track, 69, &words).unwrap();
+        let job = session.prepare_sung_preview(track, 69, &words, 37).unwrap();
+        assert_eq!(session.revision(), revision);
+        drop(session);
+        assert_eq!(job.seed, 37);
+        assert_eq!(job.frames.phonemes, frames.phonemes);
+        assert_eq!(job.frames.f0_hz, frames.f0_hz);
+    }
+
+    #[test]
     fn a_preview_note_is_a_tiny_score_with_a_silent_tail() {
         let (session, track, _clip) = sung(1);
         let frames = session
@@ -4535,6 +4774,17 @@ mod tests {
             Some(crate::history::Edit::AddNote),
             "the refusal must cost no undo step"
         );
+    }
+
+    #[test]
+    fn next_speaker_cycles_in_model_order_and_keeps_the_default_fallback() {
+        let names = ["Tenor", "Alto", "Bass"].map(String::from);
+        assert_eq!(next_speaker_name(&[], None), None);
+        assert_eq!(next_speaker_name(&names[..1], None), None);
+        assert_eq!(next_speaker_name(&names, None), Some(&names[1]));
+        assert_eq!(next_speaker_name(&names, Some("stale")), Some(&names[1]));
+        assert_eq!(next_speaker_name(&names, Some("Alto")), Some(&names[2]));
+        assert_eq!(next_speaker_name(&names, Some("Bass")), Some(&names[0]));
     }
 
     #[test]
@@ -4850,6 +5100,40 @@ mod tests {
         assert_eq!(notes[1].phonemes, ["o"], "こー stretches o");
         assert_eq!(notes[3].lyric, "ー");
         assert_eq!(notes[3].phonemes, ["i"], "ひー stretches i");
+    }
+
+    #[test]
+    fn lyric_entry_visits_simultaneous_notes_once_then_stops() {
+        let (mut session, _, clip) = sung(4);
+        let notes = &mut session.project.midi_clip_mut(clip).unwrap().notes;
+        for (note, (start, pitch)) in notes.iter_mut().zip([(0, 66), (0, 60), (0, 60), (960, 55)]) {
+            note.start = Ticks(start);
+            note.pitch = pitch;
+        }
+        assert_eq!(session.next_sung_note(clip, 1), Some(2));
+        assert_eq!(session.next_sung_note(clip, 2), Some(0));
+        assert_eq!(session.next_sung_note(clip, 0), Some(3));
+        assert_eq!(session.next_sung_note(clip, 3), None);
+        assert_eq!(session.next_sung_note(clip, 4), None);
+    }
+
+    #[test]
+    fn continuation_keeps_the_notes_own_reading_without_a_dictionary() {
+        let (mut session, track, clip) = sung(2);
+        session.set_note_lyric(clip, 0, "ひ").unwrap();
+        session.set_note_lyric(clip, 1, "か").unwrap();
+        session
+            .set_phoneme_duration(clip, 1, 0, Some(0.08))
+            .unwrap();
+        let before = session.project().clone();
+        session.set_note_lyric(clip, 1, " + ").unwrap();
+        let note = &session.midi_clip(clip).unwrap().notes[1];
+        assert_eq!(note.lyric, "+");
+        assert_eq!(note.phonemes, ["k", "a"]);
+        assert!(note.phoneme_seconds.is_empty());
+        assert_eq!(session.sung_lyric_lines(Some(track))[0].text, "ひ");
+        session.undo();
+        assert_eq!(session.project(), &before);
     }
 
     #[test]

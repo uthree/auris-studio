@@ -1,5 +1,10 @@
 //! Worker-based CPU recognition and explicit acceptance in a dedicated panel.
 
+pub(crate) use super::music_analysis_ui::MusicAnalysisState;
+use super::music_analysis_ui::{
+    MusicAnalysisOutcome, MusicAnalysisViewState, PREVIEW_LIMIT, analysis_status,
+    music_analysis_view_state, scored_candidate, segment_heading,
+};
 use crate::{
     app::AurisApp,
     ui::{
@@ -26,51 +31,444 @@ pub(crate) enum AnalysisCommand {
     Results,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-enum MusicAnalysisOutcome {
-    #[default]
-    Empty,
-    Stale,
-    Cancelled,
-    Failed(String),
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum MusicAnalysisViewState {
-    Empty,
-    Running,
-    Ready,
-    Stale,
-    Cancelled,
-    Failed,
-}
-
-fn music_analysis_view_state(
-    running: bool,
-    has_report: bool,
-    report_current: bool,
-    outcome: &MusicAnalysisOutcome,
-) -> MusicAnalysisViewState {
-    if running {
-        MusicAnalysisViewState::Running
-    } else if has_report {
-        if report_current {
-            MusicAnalysisViewState::Ready
-        } else {
-            MusicAnalysisViewState::Stale
+impl AurisApp {
+    /// Dispatches the analysis menu against the current selection.
+    pub(crate) fn open_analysis_command(
+        &mut self,
+        command: AnalysisCommand,
+        cx: &mut Context<Self>,
+    ) {
+        use AnalysisCommand::*;
+        let track = self.selected_track.and_then(|id| self.project().track(id));
+        let action = match command {
+            SelectedChords => track
+                .filter(|t| !t.kind.is_drum() && t.kind.note_clips().is_some())
+                .map(|t| MenuCommand::AnalyzeChords(Some(t.id))),
+            AllChords => Some(MenuCommand::AnalyzeChords(None)),
+            Drums if track.is_some_and(|t| t.kind.is_drum()) => None,
+            Results => None,
+            _ => {
+                self.set_status(self.t(Key::AnalysisSelectSource));
+                cx.notify();
+                return;
+            }
+        };
+        if !matches!(command, Drums | Results) && action.is_none() {
+            self.set_status(self.t(Key::AnalysisSelectSource));
+            cx.notify();
+            return;
         }
-    } else {
-        match outcome {
-            MusicAnalysisOutcome::Empty => MusicAnalysisViewState::Empty,
-            MusicAnalysisOutcome::Stale => MusicAnalysisViewState::Stale,
-            MusicAnalysisOutcome::Cancelled => MusicAnalysisViewState::Cancelled,
-            MusicAnalysisOutcome::Failed(_) => MusicAnalysisViewState::Failed,
+        self.analysis_panel = true;
+        self.raise_auxiliary = Some(crate::auxiliary_window::Surface::Analysis);
+        if let Some(action) = action {
+            self.run_menu_command(action, cx);
+        }
+        cx.notify();
+    }
+
+    /// A scrollable analysis workspace, opened explicitly from the menu bar.
+    pub(crate) fn render_analysis_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.analysis_panel {
+            return None;
+        }
+        let mut rows = self.music_analysis_rows(cx);
+        if let Some(track) = self.selected_track {
+            rows.extend(self.drum_analysis_rows(track, cx));
+        }
+        Some(
+            div()
+                .id("analysis-panel")
+                .debug_selector(|| "analysis-panel".to_owned())
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .bg(self.theme.surface)
+                .occlude()
+                .border_1()
+                .border_color(self.theme.border)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.t(Key::AnalysisTitle)),
+                        )
+                        .child(button(
+                            "analysis-close",
+                            self.t(Key::Close),
+                            ButtonStyle::Normal,
+                            false,
+                            self.theme.accent,
+                            &self.theme,
+                            cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
+                                this.analysis_panel = false;
+                                cx.notify();
+                            }),
+                        )),
+                )
+                .child(
+                    div()
+                        .id("analysis-results-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn fail_music_analysis(&mut self, detail: impl Into<String>) {
+        let detail = detail.into();
+        self.music_analysis.fail(detail.clone());
+        self.set_failed_status(detail);
+    }
+
+    /// Schedules analysis of all pitched tracks or the selected note track.
+    pub(crate) fn begin_chord_analysis(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
+        match self.session.written_chord_analysis_job(track) {
+            Ok(job) => self.start_music_worker(move |control| job.run(control), cx),
+            Err(e) => self.fail_music_analysis(e.to_string()),
         }
     }
-}
 
-fn scored_candidate(label: &str, score_label: &str, score: f32) -> String {
-    format!("{label} · {score_label} {score:.2}")
+    /// Follows an audio clip as one voice on a worker, then writes what it sang onto a new
+    /// instrument track under the clip, as one undo step.
+    ///
+    /// Applied as soon as it is ready rather than held as a draft in the analysis panel: what it
+    /// adds is a track of its own beside the audio, which Undo removes, and there is no choice
+    /// among readings to make first.
+    pub(crate) fn begin_hum_transcription(&mut self, clip: ClipId, cx: &mut Context<Self>) {
+        let job = match self.session.audio_analysis_job(clip) {
+            Ok(job) => job,
+            Err(error) => {
+                self.set_failed_status(error.to_string());
+                return;
+            }
+        };
+        let name = self
+            .audio_clip(clip)
+            .map(|found| found.name.clone())
+            .unwrap_or_default();
+        let name = self.t(Key::HumNotesTrackName).replace("{name}", &name);
+        self.set_status(self.t(Key::HumToNotesRunning));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { job.run_hum(&AnalysisControl::default()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let landed = result.and_then(|report| {
+                    let count = report.notes.len();
+                    this.session
+                        .import_hum_transcription(&report, &name)
+                        .map(|(track, _)| (track, count))
+                });
+                match landed {
+                    Ok((track, count)) => {
+                        this.selected_track = Some(track);
+                        this.set_status(
+                            this.t(Key::HumToNotesDone)
+                                .replace("{count}", &count.to_string()),
+                        );
+                    }
+                    Err(error) => this.set_failed_status(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_music_worker(
+        &mut self,
+        work: impl FnOnce(&AnalysisControl) -> Result<ChordAnalysisReport, SessionError>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let (generation, control) = self.music_analysis.start();
+        self.analysis_panel = true;
+        self.set_status(self.t(Key::AnalysisRunning));
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { work(&control) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.music_analysis.finish(generation) {
+                    return;
+                }
+                match result {
+                    Ok(report) if this.music_report_current(&report) => {
+                        this.music_analysis.report = Some(report);
+                        this.music_analysis.outcome = MusicAnalysisOutcome::Empty;
+                        this.set_status(this.t(Key::AnalysisReady));
+                    }
+                    Ok(_) => {
+                        this.music_analysis.stale();
+                        this.set_status(this.t(Key::AnalysisStale));
+                    }
+                    Err(e) => this.fail_music_analysis(e.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(150))
+                    .await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        let active = this.music_analysis.generation == generation
+                            && this.music_analysis.control.is_some();
+                        if active {
+                            cx.notify();
+                        }
+                        active
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn music_report_current(&self, report: &ChordAnalysisReport) -> bool {
+        self.session.chord_analysis_is_current(report)
+    }
+
+    fn music_analysis_state(&self) -> MusicAnalysisViewState {
+        let report_current = self
+            .music_analysis
+            .report
+            .as_ref()
+            .is_none_or(|report| self.music_report_current(report));
+        music_analysis_view_state(
+            self.music_analysis.control.is_some(),
+            self.music_analysis.report.is_some(),
+            report_current,
+            &self.music_analysis.outcome,
+        )
+    }
+
+    /// Applies the user's chosen report action as an undoable session command.
+    pub(crate) fn accept_music_analysis(&mut self, choice: Option<(usize, usize)>) {
+        let Some(report) = self.music_analysis.report.clone() else {
+            return;
+        };
+        let outcome = match choice {
+            Some((segment, candidate)) => self
+                .session
+                .apply_chord_candidate(&report, segment, candidate),
+            None => self.session.apply_chord_analysis(&report),
+        }
+        .map(|_| ());
+        match outcome {
+            Ok(()) => {
+                self.music_analysis.report = None;
+                self.music_analysis.outcome = MusicAnalysisOutcome::Empty;
+                self.set_status(self.t(Key::AnalysisApplyChords));
+            }
+            Err(e) => self.fail_music_analysis(e.to_string()),
+        }
+    }
+
+    /// Opens the report's bounded textual preview.
+    pub(crate) fn view_music_analysis(&mut self) {
+        let Some(report) = &self.music_analysis.report else {
+            return;
+        };
+        let mut lines: Vec<SharedString> = vec![self.t(Key::AnalysisScores).into()];
+        let reading = |r: &auris_session::ChordReading| {
+            if r.state == ChordState::NoChord {
+                return self.t(Key::AnalysisNoChord).to_string();
+            }
+            let alternatives = r
+                .candidates
+                .iter()
+                .map(|c| format!("{} ({:.2})", c.symbol, c.score))
+                .collect::<Vec<_>>()
+                .join(" / ");
+            format!(
+                "{}{}",
+                if r.state == ChordState::Unknown {
+                    format!("{}: ", self.t(Key::AnalysisUnknown))
+                } else {
+                    String::new()
+                },
+                alternatives
+            )
+        };
+        lines.push(self.t(Key::AnalysisBeatUnits).into());
+        lines.extend(report.segments.iter().take(PREVIEW_LIMIT).map(|s| {
+            format!(
+                "{:.2}–{:.2}: {}",
+                s.start.raw() as f64 / 960.0,
+                s.end.raw() as f64 / 960.0,
+                reading(&s.reading)
+            )
+            .into()
+        }));
+        if report.segments.len() > PREVIEW_LIMIT {
+            lines.push(self.t(Key::AnalysisPreviewLimit).into());
+        }
+        self.open_prompt(Prompt::notice(self.t(Key::AnalysisTitle), lines));
+    }
+
+    /// Renders worker progress and the last report's acceptance controls.
+    pub(crate) fn music_analysis_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = self.theme.clone();
+        let mut rows = Vec::new();
+        let action_button = |id: &'static str, label: String, action: MenuCommand| {
+            button(
+                id,
+                label,
+                ButtonStyle::Normal,
+                false,
+                theme.accent,
+                &theme,
+                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    this.run_menu_command(action.clone(), cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+        };
+        let view_state = self.music_analysis_state();
+        let state = analysis_status(
+            self.language(),
+            view_state,
+            self.music_analysis
+                .control
+                .as_ref()
+                .map_or(0.0, AnalysisControl::progress),
+        );
+        rows.push(
+            div()
+                .debug_selector(|| "analysis-state".to_owned())
+                .text_xs()
+                .text_color(theme.text_muted)
+                .whitespace_normal()
+                .child(state)
+                .into_any_element(),
+        );
+        if view_state == MusicAnalysisViewState::Failed
+            && let MusicAnalysisOutcome::Failed(detail) = &self.music_analysis.outcome
+        {
+            rows.push(
+                div()
+                    .debug_selector(|| "analysis-state-detail".to_owned())
+                    .text_xs()
+                    .text_color(theme.danger)
+                    .whitespace_normal()
+                    .child(detail.clone())
+                    .into_any_element(),
+            );
+        }
+        rows.push(action_button(
+            "music-all",
+            self.t(Key::MenuAnalyzeAllChords).to_string(),
+            MenuCommand::AnalyzeChords(None),
+        ));
+        if self.music_analysis.control.is_some() {
+            rows.push(action_button(
+                "music-cancel",
+                self.t(Key::AnalysisCancel).to_string(),
+                MenuCommand::CancelMusicAnalysis,
+            ));
+        }
+        let Some(report) = &self.music_analysis.report else {
+            return rows;
+        };
+        rows.push(
+            div()
+                .debug_selector(|| "analysis-score-help".to_owned())
+                .text_xs()
+                .text_color(theme.text_muted)
+                .whitespace_normal()
+                .child(self.t(Key::AnalysisScores))
+                .into_any_element(),
+        );
+        rows.push(action_button(
+            "music-view",
+            self.t(Key::AnalysisView).to_string(),
+            MenuCommand::ViewMusicAnalysis,
+        ));
+        // Validation is performed on completion and application, not while painting every frame.
+        rows.push(action_button(
+            "music-apply",
+            self.t(Key::AnalysisApplyChords).to_string(),
+            MenuCommand::ApplyMusicChords,
+        ));
+        rows.push(
+            div()
+                .text_xs()
+                .child(self.t(Key::AnalysisBeatUnits))
+                .into_any_element(),
+        );
+        for (i, s) in report.segments.iter().take(PREVIEW_LIMIT).enumerate() {
+            rows.push(
+                div()
+                    .text_xs()
+                    .child(segment_heading(
+                        self.language(),
+                        s.start,
+                        s.end,
+                        s.reading.state,
+                    ))
+                    .into_any_element(),
+            );
+            for (j, c) in s.reading.candidates.iter().enumerate() {
+                rows.push(
+                    button(
+                        ("music-candidate", i * 4 + j),
+                        scored_candidate(&c.symbol, self.t(Key::AnalysisScoreLabel), c.score),
+                        ButtonStyle::Normal,
+                        false,
+                        theme.accent,
+                        &theme,
+                        cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                            this.run_menu_command(
+                                MenuCommand::ApplyMusicCandidate {
+                                    segment: i,
+                                    candidate: j,
+                                },
+                                cx,
+                            );
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        if report.segments.len() > PREVIEW_LIMIT {
+            rows.push(
+                div()
+                    .text_xs()
+                    .child(self.t(Key::AnalysisPreviewLimit))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
 }
 
 #[cfg(test)]
@@ -358,525 +756,5 @@ mod tests {
         });
         cx.run_until_parked();
         app.read_with(cx, |this, _| assert!(this.music_analysis.report.is_none()));
-    }
-}
-
-/// One active worker and its last result, owned by the frontend.
-#[derive(Default)]
-pub(crate) struct MusicAnalysisState {
-    generation: u64,
-    control: Option<AnalysisControl>,
-    /// Current draft, cleared when the document is replaced or the draft is accepted.
-    pub(crate) report: Option<ChordAnalysisReport>,
-    outcome: MusicAnalysisOutcome,
-}
-
-impl MusicAnalysisState {
-    /// Cancels pending work and invalidates any completion already queued for the UI.
-    pub(crate) fn cancel(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        if let Some(control) = self.control.take() {
-            control.cancel();
-        }
-    }
-
-    /// Discards presentation state when a new document or analysis replaces it.
-    pub(crate) fn clear(&mut self) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Empty;
-    }
-
-    /// Records an explicit user cancellation after invalidating the active worker.
-    pub(crate) fn cancel_requested(&mut self) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Cancelled;
-    }
-
-    fn fail(&mut self, detail: String) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Failed(detail);
-    }
-
-    fn stale(&mut self) {
-        self.cancel();
-        self.report = None;
-        self.outcome = MusicAnalysisOutcome::Stale;
-    }
-}
-
-impl AurisApp {
-    /// Dispatches the analysis menu against the current selection.
-    pub(crate) fn open_analysis_command(
-        &mut self,
-        command: AnalysisCommand,
-        cx: &mut Context<Self>,
-    ) {
-        use AnalysisCommand::*;
-        let track = self.selected_track.and_then(|id| self.project().track(id));
-        let action = match command {
-            SelectedChords => track
-                .filter(|t| !t.kind.is_drum() && t.kind.note_clips().is_some())
-                .map(|t| MenuCommand::AnalyzeChords(Some(t.id))),
-            AllChords => Some(MenuCommand::AnalyzeChords(None)),
-            Drums if track.is_some_and(|t| t.kind.is_drum()) => None,
-            Results => None,
-            _ => {
-                self.set_status(self.t(Key::AnalysisSelectSource));
-                cx.notify();
-                return;
-            }
-        };
-        if !matches!(command, Drums | Results) && action.is_none() {
-            self.set_status(self.t(Key::AnalysisSelectSource));
-            cx.notify();
-            return;
-        }
-        self.analysis_panel = true;
-        self.raise_auxiliary = Some(crate::auxiliary_window::Surface::Analysis);
-        if let Some(action) = action {
-            self.run_menu_command(action, cx);
-        }
-        cx.notify();
-    }
-
-    /// A scrollable analysis workspace, opened explicitly from the menu bar.
-    pub(crate) fn render_analysis_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.analysis_panel {
-            return None;
-        }
-        let mut rows = self.music_analysis_rows(cx);
-        if let Some(track) = self.selected_track {
-            rows.extend(self.drum_analysis_rows(track, cx));
-        }
-        Some(
-            div()
-                .id("analysis-panel")
-                .debug_selector(|| "analysis-panel".to_owned())
-                .size_full()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_3()
-                .bg(self.theme.surface)
-                .occlude()
-                .border_1()
-                .border_color(self.theme.border)
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .flex()
-                        .min_w_0()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(self.t(Key::AnalysisTitle)),
-                        )
-                        .child(button(
-                            "analysis-close",
-                            self.t(Key::Close),
-                            ButtonStyle::Normal,
-                            false,
-                            self.theme.accent,
-                            &self.theme,
-                            cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
-                                this.analysis_panel = false;
-                                cx.notify();
-                            }),
-                        )),
-                )
-                .child(
-                    div()
-                        .id("analysis-results-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .children(rows),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn fail_music_analysis(&mut self, detail: impl Into<String>) {
-        let detail = detail.into();
-        self.music_analysis.fail(detail.clone());
-        self.set_failed_status(detail);
-    }
-
-    /// Schedules analysis of all pitched tracks or the selected note track.
-    pub(crate) fn begin_chord_analysis(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
-        let tracks: Vec<_> = track.into_iter().collect();
-        let (from, to) = match track.and_then(|id| self.project().track(id)) {
-            Some(track) => {
-                let clips: Vec<_> = track.kind.note_clips().into_iter().flatten().collect();
-                (
-                    clips.iter().map(|c| c.start).min().unwrap_or(Ticks::ZERO),
-                    clips
-                        .iter()
-                        .map(|c| c.sounding_end())
-                        .max()
-                        .unwrap_or(Ticks::ZERO),
-                )
-            }
-            None => (Ticks::ZERO, self.project().end_tick()),
-        };
-        match self
-            .session
-            .chord_analysis_job(&tracks, from, to, Default::default())
-        {
-            Ok(job) => self.start_music_worker(move |control| job.run(control), cx),
-            Err(e) => self.fail_music_analysis(e.to_string()),
-        }
-    }
-
-    /// Follows an audio clip as one voice on a worker, then writes what it sang onto a new
-    /// instrument track under the clip, as one undo step.
-    ///
-    /// Applied as soon as it is ready rather than held as a draft in the analysis panel: what it
-    /// adds is a track of its own beside the audio, which Undo removes, and there is no choice
-    /// among readings to make first.
-    pub(crate) fn begin_hum_transcription(&mut self, clip: ClipId, cx: &mut Context<Self>) {
-        let job = match self.session.audio_analysis_job(clip) {
-            Ok(job) => job,
-            Err(error) => {
-                self.set_failed_status(error.to_string());
-                return;
-            }
-        };
-        let name = self
-            .audio_clip(clip)
-            .map(|found| found.name.clone())
-            .unwrap_or_default();
-        let name = self.t(Key::HumNotesTrackName).replace("{name}", &name);
-        self.set_status(self.t(Key::HumToNotesRunning));
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { job.run_hum(&AnalysisControl::default()) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                let landed = result.and_then(|report| {
-                    let count = report.notes.len();
-                    this.session
-                        .import_hum_transcription(&report, &name)
-                        .map(|(track, _)| (track, count))
-                });
-                match landed {
-                    Ok((track, count)) => {
-                        this.selected_track = Some(track);
-                        this.set_status(
-                            this.t(Key::HumToNotesDone)
-                                .replace("{count}", &count.to_string()),
-                        );
-                    }
-                    Err(error) => this.set_failed_status(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn start_music_worker(
-        &mut self,
-        work: impl FnOnce(&AnalysisControl) -> Result<ChordAnalysisReport, SessionError>
-        + Send
-        + 'static,
-        cx: &mut Context<Self>,
-    ) {
-        self.music_analysis.clear();
-        let generation = self.music_analysis.generation;
-        let control = AnalysisControl::default();
-        self.music_analysis.control = Some(control.clone());
-        self.analysis_panel = true;
-        self.set_status(self.t(Key::AnalysisRunning));
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { work(&control) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if this.music_analysis.generation != generation {
-                    return;
-                }
-                this.music_analysis.control = None;
-                match result {
-                    Ok(report) if this.music_report_current(&report) => {
-                        this.music_analysis.report = Some(report);
-                        this.music_analysis.outcome = MusicAnalysisOutcome::Empty;
-                        this.set_status(this.t(Key::AnalysisReady));
-                    }
-                    Ok(_) => {
-                        this.music_analysis.stale();
-                        this.set_status(this.t(Key::AnalysisStale));
-                    }
-                    Err(e) => this.fail_music_analysis(e.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(150))
-                    .await;
-                let keep = this
-                    .update(cx, |this, cx| {
-                        let active = this.music_analysis.generation == generation
-                            && this.music_analysis.control.is_some();
-                        if active {
-                            cx.notify();
-                        }
-                        active
-                    })
-                    .unwrap_or(false);
-                if !keep {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn music_report_current(&self, report: &ChordAnalysisReport) -> bool {
-        self.session.chord_analysis_is_current(report)
-    }
-
-    fn music_analysis_state(&self) -> MusicAnalysisViewState {
-        let report_current = self
-            .music_analysis
-            .report
-            .as_ref()
-            .is_none_or(|report| self.music_report_current(report));
-        music_analysis_view_state(
-            self.music_analysis.control.is_some(),
-            self.music_analysis.report.is_some(),
-            report_current,
-            &self.music_analysis.outcome,
-        )
-    }
-
-    /// Applies the user's chosen report action as an undoable session command.
-    pub(crate) fn accept_music_analysis(&mut self, choice: Option<(usize, usize)>) {
-        let Some(report) = self.music_analysis.report.clone() else {
-            return;
-        };
-        let outcome = match choice {
-            Some((segment, candidate)) => self
-                .session
-                .apply_chord_candidate(&report, segment, candidate),
-            None => self.session.apply_chord_analysis(&report),
-        }
-        .map(|_| ());
-        match outcome {
-            Ok(()) => {
-                self.music_analysis.report = None;
-                self.music_analysis.outcome = MusicAnalysisOutcome::Empty;
-                self.set_status(self.t(Key::AnalysisApplyChords));
-            }
-            Err(e) => self.fail_music_analysis(e.to_string()),
-        }
-    }
-
-    /// Opens the report's bounded textual preview.
-    pub(crate) fn view_music_analysis(&mut self) {
-        let Some(report) = &self.music_analysis.report else {
-            return;
-        };
-        let mut lines: Vec<SharedString> = vec![self.t(Key::AnalysisScores).into()];
-        let reading = |r: &auris_session::ChordReading| {
-            if r.state == ChordState::NoChord {
-                return self.t(Key::AnalysisNoChord).to_string();
-            }
-            let alternatives = r
-                .candidates
-                .iter()
-                .map(|c| format!("{} ({:.2})", c.symbol, c.score))
-                .collect::<Vec<_>>()
-                .join(" / ");
-            format!(
-                "{}{}",
-                if r.state == ChordState::Unknown {
-                    format!("{}: ", self.t(Key::AnalysisUnknown))
-                } else {
-                    String::new()
-                },
-                alternatives
-            )
-        };
-        lines.push(self.t(Key::AnalysisBeatUnits).into());
-        lines.extend(report.segments.iter().take(256).map(|s| {
-            format!(
-                "{:.2}–{:.2}: {}",
-                s.start.raw() as f64 / 960.0,
-                s.end.raw() as f64 / 960.0,
-                reading(&s.reading)
-            )
-            .into()
-        }));
-        if report.segments.len() > 256 {
-            lines.push(self.t(Key::AnalysisPreviewLimit).into());
-        }
-        self.open_prompt(Prompt::notice(self.t(Key::AnalysisTitle), lines));
-    }
-
-    /// Renders worker progress and the last report's acceptance controls.
-    pub(crate) fn music_analysis_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = self.theme.clone();
-        let mut rows = Vec::new();
-        let action_button = |id: &'static str, label: String, action: MenuCommand| {
-            button(
-                id,
-                label,
-                ButtonStyle::Normal,
-                false,
-                theme.accent,
-                &theme,
-                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                    this.run_menu_command(action.clone(), cx);
-                    cx.notify();
-                }),
-            )
-            .into_any_element()
-        };
-        let view_state = self.music_analysis_state();
-        let state = match view_state {
-            MusicAnalysisViewState::Running => format!(
-                "{} {:.0}%",
-                self.t(Key::AnalysisMusicRunning),
-                self.music_analysis
-                    .control
-                    .as_ref()
-                    .map_or(0.0, |control| control.progress())
-                    * 100.0
-            ),
-            MusicAnalysisViewState::Ready => self.t(Key::AnalysisMusicReady).to_string(),
-            MusicAnalysisViewState::Stale => self.t(Key::AnalysisMusicStale).to_string(),
-            MusicAnalysisViewState::Cancelled => self.t(Key::AnalysisMusicCancelled).to_string(),
-            MusicAnalysisViewState::Failed => self.t(Key::AnalysisMusicFailed).to_string(),
-            MusicAnalysisViewState::Empty => self.t(Key::AnalysisMusicEmpty).to_string(),
-        };
-        rows.push(
-            div()
-                .debug_selector(|| "analysis-state".to_owned())
-                .text_xs()
-                .text_color(theme.text_muted)
-                .whitespace_normal()
-                .child(state)
-                .into_any_element(),
-        );
-        if view_state == MusicAnalysisViewState::Failed
-            && let MusicAnalysisOutcome::Failed(detail) = &self.music_analysis.outcome
-        {
-            rows.push(
-                div()
-                    .debug_selector(|| "analysis-state-detail".to_owned())
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .whitespace_normal()
-                    .child(detail.clone())
-                    .into_any_element(),
-            );
-        }
-        rows.push(action_button(
-            "music-all",
-            self.t(Key::MenuAnalyzeAllChords).to_string(),
-            MenuCommand::AnalyzeChords(None),
-        ));
-        if self.music_analysis.control.is_some() {
-            rows.push(action_button(
-                "music-cancel",
-                self.t(Key::AnalysisCancel).to_string(),
-                MenuCommand::CancelMusicAnalysis,
-            ));
-        }
-        let Some(report) = &self.music_analysis.report else {
-            return rows;
-        };
-        rows.push(
-            div()
-                .debug_selector(|| "analysis-score-help".to_owned())
-                .text_xs()
-                .text_color(theme.text_muted)
-                .whitespace_normal()
-                .child(self.t(Key::AnalysisScores))
-                .into_any_element(),
-        );
-        rows.push(action_button(
-            "music-view",
-            self.t(Key::AnalysisView).to_string(),
-            MenuCommand::ViewMusicAnalysis,
-        ));
-        // Validation is performed on completion and application, not while painting every frame.
-        rows.push(action_button(
-            "music-apply",
-            self.t(Key::AnalysisApplyChords).to_string(),
-            MenuCommand::ApplyMusicChords,
-        ));
-        rows.push(
-            div()
-                .text_xs()
-                .child(self.t(Key::AnalysisBeatUnits))
-                .into_any_element(),
-        );
-        for (i, s) in report.segments.iter().take(256).enumerate() {
-            rows.push(
-                div()
-                    .text_xs()
-                    .child(format!(
-                        "{:.2}–{:.2}{}",
-                        s.start.raw() as f64 / 960.0,
-                        s.end.raw() as f64 / 960.0,
-                        if s.reading.state == ChordState::Unknown {
-                            format!(" · {}", self.t(Key::AnalysisUnknown))
-                        } else {
-                            String::new()
-                        }
-                    ))
-                    .into_any_element(),
-            );
-            for (j, c) in s.reading.candidates.iter().enumerate() {
-                rows.push(
-                    button(
-                        ("music-candidate", i * 4 + j),
-                        scored_candidate(&c.symbol, self.t(Key::AnalysisScoreLabel), c.score),
-                        ButtonStyle::Normal,
-                        false,
-                        theme.accent,
-                        &theme,
-                        cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
-                            this.run_menu_command(
-                                MenuCommand::ApplyMusicCandidate {
-                                    segment: i,
-                                    candidate: j,
-                                },
-                                cx,
-                            );
-                            cx.notify();
-                        }),
-                    )
-                    .into_any_element(),
-                );
-            }
-        }
-        if report.segments.len() > 256 {
-            rows.push(
-                div()
-                    .text_xs()
-                    .child(self.t(Key::AnalysisPreviewLimit))
-                    .into_any_element(),
-            );
-        }
-        rows
     }
 }

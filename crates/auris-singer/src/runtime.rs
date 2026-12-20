@@ -77,7 +77,9 @@ pub(crate) fn open_session_with_optimization(
     let refused = |error: ort::Error| SingError::Load {
         reason: error.to_string(),
     };
-    let environment = auris_onnx::environment().map_err(refused)?;
+    let environment = auris_onnx::environment().map_err(|error| SingError::Load {
+        reason: error.to_string(),
+    })?;
     let mut builder = Session::builder(&environment)
         .and_then(|builder| Ok(builder.with_intra_threads(threads)?))
         .and_then(|builder| {

@@ -21,6 +21,44 @@ const ARGUMENTS: usize = 8 * 1024;
 /// Longest result or prose text kept, in characters.
 const TEXT: usize = 4 * 1024;
 
+// Only plain result text enters the local details view. Never copy a call's
+// arguments, assignment or conversation prose into a failure summary.
+pub(super) fn failure_text(event: &Value) -> String {
+    let mut chars = event["text"].as_str().unwrap_or_default().trim().chars();
+    let mut text: String = chars.by_ref().take(1024).collect();
+    if chars.next().is_some() {
+        text.push('…');
+    }
+    text
+}
+
+/// Read a bounded local log on the workshop worker when details are opened.
+/// A partial final record is normal while the composer is still writing.
+pub(super) fn failures(folder: &Path) -> std::collections::BTreeMap<String, std::sync::Arc<str>> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut failures = std::collections::BTreeMap::new();
+    let Ok(file) = std::fs::File::open(folder.join(FILE)) else {
+        return failures;
+    };
+    for line in BufReader::new(file.take(LIMIT))
+        .lines()
+        .map_while(Result::ok)
+    {
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if record["kind"] == "result"
+            && record["ok"] == false
+            && let Some(name) = record["tool"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+        {
+            failures.insert(name.to_owned(), failure_text(&record).into());
+        }
+    }
+    failures
+}
+
 pub(super) struct Log {
     file: Option<std::fs::File>,
     started: Instant,
@@ -188,6 +226,35 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn failure_details_keep_the_latest_failure_per_tool_without_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(failures(dir.path()).is_empty());
+        {
+            let mut log = Log::open(dir.path());
+            log.observe(&json!({"event":"call","tool":"production_record","call_id":"a","args":{"text":"private"}}));
+            for (id, tool, ok, text) in [
+                ("a", "production_record", false, "previous"),
+                ("b", "production_record", false, "missing entry"),
+                ("c", "production_record", true, "successful content"),
+                ("d", "sing", false, &"音".repeat(1200)),
+            ] {
+                log.observe(
+                    &json!({"event":"result","call_id":id,"tool":tool,"ok":ok,"text":text}),
+                );
+            }
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(FILE))
+            .unwrap();
+        file.write_all(b"{").unwrap();
+        let results = failures(dir.path());
+        assert_eq!(results.len(), 2);
+        assert_eq!(&*results["production_record"], "missing entry");
+        assert_eq!(&*results["sing"], format!("{}…", "音".repeat(1024)));
     }
 
     #[test]

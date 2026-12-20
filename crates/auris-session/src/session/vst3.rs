@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use auris_core::asset::AssetPath;
 use auris_core::param::{ParamDescriptor, ParamId};
-use auris_core::plugin::{PluginState, PrepareContext};
+use auris_core::plugin::{PluginKind, PluginState, PrepareContext};
 use auris_core::project::{EffectSlotId, Project, TrackId};
 use auris_engine::{PlacedEffects, PlacedInstruments};
 use auris_vst3::{Vst3Error, Vst3Plugin, Vst3PluginInfo};
@@ -15,14 +16,19 @@ use crate::history::Edit;
 
 use super::Session;
 use super::plugin_trust::PluginTrust;
+use super::portable_plugin::{self, PortablePluginBindings};
 
 #[derive(Default)]
 pub(super) struct Vst3Plugins {
+    bundled: BundledVst3,
+    portable: Arc<PortablePluginBindings>,
     slots: BTreeMap<EffectSlotId, Vst3Slot>,
     instruments: BTreeMap<TrackId, Vst3Slot>,
     retiring: Vec<Vst3Plugin>,
     render_error: Option<Vst3Error>,
 }
+
+type BundledVst3 = BTreeMap<String, (Vst3PluginInfo, PathBuf)>;
 
 struct Vst3Slot {
     file: PathBuf,
@@ -34,11 +40,32 @@ struct Vst3Slot {
 
 struct Request<'a> {
     file: PathBuf,
+    bundled: bool,
     class_id: String,
     state: &'a PluginState,
 }
 
 impl Vst3Plugins {
+    pub(super) fn set_portable_bindings(&mut self, bindings: Arc<PortablePluginBindings>) {
+        self.portable = bindings;
+    }
+
+    pub(super) fn load_bundled(&mut self, files: &[PathBuf]) {
+        for file in files {
+            // These paths come from the installed application package, never a project.
+            match auris_vst3::plugins_in(file) {
+                Ok(classes) => {
+                    for class in classes {
+                        self.bundled
+                            .entry(class.class_id.to_ascii_uppercase())
+                            .or_insert_with(|| (class, file.clone()));
+                    }
+                }
+                Err(error) => log::warn!("could not load bundled VST3 {}: {error}", file.display()),
+            }
+        }
+    }
+
     /// Commits a source that was loaded before the composed document replaced its predecessor.
     pub(super) fn install_composed_instrument(
         &mut self,
@@ -429,7 +456,7 @@ impl Vst3Plugins {
         offline: bool,
     ) -> PlacedEffects {
         self.sweep();
-        let wanted = effect_requests(project);
+        let wanted = effect_requests(project, &self.bundled, &self.portable);
         retire_missing(&mut self.slots, &wanted, &mut self.retiring);
         let mut placed = PlacedEffects::new();
         for (id, request) in wanted {
@@ -475,7 +502,7 @@ impl Vst3Plugins {
         offline: bool,
     ) -> PlacedInstruments {
         self.sweep();
-        let wanted = instrument_requests(project);
+        let wanted = instrument_requests(project, &self.bundled, &self.portable);
         retire_missing(&mut self.instruments, &wanted, &mut self.retiring);
         let mut placed = PlacedInstruments::new();
         for (track, request) in wanted {
@@ -634,7 +661,7 @@ fn fit<'a, K: Ord + Copy>(
         retiring.push(old.plugin);
     }
     if let std::collections::btree_map::Entry::Vacant(entry) = slots.entry(key) {
-        if !trust.allows(&request.file) {
+        if !request.bundled && !trust.allows(&request.file) {
             log::warn!(
                 "`{}` is outside every plugin folder; not loading it",
                 request.file.display()
@@ -695,52 +722,128 @@ fn retire_missing<K: Ord + Copy>(
     }
 }
 
-fn effect_requests(project: &Project) -> BTreeMap<EffectSlotId, Request<'_>> {
+fn plugin_request<'a>(
+    stored: &AssetPath,
+    id: &str,
+    kind: PluginKind,
+    state: &'a PluginState,
+    bundled: &BundledVst3,
+    portable: &PortablePluginBindings,
+) -> Option<Request<'a>> {
+    let class_id = id.strip_prefix(auris_vst3::ID_PREFIX)?;
+    if let Some((class, file)) = bundled.get(&class_id.to_ascii_uppercase())
+        && class.kind == kind
+    {
+        return Some(Request {
+            file: file.clone(),
+            bundled: true,
+            class_id: class.class_id.clone(),
+            state,
+        });
+    }
+    Some(Request {
+        file: portable_plugin::requested_file(
+            portable,
+            stored,
+            crate::PluginFormat::Vst3,
+            class_id,
+            kind,
+        )?,
+        bundled: false,
+        class_id: class_id.to_string(),
+        state,
+    })
+}
+
+fn effect_requests<'a>(
+    project: &'a Project,
+    bundled: &BundledVst3,
+    portable: &PortablePluginBindings,
+) -> BTreeMap<EffectSlotId, Request<'a>> {
     std::iter::once(&project.master)
         .chain(project.tracks.iter().map(|track| &track.mixer))
         .flat_map(|strip| &strip.effects)
-        .filter(|slot| slot.effect_id.starts_with(auris_vst3::ID_PREFIX))
         .filter_map(|slot| {
             Some((
                 slot.id,
-                Request {
-                    file: slot.file.as_ref()?.resolve_for_automatic_access(None)?,
-                    class_id: slot
-                        .effect_id
-                        .strip_prefix(auris_vst3::ID_PREFIX)?
-                        .to_string(),
-                    state: &slot.state,
-                },
+                plugin_request(
+                    slot.file.as_ref()?,
+                    &slot.effect_id,
+                    PluginKind::Effect,
+                    &slot.state,
+                    bundled,
+                    portable,
+                )?,
             ))
         })
         .collect()
 }
 
-fn instrument_requests(project: &Project) -> BTreeMap<TrackId, Request<'_>> {
+fn instrument_requests<'a>(
+    project: &'a Project,
+    bundled: &BundledVst3,
+    portable: &PortablePluginBindings,
+) -> BTreeMap<TrackId, Request<'a>> {
     project
         .tracks
         .iter()
         .filter_map(|track| {
             let instrument = track.kind.as_instrument()?;
-            let class_id = instrument
-                .instrument_id
-                .strip_prefix(auris_vst3::ID_PREFIX)?;
             Some((
                 track.id,
-                Request {
-                    file: instrument
-                        .file
-                        .as_ref()?
-                        .resolve_for_automatic_access(None)?,
-                    class_id: class_id.to_string(),
-                    state: &instrument.instrument_state,
-                },
+                plugin_request(
+                    instrument.file.as_ref()?,
+                    &instrument.instrument_id,
+                    PluginKind::Instrument,
+                    &instrument.instrument_state,
+                    bundled,
+                    portable,
+                )?,
             ))
         })
         .collect()
 }
 
 impl Session {
+    /// Lists the VST3 audio classes supplied by the installed application package.
+    pub fn bundled_vst3_plugins(&self) -> impl Iterator<Item = &Vst3PluginInfo> {
+        self.vst3.bundled.values().map(|(class, _)| class)
+    }
+
+    /// Adds a VST3 effect supplied by the application package to a track or the master.
+    pub fn add_bundled_vst3_effect(
+        &mut self,
+        track: Option<TrackId>,
+        id: &str,
+    ) -> Result<EffectSlotId, SessionError> {
+        let (id, file) = self.bundled_vst3_source(id, PluginKind::Effect)?;
+        self.add_vst3_effect_source(track, id, &file)
+    }
+
+    /// Changes a track's instrument to a VST3 audio class supplied by the application package.
+    pub fn set_bundled_vst3_instrument(
+        &mut self,
+        track: TrackId,
+        id: &str,
+    ) -> Result<(), SessionError> {
+        let (id, file) = self.bundled_vst3_source(id, PluginKind::Instrument)?;
+        self.set_vst3_instrument_source(track, id, &file)
+    }
+
+    fn bundled_vst3_source(
+        &self,
+        id: &str,
+        kind: PluginKind,
+    ) -> Result<(String, PathBuf), SessionError> {
+        let class_id = id.strip_prefix(auris_vst3::ID_PREFIX).unwrap_or(id);
+        self.vst3
+            .bundled
+            .get(&class_id.to_ascii_uppercase())
+            .filter(|(class, _)| class.kind == kind)
+            .map(|(class, file)| (class.auris_id(), file.clone()))
+            .ok_or_else(|| SessionError::UnknownPlugin(id.to_string()))
+    }
+
     /// Takes a pending failure from an independently owned live VST3 renderer.
     ///
     /// The renderer stays stopped so it cannot replay a partial MIDI/automation batch. This is
@@ -780,10 +883,22 @@ impl Session {
             .into_iter()
             .find(|info| info.class_id == class_id)
             .ok_or_else(|| SessionError::UnknownPlugin(class_id.to_string()))?;
+        self.add_vst3_effect_source(track, known.auris_id(), file)
+    }
+
+    fn add_vst3_effect_source(
+        &mut self,
+        track: Option<TrackId>,
+        id: String,
+        file: &Path,
+    ) -> Result<EffectSlotId, SessionError> {
+        if let Some(track) = track {
+            self.require_track(track)?;
+        }
         self.record(Edit::AddEffect);
         let slot = self
             .project
-            .add_hosted_effect(track, known.auris_id(), AssetPath::external(file))
+            .add_hosted_effect(track, id, AssetPath::external(file))
             .ok_or_else(|| SessionError::UnknownTrack(track.map_or(0, |track| track.0)))?;
         self.invalidate_graph();
         Ok(slot)
@@ -802,10 +917,20 @@ impl Session {
             .into_iter()
             .find(|info| info.class_id == class_id)
             .ok_or_else(|| SessionError::UnknownPlugin(class_id.to_string()))?;
+        self.set_vst3_instrument_source(track, known.auris_id(), file)
+    }
+
+    fn set_vst3_instrument_source(
+        &mut self,
+        track: TrackId,
+        id: String,
+        file: &Path,
+    ) -> Result<(), SessionError> {
+        self.require_track(track)?;
         self.record(Edit::ChangeInstrument);
         if !self
             .project
-            .set_hosted_instrument(track, known.auris_id(), AssetPath::external(file))
+            .set_hosted_instrument(track, id, AssetPath::external(file))
         {
             return Err(SessionError::UnknownTrack(track.0));
         }
@@ -818,6 +943,36 @@ impl Session {
 mod tests {
     use super::*;
     use auris_core::AssetPath;
+
+    #[test]
+    fn packaged_vst3_uses_the_class_and_kind_without_rewriting_the_document() {
+        let class_id = "6E33225254224A00AA69301AF318797D";
+        let id = format!("{}{class_id}", auris_vst3::ID_PREFIX);
+        let pc = AssetPath::external(r"\\original-computer\plugins\Gain.vst3");
+        let file = PathBuf::from("/installed/libauris_vst3_gain.so");
+        let info = Vst3PluginInfo {
+            class_id: class_id.to_owned(),
+            name: "Gain".into(),
+            vendor: String::new(),
+            version: String::new(),
+            kind: PluginKind::Effect,
+            category: auris_core::plugin::PluginCategory::Other,
+            has_gui: false,
+        };
+        let mut bundled = BundledVst3::new();
+        bundled.insert(class_id.to_owned(), (info, file.clone()));
+        let mut project = Project::new("Shared plugin", 48_000.0);
+        let slot = project.add_hosted_effect(None, &id, pc.clone()).unwrap();
+        let track = project.add_instrument_track("Wrong kind", &id);
+        assert!(project.set_hosted_instrument(track, &id, pc.clone()));
+
+        let portable = PortablePluginBindings::new();
+        let effects = effect_requests(&project, &bundled, &portable);
+        assert_eq!(effects[&slot].file, file);
+        assert!(effects[&slot].bundled);
+        assert!(instrument_requests(&project, &bundled, &portable).is_empty());
+        assert_eq!(project.master.effects[0].file.as_ref(), Some(&pc));
+    }
 
     #[test]
     fn same_named_plugin_files_keep_their_format_and_identity_after_save_and_load() {
@@ -851,11 +1006,13 @@ mod tests {
             assert_eq!(crate::PluginFormat::from_plugin_id(id), Some(format));
         }
         // The VST3 host must never claim the identically named CLAP instrument or insert.
-        let instruments = instrument_requests(&loaded);
+        let bundled = BundledVst3::new();
+        let portable = PortablePluginBindings::new();
+        let instruments = instrument_requests(&loaded, &bundled, &portable);
         assert_eq!(instruments.len(), 1);
         assert_eq!(instruments[&vst3_track].file, vst3_path);
         assert!(!instruments.contains_key(&clap_track));
-        let effects = effect_requests(&loaded);
+        let effects = effect_requests(&loaded, &bundled, &portable);
         assert_eq!(effects.len(), 1);
         assert_eq!(effects[&vst3_effect].file, vst3_path);
         assert!(!effects.contains_key(&clap_effect));
@@ -880,6 +1037,13 @@ mod tests {
             )
             .unwrap();
 
-        assert!(!effect_requests(&project).contains_key(&slot));
+        assert!(
+            !effect_requests(
+                &project,
+                &BundledVst3::new(),
+                &PortablePluginBindings::new()
+            )
+            .contains_key(&slot)
+        );
     }
 }

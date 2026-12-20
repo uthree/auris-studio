@@ -1,91 +1,30 @@
 //! Optional singer artwork, loaded off the UI thread and keyed by the saved voice identity.
 
-use std::collections::VecDeque;
+#[path = "singer_artwork.rs"]
+mod artwork;
+use artwork::ArtworkCache;
+#[cfg(test)]
+use artwork::PortraitResult;
+#[cfg(test)]
+use gpui::px;
 use std::sync::Arc;
 
 use auris_i18n::Key;
-use auris_session::{SingerPortraitSource, load_singer_icon, load_singer_portrait, prelude::*};
-use gpui::{AnyElement, Context, ObjectFit, RenderImage, Window, div, img, prelude::*, px};
+use auris_session::{SingerPortraitSource, prelude::*};
+use gpui::{self, AnyElement, Context, RenderImage, prelude::*};
 
 use crate::app::AurisApp;
 use crate::dock::Panel;
-use crate::ui::portrait_image::{decode_icon, decode_portrait};
+
 use crate::ui::widgets::{ButtonStyle, button};
 
 const CACHE_LIMIT: usize = 8;
-/// The sound card's artwork height, a little taller than its 120 px mark: a figure is tall.
-const PORTRAIT_HEIGHT: f32 = 180.0;
 /// A whole shelf of VOICEVOX styles; each decoded icon is 4 KiB.
 const ICON_CACHE_LIMIT: usize = 256;
-type PortraitResult = Result<Option<Arc<RenderImage>>, String>;
-
 /// The inspector's standing figures.
 pub(crate) type SingerPortraits = ArtworkCache<CACHE_LIMIT>;
 /// The library's speaker faces, one per shelf row.
 pub(crate) type SingerIcons = ArtworkCache<ICON_CACHE_LIMIT>;
-
-/// No image, including a failed request, is retried on each repaint.
-#[derive(Default)]
-pub(crate) struct ArtworkCache<const LIMIT: usize> {
-    entries: VecDeque<(SingerPortraitSource, PortraitResult)>,
-    pending: Option<(SingerPortraitSource, u64)>,
-    generation: u64,
-    retired: Vec<Arc<RenderImage>>,
-}
-
-impl<const LIMIT: usize> ArtworkCache<LIMIT> {
-    /// A voice file may have been replaced without changing its path.
-    pub(crate) fn invalidate(&mut self) {
-        for (_, result) in self.entries.drain(..) {
-            if let Ok(Some(image)) = result {
-                self.retired.push(image);
-            }
-        }
-        self.generation = self.generation.wrapping_add(1);
-        // Keep the worker occupied until it finishes, so rapid edits cannot queue unbounded IO.
-    }
-
-    pub(crate) fn get(&self, source: &SingerPortraitSource) -> Option<&PortraitResult> {
-        self.entries
-            .iter()
-            .find(|(key, _)| key == source)
-            .map(|(_, result)| result)
-    }
-
-    fn forget(&mut self, source: &SingerPortraitSource) {
-        if let Some(index) = self.entries.iter().position(|(key, _)| key == source)
-            && let Some((_, Ok(Some(image)))) = self.entries.remove(index)
-        {
-            self.retired.push(image);
-        }
-    }
-
-    /// GPUI retains uploaded atlas tiles even after the last image Arc is dropped.
-    pub(crate) fn release_images(&mut self, window: &mut Window) {
-        for image in self.retired.drain(..) {
-            if let Err(error) = window.drop_image(image) {
-                log::debug!("could not release singer portrait: {error}");
-            }
-        }
-    }
-
-    fn finish(&mut self, source: SingerPortraitSource, generation: u64, result: PortraitResult) {
-        if self.pending.as_ref() != Some(&(source.clone(), generation)) {
-            return;
-        }
-        self.pending = None;
-        if generation != self.generation {
-            return;
-        }
-        self.forget(&source);
-        self.entries.push_back((source, result));
-        while self.entries.len() > LIMIT {
-            if let Some((_, Ok(Some(image)))) = self.entries.pop_front() {
-                self.retired.push(image);
-            }
-        }
-    }
-}
 
 impl AurisApp {
     /// The inspector displays artwork for the selected singer.
@@ -114,15 +53,7 @@ impl AurisApp {
             let worker_source = source.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    load_singer_portrait(&worker_source)
-                        .map_err(|error| error.to_string())
-                        .and_then(|portrait| {
-                            portrait
-                                .map(|portrait| decode_portrait(portrait.bytes()))
-                                .transpose()
-                        })
-                })
+                .spawn(async move { artwork::load(&worker_source) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = &result {
@@ -160,11 +91,7 @@ impl AurisApp {
             let worker_source = source.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move {
-                    load_singer_icon(&worker_source)
-                        .map_err(|error| error.to_string())
-                        .and_then(|icon| icon.map(|icon| decode_icon(icon.bytes())).transpose())
-                })
+                .spawn(async move { artwork::icon(&worker_source) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(error) = &result {
@@ -192,32 +119,7 @@ impl AurisApp {
     /// has arrived, and for a voice without one, so the card keeps its mark meanwhile.
     pub(crate) fn singer_portrait_card(&self, track: TrackId) -> Option<AnyElement> {
         let source = self.session.singer_portrait_source(track).ok()??;
-        let Ok(Some(image)) = self.singer_portraits.get(&source)? else {
-            return None;
-        };
-        Some(
-            div()
-                .debug_selector(|| "singer-portrait".into())
-                .w_full()
-                .h(px(PORTRAIT_HEIGHT))
-                .flex_shrink_0()
-                .min_w_0()
-                .overflow_hidden()
-                .child(
-                    // GPUI assigns the image's intrinsic aspect ratio during layout. A block
-                    // can grow from its width even with a requested height, so cap the image
-                    // itself before Contain fits the complete figure inside it.
-                    img(Arc::clone(image))
-                        .debug_selector(|| "singer-portrait-image".into())
-                        .w_full()
-                        .h(px(PORTRAIT_HEIGHT))
-                        .max_h(px(PORTRAIT_HEIGHT))
-                        .min_w_0()
-                        .min_h_0()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element(),
-        )
+        self.singer_portraits.card(&source)
     }
 
     /// A failed artwork request offers its retry below the synthesis controls.

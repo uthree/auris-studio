@@ -11,7 +11,7 @@ use auris_session::workshop::{Document, Preferences, Selection};
 use serde_json::json;
 use std::time::Duration;
 
-use crate::completion::{self, CompletionJob};
+use crate::completion::CompletionJob;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -24,7 +24,11 @@ pub(super) struct ConversationDigest {
 
 impl ConversationDigest {
     /// Start summarizing when the document's model-facing tail has outgrown its budget.
-    pub(super) fn start(prefs: &AgentPreferences, document: &Document) -> Option<Self> {
+    pub(super) fn start(
+        route: &super::Route,
+        prefs: &AgentPreferences,
+        document: &Document,
+    ) -> Option<Self> {
         let to = document.digest_due()?;
         let from = document.digested.min(to);
         let input = json!({
@@ -35,15 +39,16 @@ impl ConversationDigest {
                 "references": m.references.iter().map(|r| &r.text).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
-        let job = completion::start(
-            prefs.clone(),
-            auris_toolbox::workshop::CONVERSATION_DIGEST.into(),
-            input.to_string(),
-            2048,
-            TIMEOUT,
-        )
-        .map_err(|e| log::warn!("conversation summary not started: {e}"))
-        .ok()?;
+        let job = route
+            .summary(
+                prefs.clone(),
+                auris_toolbox::workshop::CONVERSATION_DIGEST.into(),
+                input.to_string(),
+                2048,
+                TIMEOUT,
+            )
+            .map_err(|e| log::warn!("conversation summary not started: {e}"))
+            .ok()?;
         Some(Self { from, to, job })
     }
 
@@ -68,7 +73,11 @@ pub(super) struct PreferenceDigest {
 
 impl PreferenceDigest {
     /// Start summarizing when the stored choices have outgrown their budget.
-    pub(super) fn start(prefs: &AgentPreferences, preferences: &Preferences) -> Option<Self> {
+    pub(super) fn start(
+        route: &super::Route,
+        prefs: &AgentPreferences,
+        preferences: &Preferences,
+    ) -> Option<Self> {
         let folded = preferences.digest_due()?.to_vec();
         let input = json!({
             "earlier_summary": preferences.digest,
@@ -80,15 +89,16 @@ impl PreferenceDigest {
                     .collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         });
-        let job = completion::start(
-            prefs.clone(),
-            auris_toolbox::workshop::PREFERENCE_DIGEST.into(),
-            input.to_string(),
-            1024,
-            TIMEOUT,
-        )
-        .map_err(|e| log::warn!("preference summary not started: {e}"))
-        .ok()?;
+        let job = route
+            .summary(
+                prefs.clone(),
+                auris_toolbox::workshop::PREFERENCE_DIGEST.into(),
+                input.to_string(),
+                1024,
+                TIMEOUT,
+            )
+            .map_err(|e| log::warn!("preference summary not started: {e}"))
+            .ok()?;
         Some(Self {
             folded,
             earlier: preferences.digest.clone(),

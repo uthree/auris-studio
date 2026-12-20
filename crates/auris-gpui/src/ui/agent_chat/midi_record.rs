@@ -19,7 +19,7 @@
 //! clip's end is folded into it when it stops.
 
 use super::*;
-use auris_session::prelude::{ClipId, MidiClip, Ticks};
+use auris_session::prelude::ClipId;
 use auris_session::{NoteRecordMode, SessionError};
 
 impl AurisApp {
@@ -161,48 +161,7 @@ fn editor_clips(
 /// clip of its own, which the attachment would never read.
 fn fold_takes(app: &mut AurisApp, parts: &[ClipId]) {
     for &part in parts {
-        let Some(track) = app.session.track_of_clip(part) else {
-            continue;
-        };
-        let Some(base) = app.session.midi_clip(part).cloned() else {
-            continue;
-        };
-        let strays: Vec<MidiClip> = app
-            .project()
-            .track(track)
-            .and_then(|track| track.kind.note_clips())
-            .map(|clips| {
-                clips
-                    .iter()
-                    .filter(|clip| clip.id != part && !parts.contains(&clip.id))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if strays.is_empty() {
-            continue;
-        }
-        let mut notes = base.notes.clone();
-        let mut end = base.start + base.length;
-        for stray in &strays {
-            let offset = stray.start.raw() - base.start.raw();
-            notes.extend(stray.notes.iter().filter_map(|note| {
-                let start = note.start.raw() + offset;
-                (start >= 0).then(|| {
-                    let mut note = note.clone();
-                    note.start = Ticks(start);
-                    note
-                })
-            }));
-            end = end.max(stray.start + stray.length);
-        }
-        notes.sort_by_key(|note| (note.start, note.pitch));
-        let ids: Vec<ClipId> = strays.iter().map(|clip| clip.id).collect();
-        let result = app
-            .session
-            .resize_clip(part, end)
-            .and_then(|()| app.session.replace_notes(part, notes))
-            .and_then(|()| app.session.remove_clips(&ids));
+        let result = app.session.fold_reference_take(part, parts);
         if let Err(error) = result {
             log::warn!("could not fold a reference take into its part: {error}");
         }

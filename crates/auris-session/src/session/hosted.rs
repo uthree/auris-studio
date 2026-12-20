@@ -44,7 +44,7 @@ use auris_clap::{
 };
 use auris_core::asset::AssetPath;
 use auris_core::param::{ParamDescriptor, ParamId};
-use auris_core::plugin::{Effect, Parameterized, PluginState, PrepareContext};
+use auris_core::plugin::{Effect, Parameterized, PluginKind, PluginState, PrepareContext};
 use auris_core::project::{EffectSlotId, Project, TrackId};
 use auris_engine::{PlacedEffects, PlacedInstruments};
 
@@ -53,6 +53,7 @@ use crate::history::Edit;
 
 use super::Session;
 use super::plugin_trust::PluginTrust;
+use super::portable_plugin::{self, PortablePluginBindings};
 
 /// Every hosted plugin this session has, and the files they came from.
 #[derive(Default)]
@@ -60,6 +61,10 @@ pub(super) struct HostedPlugins {
     /// One entry per `.clap` file, however many slots use it. Loading the same file twice would
     /// be two copies of the plugin's code in the process.
     libraries: BTreeMap<PathBuf, ClapLibrary>,
+    /// Plugins supplied by the application package, indexed by their portable CLAP id.
+    bundled: BTreeMap<String, (ClapPluginInfo, PathBuf)>,
+    /// Local counterparts for Android-packaged libraries referenced by the current project.
+    portable: Arc<PortablePluginBindings>,
     slots: BTreeMap<EffectSlotId, HostedSlot>,
     /// A track holds at most one instrument, so these are keyed by the track rather than by a
     /// slot of their own. Everything else about them is the same problem with the same answer.
@@ -126,6 +131,38 @@ struct HostedSlot {
 }
 
 impl HostedPlugins {
+    fn bundled_file(&self, id: &str) -> Option<PathBuf> {
+        self.bundled.get(id).map(|(_, file)| file.clone())
+    }
+
+    pub(super) fn set_portable_bindings(&mut self, bindings: Arc<PortablePluginBindings>) {
+        self.portable = bindings;
+    }
+
+    fn resolve_file(&self, stored: &AssetPath, id: &str, kind: PluginKind) -> Option<PathBuf> {
+        if let Some(file) = self.bundled_file(id) {
+            return Some(file);
+        }
+        portable_plugin::requested_file(&self.portable, stored, crate::PluginFormat::Clap, id, kind)
+    }
+
+    pub(super) fn load_bundled(&mut self, files: &[PathBuf]) {
+        for file in files {
+            // SAFETY: the frontend supplies these trusted paths from its installation or its
+            // library of explicitly imported plugins. Projects cannot contribute paths here.
+            match unsafe { self.catalog(file) } {
+                Ok(plugins) => {
+                    for info in plugins {
+                        self.bundled
+                            .entry(info.clap_id.clone())
+                            .or_insert_with(|| (info, file.clone()));
+                    }
+                }
+                Err(error) => log::warn!("could not load bundled CLAP {}: {error}", file.display()),
+            }
+        }
+    }
+
     /// Prepares a user-selected source without changing any live slot or its state.
     pub(super) fn prepare_composed_instrument(
         &mut self,
@@ -437,7 +474,9 @@ impl HostedPlugins {
         trust: &mut PluginTrust,
     ) -> PlacedEffects {
         self.sweep_retired();
-        let wanted = hosted_slots(project);
+        let wanted = hosted_slots(project, |stored, id, kind| {
+            self.resolve_file(stored, id, kind)
+        });
         let leaving: Vec<EffectSlotId> = self
             .slots
             .keys()
@@ -494,7 +533,9 @@ impl HostedPlugins {
         prepare: &PrepareContext,
         trust: &mut PluginTrust,
     ) -> PlacedInstruments {
-        let wanted = hosted_instruments(project);
+        let wanted = hosted_instruments(project, |stored, id, kind| {
+            self.resolve_file(stored, id, kind)
+        });
         let leaving: Vec<TrackId> = self
             .instruments
             .keys()
@@ -956,23 +997,24 @@ fn fit<'a, K: Ord + Copy>(
 ///
 /// A slot is hosted when it names a file. Its `effect_id` carries the `clap:` prefix that keeps
 /// hosted ids out of the registry's namespace, and what the plugin itself answers to is the rest.
-fn hosted_slots(project: &Project) -> BTreeMap<EffectSlotId, HostedRequest<'_>> {
+fn hosted_slots(
+    project: &Project,
+    resolve: impl Fn(&AssetPath, &str, PluginKind) -> Option<PathBuf>,
+) -> BTreeMap<EffectSlotId, HostedRequest<'_>> {
     let strips = std::iter::once(&project.master).chain(project.tracks.iter().map(|t| &t.mixer));
 
     strips
         .flat_map(|strip| strip.effects.iter())
         .filter(|slot| slot.effect_id.starts_with(auris_clap::ID_PREFIX))
         .filter_map(|slot| {
-            let file = slot.file.as_ref()?;
-            // A plugin is always `External`, so resolving it needs no project folder — but going
-            // through `resolve` rather than unwrapping the variant keeps the one rule in one
-            // place, and correctly gives up on an `Inside` reference nobody should have written.
-            let file = file.resolve_for_automatic_access(None)?;
+            let stored = slot.file.as_ref()?;
+            let clap_id = clap_id_of(&slot.effect_id);
+            let file = resolve(stored, clap_id, PluginKind::Effect)?;
             Some((
                 slot.id,
                 HostedRequest {
                     file,
-                    clap_id: clap_id_of(&slot.effect_id).to_string(),
+                    clap_id: clap_id.to_string(),
                     state: &slot.state,
                 },
             ))
@@ -983,7 +1025,10 @@ fn hosted_slots(project: &Project) -> BTreeMap<EffectSlotId, HostedRequest<'_>> 
 /// Reads the tracks whose instrument is a hosted plugin.
 ///
 /// The same rule as [`hosted_slots`]: naming a file is what makes it hosted.
-fn hosted_instruments(project: &Project) -> BTreeMap<TrackId, HostedRequest<'_>> {
+fn hosted_instruments(
+    project: &Project,
+    resolve: impl Fn(&AssetPath, &str, PluginKind) -> Option<PathBuf>,
+) -> BTreeMap<TrackId, HostedRequest<'_>> {
     project
         .tracks
         .iter()
@@ -992,12 +1037,14 @@ fn hosted_instruments(project: &Project) -> BTreeMap<TrackId, HostedRequest<'_>>
             if !inner.instrument_id.starts_with(auris_clap::ID_PREFIX) {
                 return None;
             }
-            let file = inner.file.as_ref()?.resolve_for_automatic_access(None)?;
+            let stored = inner.file.as_ref()?;
+            let clap_id = clap_id_of(&inner.instrument_id);
+            let file = resolve(stored, clap_id, PluginKind::Instrument)?;
             Some((
                 track.id,
                 HostedRequest {
                     file,
-                    clap_id: clap_id_of(&inner.instrument_id).to_string(),
+                    clap_id: clap_id.to_string(),
                     state: &inner.instrument_state,
                 },
             ))
@@ -1015,6 +1062,9 @@ fn clap_id_of(effect_id: &str) -> &str {
 /// The list is per platform and is not configurable *here*: a user with plugins somewhere else
 /// points at the file, which is what [`Session::hosted_plugins_in`] takes.
 pub fn clap_search_paths() -> Vec<PathBuf> {
+    if cfg!(target_os = "android") {
+        return Vec::new();
+    }
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
 
     match cfg!(target_os = "windows") {
@@ -1038,6 +1088,93 @@ pub fn clap_search_paths() -> Vec<PathBuf> {
 }
 
 impl Session {
+    /// Registers a CLAP file the user explicitly chose to install.
+    ///
+    /// Loading runs the selected library's code. `commit` publishes the trusted file after its
+    /// catalog has been checked. The current session only uses it once publication succeeds.
+    pub fn register_clap_library(
+        &mut self,
+        file: &Path,
+        commit: impl FnOnce() -> std::io::Result<()>,
+    ) -> Result<usize, SessionError> {
+        let already_loaded = self.hosted.libraries.contains_key(file);
+        let validated = (|| {
+            let catalog = self.hosted_plugins_in(file)?;
+            if catalog.is_empty() {
+                return Err(SessionError::PluginDiscovery(
+                    "the CLAP file has no plugins".into(),
+                ));
+            }
+            let mut ids = std::collections::BTreeSet::new();
+            for info in &catalog {
+                if self.hosted.bundled.contains_key(&info.clap_id) || !ids.insert(&info.clap_id) {
+                    return Err(SessionError::PluginDiscovery(format!(
+                        "CLAP plugin {} is already registered",
+                        info.clap_id
+                    )));
+                }
+            }
+            commit().map_err(|error| SessionError::PluginDiscovery(error.to_string()))?;
+            Ok(catalog)
+        })();
+        let catalog = match validated {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                if !already_loaded {
+                    self.hosted.libraries.remove(file);
+                }
+                return Err(error);
+            }
+        };
+        let count = catalog.len();
+        for info in catalog {
+            self.hosted
+                .bundled
+                .insert(info.clap_id.clone(), (info, file.to_path_buf()));
+        }
+        self.invalidate_graph();
+        Ok(count)
+    }
+
+    /// Lists the CLAP instruments and effects from trusted application or imported libraries.
+    pub fn bundled_clap_plugins(&self) -> impl Iterator<Item = &ClapPluginInfo> {
+        self.hosted.bundled.values().map(|(info, _)| info)
+    }
+
+    /// Changes an instrument track to a CLAP sound from a trusted library.
+    pub fn set_bundled_clap_instrument(
+        &mut self,
+        track: TrackId,
+        id: &str,
+    ) -> Result<(), SessionError> {
+        let id = clap_id_of(id);
+        let file = self
+            .hosted
+            .bundled
+            .get(id)
+            .filter(|(info, _)| info.kind == auris_core::plugin::PluginKind::Instrument)
+            .map(|(_, file)| file.clone())
+            .ok_or_else(|| SessionError::UnknownPlugin(id.to_string()))?;
+        self.set_hosted_instrument(track, &file, id)
+    }
+
+    /// Adds an effect from a trusted library to the selected track or the master.
+    pub fn add_bundled_clap_effect(
+        &mut self,
+        owner: Option<TrackId>,
+        id: &str,
+    ) -> Result<EffectSlotId, SessionError> {
+        let id = clap_id_of(id);
+        let file = self
+            .hosted
+            .bundled
+            .get(id)
+            .filter(|(info, _)| info.kind == auris_core::plugin::PluginKind::Effect)
+            .map(|(_, file)| file.clone())
+            .ok_or_else(|| SessionError::UnknownPlugin(id.to_string()))?;
+        self.add_hosted_effect(owner, &file, id)
+    }
+
     pub(crate) fn analysis_loaded_fonts(
         &self,
     ) -> Vec<(auris_core::SoundFontId, Arc<auris_io::SoundFont>)> {
@@ -1355,7 +1492,11 @@ impl Session {
         // Snapshot every CLAP instance before mutating the document. One plugin may refuse after
         // an earlier one succeeded; staging prevents that failure from half-committing a newer
         // subset of opaque states into the in-memory project.
-        let slots: Vec<EffectSlotId> = hosted_slots(&self.project).into_keys().collect();
+        let slots: Vec<EffectSlotId> = hosted_slots(&self.project, |stored, id, kind| {
+            self.hosted.resolve_file(stored, id, kind)
+        })
+        .into_keys()
+        .collect();
         let mut effect_states = Vec::with_capacity(slots.len());
         for id in slots {
             let Some(bytes) = self.hosted.save_state(id)? else {
@@ -1364,7 +1505,11 @@ impl Session {
             effect_states.push((id, bytes));
         }
 
-        let tracks: Vec<TrackId> = hosted_instruments(&self.project).into_keys().collect();
+        let tracks: Vec<TrackId> = hosted_instruments(&self.project, |stored, id, kind| {
+            self.hosted.resolve_file(stored, id, kind)
+        })
+        .into_keys()
+        .collect();
         let mut instrument_states = Vec::with_capacity(tracks.len());
         for id in tracks {
             let Some(bytes) = self.hosted.save_instrument_state(id)? else {
@@ -1784,7 +1929,9 @@ mod tests {
             )
             .unwrap();
 
-        let found = hosted_slots(&project);
+        let found = hosted_slots(&project, |stored, _, _| {
+            stored.resolve_for_automatic_access(None)
+        });
         assert!(!found.contains_key(&built_in));
         assert_eq!(found.len(), 1);
         assert_eq!(found[&hosted].clap_id, "studio.auris.test.gain");
@@ -1801,7 +1948,55 @@ mod tests {
             )
             .unwrap();
 
-        assert!(!hosted_slots(&project).contains_key(&hosted));
+        assert!(
+            !hosted_slots(&project, |stored, _, _| stored
+                .resolve_for_automatic_access(None))
+            .contains_key(&hosted)
+        );
+    }
+
+    #[test]
+    fn packaged_clap_uses_its_id_and_keeps_the_documents_original_reference() {
+        let scratch = super::super::fixtures::Scratch::new("packaged-clap");
+        let mut session = super::super::fixtures::session();
+        let library = fixture_library();
+        let info = library
+            .plugins()
+            .unwrap()
+            .into_iter()
+            .find(|info| info.clap_id == FIXTURE_ID)
+            .unwrap();
+        let file = scratch.join("bundled.clap");
+        session
+            .hosted
+            .bundled
+            .insert(info.clap_id.clone(), (info.clone(), file.clone()));
+        session.hosted.libraries.insert(file, library);
+        let original = AssetPath::external(r"\\different-computer\CLAP\Gain.clap");
+        let slot = session
+            .project
+            .add_hosted_effect(None, info.auris_id(), original.clone())
+            .unwrap();
+        session.rebuild_graph();
+        assert_eq!(session.hosted_name(slot), Some(info.name.as_str()));
+        session.set_param(
+            crate::ParamTarget::Effect {
+                track: None,
+                slot,
+                param: ParamId(0),
+            },
+            0.75,
+        );
+        session.collect_hosted_state().unwrap();
+        let effect = &session.project.master.effects[0];
+        assert_eq!(effect.file.as_ref(), Some(&original));
+        assert!(
+            effect
+                .state
+                .hosted_bytes()
+                .is_some_and(|bytes| !bytes.is_empty())
+        );
+        assert!(session.take_blocked_plugin().is_none());
     }
 
     #[test]

@@ -147,6 +147,8 @@ pub enum PromptTarget {
     SignatureFrom(Ticks),
     /// An audio clip's own gain, in decibels.
     ClipGain(ClipId),
+    /// Set a numeric value in the audio clip processor.
+    ClipProcess(crate::ui::audio_process_ui::ProcessField),
     /// The frequency the document's tuning pins its reference key to, in hertz.
     TuningReference,
     /// A parameter, in whatever units its descriptor is written in.
@@ -213,6 +215,7 @@ pub(crate) fn empty_prompt_is_meaningful(target: PromptTarget) -> bool {
             | PromptTarget::DrumLaneName { .. }
             // An unknown source tempo is a valid state and clearing the field is the way back.
             | PromptTarget::ClipSourceTempo(_)
+            | PromptTarget::ClipProcess(_)
     )
 }
 
@@ -292,6 +295,7 @@ impl PromptTarget {
             // No shared notation: every parameter is written in its own units, and the range
             // and the unit are in the prompt's title instead, where they can name this one.
             | PromptTarget::Param(_)
+            | PromptTarget::ClipProcess(_)
             // Each column has its own rule, stated by its own hint.
             | PromptTarget::Event { .. } => return None,
         })
@@ -951,12 +955,7 @@ impl Prompt {
 
 /// User-facing project name for one recovery entry, with a useful damaged-metadata fallback.
 pub(crate) fn recovery_name(snapshot: &RecoverySnapshot, language: Language) -> String {
-    snapshot
-        .project_name()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| Key::RecoveryUntitled.get(language).to_owned())
+    super::recovery_ui::name(snapshot, language)
 }
 
 /// The focused recovery decision for one registry entry.
@@ -1142,7 +1141,7 @@ impl AurisApp {
                         // Walk on to the next note in sung order, carrying the sheet along, so
                         // Return after Return lays a whole line in. The walk ends where the
                         // words do: on the last note the sheet simply closes.
-                        if let Some(next) = self.next_sung_note(clip, index) {
+                        if let Some(next) = self.session.next_sung_note(clip, index) {
                             self.open_lyric_prompt(clip, next);
                         }
                         return;
@@ -1236,13 +1235,7 @@ impl AurisApp {
             // Retyping a line keeps where it starts; typing over a silence starts a line there
             // that runs until the next change.
             PromptTarget::LyricLine(at) => {
-                let start = self
-                    .session
-                    .project()
-                    .lyrics
-                    .change_at(at)
-                    .filter(|change| self.session.project().lyrics.text_at(*change).is_some());
-                self.session.set_lyric_line(start.unwrap_or(at), Some(text));
+                self.session.edit_caption_at(at, text);
                 Ok(())
             }
             PromptTarget::NewComment { host, at, pitch } => {
@@ -1292,8 +1285,8 @@ impl AurisApp {
             },
             // The session refuses what is not a positive, finite frequency; anything that is not
             // a number at all is turned away here, with the notation's own wording.
-            PromptTarget::TuningReference => match text.trim().parse::<f64>() {
-                Ok(hz) if hz.is_finite() && hz > 0.0 => {
+            PromptTarget::TuningReference => match crate::ui::tuning_ui::frequency(&text) {
+                Some(hz) => {
                     let key = self.project().tuning.reference_key();
                     let result = self.session.set_tuning_reference(key, hz);
                     if result.is_ok() {
@@ -1384,20 +1377,27 @@ impl AurisApp {
                     return;
                 }
             },
+            PromptTarget::ClipProcess(field) => {
+                let language = self.language();
+                if let Some(form) = self.clip_processor.as_mut()
+                    && let Err(error) = form.set(field, &text, language)
+                {
+                    self.reject_prompt(error);
+                    return;
+                }
+                Ok(())
+            }
             // An empty box means "nobody knows", which is a thing a clip is allowed to say and
             // the only way back from a tempo typed in by mistake.
-            PromptTarget::ClipSourceTempo(clip) => match text.trim().is_empty() {
-                true => self.session.set_clip_source_bpm(clip, None),
-                false => match text.parse::<f64>() {
-                    Ok(bpm) if bpm.is_finite() && bpm > 0.0 => {
-                        self.session.set_clip_source_bpm(clip, Some(bpm))
-                    }
-                    _ => {
+            PromptTarget::ClipSourceTempo(clip) => {
+                match super::audio_clip_ui::parse_source_tempo(&text) {
+                    Ok(bpm) => self.session.set_clip_source_bpm(clip, bpm),
+                    Err(()) => {
                         self.reject_prompt(messages::not_a_tempo(self.language(), &text));
                         return;
                     }
-                },
-            },
+                }
+            }
             // A meter is refused rather than clamped, unlike a tempo: there is no nearest
             // signature to land on, and `TimeSignature::new` answering 5/3 with a silent 4/4
             // would be a box that changed the subject.
@@ -2361,12 +2361,7 @@ impl AurisApp {
             Question::Recovery(snapshot) => (
                 format!(
                     "{}\n\n{}",
-                    snapshot.source_document().map_or_else(
-                        || self.t(Key::RecoveryUnsavedBody).to_owned(),
-                        |source| {
-                            messages::recovery_from(self.language(), source.display().to_string())
-                        },
-                    ),
+                    super::recovery_ui::body(snapshot.source_document(), self.language()),
                     self.t(Key::RecoveryKeyboardHint),
                 )
                 .into(),
@@ -2379,7 +2374,7 @@ impl AurisApp {
                 None,
             ),
             Question::SilentExport { tracks, .. } => (
-                crate::ui::silent_export::silence_body(self.language(), tracks).into(),
+                crate::ui::silent_export_ui::silence_body(self.language(), tracks).into(),
                 self.t(Key::SilentExportConfirm).into(),
                 None,
             ),
@@ -2782,6 +2777,7 @@ mod tests {
             PromptTarget::Signature(AT),
             PromptTarget::SignatureFrom(AT),
             PromptTarget::ClipGain(ClipId(1)),
+            PromptTarget::ClipProcess(crate::ui::audio_process_ui::ProcessField::Pitch),
             PromptTarget::TuningReference,
             PromptTarget::Param(ParamTarget::MasterGain),
             PromptTarget::DrumAssignment {
@@ -2835,6 +2831,7 @@ mod tests {
                 | PromptTarget::Signature(_)
                 | PromptTarget::SignatureFrom(_)
                 | PromptTarget::ClipGain(_)
+                | PromptTarget::ClipProcess(_)
                 | PromptTarget::TuningReference
                 | PromptTarget::Param(_)
                 | PromptTarget::DrumAssignment { .. }

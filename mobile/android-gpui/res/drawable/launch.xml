@@ -1,0 +1,5 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/launch_background" />
+    <item android:width="128dp" android:height="128dp" android:gravity="center"
+        android:drawable="@mipmap/auris" />
+</layer-list>

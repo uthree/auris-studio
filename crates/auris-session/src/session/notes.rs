@@ -373,6 +373,40 @@ impl Session {
         Ok(())
     }
 
+    /// Moves drum hits by rows in the supplied display order in one undo step.
+    /// Unmapped pitches stay put and hits at either edge stop at the outer lane.
+    pub fn move_drum_notes_by_row(
+        &mut self,
+        clip: ClipId,
+        origins: &[(usize, Ticks, u8)],
+        rows: &[u8],
+        offset: i32,
+    ) -> Result<(), SessionError> {
+        self.begin_transaction(Edit::TransposeNotes);
+        for &origin in origins {
+            let pitch = origin.2;
+            let Some(row) = rows.iter().position(|&p| p == pitch) else {
+                continue;
+            };
+            let target = row
+                .saturating_add_signed(offset as isize)
+                .min(rows.len() - 1);
+            if row != target
+                && let Err(error) = self.move_notes(
+                    clip,
+                    &[origin],
+                    Ticks::ZERO,
+                    i32::from(rows[target]) - i32::from(pitch),
+                )
+            {
+                self.revert_transaction();
+                return Err(error);
+            }
+        }
+        self.end_transaction();
+        Ok(())
+    }
+
     /// Shifts notes in pitch, keeping the intervals between them.
     ///
     /// The whole selection moves by the same amount or not at all: clamping each note to the

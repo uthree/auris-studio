@@ -153,6 +153,14 @@ pub trait SingingBackend: Send {
     fn automatic_access_safe(&self) -> bool {
         true
     }
+    /// Saved VOICEVOX query and decoder IDs for this speaker, if applicable.
+    fn voicevox_style_ids(&self, _speaker: u32) -> Option<(u32, u32)> {
+        None
+    }
+    /// Whether this voice uses the in-process Android CORE model library.
+    fn uses_voicevox_core(&self) -> bool {
+        false
+    }
     /// Sings frames, reporting progress as `(completed chunks, total chunks)`.
     ///
     /// Sample score-bearing frames with the sources in [`Self::capabilities`]: host-owned
@@ -201,6 +209,12 @@ impl VoiceModel {
             output.update(sample.to_le_bytes());
         }
         let mut settings = self.backend.synthesis_settings(speaker);
+        if matches!(
+            self.backend.kind(),
+            BackendKind::DiffSinger | BackendKind::LeapSinger
+        ) {
+            record_voice_labels(&mut settings, self.backend.info(), speaker);
+        }
         settings.extend(std::collections::BTreeMap::from([
             (
                 "acceleration".into(),
@@ -339,6 +353,16 @@ impl VoiceModel {
     /// VOICEVOX Engine. The cache must still ask this before an automatic render reuses it.
     pub fn automatic_access_safe(&self) -> bool {
         self.backend.automatic_access_safe()
+    }
+
+    /// Return the query and decoder IDs from the loaded connection without opening it again.
+    pub fn voicevox_style_ids(&self, speaker: u32) -> Option<(u32, u32)> {
+        self.backend.voicevox_style_ids(speaker)
+    }
+
+    /// Whether this connection needs the app's local CORE model installation.
+    pub fn uses_voicevox_core(&self) -> bool {
+        self.backend.uses_voicevox_core()
     }
 
     /// Sings frames and returns mono samples at [`VoiceInfo::sample_rate`].
@@ -498,6 +522,30 @@ pub(crate) fn local_identity(
     }
 }
 
+// Capture the names from the model that actually rendered this take.
+fn record_voice_labels(
+    settings: &mut std::collections::BTreeMap<String, String>,
+    info: &VoiceInfo,
+    speaker: u32,
+) {
+    let selected = info
+        .speaker_to_id
+        .iter()
+        .find(|(_, id)| **id == speaker)
+        .map(|(name, _)| name.as_str());
+    for (key, label) in [
+        ("voice_display_name", Some(info.display_name())),
+        ("voice_speaker_name", selected),
+    ] {
+        if let Some(name) = label
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 512 && !s.contains(char::is_control))
+        {
+            settings.insert(key.into(), name.into());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -575,6 +623,21 @@ mod tests {
         ) -> Result<Vec<f32>, SingError> {
             panic!("reading capabilities must not run inference")
         }
+    }
+
+    #[test]
+    fn rendered_labels_follow_the_speaker_id_and_skip_missing_names() {
+        let info=serde_json::from_value(serde_json::json!({
+            "sample_rate":24000,"hop_length":256,"n_speakers":2,"speaker_to_id":{"Soft":1,"Bright":0},
+            "voice":{"name":"Lead"},"symbols":["a"]
+        })).unwrap();
+        let mut settings = Default::default();
+        super::record_voice_labels(&mut settings, &info, 1);
+        assert_eq!(settings["voice_display_name"], "Lead");
+        assert_eq!(settings["voice_speaker_name"], "Soft");
+        settings.clear();
+        super::record_voice_labels(&mut settings, &info, 7);
+        assert!(!settings.contains_key("voice_speaker_name"));
     }
 
     #[test]

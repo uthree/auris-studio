@@ -40,13 +40,14 @@ impl SongPlanner {
     }
 
     pub(crate) fn conversation(prefs: AgentPreferences, prompt: String) -> Result<Self, String> {
-        Self::conversation_with_attachments(prefs, prompt, &[])
+        Self::conversation_with_attachments(prefs, prompt, &[], &crate::workshop::Route::Configured)
     }
 
     pub(crate) fn conversation_with_attachments(
         prefs: AgentPreferences,
         prompt: String,
         attachments: &[std::path::PathBuf],
+        route: &crate::workshop::Route,
     ) -> Result<Self, String> {
         crate::validate_attachments(&prefs, attachments)?;
         let mut prefs = prefs;
@@ -56,7 +57,7 @@ impl SongPlanner {
             crate::MUSICAL_DESIGN_INSTRUCTIONS,
             auris_toolbox::workshop::DIRECTOR
         );
-        let worker = Worker::spawn(prefs.clone(), None, true, None)?;
+        let worker = route.worker(prefs.clone(), None)?;
         // Tool requests are denied by poll_text. Do not advertise a document planning mode:
         // that context otherwise leaks into the assignments for authorized composer workers.
         worker.send(&serde_json::json!({"say":prompt,"attachments":attachments}).to_string())?;
@@ -153,13 +154,7 @@ fn parse(text: &str) -> Result<[SongIdea; 3], String> {
     if text.len() > 16_384 {
         return Err("Song directions were too large".into());
     }
-    let text = text.trim();
-    let text = text
-        .strip_prefix("```json")
-        .or_else(|| text.strip_prefix("```"))
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(text)
-        .trim();
+    let text = crate::json_reply::body(text);
     let ideas: [SongIdea; 3] =
         serde_json::from_str(text).map_err(|e| format!("Invalid song directions: {e}"))?;
     for idea in &ideas {
@@ -256,6 +251,36 @@ mod tests {
         let system = body["messages"][0]["content"][0]["text"].as_str().unwrap();
         assert!(system.contains(crate::MUSICAL_DESIGN_INSTRUCTIONS));
         assert!(system.contains("This task selects directions, not authored notes"));
+    }
+
+    #[test]
+    fn workshop_planner_omits_editing_schemas_from_the_first_request() {
+        let (url, seen) = crate::tests::mock_server(vec![crate::tests::completion(
+            r#"{"role":"assistant","content":"Which tempo?"}"#,
+            "stop",
+        )]);
+        let prefs = AgentPreferences {
+            provider: "openai".into(),
+            backend: "rig".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let mut planner = SongPlanner::conversation(prefs, "Piano theme".into()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(answer) = planner.poll_text() {
+                assert!(answer.unwrap().contains("Which tempo?"));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+        assert!(requests[0].contains("Piano theme"));
     }
 
     #[test]

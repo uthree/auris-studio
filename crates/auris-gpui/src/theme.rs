@@ -149,7 +149,7 @@ pub const SCHEMES: &[Scheme<'static>] = &[
         chroma: 0.08,
         base: 0.094,
         accent: Hsla {
-            h: 0.5836735,
+            h: crate::timbre_track_colour::DEFAULT_ACCENT_HUE,
             s: 1.0,
             l: 0.51960784,
             a: 1.0,
@@ -782,22 +782,6 @@ fn readable_on(color: Hsla, neutral: Hsla) -> Hsla {
     }
 }
 
-/// Localized names for the shared track and library palette slots.
-pub(crate) fn palette_label(language: auris_i18n::Language, index: usize) -> String {
-    use auris_i18n::{Key, t};
-    let key = match index {
-        0 => Key::TrackKindInstrument,
-        1 => Key::TrackKindAudio,
-        2 => Key::TrackKindDrum,
-        3 => Key::TrackKindBus,
-        4 => Key::TrackKindSinger,
-        5 => Key::ThemePaletteUnassigned1,
-        6 => Key::ThemePaletteUnassigned2,
-        _ => Key::ThemePaletteUnassigned3,
-    };
-    t(key, language).to_owned()
-}
-
 /// The application colour palette.
 #[derive(Clone, Debug)]
 pub struct Theme {
@@ -1377,22 +1361,8 @@ impl Theme {
     /// Lightness and saturation stay the track palette's, so a recoloured track still reads as a
     /// track. Palette values mean palette *slots*, so a result that lands on one is nudged off it.
     pub fn timbre_cluster_track_color(&self, cluster: usize) -> auris_session::prelude::Color {
-        use auris_session::prelude::Color;
         let offset = self.atelier.categorical(cluster).h - self.accent.h;
-        let anchor: Hsla = rgb(Color::PALETTE[0].0).into();
-        let tint = gpui::Rgba::from(hsla(
-            (anchor.h + offset).rem_euclid(1.0),
-            anchor.s,
-            anchor.l,
-            1.0,
-        ));
-        let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u32;
-        let packed = channel(tint.r) << 16 | channel(tint.g) << 8 | channel(tint.b);
-        if Color::PALETTE.iter().any(|slot| slot.0 == packed) {
-            Color(packed ^ 1)
-        } else {
-            Color(packed)
-        }
+        crate::timbre_track_colour::track_color(offset)
     }
 
     /// A translucent variant of `color`, for clip fills over a grid.
@@ -2086,6 +2056,18 @@ mod tests {
             for neutral in [0x000000, 0x888888, 0xffffff] {
                 assert_eq!(theme.track_color(neutral).s, 0.0);
             }
+        }
+    }
+
+    #[test]
+    fn android_timbre_colours_match_the_default_desktop_palette() {
+        let theme = Theme::default();
+        for cluster in 0..auris_session::MAX_TIMBRE_CLUSTERS {
+            assert_eq!(
+                crate::timbre_track_colour::default_cluster_color(cluster),
+                theme.timbre_cluster_track_color(cluster),
+                "cluster {cluster}"
+            );
         }
     }
 

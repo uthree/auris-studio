@@ -13,7 +13,9 @@ use gpui::{Pixels, Point, SharedString};
 
 use crate::app::AurisApp;
 use crate::ui::automation::automation_offer;
-use crate::ui::transport_bar::input_label;
+use crate::ui::mixer_routing_ui::{output_choices, sidechain_choices};
+use crate::ui::recording_ui::{input_choices, input_label};
+use crate::ui::track_edits::TrackEdit;
 
 use super::{ContextMenu, MenuCommand};
 
@@ -41,26 +43,22 @@ impl AurisApp {
         // Only an audio track has an input to be recorded from; an instrument track's comes from
         // whatever is playing it.
         let records = entry.kind.as_audio().is_some();
-        let menu = ContextMenu::new(anchor, entry.name.clone())
-            .item_if(
-                entry.kind.holds_notes() && !entry.kind.is_drum(),
-                self.t(Key::MenuAnalyzeChords),
-                MenuCommand::AnalyzeChords(Some(track)),
-            )
-            .item(
-                self.t(Key::MenuDuplicateTrack),
-                MenuCommand::DuplicateTrack(track),
-            )
-            .item_if(
-                entry.kind.can_be_followed(),
-                self.t(Key::MenuAddLayer),
-                MenuCommand::AddLayer(track),
-            )
-            .item_if(
-                entry.kind.layer().is_some(),
-                self.t(Key::MenuDetachLayer),
-                MenuCommand::DetachLayer(track),
-            )
+        let menu = ContextMenu::new(anchor, entry.name.clone()).item_if(
+            entry.kind.holds_notes() && !entry.kind.is_drum(),
+            self.t(Key::MenuAnalyzeChords),
+            MenuCommand::AnalyzeChords(Some(track)),
+        );
+        let menu = TrackEdit::choices(entry).fold(menu, |menu, edit| {
+            let command = match edit {
+                TrackEdit::Duplicate => MenuCommand::DuplicateTrack(track),
+                TrackEdit::AddLayer => MenuCommand::AddLayer(track),
+                TrackEdit::DetachLayer => MenuCommand::DetachLayer(track),
+                // Keep deletion after rename and conversion.
+                TrackEdit::Delete => return menu,
+            };
+            menu.item(self.t(edit.label()), command)
+        });
+        let menu = menu
             .item(self.t(Key::MenuRename), MenuCommand::RenameTrack(track))
             .item_if(
                 entry.kind.holds_notes()
@@ -69,7 +67,10 @@ impl AurisApp {
                 self.t(Key::MenuConvertTrackToAudio),
                 MenuCommand::ConvertTrackToAudio(track),
             )
-            .item(self.t(Key::CmdDeleteTrack), MenuCommand::DeleteTrack(track))
+            .item(
+                self.t(TrackEdit::Delete.label()),
+                MenuCommand::DeleteTrack(track),
+            )
             .separator()
             .toggle(
                 self.t(Key::Mute),
@@ -158,7 +159,7 @@ impl AurisApp {
                     menu.colour(
                         format!(
                             "{colour}: {}",
-                            crate::theme::palette_label(self.language(), index)
+                            auris_i18n::track_palette_label(self.language(), index)
                         ),
                         MenuCommand::SetTrackColor(track, *color),
                         self.theme.track_color(color.0),
@@ -168,8 +169,7 @@ impl AurisApp {
 
         // A sound the timbre map measured can take its cluster's colour. Before any map exists
         // the row is offered on every melodic track it might apply to, and choosing it scans.
-        let measurable =
-            matches!(&entry.kind, TrackKind::Instrument(inner) if inner.file.is_none());
+        let measurable = crate::timbre_track_colour::may_colour(entry);
         let by_timbre = self.t(Key::MenuTrackColorByTimbre);
         let menu = match (self.timbre_map_ready(), self.timbre_track_color(track)) {
             (_, Some(color)) => menu.colour(
@@ -205,11 +205,9 @@ impl AurisApp {
         };
         let spectrogram = self.spectrogram_tracks.contains(&track);
         menu.toggle(
-            self.t(if entry.kind.as_audio().is_some() {
-                Key::MenuWaveform
-            } else {
-                Key::MenuClipDisplay
-            }),
+            self.t(crate::ui::spectrogram_ui::clip_display_key(
+                entry.kind.as_audio().is_some(),
+            )),
             MenuCommand::SetTrackSpectrogram {
                 track,
                 enabled: false,
@@ -280,7 +278,10 @@ impl AurisApp {
                 self.t(Key::MenuRenameTrack),
                 MenuCommand::RenameTrack(track),
             )
-            .item(self.t(Key::CmdDeleteTrack), MenuCommand::DeleteTrack(track))
+            .item(
+                self.t(TrackEdit::Delete.label()),
+                MenuCommand::DeleteTrack(track),
+            )
             .separator()
             .item(
                 self.t(Key::MenuNewInstrumentTrack),
@@ -361,57 +362,35 @@ impl AurisApp {
             &self.automation_lanes,
             self.session.is_automated(target),
         );
-        let menu = ContextMenu::new(anchor, title)
-            .item(
-                self.t(Key::MenuSetValue),
-                MenuCommand::SetParamValue(target),
-            )
-            .item(self.t(Key::MenuResetValue), MenuCommand::ResetParam(target));
-        // Nothing at all for a master parameter rather than a disabled row: a row that can never
-        // become usable teaches nothing by being there, and the master strip's controls would
-        // carry two of them.
-        let menu = match offer.lane {
-            None => menu,
-            Some(track) => menu.separator().toggle(
-                self.t(Key::MenuAutomate),
-                MenuCommand::ShowAutomation(track, target),
-                offer.showing,
-            ),
-        };
-        // The shape belongs to the lane, so it is only asked about once there is one. A parameter
-        // with no points has nothing to get between.
-        let menu = match self
+        use crate::ui::param_widget::{ParamAction, parameter_actions};
+        let curve = self
             .session
             .automation()
             .lane(target)
-            .map(|lane| lane.curve)
-        {
-            None => menu,
-            Some(shape) => menu
-                .separator()
-                .toggle(
-                    self.t(Key::MenuCurveLine),
-                    MenuCommand::SetAutomationCurve {
-                        target,
-                        curve: AutomationCurve::Linear,
-                    },
-                    shape == AutomationCurve::Linear,
-                )
-                .toggle(
-                    self.t(Key::MenuCurveStep),
-                    MenuCommand::SetAutomationCurve {
-                        target,
-                        curve: AutomationCurve::Hold,
-                    },
-                    shape == AutomationCurve::Hold,
-                )
-                .separator(),
-        };
-        menu.item_if(
-            offer.written,
-            self.t(Key::MenuClearAutomation),
-            MenuCommand::ClearAutomation(target),
-        )
+            .map(|lane| lane.curve);
+        let mut menu = ContextMenu::new(anchor, title);
+        for (action, key, checked) in parameter_actions(offer, curve) {
+            let command = match action {
+                ParamAction::Set => MenuCommand::SetParamValue(target),
+                ParamAction::Reset => MenuCommand::ResetParam(target),
+                ParamAction::Lane(track) => MenuCommand::ShowAutomation(track, target),
+                ParamAction::Curve(curve) => MenuCommand::SetAutomationCurve { target, curve },
+                ParamAction::Clear => MenuCommand::ClearAutomation(target),
+            };
+            if matches!(
+                action,
+                ParamAction::Lane(_)
+                    | ParamAction::Curve(AutomationCurve::Linear)
+                    | ParamAction::Clear
+            ) {
+                menu = menu.separator();
+            }
+            menu = match checked {
+                Some(on) => menu.toggle(self.t(key), command, on),
+                None => menu.item(self.t(key), command),
+            };
+        }
+        menu
     }
 
     /// The named positions of a discrete parameter, aimed at one plugin's copy of it.
@@ -427,16 +406,14 @@ impl AurisApp {
         descriptor: &ParamDescriptor,
     ) -> ContextMenu {
         let current = self.session.param_value(target, descriptor);
+        let selected = descriptor.choice_index(current);
         let mut menu = ContextMenu::new(anchor, self.param_label(&descriptor.name));
         for index in 0..descriptor.choices.len() {
-            let value = crate::ui::plugin_editor::discrete_value(descriptor, index);
+            let value = descriptor.discrete_value(index);
             menu = menu.toggle(
                 self.format_param(descriptor, value),
                 MenuCommand::SetParamChoice { target, value },
-                // Compared as positions rather than as floats: a value read back out of a saved
-                // document is whatever survived the round trip, not necessarily the integer that
-                // went in.
-                current.round() as i64 == value.round() as i64,
+                selected == Some(index),
             );
         }
         menu
@@ -501,6 +478,109 @@ impl AurisApp {
         )
     }
 
+    /// The menu for one performance processor slot in a clip's chain.
+    pub(crate) fn performance_slot_menu(
+        &self,
+        anchor: Point<Pixels>,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        name: impl Into<SharedString>,
+    ) -> ContextMenu {
+        let enabled = self
+            .session
+            .clip_performance_slots(clip)
+            .ok()
+            .and_then(|slots| slots.iter().find(|s| s.id == slot))
+            .map(|s| s.enabled)
+            .unwrap_or(true);
+        ContextMenu::new(anchor, name)
+            .toggle(
+                self.t(Key::MenuEnabled),
+                MenuCommand::TogglePerformanceSlot { clip, slot },
+                enabled,
+            )
+            .separator()
+            .item(
+                self.t(Key::MenuMoveUp),
+                MenuCommand::MovePerformanceSlot {
+                    clip,
+                    slot,
+                    delta: -1,
+                },
+            )
+            .item(
+                self.t(Key::MenuMoveDown),
+                MenuCommand::MovePerformanceSlot {
+                    clip,
+                    slot,
+                    delta: 1,
+                },
+            )
+            .item(
+                self.t(Key::MenuRemove),
+                MenuCommand::RemovePerformanceSlot { clip, slot },
+            )
+            .separator()
+            .item(
+                self.t(Key::PerformHeading),
+                MenuCommand::ShowPerformancePicker { clip, at: anchor },
+            )
+    }
+
+    /// The menu of built-in performance processors that can be appended to `clip`.
+    pub(crate) fn performance_picker_menu(
+        &self,
+        anchor: Point<Pixels>,
+        clip: ClipId,
+    ) -> ContextMenu {
+        let is_drum = self
+            .project()
+            .midi_clip(clip)
+            .and_then(|(track_id, _)| self.project().track(track_id))
+            .is_some_and(|track| track.kind.is_drum());
+        let mut menu = ContextMenu::new(anchor, self.t(Key::PerformHeading));
+        for &kind in PerformanceKind::ALL {
+            if is_drum && kind == PerformanceKind::Pitch {
+                continue;
+            }
+            menu = menu.item(
+                self.performance_kind_label(kind),
+                MenuCommand::AddPerformanceSlot { clip, kind },
+            );
+        }
+        menu
+    }
+
+    /// The choice menu for a discrete parameter of a performance slot.
+    pub(crate) fn performance_param_choice_menu(
+        &self,
+        anchor: Point<Pixels>,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        kind: PerformanceKind,
+        descriptor: &ParamDescriptor,
+    ) -> ContextMenu {
+        let current = self
+            .session
+            .performance_param_value(clip, slot, descriptor.id)
+            .unwrap_or(descriptor.default)
+            .round() as usize;
+        let mut menu = ContextMenu::new(anchor, self.performance_param_label(kind, descriptor));
+        for (index, choice) in descriptor.choices.iter().enumerate() {
+            menu = menu.toggle(
+                self.performance_choice_label(kind, &descriptor.key, choice),
+                MenuCommand::SetPerformanceParam {
+                    clip,
+                    slot,
+                    param: descriptor.id,
+                    value: index as f32,
+                },
+                index == current,
+            );
+        }
+        menu
+    }
+
     /// Every track an effect could be keyed from, with a tick on the one it listens to now.
     ///
     /// The tracks that would close a loop are simply not here — the session leaves them out of
@@ -512,31 +592,16 @@ impl AurisApp {
         track: Option<TrackId>,
         slot: EffectSlotId,
     ) -> ContextMenu {
-        let current = self.session.effect_sidechain(track, slot);
-        let sources: Vec<(TrackId, String)> = self
-            .session
-            .sidechain_sources(track)
-            .into_iter()
-            .filter_map(|id| Some((id, self.project().track(id)?.name.clone())))
-            .collect();
-        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuSidechain)).toggle(
-            self.t(Key::MenuSidechainNone),
-            MenuCommand::SetEffectSidechain {
-                track,
-                slot,
-                source: None,
-            },
-            current.is_none(),
-        );
-        for (id, name) in sources {
+        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuSidechain));
+        for choice in sidechain_choices(&self.session, track, slot, self.language()) {
             menu = menu.toggle(
-                name,
+                choice.label,
                 MenuCommand::SetEffectSidechain {
                     track,
                     slot,
-                    source: Some(id),
+                    source: choice.source,
                 },
-                current == Some(id),
+                choice.checked,
             );
         }
         menu
@@ -563,8 +628,8 @@ impl AurisApp {
                 current.is_none(),
             )
             .separator();
-        for first in 0..channels {
-            let input = InputChannels::mono(first);
+        let (mono, stereo) = input_choices(channels);
+        for input in mono {
             menu = menu.toggle(
                 input_label(input),
                 MenuCommand::SetTrackInput {
@@ -579,8 +644,7 @@ impl AurisApp {
         }
         // Pairs from the odd-numbered channels only. An interface's stereo inputs are 1-2 and
         // 3-4; offering 2-3 as well would double the list to describe a cable nobody has.
-        for first in (0..channels.saturating_sub(1)).step_by(2) {
-            let input = InputChannels::stereo(first);
+        for input in stereo {
             menu = menu.toggle(
                 input_label(input),
                 MenuCommand::SetTrackInput {
@@ -634,39 +698,16 @@ impl AurisApp {
     /// [`Session::can_route`](auris_session::Session::can_route), the same rule the command that
     /// enforces it uses, so the list can never offer something the session would refuse.
     pub(crate) fn output_menu(&self, anchor: Point<Pixels>, track: TrackId) -> ContextMenu {
-        let current: Vec<Destination> = self
-            .project()
-            .track(track)
-            .map(|track| track.outputs.iter().map(|output| output.to).collect())
-            .unwrap_or_default();
-        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuRouteTo)).toggle(
-            self.t(Key::Master),
-            MenuCommand::ToggleTrackOutput(track, Destination::Master),
-            current.contains(&Destination::Master),
-        );
-        for (bus, name) in self.bus_names() {
-            // Greyed rather than left out: the list is every bus in the project, and a bus that
-            // silently went missing from it would look like a bus that had been deleted. The
-            // dimmed row is the answer to why this one cannot be chosen.
+        let mut menu = ContextMenu::new(anchor, self.t(Key::MenuRouteTo));
+        for choice in output_choices(&self.session, track, self.language()) {
             menu = menu.toggle_greyed_unless(
-                current.contains(&Destination::Bus(bus)) || self.session.can_route(track, bus),
-                name,
-                MenuCommand::ToggleTrackOutput(track, Destination::Bus(bus)),
-                current.contains(&Destination::Bus(bus)),
+                choice.enabled,
+                choice.label,
+                MenuCommand::ToggleTrackOutput(track, choice.to),
+                choice.checked,
             );
         }
         menu
-    }
-
-    /// Every bus in the project, by id and name.
-    ///
-    /// Collected rather than borrowed: a menu row owns its label, and the walk over the track list
-    /// has to finish before the menu is handed back.
-    fn bus_names(&self) -> Vec<(TrackId, SharedString)> {
-        self.session
-            .buses()
-            .map(|bus| (bus.id, SharedString::from(bus.name.clone())))
-            .collect()
     }
 
     /// The menu for one output's level row in the mixer.

@@ -18,6 +18,24 @@ pub(crate) struct ParkedQueue {
 }
 
 impl SongWorkshop {
+    pub(crate) fn check_draft_songs(
+        &self,
+        extra: Option<&std::path::PathBuf>,
+        lang: auris_i18n::Language,
+    ) -> Result<(), String> {
+        crate::ui::attachment_feedback::song_capacity(
+            self.snapshot
+                .as_ref()
+                .map_or(0, |s| s.document.inputs.len()),
+            self.queued
+                .iter()
+                .chain(self.in_flight.iter())
+                .flat_map(|brief| &brief.attachments),
+            self.references.attachments.iter().chain(extra),
+            lang,
+        )
+    }
+
     /// Keep the queue of the conversation just left, `left`, and take up the one of `opened`.
     pub(super) fn swap_queue(&mut self, left: String, opened: &str) {
         // A message in flight went to the conversation that was left, ahead of the switch.
@@ -51,7 +69,7 @@ impl SongWorkshop {
 
     /// Hand the next message of each idle conversation the user has left to that conversation.
     /// `true` when any went.
-    pub(super) fn dispatch_parked_queues(&mut self) -> bool {
+    pub(super) fn dispatch_parked_queues(&mut self, language: auris_i18n::Language) -> bool {
         let Some(snapshot) = &self.snapshot else {
             return false;
         };
@@ -73,6 +91,18 @@ impl SongWorkshop {
             let Some(message) = queue.queued.pop_front() else {
                 continue;
             };
+            if crate::ui::attachment_feedback::workshop(
+                &self.preferences,
+                &message.attachments,
+                language,
+            )
+            .is_err()
+            {
+                // Preserve the parked message until its owner chooses a compatible destination.
+                queue.queued.push_front(message);
+                queue.paused = true;
+                continue;
+            }
             if runtime.send(Command::SendTo(
                 thread.clone(),
                 message.text.clone(),
@@ -90,12 +120,7 @@ impl SongWorkshop {
     }
 }
 
-/// One message waiting for the workshop to be idle again.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct QueuedBrief {
-    pub(crate) text: String,
-    pub(crate) attachments: Vec<std::path::PathBuf>,
-}
+pub(crate) use auris_agent::workshop::QueuedBrief;
 
 impl AurisApp {
     /// Moves the composer's message into the queue, at the back or, to interrupt, the front.
@@ -123,6 +148,18 @@ impl AurisApp {
             .all(|path| s.references.attached_here.contains(path))
         {
             s.references.attachment_error = Some(Key::AgentQueueReattach.get(language).into());
+            return false;
+        }
+        if let Err(error) = s.check_draft_songs(None, language) {
+            s.references.attachment_error = Some(error);
+            return false;
+        }
+        if let Err(error) = crate::ui::attachment_feedback::workshop(
+            &s.preferences,
+            &s.references.attachments,
+            language,
+        ) {
+            s.references.attachment_error = Some(error);
             return false;
         }
         let message = QueuedBrief {
@@ -156,6 +193,16 @@ impl AurisApp {
         let Some(message) = s.queued.pop_front() else {
             return false;
         };
+        if let Err(error) = crate::ui::attachment_feedback::workshop(
+            &s.preferences,
+            &message.attachments,
+            self.language,
+        ) {
+            s.queued.push_front(message);
+            s.queue_paused = true;
+            s.references.attachment_error = Some(error);
+            return true;
+        }
         if !s.send(Command::Send(
             message.text.clone(),
             Box::new(s.preferences.clone()),
@@ -179,10 +226,21 @@ impl AurisApp {
         let Some(s) = &mut self.song_workshop else {
             return;
         };
-        let Some(message) = s.queued.remove(index) else {
+        // An unsendable replacement must not interrupt the current generation.
+        let Some(message) = s.queued.get(index) else {
             return;
         };
-        s.queued.push_front(message);
+        if let Err(error) = crate::ui::attachment_feedback::workshop(
+            &s.preferences,
+            &message.attachments,
+            self.language,
+        ) {
+            s.references.attachment_error = Some(error);
+            return;
+        }
+        if !QueuedBrief::prioritize(&mut s.queued, index) {
+            return;
+        }
         s.queue_paused = false;
         if s.busy() && !s.switching {
             s.stop();

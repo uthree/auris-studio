@@ -1,6 +1,8 @@
 //! VOICEVOX Engine's score-query and frame-synthesis HTTP pipeline.
 
 mod chunks;
+#[cfg(target_os = "android")]
+pub(crate) mod native;
 
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
@@ -530,15 +532,59 @@ fn response_error(endpoint: &str, status: u16, reader: impl Read) -> SingError {
     SingError::Inference(format!("VOICEVOX {endpoint}: HTTP {status}: {detail}"))
 }
 
-fn request_error(endpoint: &str, error: ureq::Error) -> SingError {
-    let reason = error.to_string();
+fn request_error(endpoint: &str, error: reqwest::Error) -> SingError {
+    let reason = error.without_url().to_string();
     SingError::Inference(format!(
         "VOICEVOX {endpoint}: Check that VOICEVOX Engine is running, then try again. {reason}"
     ))
 }
 
+async fn read_response(
+    request: reqwest::RequestBuilder,
+    endpoint: &str,
+    limit: usize,
+    resource: &'static str,
+) -> Result<Vec<u8>, SingError> {
+    let mut response = request
+        .send()
+        .await
+        .map_err(|e| request_error(endpoint, e))?;
+    let status = response.status();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| request_error(endpoint, e))?
+    {
+        if !status.is_success() {
+            bytes.extend_from_slice(&chunk[..chunk.len().min(8192 - bytes.len())]);
+            if bytes.len() == 8192 {
+                break;
+            }
+            continue;
+        }
+        let size = bytes.len().saturating_add(chunk.len());
+        if size > limit {
+            return Err(SingError::TooLarge {
+                resource,
+                observed: Some(size),
+                limit,
+            });
+        }
+        bytes
+            .try_reserve(chunk.len())
+            .map_err(|_| SingError::Allocation { resource })?;
+        bytes.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        return Err(response_error(endpoint, status.as_u16(), &bytes[..]));
+    }
+    Ok(bytes)
+}
+
 pub(crate) struct VoicevoxBackend {
     agent: ureq::Agent,
+    synthesis_client: std::sync::OnceLock<reqwest::Client>,
     config: VoicevoxConfig,
     info: VoiceInfo,
     path: PathBuf,
@@ -648,6 +694,17 @@ impl VoicevoxBackend {
 
     /// Observe bounded optional server metadata after synthesis; unavailable fields stay unknown.
     fn provenance_metadata(&self, endpoint: &str) -> Value {
+        #[cfg(target_os = "android")]
+        if crate::is_voicevox_core(&self.config.url) {
+            return match endpoint {
+                "/version" => json!("0.16.4"),
+                "/engine_manifest" => {
+                    json!({"name":"VOICEVOX CORE","generation":native::generation()})
+                }
+                "/singers" => native::voicevox_core_metas().unwrap_or(Value::Null),
+                _ => Value::Null,
+            };
+        }
         let metadata = (|| -> Option<Value> {
             let response = self
                 .agent
@@ -701,7 +758,10 @@ impl VoicevoxBackend {
                 "VOICEVOX names, URL, or style list exceed their practical limits".into(),
             ));
         }
-        if !config.url.starts_with("http://") && !config.url.starts_with("https://") {
+        if !crate::is_voicevox_core(&config.url)
+            && !config.url.starts_with("http://")
+            && !config.url.starts_with("https://")
+        {
             return Err(SingError::Metadata(
                 "VOICEVOX url must begin with http:// or https://".into(),
             ));
@@ -713,7 +773,7 @@ impl VoicevoxBackend {
         }
         let hop_length = output_hop(config.sample_rate, config.frame_rate)?;
         validate_audio_dimensions(config.sample_rate, hop_length, NAME)?;
-        let automatic_access_safe = loopback_url(&config.url);
+        let automatic_access_safe = crate::automatic_voicevox_url_safe(&config.url);
         if automatic && !automatic_access_safe {
             return Err(SingError::UnsafeAutomaticAccess {
                 reason: "automatic VOICEVOX synthesis requires a numeric loopback URL".into(),
@@ -759,6 +819,7 @@ impl VoicevoxBackend {
         };
         Ok(Self {
             agent,
+            synthesis_client: Default::default(),
             config,
             info,
             path: path.to_path_buf(),
@@ -768,24 +829,102 @@ impl VoicevoxBackend {
         })
     }
 
-    fn post_json(&self, endpoint: &str, style: u32, body: Value) -> Result<Value, SingError> {
+    // A singer can run on a GUI worker or inside an agent runtime. Keep network
+    // futures on one independent I/O worker and poll the caller's cancellation
+    // callback here, without moving the score or callback between threads.
+    fn post_with(
+        &self,
+        endpoint: &'static str,
+        style: u32,
+        body: Value,
+        limit: usize,
+        resource: &'static str,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<Vec<u8>, SingError> {
+        use std::sync::{LazyLock, mpsc};
+        use std::time::Duration;
+        static IO: LazyLock<std::io::Result<tokio::runtime::Runtime>> = LazyLock::new(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("voicevox-http")
+                .enable_all()
+                .build()
+        });
+        let io = IO
+            .as_ref()
+            .map_err(|e| SingError::Inference(e.to_string()))?;
+        let client = if let Some(client) = self.synthesis_client.get() {
+            client.clone()
+        } else {
+            let mut builder = reqwest::Client::builder();
+            // NativeActivity does not bundle the JVM platform verifier.
+            #[cfg(target_os = "android")]
+            {
+                builder = builder.tls_certs_only(
+                    webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                        .iter()
+                        .filter_map(|der| reqwest::Certificate::from_der(der).ok()),
+                );
+            }
+            if self.automatic_access_safe {
+                builder = builder
+                    .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none());
+            }
+            let client = builder.build().map_err(|e| request_error(endpoint, e))?;
+            self.synthesis_client.get_or_init(|| client).clone()
+        };
         let url = format!("{}{endpoint}?speaker={style}", self.config.url);
-        let response = self
-            .agent
-            .post(&url)
-            .send_json(body)
-            .map_err(|error| request_error(endpoint, error))?;
-        if !response.status().is_success() {
-            return Err(response_error(
-                endpoint,
-                response.status().as_u16(),
-                response.into_body().into_reader(),
-            ));
+        let request = client.post(url).json(&body);
+        drop(body);
+        let (send, receive) = mpsc::channel();
+        let job = io.spawn(async move {
+            let result = read_response(request, endpoint, limit, resource).await;
+            let _ = send.send(result);
+        });
+        loop {
+            match receive.recv_timeout(Duration::from_millis(80)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) if keep_going() => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    job.abort();
+                    return Err(SingError::Cancelled);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(SingError::Inference("VOICEVOX HTTP worker stopped".into()));
+                }
+            }
         }
-        let bytes = bounded_bytes(
-            response.into_body().into_reader(),
+    }
+
+    #[cfg(test)]
+    fn post_json(
+        &self,
+        endpoint: &'static str,
+        style: u32,
+        body: Value,
+    ) -> Result<Value, SingError> {
+        self.post_json_with(endpoint, style, body, &mut || true)
+    }
+
+    fn post_json_with(
+        &self,
+        endpoint: &'static str,
+        style: u32,
+        body: Value,
+        keep_going: &mut dyn FnMut() -> bool,
+    ) -> Result<Value, SingError> {
+        #[cfg(target_os = "android")]
+        if crate::is_voicevox_core(&self.config.url) {
+            return native::predict(endpoint, style, body);
+        }
+        let bytes = self.post_with(
+            endpoint,
+            style,
+            body,
             MAX_TEXT_BYTES,
             "VOICEVOX JSON response",
+            keep_going,
         )?;
         serde_json::from_slice(&bytes)
             .map_err(|error| SingError::Inference(format!("VOICEVOX {endpoint}: {error}")))
@@ -796,20 +935,8 @@ impl VoicevoxBackend {
         style: u32,
         query: Value,
         expected_samples: usize,
+        keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<Vec<u8>, SingError> {
-        let url = format!("{}/frame_synthesis?speaker={style}", self.config.url);
-        let response = self
-            .agent
-            .post(&url)
-            .send_json(query)
-            .map_err(|error| request_error("/frame_synthesis", error))?;
-        if !response.status().is_success() {
-            return Err(response_error(
-                "/frame_synthesis",
-                response.status().as_u16(),
-                response.into_body().into_reader(),
-            ));
-        }
         let limit = expected_samples
             .checked_mul(std::mem::size_of::<f32>())
             .and_then(|bytes| bytes.checked_add(WAV_HEADER_ALLOWANCE))
@@ -819,10 +946,17 @@ impl VoicevoxBackend {
                 limit: crate::limits::MAX_OUTPUT_SAMPLES * std::mem::size_of::<f32>()
                     + WAV_HEADER_ALLOWANCE,
             })?;
-        bounded_bytes(
-            response.into_body().into_reader(),
+        #[cfg(target_os = "android")]
+        if crate::is_voicevox_core(&self.config.url) {
+            return native::render(style, query, limit);
+        }
+        self.post_with(
+            "/frame_synthesis",
+            style,
+            query,
             limit,
             "VOICEVOX WAV response",
+            keep_going,
         )
     }
 
@@ -980,10 +1114,21 @@ impl CurveGenerator for VoicevoxBackend {
 
     fn generate_curves(
         &mut self,
+        frames: &SingerFrames,
+        score: &SingerScore,
+        speaker: u32,
+        seed: u64,
+    ) -> Result<CurvePrediction<Value>, SingError> {
+        self.generate_curves_with(frames, score, speaker, seed, &mut || true)
+    }
+
+    fn generate_curves_with(
+        &mut self,
         _frames: &SingerFrames,
         score: &SingerScore,
         speaker: u32,
         _seed: u64,
+        keep_going: &mut dyn FnMut() -> bool,
     ) -> Result<CurvePrediction<Value>, SingError> {
         let style = self
             .config
@@ -1013,10 +1158,11 @@ impl CurveGenerator for VoicevoxBackend {
         // connected first, then keep every rest that leaves the consonant enough room.
         let mut connected = padded.clone();
         bridge_rests(&mut connected, |_, _| true)?;
-        let mut query = self.post_json(
+        let mut query = self.post_json_with(
             "/sing_frame_audio_query",
             style.query_style_id,
             json!({ "notes": connected.notes }),
+            keep_going,
         )?;
         let mut curves_changed = preserve_syllables(&mut query)?;
         validate_query_timing(&mut query, expected)?;
@@ -1030,16 +1176,24 @@ impl CurveGenerator for VoicevoxBackend {
         if curves_changed {
             // Recalculate acoustics for the corrected phoneme timeline without
             // predicting durations again and losing the correction.
-            query["f0"] = self.post_json(
+            if !keep_going() {
+                return Err(SingError::Cancelled);
+            }
+            query["f0"] = self.post_json_with(
                 "/sing_frame_f0",
                 style.query_style_id,
                 json!({ "score": padded, "frame_audio_query": query }),
+                keep_going,
             )?;
             validate_query_timing(&mut query, expected)?;
-            query["volume"] = self.post_json(
+            if !keep_going() {
+                return Err(SingError::Cancelled);
+            }
+            query["volume"] = self.post_json_with(
                 "/sing_frame_volume",
                 style.query_style_id,
                 json!({ "score": padded, "frame_audio_query": query }),
+                keep_going,
             )?;
         }
         validate_query_timing(&mut query, expected)?;
@@ -1055,6 +1209,11 @@ impl SingingBackend for VoicevoxBackend {
         let mut settings =
             BTreeMap::from([("frame_rate".into(), self.config.frame_rate.to_string())]);
         if let Some(style) = self.config.styles.get(speaker as usize) {
+            // Preserve the configured display label even if the track switches voices later.
+            let label = style.name.trim();
+            if !label.is_empty() && label.len() <= 512 && !label.contains(char::is_control) {
+                settings.insert("voicevox_style_name".into(), label.to_owned());
+            }
             settings.insert("query_style_id".into(), style.query_style_id.to_string());
             settings.insert("decode_style_id".into(), style.decode_style_id.to_string());
         }
@@ -1154,6 +1313,15 @@ impl SingingBackend for VoicevoxBackend {
         &self.path
     }
 
+    fn voicevox_style_ids(&self, speaker: u32) -> Option<(u32, u32)> {
+        let style = self.config.styles.get(speaker as usize)?;
+        Some((style.query_style_id, style.decode_style_id))
+    }
+
+    fn uses_voicevox_core(&self) -> bool {
+        crate::is_voicevox_core(&self.config.url)
+    }
+
     fn automatic_access_safe(&self) -> bool {
         self.automatic_access_safe
     }
@@ -1178,6 +1346,10 @@ impl SingingBackend for VoicevoxBackend {
         seed: u64,
         progress: &mut dyn FnMut(usize, usize) -> bool,
     ) -> Result<crate::SingingRender, SingError> {
+        #[cfg(target_os = "android")]
+        let _models = crate::is_voicevox_core(&self.config.url)
+            .then(native::render_guard)
+            .transpose()?;
         validate_frames(frames)?;
         let score = score.ok_or_else(|| SingError::Unsupported {
             backend: NAME,
@@ -1208,7 +1380,7 @@ impl SingingBackend for VoicevoxBackend {
         }
         // Before the cache is checked: telling whether the Engine is still the one that filled
         // the cache asks the Engine itself. Only a loopback Engine is one Auris could start.
-        if self.automatic_access_safe {
+        if self.automatic_access_safe && !crate::is_voicevox_core(&self.config.url) {
             crate::wake_voicevox(&self.config.url)?;
         }
         let hop = self.info.hop_length as usize;
@@ -1404,7 +1576,8 @@ impl VoicevoxBackend {
         if !progress(0, 2) {
             return Err(SingError::Cancelled);
         }
-        let prepared = self.prepare_curves(frames, score, speaker, seed)?;
+        let prepared =
+            self.prepare_curves_with(frames, score, speaker, seed, &mut || progress(0, 2))?;
         let padding = prepared.leading_frames;
         let query_frames = prepared.pitch_hz.len();
         let expected = checked_sample_count(query_frames, hop, "VOICEVOX decoded audio")?;
@@ -1427,7 +1600,7 @@ impl VoicevoxBackend {
         if !progress(1, 2) {
             return Err(SingError::Cancelled);
         }
-        let wav = self.synthesize(decode_style, query, expected)?;
+        let wav = self.synthesize(decode_style, query, expected, &mut || progress(1, 2))?;
         if !progress(2, 2) {
             return Err(SingError::Cancelled);
         }
@@ -1848,6 +2021,7 @@ mod tests {
             .unwrap()
             .provenance
             .unwrap();
+        assert_eq!(frozen.settings["voicevox_style_name"], "Fixture");
         assert_eq!(frozen.identity.model.id.value.as_deref(), Some("model-a"));
         assert_eq!(second.identity.model.id.value.as_deref(), Some("model-b"));
         assert_eq!(first.provenance.as_ref(), Some(&frozen));
@@ -2326,7 +2500,7 @@ mod tests {
             stream.write_all(&vec![0; limit + 1]).unwrap();
         });
         let error = backend
-            .synthesize(2, json!({}), expected_samples)
+            .synthesize(2, json!({}), expected_samples, &mut || true)
             .expect_err("streamed byte after the derived limit must be rejected");
         assert!(matches!(
             error,
@@ -2336,6 +2510,55 @@ mod tests {
             }
         ));
         server.join().unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn cancelling_stalled_prediction_or_audio_closes_the_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let path = temp_connection();
+        let config = connection(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            24_000,
+            93.75,
+            json!([{"name":"Style","query_style_id":1,"decode_style_id":2}]),
+        );
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let backend = VoicevoxBackend::load(&path, Acceleration::Cpu, false).unwrap();
+        for audio in [false, true] {
+            let socket = listener.try_clone().unwrap();
+            let (started, ready) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                read_request(&mut stream);
+                if audio {
+                    stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\nRIFF")
+                        .unwrap();
+                }
+                started.send(()).unwrap();
+                stream
+                    .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                    .unwrap();
+                match stream.read(&mut [0; 1]) {
+                    Ok(0) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => (),
+                    other => panic!("expected a closed request, got {other:?}"),
+                }
+            });
+            let mut proceed = || ready.try_recv().is_err();
+            let error = if audio {
+                backend
+                    .synthesize(2, json!({}), 100, &mut proceed)
+                    .unwrap_err()
+            } else {
+                backend
+                    .post_json_with("/sing_frame_audio_query", 1, json!({}), &mut proceed)
+                    .unwrap_err()
+            };
+            assert!(matches!(error, SingError::Cancelled), "{error}");
+            server.join().unwrap();
+        }
         std::fs::remove_file(path).unwrap();
     }
 
@@ -2415,6 +2638,63 @@ mod tests {
                     lyric: (*lyric).into(),
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn cancelling_during_rest_repair_skips_remaining_engine_requests() {
+        for stop_after in [1, 2] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let path = temp_connection();
+            let config = connection(
+                &format!("http://{}", listener.local_addr().unwrap()),
+                24_000,
+                93.75,
+                json!([{"name":"Style","query_style_id":6000,"decode_style_id":3002}]),
+            );
+            std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+            let mut backend = VoicevoxBackend::load(&path, Acceleration::Cpu, false).unwrap();
+            std::fs::remove_file(path).unwrap();
+            let score = test_score(&[(23, "す"), (2, ""), (25, "な"), (20, ""), (25, "か")]);
+            let frames = SingerFrames {
+                hop_seconds: backend.info.hop_seconds(),
+                inventory: vec!["a".into()],
+                phonemes: vec![0; 95],
+                f0_hz: vec![220.0; 95],
+                energy: vec![1.0; 95],
+            };
+            let stopped = std::sync::atomic::AtomicBool::new(false);
+            thread::scope(|scope| {
+                let server = scope.spawn(|| {
+                    for step in 1..=stop_after {
+                        let (mut stream, _) = listener.accept().unwrap();
+                        let request = read_request(&mut stream);
+                        let response = if step == 1 {
+                            assert!(request.starts_with("POST /sing_frame_audio_query?"));
+                            let phones = [(82,"pau"),(12,"s"),(21,"u"),(4,"n"),(37,"a"),(8,"k"),(25,"a"),(94,"pau")];
+                            json!({"f0": vec![220.0;283], "volume": vec![0.5;283],
+                                "phonemes": phones.into_iter().map(|(n,p)| json!({"phoneme":p,"frame_length":n})).collect::<Vec<_>>()})
+                        } else {
+                            assert!(request.starts_with("POST /sing_frame_f0?"));
+                            json!(vec![220.0;283])
+                        };
+                        if step == stop_after {
+                            stopped.store(true, Ordering::Release);
+                        }
+                        answer(&mut stream, "application/json", &serde_json::to_vec(&response).unwrap());
+                    }
+                });
+                let result = backend.sing_render_with(&frames, Some(&score), 0, 0, &mut |_, _| {
+                    !stopped.load(Ordering::Acquire)
+                });
+                server.join().unwrap();
+                assert!(matches!(result, Err(SingError::Cancelled)));
+                listener.set_nonblocking(true).unwrap();
+                assert_eq!(
+                    listener.accept().unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+            });
         }
     }
 

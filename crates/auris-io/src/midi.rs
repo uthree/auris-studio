@@ -2802,7 +2802,7 @@ mod tests {
             .unwrap();
         clip.start = Ticks(240);
         clip.loop_end = Ticks(4500);
-        clip.transforms = vec![
+        clip.transforms = auris_core::slots_from_transforms([
             auris_core::NoteTransform::Ghost {
                 settings: auris_core::GhostNotes {
                     density: 1.0,
@@ -2829,7 +2829,7 @@ mod tests {
                     ..auris_core::Expression::default()
                 },
             },
-        ];
+        ]);
         let mut expected: Vec<_> = clip
             .sounding_notes_with_meter(120.0, project.signatures.clone())
             .map(|note| {
@@ -3039,13 +3039,16 @@ mod tests {
     fn generated_pitch_round_trips_with_explicit_range_and_precedes_the_attack() {
         let mut project = project_with(vec![Note::new(60, Ticks::ZERO, Ticks(1920))], Ticks(1920));
         let clip = project.tracks[0].kind.as_instrument().unwrap().clips[0].id;
-        project.midi_clip_mut(clip).unwrap().transforms = vec![auris_core::NoteTransform::Pitch {
-            settings: auris_core::PitchPerformance {
-                scoop: 3.0,
-                fall: 6.0,
-                ..auris_core::PitchPerformance::default()
-            },
-        }];
+        project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms([auris_core::NoteTransform::Pitch {
+                settings: auris_core::PitchPerformance {
+                    scoop: 3.0,
+                    fall: 6.0,
+                    ..auris_core::PitchPerformance::default()
+                },
+            }]);
         let bytes = write_midi_bytes(&project, &[]).unwrap();
         let smf = Smf::parse(&bytes).unwrap();
         let events = &smf.tracks[1];
@@ -3078,7 +3081,7 @@ mod tests {
             Ticks(3840),
         );
         let clip = project.tracks[0].kind.as_instrument().unwrap().clips[0].id;
-        project.midi_clip_mut(clip).unwrap().transforms = vec![
+        project.midi_clip_mut(clip).unwrap().set_transforms([
             auris_core::NoteTransform::Pedal { amount: 1.0 },
             auris_core::NoteTransform::Pitch {
                 settings: auris_core::PitchPerformance {
@@ -3086,7 +3089,7 @@ mod tests {
                     ..auris_core::PitchPerformance::default()
                 },
             },
-        ];
+        ]);
         let imported = round_trip(&project);
         let track = &imported.tracks[0];
         assert!(track.controllers[&64].iter().any(|p| p.value > 0.9));
@@ -3113,12 +3116,12 @@ mod tests {
                 let clip = project.midi_clip_mut(clip).unwrap();
                 clip.notes = vec![Note::new(60, Ticks::ZERO, Ticks::QUARTER)];
                 if index == wide {
-                    clip.transforms = vec![auris_core::NoteTransform::Pitch {
+                    clip.set_transforms([auris_core::NoteTransform::Pitch {
                         settings: auris_core::PitchPerformance {
                             scoop: 3.0,
                             ..auris_core::PitchPerformance::default()
                         },
-                    }];
+                    }]);
                 } else if index == narrow {
                     clip.bend = vec![CurvePoint {
                         at: Ticks::ZERO,

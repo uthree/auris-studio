@@ -191,10 +191,11 @@ fn pitch_report(
     with_glide.loop_end = clip.loop_end;
     with_glide.bend = clip.bend.clone();
     with_glide.controllers = clip.controllers.clone();
-    with_glide.transforms = stack.to_vec();
+    with_glide.set_transforms(stack.iter().cloned());
     let mut without_glide = with_glide.clone();
     if glide_requested {
-        without_glide.transforms[stage_index] = disable_glide(&stack[stage_index]).unwrap();
+        without_glide.transforms[stage_index].transform =
+            disable_glide(&stack[stage_index]).unwrap();
     }
     final_notes.retain(|note| note.start < span);
     for note in &mut final_notes {
@@ -231,7 +232,7 @@ fn pitch_report(
     let mut generated_curves = serde_json::Map::new();
     generated_curves.insert("bend".into(), glide.clone());
     let mut without_bend = with_glide.clone();
-    if let NoteTransform::Pitch { settings } = &mut without_bend.transforms[stage_index] {
+    if let NoteTransform::Pitch { settings } = &mut without_bend.transforms[stage_index].transform {
         settings.scoop = 0.0;
         settings.vibrato = 0.0;
         settings.fall = 0.0;

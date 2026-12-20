@@ -142,6 +142,9 @@ fn load_artwork(
         Some(BackendKind::Voicevox) => {
             let connection =
                 read_voicevox_connection(&source.path, source.speaker.as_deref(), source.track)?;
+            if auris_singer::is_voicevox_core(&connection.url) {
+                return Ok(None);
+            }
             if source.automatic && !automatic_voicevox_url_safe(&connection.url) {
                 return Err(SingerPortraitError::Invalid(
                     "automatic VOICEVOX artwork access is limited to the loopback host".into(),
@@ -182,6 +185,17 @@ struct EngineStyleInfo {
     portrait: Option<String>,
     #[serde(default)]
     icon: Option<String>,
+}
+
+impl crate::VoicevoxConnection {
+    /// Fetch the selected portrait after the user confirms this exact Engine and speaker.
+    /// Call on a worker thread. The connection file is never reopened during this request.
+    pub fn fetch_confirmed_portrait(&self) -> Result<Option<VoicePortrait>, SingerPortraitError> {
+        if auris_singer::is_voicevox_core(&self.url) {
+            return Ok(None);
+        }
+        fetch_voicevox_artwork(&self.url, self.decode_style_id, Artwork::Portrait)
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +706,21 @@ mod tests {
         assert_eq!(selected.speaker(), Some("Selected"));
         assert_eq!(selected.path(), file.0);
         assert_eq!(selected.backend(), Some(BackendKind::Voicevox));
+    }
+
+    #[test]
+    fn confirmed_portrait_uses_the_displayed_engine_even_if_the_file_changes() {
+        let (root, server) = serve(vec![
+            ok(SINGERS),
+            ok(r#"{"portrait":"/_resources/main","style_infos":[]}"#),
+            ok(PNG),
+        ]);
+        let file = VoiceFile::new(&root);
+        let connection = read_voicevox_connection(&file.0, Some("Selected"), TrackId(1)).unwrap();
+        std::fs::write(&file.0, b"invalid").unwrap();
+        let portrait = connection.fetch_confirmed_portrait().unwrap().unwrap();
+        assert_eq!(portrait.bytes().as_ref(), PNG);
+        assert!(server.join().unwrap()[1].contains("speaker_uuid=performer"));
     }
 
     #[test]
