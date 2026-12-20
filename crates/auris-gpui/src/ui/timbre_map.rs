@@ -232,7 +232,6 @@ impl AurisApp {
 
     /// Gives the keyboard to the map's search box, and takes it from the window's other fields.
     fn focus_timbre_search(&mut self, window: &mut gpui::Window) {
-        self.agent_chat.focused = None;
         self.library_search_focused = false;
         self.timbre_map.search_focused = true;
         window.focus(self.timbre_search_input.focus_handle());
@@ -752,7 +751,7 @@ impl AurisApp {
             .into_any_element()
     }
 
-    fn attach_timbre_to_chat(&mut self) {
+    fn attach_timbre_to_chat(&mut self, cx: &mut Context<Self>) {
         let Some(sound) = self
             .timbre_map
             .map
@@ -763,15 +762,11 @@ impl AurisApp {
             return;
         };
         let value = auris_session::music_reference::sound_reference(&self.session, &sound);
-        match self.attach_agent_music_reference(&value, &format!("sound-{}", sound.name)) {
-            Ok(()) => {
-                self.close_timbre_map();
-                if self.song_workshop.is_none() {
-                    self.panels.show(crate::dock::Panel::Agent);
-                }
-            }
-            Err(error) => self.timbre_map.error = Some(error),
-        }
+        let snippet = serde_json::to_string(&value)
+            .map(|json| format!("[Auris sound reference: {json}] "))
+            .unwrap_or_else(|_| format!("[Auris sound: {}] ", sound.name));
+        self.close_timbre_map();
+        self.agent_terminal_send_prompt(&snippet, cx);
     }
 
     fn adopt_timbre(&mut self) {
@@ -1710,10 +1705,10 @@ impl AurisApp {
                     )
                     .child(
                         Button::new("timbre-attach-chat", self.t(Key::AgentSoundAttach))
-                            .disabled(selected.is_none() || !self.can_attach_agent_music())
+                            .disabled(selected.is_none())
                             .full_width()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.attach_timbre_to_chat();
+                                this.attach_timbre_to_chat(cx);
                                 cx.notify();
                             })),
                     )

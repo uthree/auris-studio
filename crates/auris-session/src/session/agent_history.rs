@@ -5,6 +5,11 @@ use crate::live_agent::HistoryOperation;
 
 pub(super) struct AgentRequest {
     id: u64,
+    /// Document revision when the request started (checked on completion to decide whether the
+    /// request changed the song and should keep a post-agent version).
+    start_revision: u64,
+    /// Document revision after the most recent agent step (checked on the next step to detect
+    /// intervening human edits).
     revision: u64,
     interrupted: bool,
     /// What the user asked for, kept with the versions on either side of the request.
@@ -24,6 +29,7 @@ impl Session {
         self.agent_request_serial = self.agent_request_serial.wrapping_add(1);
         let request = AgentRequest {
             id: self.agent_request_serial,
+            start_revision: self.revision,
             revision: self.revision,
             interrupted: false,
             note: request.trim().to_owned(),
@@ -41,7 +47,7 @@ impl Session {
     /// A request that changed the song leaves a version of what it made.
     pub fn end_agent_request(&mut self) {
         if let Some(request) = self.agent_request.take()
-            && request.revision != self.revision
+            && request.start_revision != self.revision
         {
             self.keep_version(
                 crate::versions::Author::Agent,
@@ -49,6 +55,13 @@ impl Session {
                 &request.note,
             );
         }
+        self.last_record = None;
+    }
+
+    /// Closes an active agent request without writing a post-agent version (for example when a
+    /// human edit or undo intervened before an external MCP edit burst timed out).
+    pub fn discard_agent_request(&mut self) {
+        self.agent_request = None;
         self.last_record = None;
     }
 

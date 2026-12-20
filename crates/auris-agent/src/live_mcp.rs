@@ -199,6 +199,7 @@ impl ServerHandler for LiveTools {
 pub(crate) struct LiveMcp {
     pub(crate) url: String,
     pub(crate) token: String,
+    expects_tools: bool,
     active: Arc<AtomicBool>,
     failure: CancellationToken,
     catalog_ready: CancellationToken,
@@ -208,6 +209,7 @@ pub(crate) struct LiveMcp {
 
 impl LiveMcp {
     pub(crate) async fn start(host: ToolHost) -> Result<Self, String> {
+        let expects_tools = !host.offered().is_empty();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| e.to_string())?;
@@ -264,12 +266,19 @@ impl LiveMcp {
         Ok(Self {
             url,
             token,
+            expects_tools,
             active,
             failure,
             catalog_ready,
             cancellation,
             task,
         })
+    }
+
+    /// Returns whether this MCP server advertises at least one live tool (false when every tool
+    /// is intentionally withheld, such as the read-only Workshop Director planner).
+    pub(crate) fn expects_tools(&self) -> bool {
+        self.expects_tools
     }
 
     /// Wait until the authenticated client has requested the live tool catalogue.

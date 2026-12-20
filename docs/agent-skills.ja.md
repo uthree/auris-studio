@@ -6,9 +6,9 @@
 <a id="auris-composition-skill"></a>
 ## Auris の作曲スキル
 
-`auris-composition` は、歌詞のあるオリジナル曲やゲーム／映像向けの音楽を作る際に、コーディングエージェントが Auris Studio を使う場面と手順を示します。編集可能なスコア、歌声合成、ループする楽曲、テーマ、場面転換用の曲、プレビュー、レンダリング、ステム、数値で確認できる納品前の検査を扱います。[歌声ワークフロー](../skills/auris-composition/references/vocals.md)では、歌詞とメロディーの開発、声の選択、CLI／MCPでの合成、曲全体のカバレッジ確認を説明します。スキルはデスクトップアプリとは別に配布され、アプリをインストールまたは更新するものではありません。
+`auris-composition` は、歌詞のあるオリジナル曲やゲーム／映像向けの音楽を作る際に、コーディングエージェントが Auris Studio を使う場面と手順を示します。既定ではライブデスクトップ MCP（[`auris-mcp --live`](live-mcp.md)）を優先し、`live_launch` で Auris Studio の GUI ウィンドウを立ち上げてリアルタイムに編集・試聴・Undo できるようにしたうえで、GUI を使えない環境では保存済みファイル MCP やヘッドレス CLI へフォールバックします。[歌声ワークフロー](../skills/auris-composition/references/vocals.md)では、歌詞とメロディーの開発、声の選択、CLI／MCPでの合成、曲全体のカバレッジ確認を説明します。スキルはデスクトップアプリとは別に配布され、アプリをインストールまたは更新するものではありません。
 
-音楽を納品するときは、[作曲後のアレンジ工程](../skills/auris-composition/references/arrangement.md)も実施します。アレンジは Auris の CLI／MCP ツールで行い、その結果を確認します。作成済みのメロディーと歌詞は保護されます。スキルのリファレンスが扱うのは Auris の操作方法です。作曲・編曲の技法は [composition techniques](composition-techniques.md) にあり、インストール済みのビルドの `search_documentation` で引けます。デスクトップのエージェントとスキルは、同じ文章を読むことになります。
+スキルは内蔵エージェントと同じ FreeHand＋Auris 固有要点の方針を採り、過度なフェーズ縛りを外してメロディー作成・編曲・音色・ミキサー調整を柔軟に行き来し、音声入力対応モデルでは `listen` で聴きながら仕上げます。作成済みのメロディーと歌詞は保護されます。スキルのリファレンスが扱うのは Auris の操作方法で、作曲・編曲の細かな技法は [composition techniques](composition-techniques.md) にあり、インストール済みのビルドの `search_documentation` で必要なときに引けます。
 
 Codex の全プロジェクトで使う場合は、`skills` CLI でインストールします。
 
@@ -45,7 +45,7 @@ npx skills add uthree/auris-studio --skill auris-sound-design -a codex -g -y
 <a id="auris-runtime-prerequisite"></a>
 ## Auris 本体の準備
 
-[リリースページ](https://github.com/uthree/auris-studio/releases)から Auris Studio を別途インストールするか、ソースからビルドしてください。スキルが提供するのはエージェント向けの手順だけです。`auris`、`auris-mcp`、SoundFont ライブラリ、デスクトップアプリは含まれません。画面を使わずに CLI を操作する前に、`auris --help` が動くことを確認してください。`auris` が PATH にない場合、macOS では `/Applications/Auris Studio.app/Contents/MacOS/auris` または `~/Applications/Auris Studio.app/Contents/MacOS/auris`、Windows では `%LOCALAPPDATA%\Programs\Auris Studio\auris.exe` を使います。`auris-mcp` も同じディレクトリにあります。MCP を使う場合は、ホストの MCP 設定から `auris-mcp` を起動できることを確認してください。スキルは不足している実行ファイルを自動ではインストールしません。見つからない場合はリリースページから導入してください。
+[リリースページ](https://github.com/uthree/auris-studio/releases)から Auris Studio を別途インストールするか、ソースからビルドしてください。スキルが提供するのはエージェント向けの手順だけです。`auris`、`auris-mcp`、SoundFont ライブラリ、デスクトップアプリは含まれません。画面を使わずに CLI を操作する前に、`auris --help` が動くことを確認してください。`auris` が PATH にない場合、macOS では `/Applications/Auris Studio.app/Contents/MacOS/auris` または `~/Applications/Auris Studio.app/Contents/MacOS/auris`、Windows では `%LOCALAPPDATA%\Programs\Auris Studio\auris.exe` を使います。`auris-mcp` も同じディレクトリにあります。MCP を使う場合は、`auris mcp setup` を一度実行するとインストール済みの外部エージェント（Codex・Claude Desktop・Antigravity・OpenCode・T3 Code）へ `auris-live`（`auris-mcp --live`）を一括登録・修復できます（またはホストの MCP 設定から `auris-mcp --live` を起動できるよう設定してください）。スキルは不足している実行ファイルを自動ではインストールしません。見つからない場合はリリースページから導入してください。
 
 <a id="mcp-composition-group"></a>
 ## MCP のツールグループ

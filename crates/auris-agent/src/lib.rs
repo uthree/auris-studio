@@ -30,8 +30,19 @@ pub mod song_authoring;
 pub mod song_ideas;
 pub mod timbre_names;
 pub mod workshop;
+/// Shared loopback protocol for external MCP clients (`auris-mcp --live`).
+pub use toolbox::live_bridge;
 /// The chat's composition commands, which the desktop turns into assignments.
 pub use toolbox::phase_commands::PhaseCommand;
+
+/// Generates a 256-bit random hex bearer token for the desktop's local live bridge.
+pub fn live_bridge_token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -1820,9 +1831,8 @@ mod tests {
     }
 
     #[test]
-    fn the_common_core_keeps_safety_contracts_and_leaves_music_to_the_phases() {
+    fn the_common_core_keeps_safety_and_auris_craft_without_phase_rules() {
         let core = default_system_prompt();
-        // The musical guidance arrives with each phase's instructions, not in the core.
         assert!(!core.contains(MUSICAL_DESIGN_INSTRUCTIONS));
         assert!(
             core.len() < 4500,
@@ -1830,15 +1840,18 @@ mod tests {
             core.len()
         );
         for contract in [
-            "inspect_project",
             "read_notes",
             "expected_revision",
             "0..1",
-            "production_record",
+            "guitar_amp",
+            "set_performance",
+            "normalize_mix",
             "Human listening",
-            "enter_phase",
         ] {
             assert!(core.contains(contract), "Missing {contract}");
+        }
+        for removed in ["enter_phase", "production_record", "phase_instructions"] {
+            assert!(!core.contains(removed), "Unexpected phase rule {removed}");
         }
     }
     use super::*;

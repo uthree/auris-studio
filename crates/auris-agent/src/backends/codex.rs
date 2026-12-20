@@ -661,7 +661,7 @@ async fn conversation(
             json!({"threadId":thread_id,"limit":100}),
         )
         .await?;
-    validate_servers(&servers)?;
+    validate_servers(&servers, mcp.expects_tools())?;
     bridge.emit(json!({"event":"ready","model":prefs.model}));
     let mut context = resume.opening_context(&memory, resumed.as_deref());
     while let Some(line) = bridge.receive().await {
@@ -716,7 +716,7 @@ async fn conversation(
     Ok(())
 }
 
-fn validate_servers(servers: &Value) -> Result<(), String> {
+fn validate_servers(servers: &Value, expect_tools: bool) -> Result<(), String> {
     if !servers["nextCursor"].is_null() {
         return Err("Cannot verify the complete Codex MCP catalog".into());
     }
@@ -727,7 +727,7 @@ fn validate_servers(servers: &Value) -> Result<(), String> {
     for server in servers {
         let count = server["tools"].as_object().map_or(0, |tools| tools.len());
         if server["name"] == "auris_live" {
-            live_found = count > 0;
+            live_found = count > 0 || !expect_tools;
         } else if count > 0 {
             return Err(
                 "Codex exposed an unrelated MCP server; refusing to start the conversation".into(),
@@ -1374,12 +1374,24 @@ mod tests {
     #[test]
     fn unrelated_mcp_tools_and_missing_live_tools_refuse_startup() {
         let live = json!({"name":"auris_live","tools":{"add_track":{}}});
-        assert!(validate_servers(&json!({"data":[live.clone()],"nextCursor":null})).is_ok());
+        assert!(validate_servers(&json!({"data":[live.clone()],"nextCursor":null}), true).is_ok());
         assert!(
-            validate_servers(&json!({"data":[live,{"name":"other","tools":{"shell":{}}}]}))
-                .is_err()
+            validate_servers(
+                &json!({"data":[live,{"name":"other","tools":{"shell":{}}}]}),
+                true
+            )
+            .is_err()
         );
-        assert!(validate_servers(&json!({"data":[]})).is_err());
+        assert!(validate_servers(&json!({"data":[]}), true).is_err());
+        let empty_live = json!({"name":"auris_live","tools":{}});
+        assert!(
+            validate_servers(
+                &json!({"data":[empty_live.clone()],"nextCursor":null}),
+                true
+            )
+            .is_err()
+        );
+        assert!(validate_servers(&json!({"data":[empty_live],"nextCursor":null}), false).is_ok());
     }
 
     async fn reply(writer: &mut (impl AsyncWrite + Unpin), value: Value) {
@@ -1685,7 +1697,7 @@ mod tests {
             )
             .await
             .unwrap();
-        validate_servers(&status).unwrap();
+        validate_servers(&status, true).unwrap();
         let live = status["data"]
             .as_array()
             .unwrap()

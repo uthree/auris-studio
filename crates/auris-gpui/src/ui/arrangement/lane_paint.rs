@@ -254,9 +254,16 @@ pub(super) fn paint_lane(
                 theme.text_faint
             };
             paint::clipped(window, visible, |window| match &clip.content {
-                ClipContent::Notes(notes) => {
+                ClipContent::Notes { notes, glissandi } => {
                     if !lane.spectrogram {
-                        paint::clip_notes(window, content_bounds, notes, clip.length, ink);
+                        paint::clip_notes(
+                            window,
+                            content_bounds,
+                            notes,
+                            glissandi,
+                            clip.length,
+                            ink,
+                        );
                     }
                 }
                 ClipContent::Waveform {

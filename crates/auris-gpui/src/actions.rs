@@ -220,6 +220,24 @@ actions!(
         ToggleLog,
         /// Show or hide the agent conversation.
         ToggleAgent,
+        /// Open Codex Desktop in a new thread bound to this open Auris Studio project.
+        OpenInCodexDesktop,
+        /// Open Claude Desktop in a new thread bound to this open Auris Studio project.
+        OpenInClaudeDesktop,
+        /// Open Antigravity Desktop in a new thread bound to this open Auris Studio project.
+        OpenInAntigravityDesktop,
+        /// Open OpenCode Desktop in a new session bound to this open Auris Studio project.
+        OpenInOpenCodeDesktop,
+        /// Open T3 Code in a new thread bound to this open Auris Studio project.
+        OpenInT3Code,
+        /// Open Codex CLI in a new terminal window bound to this open Auris Studio project.
+        OpenInCodexCli,
+        /// Open Claude Code CLI in a new terminal window bound to this open Auris Studio project.
+        OpenInClaudeCodeCli,
+        /// Open Antigravity CLI (`agy`) in a new terminal window bound to this open Auris Studio project.
+        OpenInAntigravityCli,
+        /// Open OpenCode CLI (`opencode`) in a new terminal window bound to this open Auris Studio project.
+        OpenInOpenCodeCli,
         /// Show or hide the song's history.
         ToggleHistory,
         /// Show or hide the strip of section names above the arrangement.
@@ -599,6 +617,15 @@ bindable! {
         // the conversation is typed into, a panel whose key is a letter would be a panel that
         // reopens itself while somebody writes about it.
         "view.agent",           GroupView,      CmdShowAgent,          "secondary-alt-a" => ToggleAgent;
+        "window.open_codex_desktop",       MenuWindow, CmdOpenInCodexDesktop,       "" => OpenInCodexDesktop;
+        "window.open_claude_desktop",      MenuWindow, CmdOpenInClaudeDesktop,      "" => OpenInClaudeDesktop;
+        "window.open_antigravity_desktop", MenuWindow, CmdOpenInAntigravityDesktop, "" => OpenInAntigravityDesktop;
+        "window.open_opencode_desktop",    MenuWindow, CmdOpenInOpenCodeDesktop,    "" => OpenInOpenCodeDesktop;
+        "window.open_t3_code",             MenuWindow, CmdOpenInT3Code,             "" => OpenInT3Code;
+        "window.open_codex_cli",           MenuWindow, CmdOpenInCodexCli,           "" => OpenInCodexCli;
+        "window.open_claude_code_cli",     MenuWindow, CmdOpenInClaudeCodeCli,      "" => OpenInClaudeCodeCli;
+        "window.open_antigravity_cli",     MenuWindow, CmdOpenInAntigravityCli,     "" => OpenInAntigravityCli;
+        "window.open_opencode_cli",        MenuWindow, CmdOpenInOpenCodeCli,        "" => OpenInOpenCodeCli;
         // Z for the arrow Undo turns on: this is where the edits it walked back from, and every
         // version before them, are found again.
         "view.history",         GroupView,      CmdShowHistory,        "secondary-alt-z" => ToggleHistory;
@@ -935,7 +962,6 @@ pub fn install_bindings(cx: &mut App, bindings: impl IntoIterator<Item = KeyBind
     cx.bind_keys(bindings);
     cx.bind_keys(crate::ui::rhythm_grid::key_bindings());
     cx.bind_keys(crate::ui::widgets::key_bindings());
-    cx.bind_keys(crate::ui::agent_chat::model_key_bindings());
     // Keymap replacement must retain the native read-only text editing commands.
     cx.bind_keys([
         KeyBinding::new(

@@ -695,9 +695,6 @@ impl AurisApp {
             )
             // On the way down, before the input under the pointer takes the press for itself.
             .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                // One field in the window types at a time; the agent panel's is the other one
-                // that lives in a panel rather than a sheet.
-                this.agent_chat.focused = None;
                 this.library_search_focused = true;
                 window.focus(this.library_search_input.focus_handle());
                 cx.notify();

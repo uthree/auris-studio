@@ -16,6 +16,9 @@
 //!
 //! `AURIS_TRIAL_GUIDANCE=bare` composes the baseline instead: the user's words and how to work
 //! the tools, without the director's assignment, the phases or the send-backs.
+//! `AURIS_TRIAL_GUIDANCE=freehand` runs the minimal FreeHand-style harness: tool contract, raw
+//! user request, initial project/voice snapshots, live resource meter, and audio-listening note
+//! when supported, with no musical rules, genre pages, phases or send-backs.
 //! `AURIS_TRIAL_REQUEST` replaces the user's last message before the round, so the same theme
 //! can be asked for in other words; the logged direction is kept unless the director is asked
 //! again.
@@ -48,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let thread = PathBuf::from(args.next().ok_or(usage)?);
     let id: u64 = args.next().ok_or(usage)?.parse()?;
     let output = PathBuf::from(args.next().ok_or(usage)?);
+    let output = std::path::absolute(&output).unwrap_or(output);
     if output.exists() {
         return Err(format!("{} exists; choose a new folder", output.display()).into());
     }
@@ -117,6 +121,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let chosen = direction.clone();
     let guidance = match std::env::var("AURIS_TRIAL_GUIDANCE").as_deref() {
         Ok("bare") => Guidance::Bare,
+        Ok("freehand") => Guidance::Freehand,
         Ok("full") | Err(_) => Guidance::Full,
         Ok(other) => return Err(format!("unknown AURIS_TRIAL_GUIDANCE {other}").into()),
     };

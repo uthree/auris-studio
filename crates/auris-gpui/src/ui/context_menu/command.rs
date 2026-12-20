@@ -64,33 +64,6 @@ pub enum MenuCommand {
     LintShow(String),
     /// Adds this ignore rule to the project.
     LintIgnore(auris_session::lint::LintSuppression),
-    /// Rename an exact project-local song conversation.
-    WorkshopThreadRename(String),
-    /// Archive or restore an exact project-local song conversation.
-    WorkshopThreadArchive(String, bool),
-    /// Ask before permanently deleting an exact song conversation.
-    WorkshopThreadDelete(String),
-    /// Opens a reference score draft, optionally from the selected MIDI clip.
-    ComposerMelody(bool),
-    /// Attaches a MIDI file to the current conversation.
-    ComposerMidi,
-    /// Opens the chord reference prompt for the current conversation.
-    ComposerChords,
-    /// Opens the sound map to attach an instrument choice.
-    ComposerSound,
-    /// Selects a model for the new-song draft.
-    WorkshopModel(usize),
-    /// Refreshes the new-song model catalogue.
-    WorkshopRefreshModels,
-    /// Copies the Markdown source of the message captured when its menu opened.
-    CopyAgentMarkdown(String),
-    /// A command scoped to the conversation identified when the menu opened.
-    AgentConversation {
-        /// Stable conversation identity.
-        id: String,
-        /// Rename, archive or delete.
-        action: String,
-    },
     /// Changes the piano roll's grid without changing the arrangement or document.
     PianoRollGrid(auris_session::PianoRollGrid),
     /// Selects relative or absolute positioning for note drags.
@@ -398,6 +371,17 @@ pub enum MenuCommand {
     NewAudioTrack,
     /// Append a bus.
     NewBusTrack,
+    /// Selects a discovered director model (and its provider route) in AI Workshop.
+    WorkshopModel(usize),
+    /// Re-scans available providers and models for the AI Workshop director dropdown.
+    WorkshopRefreshModels,
+    /// Selects which embedded CLI subagent composes parallel candidates in AI Workshop.
+    WorkshopSubagentCli(auris_session::ExternalAgentApp),
+    /// Selects the reasoning effort passed to composer CLI agents (workshop subagents and the
+    /// embedded/external CLI launcher). The workshop director stays fixed at medium effort.
+    ComposerEffort(auris_session::ReasoningEffort),
+    /// Opens the active project in an external GUI or CLI coding agent window.
+    OpenExternalAgent(auris_session::ExternalAgentApp),
     /// Straighten a clip out, taking one of its curves off entirely.
     ClearCurve {
         /// Whose curve.
@@ -1043,12 +1027,6 @@ impl AurisApp {
                 self.reveal_lint(&id);
                 cx.notify();
             }
-            MenuCommand::CopyAgentMarkdown(text) => {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            }
-            MenuCommand::AgentConversation { id, action } => {
-                self.conversation_menu_command(id, &action, cx)
-            }
             MenuCommand::PianoRollGrid(grid) => {
                 self.settings.piano_roll_grid = grid;
                 self.remember_note_snap();
@@ -1318,21 +1296,13 @@ impl AurisApp {
             MenuCommand::NewSingerTrack => self.add_singer_track(),
             MenuCommand::NewAudioTrack => self.add_audio_track(),
             MenuCommand::NewBusTrack => self.add_bus_track(),
-            MenuCommand::WorkshopModel(index) => self.choose_workshop_model(index),
-            MenuCommand::WorkshopThreadRename(id) => self.rename_workshop_thread(id, cx),
-            MenuCommand::WorkshopThreadArchive(id, archived) => {
-                self.archive_workshop_thread(id, archived, cx)
+            MenuCommand::WorkshopModel(index) => self.choose_cli_workshop_model(index, cx),
+            MenuCommand::WorkshopRefreshModels => self.refresh_cli_workshop_models(cx),
+            MenuCommand::WorkshopSubagentCli(cli) => {
+                self.agent_terminal.selected_cli = cli;
             }
-            MenuCommand::WorkshopThreadDelete(id) => self.ask_delete_workshop_thread(id, cx),
-            MenuCommand::WorkshopRefreshModels => self.refresh_workshop_models(),
-            MenuCommand::ComposerMelody(selection) => self.start_midi_draft(selection),
-            MenuCommand::ComposerMidi => self.choose_midi_attachment(cx),
-            MenuCommand::ComposerChords => self.open_agent_chords(),
-            MenuCommand::ComposerSound => {
-                if self.can_attach_agent_music() {
-                    self.timbre_map.open = true;
-                }
-            }
+            MenuCommand::ComposerEffort(effort) => self.choose_composer_effort(effort, cx),
+            MenuCommand::OpenExternalAgent(app) => self.open_in_external_agent(app, cx),
 
             MenuCommand::ClearCurve { clip, which } => {
                 self.session.clear_curve(clip, which);

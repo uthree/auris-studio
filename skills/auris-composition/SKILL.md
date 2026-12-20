@@ -1,68 +1,55 @@
 ---
 name: auris-composition
-description: Compose, arrange, synthesize vocals, render, and verify music with Auris Studio for original songs with lyrics or game/video background music, themes, cues, and stems. Use the installed Auris CLI/MCP tools; do not activate for unrelated audio editing or music discussion.
+description: Compose, arrange, synthesize vocals, mix, render, and verify music in Auris Studio — launching the live desktop window over `auris-mcp --live` by default so the user can watch, audition, and collaborate in real time, with headless CLI/MCP fallback. Use for original songs with lyrics, instrumental tracks, game/video BGM, themes, cues, and stems; do not activate for unrelated audio editing or music discussion.
 ---
 
 # Auris Composition
 
-Use this skill for original songs with lyrics and synthesized singing, or when a game or video request needs original music, a musical cue, a looping background track, a transition, or delivery stems. Decide to invoke Auris when the request benefits from an editable score and repeatable renders, even if the user did not name Auris. State the musical role, duration, loop/ending behavior, delivery format, and any constraints before writing.
+Use this skill for original songs with lyrics and synthesized singing, or when a game or video request needs original music, a musical cue, a looping background track, a transition, or delivery stems. Invoke Auris whenever the request benefits from an editable score and repeatable renders, even if the user did not name Auris.
 
-## Choose the Auris door
+## Choose the Auris door (live GUI first)
 
-- Prefer the live Auris MCP tools when a desktop session is open and the result belongs in the current project. Keep edits in the Auris session so undo, revisions, and the open document remain coherent.
-- Use `auris` for headless or scripted work. Use MCP note-editing tools to author expressive parts and `auris render` for WAV/stems. Look for the executable on PATH, then in the installed app: `/Applications/Auris Studio.app/Contents/MacOS/` or `~/Applications/Auris Studio.app/Contents/MacOS/` on macOS, and `%LOCALAPPDATA%\Programs\Auris Studio\` on Windows. Those directories contain `auris` and `auris-mcp` (with `.exe` on Windows). Do not auto-install, download, or replace binaries during a creative task; if neither is present, direct the user to the Auris release page.
-- Use `auris-mcp` when the caller already provides an MCP server configuration. The desktop's live agent has a separate catalog and may omit `list_progressions`; discover the live names before calling them.
+- **Default: live desktop window (`auris-mcp --live`)**. Whenever live MCP tools (`live_launch`, `live_windows`, `live_project`) are available on a desktop host, open and work directly in the **Auris Studio GUI window** so the user can see tracks, piano roll edits, and mixer changes live, audition them immediately, and undo any step with `Ctrl+Z` / `Cmd+Z`:
+  1. Call `live_windows` to see if Auris Studio is already running with an open tab.
+  2. For a **new piece**, call `live_launch` with `new_project: true` (or `live_project` `{ action: "new" }` if Auris Studio is already open).
+  3. For an **existing `.auris` file**, target its open tab if listed, otherwise call `live_launch` with `project: "<path>"` (or `live_project` `{ action: "open", path }`).
+  4. When multiple tabs are open, pass `window` (tab ID, path, or title) on every live call so edits land on the right tab.
+  5. Save at meaningful milestones and before finishing via `live_project` (`save` or `save_as`).
+- **Fallback: headless (`auris-mcp` saved-project mode or `auris` CLI)**. Use headless mode only when live tools are unavailable, there is no desktop display (SSH/CI), or the user explicitly asks for headless/batch processing. Look for binaries on `PATH`, then `/Applications/Auris Studio.app/Contents/MacOS/` or `~/Applications/Auris Studio.app/Contents/MacOS/` on macOS, and `%LOCALAPPDATA%\Programs\Auris Studio\` on Windows. Do not auto-install, download, or replace binaries during a creative task; if missing, point the user to the Auris release page.
 
-Use the existing Codex or Claude Code environment and installed Auris tools for the complete workflow. Inspect notes, render, measure, and make justified musical repairs before delivery. Do not install, discover, or invoke external music evaluators as part of composing. Use available Auris instruments; synthesized singing additionally needs a suitable installed voice.
+Read [workflow.md](references/workflow.md) for concrete tool sequences, [vocals.md](references/vocals.md) for songs with lyrics/singing, [arrangement.md](references/arrangement.md) for deeper arrangement checks, and [delivery.md](references/delivery.md) for game loops, video timing, stems, and loudness targets. Use `tool_help` instead of guessing schemas, and call `search_documentation` on demand for Auris-specific features or musical techniques.
 
-## Before the first phase
+## How to work (FreeHand + Auris craft)
 
-1. Translate the brief into a short musical contract: purpose, emotional arc, reference-free style words, tempo, key or mode, duration in bars/seconds, instrumentation, loop points, and deliverables. Ask only for missing decisions that materially change the result; otherwise choose conservative defaults and record them.
-2. If an existing project is in scope, inspect it first and use its stable project/track/clip IDs plus any revision fields required by the chosen operation. Add a new cue track or clip when the request is additive; do not replace the project behind the user's back. Check for existing names, occupied ranges, and routing collisions before writing. For an empty score with no clips, `create_project` is sufficient to start; it creates a default instrument track. Use `setup_tracks` when several named tracks should be created atomically.
-3. Choose the song's genre and usage with `edit_timeline` `set_style`, leaving out one that none of the listed values fits, and read their pages with `search_documentation` (for example "Genre: Jazz" or "Usage: Loop background music"). The guidance follows them, and so do `melody_shape`, `arrangement_shape` and `lint_project`: a loop or a cue is not asked for an intro and an outro, an ambient or jazz piece is not asked for a lifted chorus, and so on.
-4. Convert requested seconds to an integer bar count at the chosen tempo and meter. If (for example) a 45-second loop cannot land exactly on a bar boundary, choose the nearest musical length or adjust tempo and report the tradeoff. Make loop start/end explicit.
+Work fluidly as a musician rather than following rigid phase gates — move freely between melody, harmony, instrumentation, performance, and mix as the music asks for it. Keep the user's visible window legible from early on:
 
-Then work in three phases. Each phase fixes what the earlier ones decided: change it only by going back to the phase that owns it, because the user asked or a concrete error requires it. A local fix is done in the phase that owns what is being fixed, inside the requested scope. Read [workflow.md](references/workflow.md) when choosing a command. Each phase ends with a short technique index; `search_documentation` (in the MCP and live tool catalogs) with a technique's name returns how to make that move with the Auris tools. The musical guidance lives there, in the installed build's documentation, and not in this skill's references, which cover operating Auris.
-
-## Phase 1: score
-
-Decide what the song is: form, tempo and meter, key and chords per section, lyrics, the foreground melody, and its voice.
-
-- For a new vocal song, establish lyrics and word groups, then each section's chords and form, before placing clips. An instrumental starts with form and harmony; honor an explicitly motif-first or groove-first brief. Write tempo/meter and named section ranges with their harmony into the document, not only into audible notes.
-- Before writing the foreground, look up Pitch skeleton, Phrase contour and climax, and Motif repetition and development with `search_documentation`. Establish a short identity-bearing phrase and its intended landing before expanding the form; a scale or chord-tone list alone is not a melodic plan. Make the chorus arrive: higher on average than the section before it, the song's highest notes, a hook that leaps.
-- Use `read_notes` before `edit_notes`. Choose pitch, onset, duration and velocity yourself for the melody. Do not use rule-based melody generators, procedural note-writing scripts or frozen recipes as a substitute. Code may serialize explicitly authored notes or copy an authored motif.
-- For songs with lyrics or synthesized singing, read [vocals.md](references/vocals.md) before writing. It covers lyric/melody fit, complete song form, voice prerequisites, synthesis and checking every sung section. Sing the melody in this phase, so the score is checked with its words before it is arranged.
-- Add one plain guide part (piano or pad chords) so the score can be heard.
-- Done when sections cover the song, every section has harmony, the foreground is written, and every sung section has a current take. For a new song, go straight on to the arrangement and the mix and deliver the finished song; do not stop here to offer the demo. Stop at the score only when the user asked for the score alone (a demo, a melody, lyrics or chords) or the request is a local fix to an existing song's score.
-
-Techniques: Section roles; Pitch skeleton; Phrase contour and climax; Chorus lift; Motif repetition and development; Lyrics that develop; The chorus hook in the intro; Drop chorus (落ちサビ); Last-chorus key change (ラスサビ転調); Singable range.
-
-## Phase 2: arrangement
-
-Dress the fixed score: sounds, backing parts, drums, performance and transitions. The foreground's notes, lyrics and timing, the harmony, the sections and the tempo map stay as the score left them.
-
-- Follow [arrangement.md](references/arrangement.md). Perform a deliberate arrangement pass even when generators have already written backing; a generated accompaniment is a starting point, not proof the pass is complete.
-- Choose each track's sound for its role. Decide which parts support or answer the foreground, give each part its own register, introduce purposeful entrances, exits and handoffs, add SFX only when they serve the scene or transition, and shape section contrasts and transitions.
-- `generate_phrase` writes a take of any part (a lead on a singer track too), started from `settings` such as `density`, a pitch `range`, a grid `rhythm` and `swing`; read what it wrote and edit it note by note where the song needs something else. Use performance controls for feel without rewriting notes. Typed notes play exactly on the grid until a performance stage moves them: give every part you wrote, the foreground included, a starting feel from `performance_presets` (list it with the clip for a `suggested_preset`) and tune it from there. Swing is the song's feel, not seasoning: a straight song stays straight, and a swung song swings every part alike, vocal included.
-- Apply justified changes, read them back, and compare affected passages with the earlier version. Replace or remove the guide part. If the arrangement already serves the brief, record the concrete reasons instead of forcing changes. Add the inserts that complete a chosen sound when you choose it: an electric guitar is a dry pickup until `auris.fx.guitar_amp` follows it, and the style page's Arrangement section names the others. A rough fader balance is fine here; mixing processing belongs to the mix.
-
-Techniques: Part roles and registers; Role palettes; Subtract before adding; Voicings out of the voice; Bass and inner voices; Kick and bass together; Fills and crashes at transitions; Build-up and break; More in verse 2; Copy, then vary; Performance controls; Sounds that need an insert; Generated takes are drafts.
-
-## Phase 3: mix and delivery
-
-Balance the finished arrangement and deliver it. Notes, sounds and performance stay as the arrangement left them.
-
-- Read [delivery.md](references/delivery.md) when the request includes game-loop integration, video timing, stems, or loudness requirements.
-- Finish the mix with the actual synthesized voice; preview-voice levels are provisional. Adjust track levels, panning and competing registers for foreground intelligibility first, then use supported EQ, dynamics and reverb/delay returns each for a stated purpose. The style page's Mix section names the effects, the space and the loudness its genre wants; keep the inserts that complete a sound, and give the song one or two shared spaces rather than a reverb on every track. Master normalization alone is not track balancing. If the existing balance works, record the concrete evidence rather than forcing processing.
-- Check transitions, tails and headroom, and verify the full mix after the last edit. A preview is a quick structural/listening candidate; a final delivery requires a full render and `verify_render` (or equivalent measurement) against the requested duration, peak, loudness, and ending. Use Auris's local `inspect_audio`/`analyze` for measurable checks. If your model takes audio input, `listen` delivers rendered bars to you to hear, and `compare_to` gives before and after; if you cannot hear audio, do not call it, and never claim to have heard what did not reach you. A successful render or numeric report is not proof that the cue is musically suitable; deliver the audio for the user's listening, and do not let missing subjective feedback block delivery.
-- Deliver the requested audio plus the editable project/source, settings, seed, loop/trim notes, and a concise verification report including meaningful arrangement decisions. Keep generated files in the user-requested project directory. Never overwrite unrelated assets.
-
-Techniques: Volume and pan first; Low cut on everything but the bass; Insert order; Choosing a space; Kick-triggered sidechain; Reverb and delay returns for the voice; Bus processing; Section automation; normalize_mix last.
+1. **Agree on a concise musical plan**: role (song, loop BGM, cue, transition), mood/arc, tempo, meter, key/mode, bar length (converting requested seconds to an integer bar count at the chosen tempo, with explicit loop points if looping), instrumentation, and deliverables. Ask only when a missing choice materially changes the result; otherwise pick musical defaults and state them.
+2. **Put the skeleton on screen early**: inspect any existing project first (`live_context`, `inspect_project`). Set tempo, meter, named sections, and chord progression (`edit_timeline`, `edit_harmony`), and create named tracks with `setup_tracks` (or add a dedicated track/clip on an existing song without overwriting user material).
+3. **Author expressive music directly**:
+   - Use stable numeric track and clip IDs from `inspect_project` (a track ID cannot address a clip). Always call `read_notes` before `edit_notes` and pass `expected_revision` back. Musical coordinates are 1-based song bar, 1-based fractional beat (`1`, `1.5`, `2.25`), `length_beats`, and normalized `velocity` (`0..1`).
+   - Write melodies, hooks, counterlines, basslines, and distinctive fills yourself with `edit_notes` rather than leaning on procedural generators. If you draft simple chord backing, arpeggios, or basic drum pulses with `generate_phrase`, read the notes back and tailor them to the song.
+   - Give sections clear musical contrast (register, density, entrances/exits, transitions, and chorus lift when the genre calls for it).
+4. **Auris instruments & performance**:
+   - Use `search_instruments` to pick real `sound_id` values suited to each role and genre.
+   - `auris.physical.electric_guitar` is a dry pickup signal — insert `auris.fx.guitar_amp` on its track for rock/pop electric guitar tones, and set `finger_noise: 0` via `set_instrument_params` unless string-scrape texture is wanted.
+   - Match drum kits to the genre (`auris.synth.drumkit`, `auris.synth.chip_drums`, or SoundFont drumkits).
+   - Apply `set_performance` presets (`lead_guitar`, `strummed_guitar`, `bass`, `drums`, `piano`, `strings`, etc.) so typed notes breathe naturally instead of sounding uniformly quantized. Keep swing consistent across parts when the song swings.
+5. **Vocals (when lyrics/singing are requested)**:
+   - Read [vocals.md](references/vocals.md) before authoring sung lines. Check installed voices with `list_voices` and assign one with `set_singer_voice`.
+   - For Japanese lyrics, run `analyze_lyrics` so moras and readings match note counts (`っ` is a rest; long vowels share or tie notes), assign with `write_lyrics`, synthesize with `sing`, and verify `take_state: "current"` and full section coverage via `inspect_singer`.
+6. **Mix, listen, and refine**:
+   - Use `mixer_graph` for track gains, stereo panning, insert EQ/compression/amp, and shared reverb/delay return buses (never stack heavy 100% wet inline reverb on every track).
+   - Check levels and common issues with `mix_balance` and `lint_project` (`audio: true`), and finish loudness with `normalize_mix`.
+   - **Listen by ear when your client supports audio blocks**: call `listen` on key sections (and `compare_to` for before/after) and refine what actually sounds off. If your client cannot receive audio, do not call `listen` and never claim to have heard the render.
+   - In live GUI mode, you can call `live_transport` (`seek` / `play`) at milestones so the user can audition the open window directly on their speakers.
+7. **Save and deliver**:
+   - Save the open live project (`live_project` `save` / `save_as`) so the `.auris` folder on disk matches the window.
+   - When audio files, loops, stems, or video timelines are requested, run `render` and check every deliverable with `verify_render` (and `inspect_audio` where useful). Report the saved project path, rendered files, key musical settings, seed, and actual measurements concisely.
 
 ## Boundaries
 
-- Do not silently replace a user's authored melody, lyrics, harmony, or project structure. Preview or create a new clip/track for alternatives; apply a destructive replacement only when explicitly requested.
-- Do not claim that a cue loops, is loudness-compliant, or is synchronized until the corresponding boundary or measurement was checked. Report unknowns honestly.
-- Keep randomness reproducible with an explicit seed. Regeneration is a new take; preserve the prior take until the user chooses one.
-- Prefer the Auris project/render path for sound generation. Do not fabricate a successful tool call, audio file, instrument, plugin, or listening result.
-- If Auris or its requested backend is unavailable, explain the missing capability and offer an editable fallback rather than silently switching providers.
+- Do not silently replace a user's authored melody, lyrics, harmony, or project structure. Use a new clip/track for alternatives unless destructive replacement was explicitly requested.
+- Do not install, discover, or invoke external music evaluators as part of composing.
+- Do not claim that a cue loops seamlessly, meets loudness targets, or was heard unless the corresponding check or listening step actually occurred.
+- Keep randomness reproducible with explicit seeds, and never fabricate a tool call, instrument, voice, file, or measurement.
+- If Auris or a requested voice/backend is unavailable, state what is missing honestly instead of silently switching providers.

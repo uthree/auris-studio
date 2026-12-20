@@ -813,6 +813,53 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                             actions::PreviousProjectTab,
                             "view.previous_tab",
                         ),
+                        MenuRow::Separator,
+                        command(
+                            t(Key::CmdOpenInCodexDesktop),
+                            actions::OpenInCodexDesktop,
+                            "window.open_codex_desktop",
+                        ),
+                        command(
+                            t(Key::CmdOpenInClaudeDesktop),
+                            actions::OpenInClaudeDesktop,
+                            "window.open_claude_desktop",
+                        ),
+                        command(
+                            t(Key::CmdOpenInAntigravityDesktop),
+                            actions::OpenInAntigravityDesktop,
+                            "window.open_antigravity_desktop",
+                        ),
+                        command(
+                            t(Key::CmdOpenInOpenCodeDesktop),
+                            actions::OpenInOpenCodeDesktop,
+                            "window.open_opencode_desktop",
+                        ),
+                        command(
+                            t(Key::CmdOpenInT3Code),
+                            actions::OpenInT3Code,
+                            "window.open_t3_code",
+                        ),
+                        MenuRow::Separator,
+                        command(
+                            t(Key::CmdOpenInCodexCli),
+                            actions::OpenInCodexCli,
+                            "window.open_codex_cli",
+                        ),
+                        command(
+                            t(Key::CmdOpenInClaudeCodeCli),
+                            actions::OpenInClaudeCodeCli,
+                            "window.open_claude_code_cli",
+                        ),
+                        command(
+                            t(Key::CmdOpenInAntigravityCli),
+                            actions::OpenInAntigravityCli,
+                            "window.open_antigravity_cli",
+                        ),
+                        command(
+                            t(Key::CmdOpenInOpenCodeCli),
+                            actions::OpenInOpenCodeCli,
+                            "window.open_opencode_cli",
+                        ),
                     ]),
             )
             .collect(),

@@ -237,25 +237,6 @@ impl Bridge {
         )
     }
 
-    /// Pre-seed the live document snapshot and mark the current phase's instructions delivered
-    /// when a phase worker's opening prompt already carries both.
-    pub(crate) fn seed_phase_context(
-        &self,
-        document: Value,
-        delivered: Option<Phase>,
-        ceiling: Option<Phase>,
-    ) -> Result<(), String> {
-        self.with_production(
-            |state| {
-                state.document = document;
-                state.delivered_instructions = delivered;
-                state.phase_ceiling = ceiling;
-                Ok(())
-            },
-            false,
-        )
-    }
-
     /// What the phase in force keeps fixed, for the owner to hold an edit to.
     pub(crate) fn phase_lock(&self) -> Result<Option<auris_session::phase::Lock>, String> {
         self.with_production(|state| Ok(state.record.lock()), false)

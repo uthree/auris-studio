@@ -116,8 +116,14 @@ impl AurisApp {
             String::new()
         };
         let mut draft = Draft::new(title, self.t(Key::IssueTemplate).to_owned(), environment);
-        let prompts = self.issue_prompt_snapshot();
-        // The chat panel's editable fields are initialized lazily when it opens.
+        let prompts = if self.settings.agent.system_prompt.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "Custom agent instructions:\n{}",
+                bounded(&self.settings.agent.system_prompt, 4000)
+            )
+        };
         let prefs = self.settings.agent.clone();
         let theme = self.theme.clone();
         let language = self.language();
@@ -1047,7 +1053,6 @@ mod tests {
             this.settings.agent.backend = "rig".into();
             this.settings.agent.model = "report-fixture".into();
             assert!(this.settings.agent.is_configured());
-            assert!(!this.agent_chat.preferences().is_configured());
             this.open_issue_report(None, cx);
         });
         let handle = app.read_with(cx, |this, _| this.issue_report_window.unwrap());

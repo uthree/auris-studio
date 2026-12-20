@@ -16,6 +16,7 @@ mod app;
 mod appearance;
 mod cargo_install;
 mod dock;
+mod external_agent;
 mod gestures;
 // The window itself, driven from `cargo test`. Test-only: it exists to be compiled with
 // gpui's test platform, which is a dev-dependency and so is not in the shipped binary.
@@ -25,6 +26,7 @@ mod harness;
 mod i18n;
 mod issue_report_window;
 mod keymap;
+mod live_bridge;
 mod logbook;
 mod menu;
 mod native_window;
@@ -52,6 +54,16 @@ use dock::PanelLayout;
 use menu::{MenuState, menus};
 
 fn main() {
+    // If Auris Studio was launched from an Electron-hosted parent (for example an IDE terminal or
+    // MCP bridge), `ELECTRON_RUN_AS_NODE=1` may be inherited. Leaving it in our environment causes
+    // Electron desktop apps launched via `cx.open_url` (such as Antigravity Desktop or Claude
+    // Desktop) to boot in Node mode and crash immediately.
+    if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
+        // SAFETY: `main` has not spawned any threads yet.
+        unsafe {
+            std::env::remove_var("ELECTRON_RUN_AS_NODE");
+        }
+    }
     if let Some(code) = auris_session::handle_drum_probe_worker() {
         std::process::exit(code);
     }
@@ -93,6 +105,7 @@ fn main() {
         ));
 
         project_windows::install(cx);
+        live_bridge::install(cx);
         let window = project_windows::create(cx).expect("could not open the main window");
         window
             .update(cx, |tabs, _, cx| {

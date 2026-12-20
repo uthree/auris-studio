@@ -1,6 +1,6 @@
 //! Shared painting primitives for the arrangement canvas.
 
-use auris_session::prelude::{FadeCurve, Note, Ticks};
+use auris_session::prelude::{FadeCurve, Glissando, Note, Ticks};
 
 #[cfg(target_os = "android")]
 use crate::gpui;
@@ -52,23 +52,74 @@ pub(super) fn clip_title_strip(
     );
 }
 
+/// Pitch range spanning all written notes and drawn glissando lines in a clip.
+fn thumbnail_pitch_range(notes: &[Note], glissandi: &[Glissando]) -> Option<(f32, f32)> {
+    let mut lowest = f32::INFINITY;
+    let mut highest = f32::NEG_INFINITY;
+    for note in notes {
+        let pitch = f32::from(note.pitch);
+        lowest = lowest.min(pitch);
+        highest = highest.max(pitch);
+    }
+    for line in glissandi.iter().filter(|line| line.is_drawn()) {
+        if let Some((lo, hi)) = line.pitch_range() {
+            lowest = lowest.min(lo);
+            highest = highest.max(hi);
+        }
+    }
+    (lowest <= highest).then_some((lowest, highest))
+}
+
+/// Projects a glissando's points into clip-thumbnail coordinates on the same vertical scale as the
+/// clip's notes, centered vertically on each pitch's note band.
+fn glissando_thumbnail_points(
+    line: &Glissando,
+    bounds: Bounds<Pixels>,
+    clip_length: Ticks,
+    lowest: f32,
+    highest: f32,
+) -> Option<Vec<Point<Pixels>>> {
+    if !line.is_drawn() || line.end() <= Ticks::ZERO || line.start() >= clip_length {
+        return None;
+    }
+    let span = (highest - lowest).max(1.0);
+    let usable = f32::from(bounds.size.height) - 4.0;
+    let note_height = (usable / (span + 1.0)).clamp(1.0, 6.0);
+    let x_scale = f32::from(bounds.size.width) / clip_length.0 as f32;
+    let points = line
+        .path
+        .iter()
+        .map(|p| {
+            let x = f32::from(bounds.origin.x) + p.at.0 as f32 * x_scale;
+            let from_top = (highest - p.value) / span;
+            let y = f32::from(bounds.origin.y)
+                + 2.0
+                + from_top * (usable - note_height)
+                + note_height * 0.5;
+            point(px(x), px(y))
+        })
+        .collect();
+    Some(points)
+}
+
 /// Paints the MIDI thumbnail inside a clip, below its title strip.
 pub(super) fn clip_notes(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     notes: &[Note],
+    glissandi: &[Glissando],
     clip_length: Ticks,
     color: Hsla,
 ) {
-    if notes.is_empty() || clip_length.0 <= 0 || bounds.size.height <= px(6.0) {
+    if clip_length.0 <= 0 || bounds.size.height <= px(6.0) {
         return;
     }
+    let Some((lowest, highest)) = thumbnail_pitch_range(notes, glissandi) else {
+        return;
+    };
 
-    let (lowest, highest) = notes.iter().fold((u8::MAX, u8::MIN), |(lo, hi), note| {
-        (lo.min(note.pitch), hi.max(note.pitch))
-    });
     // Give a single-pitch clip a nominal range so its notes land mid-height instead of at 0/0.
-    let span = (highest.saturating_sub(lowest)).max(1) as f32;
+    let span = (highest - lowest).max(1.0);
     let usable = f32::from(bounds.size.height) - 4.0;
     let note_height = (usable / (span + 1.0)).clamp(1.0, 6.0);
     let x_scale = f32::from(bounds.size.width) / clip_length.0 as f32;
@@ -80,7 +131,7 @@ pub(super) fn clip_notes(
         let visible_length = (note.length.0).min(clip_length.0 - note.start.0).max(1);
         let x = f32::from(bounds.origin.x) + note.start.0 as f32 * x_scale;
         let width = (visible_length as f32 * x_scale).max(1.5);
-        let from_top = (highest - note.pitch) as f32 / span;
+        let from_top = (highest - f32::from(note.pitch)) / span;
         let y = f32::from(bounds.origin.y) + 2.0 + from_top * (usable - note_height);
         window.paint_quad(fill(
             Bounds {
@@ -89,6 +140,26 @@ pub(super) fn clip_notes(
             },
             color,
         ));
+    }
+
+    for line in glissandi {
+        let Some(points) = glissando_thumbnail_points(line, bounds, clip_length, lowest, highest)
+        else {
+            continue;
+        };
+        let mut iter = points.into_iter();
+        let (Some(first), Some(second)) = (iter.next(), iter.next()) else {
+            continue;
+        };
+        let mut path = gpui::PathBuilder::stroke(px(1.5));
+        path.move_to(first);
+        path.line_to(second);
+        for at in iter {
+            path.line_to(at);
+        }
+        if let Ok(built) = path.build() {
+            window.paint_path(built, color);
+        }
     }
 }
 
@@ -256,5 +327,83 @@ pub(super) fn clip_fades(
             )
             .corner_radii(Corners::all(handle / 2.0)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auris_session::prelude::{CurvePoint, GlissandoId, PitchClasses};
+
+    #[test]
+    fn thumbnail_pitch_range_includes_notes_and_glissandi() {
+        assert_eq!(thumbnail_pitch_range(&[], &[]), None);
+
+        let note = Note::new(60, Ticks(0), Ticks(480));
+        assert_eq!(
+            thumbnail_pitch_range(std::slice::from_ref(&note), &[]),
+            Some((60.0, 60.0))
+        );
+
+        let gliss = Glissando::new(
+            GlissandoId(1),
+            (Ticks(0), 48.0),
+            (Ticks(960), 84.0),
+            PitchClasses::WHITE,
+        );
+        assert_eq!(
+            thumbnail_pitch_range(&[], std::slice::from_ref(&gliss)),
+            Some((48.0, 84.0))
+        );
+        assert_eq!(thumbnail_pitch_range(&[note], &[gliss]), Some((48.0, 84.0)));
+    }
+
+    #[test]
+    fn glissando_thumbnail_points_align_with_note_centers_and_clip_bounds() {
+        let mut gliss = Glissando::new(
+            GlissandoId(1),
+            (Ticks(0), 48.0),
+            (Ticks(960), 72.0),
+            PitchClasses::WHITE,
+        );
+        gliss.path.insert(
+            1,
+            CurvePoint {
+                at: Ticks(480),
+                value: 60.0,
+            },
+        );
+
+        let bounds = Bounds {
+            origin: point(px(10.0), px(20.0)),
+            size: size(px(200.0), px(54.0)),
+        };
+        let points = glissando_thumbnail_points(&gliss, bounds, Ticks(960), 48.0, 72.0)
+            .expect("glissando inside clip produces thumbnail points");
+        assert_eq!(points.len(), 3);
+
+        // X tracks clip-relative time linearly across bounds.
+        assert!((f32::from(points[0].x) - 10.0).abs() < 1e-3);
+        assert!((f32::from(points[1].x) - 110.0).abs() < 1e-3);
+        assert!((f32::from(points[2].x) - 210.0).abs() < 1e-3);
+
+        // Higher pitch sits higher (smaller Y), centered on the same note band as notes.
+        assert!(points[0].y > points[1].y);
+        assert!(points[1].y > points[2].y);
+        let usable = 50.0_f32;
+        let note_height = (usable / 25.0_f32).clamp(1.0, 6.0);
+        let top_note_center = 20.0 + 2.0 + note_height * 0.5;
+        let bottom_note_center = 20.0 + 2.0 + (usable - note_height) + note_height * 0.5;
+        assert!((f32::from(points[2].y) - top_note_center).abs() < 1e-3);
+        assert!((f32::from(points[0].y) - bottom_note_center).abs() < 1e-3);
+
+        // A glissando completely after the clip's end is skipped.
+        let outside = Glissando::new(
+            GlissandoId(2),
+            (Ticks(960), 60.0),
+            (Ticks(1440), 72.0),
+            PitchClasses::WHITE,
+        );
+        assert!(glissando_thumbnail_points(&outside, bounds, Ticks(960), 48.0, 72.0).is_none());
     }
 }

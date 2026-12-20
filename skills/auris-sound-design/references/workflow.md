@@ -1,10 +1,11 @@
 # Auris workflow for sound effects
 
-The concrete interfaces the `auris-sound-design` skill uses. Fetch exact fields with `tool_help` when the installed build differs; argument errors are feedback, not permission to retry unrelated calls. Saved-project calls take `project`, the ID or path returned by `create_project` or `open_project`; live desktop calls omit it.
+The concrete interfaces the `auris-sound-design` skill uses. Fetch exact fields with `tool_help` when the installed build differs; argument errors are feedback, not permission to retry unrelated calls. Live desktop calls (`auris-mcp --live`, default) omit `project` and take an optional `window` target when multiple tabs are open; saved-project calls (headless fallback) take `project`.
 
-## Project and Workspace
+## Live desktop window and Workspace
 
-- `create_project` takes a new absolute `output` path; `MySfx.auris` becomes `MySfx/MySfx.auris`. One project per sound or per set of related sounds keeps their sources, scripts and renders together.
+- **Start in the live GUI** whenever `live_launch` is available: call `live_windows` first, then `live_launch` (`{ "new_project": true }` or `{ "project": "<path>" }`) or `live_project` (`new` / `open`). Use `live_project` `save_as` early when you need a saved `.auris` project folder with a `Workspace/` directory for scripts and candidate WAVs, and `live_transport` (`seek` / `play`) or `listen` to audition layers as you build.
+- **Headless fallback**: `create_project` takes a new absolute `output` path; `MySfx.auris` becomes `MySfx/MySfx.auris`. One project per sound or per set of related sounds keeps their sources, scripts and renders together.
 - The Workspace is the `Workspace/` folder beside the `.auris` file. Tools read and write there without a permission prompt, and a relative path given to `render`, `sound_design` or `workspace` resolves inside it (forward slashes, no `..`). `workspace` lists what is there.
 - Keep in the Workspace: the generating scripts, their arguments and seeds, the candidate WAVs and the measurements. Write delivery files to the path the user asked for, as an absolute path.
 

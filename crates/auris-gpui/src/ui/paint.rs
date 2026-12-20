@@ -813,18 +813,19 @@ pub fn playhead(window: &mut Window, bounds: Bounds<Pixels>, x: Pixels, theme: &
     }
 }
 
-/// Draws a miniature note preview inside a clip rectangle.
+/// Draws a miniature note and glissando preview inside a clip rectangle.
 ///
-/// The preview is scaled to the pitch range actually used by the clip, so a two-note bass part
-/// and a dense chord voicing both fill the available height.
+/// The preview is scaled to the pitch range actually used by the clip's notes and glissandi, so a
+/// two-note bass part, a glissando run, and a dense chord voicing all fill the available height.
 pub fn clip_notes(
     window: &mut Window,
     bounds: Bounds<Pixels>,
     notes: &[Note],
+    glissandi: &[Glissando],
     clip_length: Ticks,
     color: Hsla,
 ) {
-    super::arrangement_paint::clip_notes(window, bounds, notes, clip_length, color);
+    super::arrangement_paint::clip_notes(window, bounds, notes, glissandi, clip_length, color);
 }
 
 /// Draws the piano-roll row backgrounds and horizontal separators, each row as `faces` says —

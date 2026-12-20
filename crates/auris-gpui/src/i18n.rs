@@ -12,8 +12,12 @@ use auris_session::{PluginFormat, VoicevoxEngineError};
 
 use crate::app::AurisApp;
 
+// Note: `src/i18n/agent_errors.rs` is kept on disk because `crates/auris-mobile` includes it via
+// `#[path = "../../auris-gpui/src/i18n/agent_errors.rs"]`.
+#[cfg(test)]
 mod agent_errors;
-pub(crate) use agent_errors::agent_error_text;
+#[cfg(test)]
+use agent_errors::agent_error_text;
 
 impl AurisApp {
     /// The language the interface is currently in.

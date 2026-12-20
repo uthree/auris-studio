@@ -865,16 +865,6 @@ impl Worker {
         self.bridge.seed_production(record)
     }
 
-    /// Pre-seed an already inspected document snapshot and phase bounds for a phase-scoped worker.
-    pub(crate) fn seed_phase_context(
-        &self,
-        document: serde_json::Value,
-        delivered: Option<auris_session::production_record::Phase>,
-        ceiling: Option<auris_session::production_record::Phase>,
-    ) -> Result<(), String> {
-        self.bridge.seed_phase_context(document, delivered, ceiling)
-    }
-
     /// Whether this worker's model accepts audio input and is offered `listen`.
     pub(crate) fn hearing(&self) -> bool {
         self.bridge.hearing()
