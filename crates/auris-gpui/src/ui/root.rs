@@ -687,9 +687,11 @@ impl AurisApp {
                         cx,
                         Self::on_open_in_antigravity_desktop,
                     ))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_opencode_desktop))
                     .on_action(Self::window_listener(cx, Self::on_open_in_codex_cli))
                     .on_action(Self::window_listener(cx, Self::on_open_in_claude_code_cli))
                     .on_action(Self::window_listener(cx, Self::on_open_in_antigravity_cli))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_opencode_cli))
                     .on_action(Self::window_listener(cx, Self::on_toggle_history))
                     .on_action(Self::window_listener(cx, Self::on_toggle_structure_lane))
                     .on_action(Self::window_listener(cx, Self::on_toggle_key_lane))
@@ -4038,6 +4040,15 @@ impl AurisApp {
         self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityDesktop, cx);
     }
 
+    fn on_open_in_opencode_desktop(
+        &mut self,
+        _: &actions::OpenInOpenCodeDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeDesktop, cx);
+    }
+
     fn on_open_in_codex_cli(
         &mut self,
         _: &actions::OpenInCodexCli,
@@ -4063,6 +4074,15 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) {
         self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityCli, cx);
+    }
+
+    fn on_open_in_opencode_cli(
+        &mut self,
+        _: &actions::OpenInOpenCodeCli,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeCli, cx);
     }
 
     fn on_toggle_history(

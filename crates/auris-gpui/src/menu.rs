@@ -829,6 +829,11 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                             actions::OpenInAntigravityDesktop,
                             "window.open_antigravity_desktop",
                         ),
+                        command(
+                            t(Key::CmdOpenInOpenCodeDesktop),
+                            actions::OpenInOpenCodeDesktop,
+                            "window.open_opencode_desktop",
+                        ),
                         MenuRow::Separator,
                         command(
                             t(Key::CmdOpenInCodexCli),
@@ -844,6 +849,11 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                             t(Key::CmdOpenInAntigravityCli),
                             actions::OpenInAntigravityCli,
                             "window.open_antigravity_cli",
+                        ),
+                        command(
+                            t(Key::CmdOpenInOpenCodeCli),
+                            actions::OpenInOpenCodeCli,
+                            "window.open_opencode_cli",
                         ),
                     ]),
             )

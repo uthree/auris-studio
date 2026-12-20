@@ -645,30 +645,36 @@ pub struct AgentPreferences {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExternalAgentApp {
-    /// OpenAI Codex Desktop app (`codex app <workspace>`).
+    /// OpenAI Codex Desktop app (`codex://new?prompt=...`).
     #[default]
     CodexDesktop,
     /// Anthropic Claude Desktop app (`claude://code/new` / `claude://claude.ai/new`).
     ClaudeDesktop,
     /// Google Antigravity Desktop app (`antigravity://open?prompt=...`).
     AntigravityDesktop,
+    /// OpenCode Desktop app (`opencode://open-project?directory=...`).
+    OpenCodeDesktop,
     /// OpenAI Codex CLI opened in a fresh terminal window (`codex <prompt>`).
     CodexCli,
     /// Anthropic Claude Code CLI opened in a fresh terminal window (`claude --mcp-config ... <prompt>`).
     ClaudeCodeCli,
     /// Google Antigravity CLI opened in a fresh terminal window (`agy -i <prompt>`).
     AntigravityCli,
+    /// OpenCode CLI opened in a fresh terminal window (`opencode --prompt <prompt>`).
+    OpenCodeCli,
 }
 
 impl ExternalAgentApp {
     /// All supported external agents in priority order (desktop apps first, then CLIs).
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::CodexDesktop,
         Self::ClaudeDesktop,
         Self::AntigravityDesktop,
+        Self::OpenCodeDesktop,
         Self::CodexCli,
         Self::ClaudeCodeCli,
         Self::AntigravityCli,
+        Self::OpenCodeCli,
     ];
 
     /// Display name (product names stay in English across locales).
@@ -677,9 +683,11 @@ impl ExternalAgentApp {
             Self::CodexDesktop => "Codex Desktop",
             Self::ClaudeDesktop => "Claude Desktop",
             Self::AntigravityDesktop => "Antigravity Desktop",
+            Self::OpenCodeDesktop => "OpenCode Desktop",
             Self::CodexCli => "Codex CLI",
             Self::ClaudeCodeCli => "Claude Code (CLI)",
             Self::AntigravityCli => "Antigravity CLI",
+            Self::OpenCodeCli => "OpenCode CLI",
         }
     }
 }

@@ -226,12 +226,16 @@ actions!(
         OpenInClaudeDesktop,
         /// Open Antigravity Desktop in a new thread bound to this open Auris Studio project.
         OpenInAntigravityDesktop,
+        /// Open OpenCode Desktop in a new session bound to this open Auris Studio project.
+        OpenInOpenCodeDesktop,
         /// Open Codex CLI in a new terminal window bound to this open Auris Studio project.
         OpenInCodexCli,
         /// Open Claude Code CLI in a new terminal window bound to this open Auris Studio project.
         OpenInClaudeCodeCli,
         /// Open Antigravity CLI (`agy`) in a new terminal window bound to this open Auris Studio project.
         OpenInAntigravityCli,
+        /// Open OpenCode CLI (`opencode`) in a new terminal window bound to this open Auris Studio project.
+        OpenInOpenCodeCli,
         /// Show or hide the song's history.
         ToggleHistory,
         /// Show or hide the strip of section names above the arrangement.
@@ -614,9 +618,11 @@ bindable! {
         "window.open_codex_desktop",       MenuWindow, CmdOpenInCodexDesktop,       "" => OpenInCodexDesktop;
         "window.open_claude_desktop",      MenuWindow, CmdOpenInClaudeDesktop,      "" => OpenInClaudeDesktop;
         "window.open_antigravity_desktop", MenuWindow, CmdOpenInAntigravityDesktop, "" => OpenInAntigravityDesktop;
+        "window.open_opencode_desktop",    MenuWindow, CmdOpenInOpenCodeDesktop,    "" => OpenInOpenCodeDesktop;
         "window.open_codex_cli",           MenuWindow, CmdOpenInCodexCli,           "" => OpenInCodexCli;
         "window.open_claude_code_cli",     MenuWindow, CmdOpenInClaudeCodeCli,      "" => OpenInClaudeCodeCli;
         "window.open_antigravity_cli",     MenuWindow, CmdOpenInAntigravityCli,     "" => OpenInAntigravityCli;
+        "window.open_opencode_cli",        MenuWindow, CmdOpenInOpenCodeCli,        "" => OpenInOpenCodeCli;
         // Z for the arrow Undo turns on: this is where the edits it walked back from, and every
         // version before them, are found again.
         "view.history",         GroupView,      CmdShowHistory,        "secondary-alt-z" => ToggleHistory;

@@ -1,6 +1,7 @@
 //! Launch an external coding agent — either a desktop GUI app (Codex Desktop, Claude Desktop,
-//! Antigravity Desktop) or a CLI in a fresh terminal window (Codex CLI, Claude Code, Antigravity
-//! CLI) — bound to the currently open Auris Studio project tab over `auris-mcp --live`.
+//! Antigravity Desktop, OpenCode Desktop) or a CLI in a fresh terminal window (Codex CLI, Claude
+//! Code, Antigravity CLI, OpenCode CLI) — bound to the currently open Auris Studio project tab
+//! over `auris-mcp --live`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,7 @@ pub(crate) struct ConfiguredCliPaths<'a> {
     pub(crate) codex: &'a str,
     pub(crate) claude: &'a str,
     pub(crate) antigravity: &'a str,
+    pub(crate) opencode: &'a str,
 }
 
 /// Snapshot of the open Auris Studio tab handed off to an external coding agent.
@@ -52,7 +54,8 @@ pub(crate) enum McpRegistration {
 /// Pure, testable launch plan produced for one external coding agent (GUI or CLI).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LaunchPlan {
-    /// Open a custom URI scheme (`codex://...`, `claude://...`, or `antigravity://...`).
+    /// Open a custom URI scheme (`codex://...`, `claude://...`, `antigravity://...`, or
+    /// `opencode://...`).
     OpenUrl {
         /// Deep-link URL to hand to the OS.
         url: String,
@@ -178,6 +181,16 @@ pub(crate) fn build_launch_plan(
                 clipboard_prompt: prompt,
             })
         }
+        ExternalAgentApp::OpenCodeDesktop => {
+            let url = format!(
+                "opencode://open-project?directory={}",
+                encode_query_component(&ctx.workspace_dir.to_string_lossy())
+            );
+            Ok(LaunchPlan::OpenUrl {
+                url,
+                clipboard_prompt: prompt,
+            })
+        }
         ExternalAgentApp::CodexCli => {
             let program = find_codex_launcher(paths.codex)?;
             Ok(LaunchPlan::SpawnTerminal {
@@ -209,6 +222,16 @@ pub(crate) fn build_launch_plan(
                 slug: "antigravity",
                 program,
                 args_before_prompt: vec!["-i".into()],
+                workspace_dir: ctx.workspace_dir.clone(),
+                clipboard_prompt: prompt,
+            })
+        }
+        ExternalAgentApp::OpenCodeCli => {
+            let program = find_opencode_cli(paths.opencode)?;
+            Ok(LaunchPlan::SpawnTerminal {
+                slug: "opencode",
+                program,
+                args_before_prompt: vec!["--prompt".into()],
                 workspace_dir: ctx.workspace_dir.clone(),
                 clipboard_prompt: prompt,
             })
@@ -276,6 +299,12 @@ pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> 
         }
         ExternalAgentApp::AntigravityDesktop | ExternalAgentApp::AntigravityCli => {
             Some(resolve_antigravity_mcp_config_path(&home))
+        }
+        ExternalAgentApp::OpenCodeDesktop | ExternalAgentApp::OpenCodeCli => {
+            let xdg = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from);
+            Some(resolve_opencode_mcp_config_path(xdg.as_deref(), &home))
         }
         ExternalAgentApp::ClaudeCodeCli => unreachable!(),
     }
@@ -375,6 +404,15 @@ fn resolve_antigravity_mcp_config_path(home: &Path) -> PathBuf {
     v2_path
 }
 
+/// Resolves OpenCode's global `opencode.json` (`$XDG_CONFIG_HOME/opencode/opencode.json` when
+/// `XDG_CONFIG_HOME` is set, otherwise `~/.config/opencode/opencode.json` on every platform).
+fn resolve_opencode_mcp_config_path(xdg_config_home: Option<&Path>, home: &Path) -> PathBuf {
+    let base = xdg_config_home
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".config"));
+    base.join("opencode").join("opencode.json")
+}
+
 /// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s MCP config file without
 /// clobbering any existing user entries.
 pub(crate) fn ensure_mcp_registered(
@@ -401,6 +439,9 @@ pub(crate) fn ensure_mcp_registered_at(
         ExternalAgentApp::ClaudeDesktop
         | ExternalAgentApp::AntigravityDesktop
         | ExternalAgentApp::AntigravityCli => upsert_json_mcp_servers(path, mcp_bin),
+        ExternalAgentApp::OpenCodeDesktop | ExternalAgentApp::OpenCodeCli => {
+            upsert_opencode_json_mcp(path, mcp_bin)
+        }
         ExternalAgentApp::ClaudeCodeCli => write_claude_cli_mcp_file(path, mcp_bin),
     }
 }
@@ -484,6 +525,53 @@ fn upsert_json_mcp_servers(path: &Path, mcp_bin: &str) -> Result<McpRegistration
         serde_json::json!({
             "command": mcp_bin,
             "args": ["--live"]
+        }),
+    );
+    let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+    write_atomic(path, &bytes)?;
+    Ok(McpRegistration::Registered)
+}
+
+/// Registers `auris-live` in OpenCode's `opencode.json` using the OpenCode v2 schema
+/// (`mcp.servers["auris-live"] = { "type": "local", "command": [<mcp_bin>, "--live"] }`) while
+/// respecting legacy v1 entries directly under `mcp`.
+fn upsert_opencode_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
+    let mut root: serde_json::Value = match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({}),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("Invalid JSON in {}: {error}", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let Some(obj) = root.as_object_mut() else {
+        return Err(format!("{} must contain a JSON object", path.display()));
+    };
+    let mcp = obj
+        .entry("mcp".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(mcp_obj) = mcp.as_object_mut() else {
+        return Err(format!("mcp in {} must be a JSON object", path.display()));
+    };
+    if mcp_obj.contains_key("auris-live") || mcp_obj.contains_key("auris_live") {
+        return Ok(McpRegistration::AlreadyConfigured);
+    }
+    let servers = mcp_obj
+        .entry("servers".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(servers_obj) = servers.as_object_mut() else {
+        return Err(format!(
+            "mcp.servers in {} must be a JSON object",
+            path.display()
+        ));
+    };
+    if servers_obj.contains_key("auris-live") || servers_obj.contains_key("auris_live") {
+        return Ok(McpRegistration::AlreadyConfigured);
+    }
+    servers_obj.insert(
+        "auris-live".into(),
+        serde_json::json!({
+            "type": "local",
+            "command": [mcp_bin, "--live"]
         }),
     );
     let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
@@ -805,6 +893,60 @@ fn find_antigravity_cli(configured: &str) -> Result<PathBuf, String> {
     Err("Could not find `agy` CLI. Install Antigravity CLI or set the Antigravity path in Settings → Agent.".into())
 }
 
+fn find_opencode_cli(configured: &str) -> Result<PathBuf, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "Configured OpenCode CLI path '{}' does not exist",
+            path.display()
+        ));
+    }
+    let bin_name = if cfg!(windows) {
+        "opencode.exe"
+    } else {
+        "opencode"
+    };
+    if let Some(found) = find_on_path(bin_name) {
+        return Ok(found);
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        let desktop_cli = PathBuf::from(local)
+            .join("Programs")
+            .join("ai.opencode.desktop")
+            .join("opencode-cli.exe");
+        if desktop_cli.is_file() {
+            return Ok(desktop_cli);
+        }
+    }
+    if let Some(home) = user_home_dir() {
+        for candidate in [
+            home.join(".opencode").join("bin").join(bin_name),
+            home.join(".local").join("bin").join(bin_name),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if cfg!(target_os = "macos") {
+        for candidate in [
+            PathBuf::from("/opt/homebrew/bin/opencode"),
+            PathBuf::from("/usr/local/bin/opencode"),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("Could not find `opencode` CLI. Install OpenCode or set the OpenCode path in Settings → Agent.".into())
+}
+
 fn user_home_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("USERPROFILE")
@@ -916,6 +1058,7 @@ impl AurisApp {
             codex: &self.settings.agent.codex_path,
             claude: &self.settings.agent.claude_path,
             antigravity: &self.settings.agent.antigravity_path,
+            opencode: &self.settings.agent.opencode_path,
         };
         let claude_cfg = (app == ExternalAgentApp::ClaudeCodeCli)
             .then_some(mcp_config_path.as_deref())
@@ -1054,26 +1197,43 @@ mod tests {
         assert!(url.contains("tab-42"));
         assert!(!url.contains('+'), "spaces should use %20, not +: {url}");
         assert!(url.contains("%20"));
+
+        let opencode =
+            build_launch_plan(ExternalAgentApp::OpenCodeDesktop, &saved, empty, None).unwrap();
+        let LaunchPlan::OpenUrl {
+            url,
+            clipboard_prompt,
+        } = opencode
+        else {
+            panic!("expected OpenUrl for OpenCode Desktop");
+        };
+        assert!(url.starts_with("opencode://open-project?directory="));
+        assert!(url.contains("%2Fsongs%2FMidnight"));
+        assert!(clipboard_prompt.contains("tab-42"));
     }
 
     #[test]
-    fn launch_plans_for_all_three_clis_use_configured_binaries() {
+    fn launch_plans_for_all_four_clis_use_configured_binaries() {
         let dir = tempfile::tempdir().unwrap();
         let fake_codex = dir.path().join("codex.exe");
         let fake_claude = dir.path().join("claude.exe");
         let fake_agy = dir.path().join("agy.exe");
+        let fake_opencode = dir.path().join("opencode.exe");
         let claude_mcp = dir.path().join("claude-mcp.json");
         std::fs::write(&fake_codex, b"").unwrap();
         std::fs::write(&fake_claude, b"").unwrap();
         std::fs::write(&fake_agy, b"").unwrap();
+        std::fs::write(&fake_opencode, b"").unwrap();
 
         let codex_s = fake_codex.to_string_lossy().into_owned();
         let claude_s = fake_claude.to_string_lossy().into_owned();
         let agy_s = fake_agy.to_string_lossy().into_owned();
+        let opencode_s = fake_opencode.to_string_lossy().into_owned();
         let paths = ConfiguredCliPaths {
             codex: &codex_s,
             claude: &claude_s,
             antigravity: &agy_s,
+            opencode: &opencode_s,
         };
         let ctx = sample_ctx(true, Language::Japanese);
 
@@ -1131,6 +1291,22 @@ mod tests {
         assert_eq!(slug, "antigravity");
         assert_eq!(program, fake_agy);
         assert_eq!(args_before_prompt, vec!["-i"]);
+
+        // OpenCode CLI
+        let opencode_cli =
+            build_launch_plan(ExternalAgentApp::OpenCodeCli, &ctx, paths, None).unwrap();
+        let LaunchPlan::SpawnTerminal {
+            slug,
+            program,
+            args_before_prompt,
+            ..
+        } = opencode_cli
+        else {
+            panic!("expected SpawnTerminal for OpenCode CLI");
+        };
+        assert_eq!(slug, "opencode");
+        assert_eq!(program, fake_opencode);
+        assert_eq!(args_before_prompt, vec!["--prompt"]);
     }
 
     #[test]
@@ -1254,6 +1430,74 @@ mod tests {
                 McpRegistration::AlreadyConfigured
             );
         }
+
+        // OpenCode JSON (shared by OpenCodeDesktop and OpenCodeCli): v2 `mcp.servers` schema.
+        let opencode_cfg = dir.path().join("opencode.json");
+        std::fs::write(
+            &opencode_cfg,
+            r#"{"theme":"dark","mcp":{"servers":{"other":{"type":"local","command":["other-mcp"]}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::OpenCodeDesktop,
+                &opencode_cfg,
+                r"C:\bin\auris-mcp.exe"
+            )
+            .unwrap(),
+            McpRegistration::Registered
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&opencode_cfg).unwrap()).unwrap();
+        assert_eq!(parsed["theme"], "dark");
+        assert_eq!(parsed["mcp"]["servers"]["other"]["type"], "local");
+        assert_eq!(
+            parsed["mcp"]["servers"]["auris-live"],
+            serde_json::json!({
+                "type": "local",
+                "command": [r"C:\bin\auris-mcp.exe", "--live"]
+            })
+        );
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::OpenCodeCli,
+                &opencode_cfg,
+                r"C:\bin\auris-mcp.exe"
+            )
+            .unwrap(),
+            McpRegistration::AlreadyConfigured
+        );
+
+        // OpenCode legacy v1 entry directly under `mcp` is detected without duplicating.
+        let opencode_v1 = dir.path().join("opencode-v1.json");
+        std::fs::write(
+            &opencode_v1,
+            r#"{"mcp":{"auris-live":{"type":"local","command":["auris-mcp","--live"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::OpenCodeCli,
+                &opencode_v1,
+                "/usr/local/bin/auris-mcp"
+            )
+            .unwrap(),
+            McpRegistration::AlreadyConfigured
+        );
+    }
+
+    #[test]
+    fn opencode_mcp_config_path_honors_xdg_config_home() {
+        let home = Path::new("/users/alice");
+        assert_eq!(
+            resolve_opencode_mcp_config_path(None, home),
+            home.join(".config").join("opencode").join("opencode.json")
+        );
+        let xdg = Path::new("/custom/config");
+        assert_eq!(
+            resolve_opencode_mcp_config_path(Some(xdg), home),
+            xdg.join("opencode").join("opencode.json")
+        );
     }
 
     #[test]

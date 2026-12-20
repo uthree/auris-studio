@@ -64,6 +64,8 @@ desktop GUI app or interactive CLI terminal window already targeting the current
   `claude://claude.ai/new?q=...` for an unsaved project).
 - **Open in Antigravity Desktop** — registers `auris-live` in `~/.gemini/config/mcp_config.json`
   if missing, copies the starter prompt, and opens `antigravity://open?prompt=...`.
+- **Open in OpenCode Desktop** — registers `auris-live` in `~/.config/opencode/opencode.json`
+  if missing, copies the starter prompt, and opens `opencode://open-project?directory=...`.
 - **Open in Codex CLI** — registers `auris-live` in `~/.codex/config.toml` if missing and opens a
   new OS terminal window in the project folder running `codex "<starter prompt>"`.
 - **Open in Claude Code (CLI)** — writes a dedicated `claude-mcp.json` pointing at
@@ -71,6 +73,9 @@ desktop GUI app or interactive CLI terminal window already targeting the current
   `claude --mcp-config <claude-mcp.json> "<starter prompt>"`.
 - **Open in Antigravity CLI** — registers `auris-live` in `~/.gemini/config/mcp_config.json`
   if missing and opens a new OS terminal window running `agy -i "<starter prompt>"`.
+- **Open in OpenCode CLI** — registers `auris-live` in `~/.config/opencode/opencode.json`
+  if missing and opens a new OS terminal window in the project folder running
+  `opencode --prompt "<starter prompt>"`.
 
 ## Safety
 
