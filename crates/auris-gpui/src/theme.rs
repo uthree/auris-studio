@@ -55,6 +55,46 @@ pub fn ui_font_for(family: Option<&str>) -> Font {
     }
 }
 
+/// The platform default monospace font, with CJK and emoji fallbacks for terminals and logs.
+pub fn mono_font() -> Font {
+    mono_font_for(None)
+}
+
+/// The chosen monospace family for terminals, logs, and code readouts, with platform fallbacks.
+pub fn mono_font_for(family: Option<&str>) -> Font {
+    let base = if cfg!(target_os = "macos") {
+        "Menlo"
+    } else if cfg!(target_os = "windows") {
+        "Cascadia Mono"
+    } else {
+        "DejaVu Sans Mono"
+    };
+    let fallbacks: &[&str] = if cfg!(target_os = "macos") {
+        &["SF Mono", "Menlo", "Hiragino Sans", "Apple Color Emoji"]
+    } else if cfg!(target_os = "windows") {
+        &[
+            "Cascadia Mono",
+            "Consolas",
+            "Yu Gothic UI",
+            "Meiryo",
+            "Segoe UI Emoji",
+        ]
+    } else {
+        &[
+            "DejaVu Sans Mono",
+            "Noto Sans Mono CJK JP",
+            "Noto Sans CJK JP",
+            "DejaVu Sans",
+        ]
+    };
+    Font {
+        fallbacks: Some(FontFallbacks::from_fonts(
+            fallbacks.iter().map(|family| (*family).into()).collect(),
+        )),
+        ..gpui::font(family.unwrap_or(base).to_owned())
+    }
+}
+
 /// A colour scheme, as the few decisions a whole palette follows from.
 ///
 /// Writing each scheme out as thirty hex literals was the alternative, and it does not survive a
@@ -793,6 +833,8 @@ pub struct Theme {
     pub scheme: String,
     /// Interface font, including the fallbacks used for Japanese and other scripts.
     pub font: Font,
+    /// Monospace font used for the embedded CLI terminal, log panel, and monospace readouts.
+    pub mono_font: Font,
     /// Window background, behind every panel.
     pub background: Hsla,
     /// Standard panel surface.
@@ -960,6 +1002,7 @@ impl Theme {
             signal_palette: [accent; 4],
             chord_palette: [accent; 7],
             font: ui_font(),
+            mono_font: mono_font(),
             surface_sunken: scheme.shade(-0.020),
             clip_fade_scrim: Hsla {
                 a: 0.32,
@@ -1089,6 +1132,7 @@ impl Theme {
             );
             let markdown = gpui_component::Theme::global_mut(cx);
             markdown.font_family = self.font.family.clone();
+            markdown.mono_font_family = self.mono_font.family.clone();
             markdown.colors.background = self.surface;
             markdown.colors.foreground = self.text;
             markdown.colors.muted = self.surface_sunken;
@@ -1144,6 +1188,7 @@ impl Theme {
     /// Keeps imported and custom Auris palettes consistent with shared Atelier components.
     pub fn sync_atelier(&mut self) {
         self.atelier.typography.ui = self.font.clone();
+        self.atelier.typography.mono = self.mono_font.clone();
         self.atelier.density.title_bar = crate::titlebar::HEIGHT;
         let colors = &mut self.atelier.colors;
         colors.background = self.background;

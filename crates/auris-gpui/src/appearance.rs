@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::theme::{
-    DEFAULT_SCHEME, GradientStop, Scheme, Theme, contrast_ratio, scheme, scheme_or_default,
-    ui_font_for,
+    DEFAULT_SCHEME, GradientStop, Scheme, Theme, contrast_ratio, mono_font_for, scheme,
+    scheme_or_default, ui_font_for,
 };
 
 /// A user-created palette, stored as the same parameters used by the built-in schemes.
@@ -175,6 +175,8 @@ pub struct Appearance {
     pub scheme: String,
     /// An installed font family, or the platform interface font when unset.
     pub font_family: Option<String>,
+    /// An installed monospace font family for terminals and logs, or the platform default when unset.
+    pub mono_font_family: Option<String>,
     /// Whether live mixer signals show moving directional highlights in addition to level glow.
     pub animate_mixer_signals: bool,
     /// Whether window chrome uses translucent glass, independently of the colour scheme.
@@ -191,6 +193,7 @@ impl Default for Appearance {
             titlebar_menus: ["file", "edit", "view"].map(str::to_owned).to_vec(),
             scheme: DEFAULT_SCHEME.to_string(),
             font_family: None,
+            mono_font_family: None,
             animate_mixer_signals: true,
             glass_effect: true,
             custom_schemes: Vec::new(),
@@ -239,6 +242,7 @@ impl Appearance {
     pub fn theme(&self) -> Theme {
         let mut theme = Theme::from_scheme(&self.selected_scheme());
         theme.font = ui_font_for(self.font_family.as_deref());
+        theme.mono_font = mono_font_for(self.mono_font_family.as_deref());
         theme.atelier.material = if self.glass_effect {
             atelier::Material::Translucent
         } else {
@@ -296,13 +300,17 @@ impl Appearance {
             log::warn!("ignoring unknown colour scheme `{}`", self.scheme);
             self.scheme = DEFAULT_SCHEME.to_owned();
         }
-        self.font_family = self.font_family.and_then(|family| {
-            let family = family.trim();
-            (!family.is_empty()
-                && family.chars().count() <= 200
-                && !family.chars().any(char::is_control))
-            .then(|| family.to_owned())
-        });
+        let clean_font = |family: Option<String>| {
+            family.and_then(|family| {
+                let family = family.trim();
+                (!family.is_empty()
+                    && family.chars().count() <= 200
+                    && !family.chars().any(char::is_control))
+                .then(|| family.to_owned())
+            })
+        };
+        self.font_family = clean_font(self.font_family);
+        self.mono_font_family = clean_font(self.mono_font_family);
         self
     }
 }
@@ -417,6 +425,7 @@ mod tests {
             titlebar_menus: Appearance::default().titlebar_menus,
             scheme: custom.id.clone(),
             font_family: Some("Example UI".to_owned()),
+            mono_font_family: Some("Example Mono".to_owned()),
             custom_schemes: vec![custom],
             animate_mixer_signals: false,
             glass_effect: false,
@@ -432,6 +441,11 @@ mod tests {
         assert_eq!(theme.accent, gpui::Hsla::from(gpui::rgb(0x66_ddee)));
         assert_eq!(theme.font.family.as_ref(), "Example UI");
         assert_eq!(theme.font.fallbacks, crate::theme::ui_font().fallbacks);
+        assert_eq!(theme.mono_font.family.as_ref(), "Example Mono");
+        assert_eq!(
+            theme.mono_font.fallbacks,
+            crate::theme::mono_font().fallbacks
+        );
     }
 
     #[test]
@@ -553,6 +567,7 @@ mod tests {
             titlebar_menus: Appearance::default().titlebar_menus,
             scheme: invalid.id.clone(),
             font_family: Some("  Example UI  ".to_owned()),
+            mono_font_family: Some("  JetBrains Mono  ".to_owned()),
             custom_schemes: vec![invalid, valid.clone()],
             animate_mixer_signals: false,
             glass_effect: false,
@@ -561,6 +576,17 @@ mod tests {
         .normalised();
         assert_eq!(appearance.scheme, DEFAULT_SCHEME);
         assert_eq!(appearance.font_family.as_deref(), Some("Example UI"));
+        assert_eq!(
+            appearance.mono_font_family.as_deref(),
+            Some("JetBrains Mono")
+        );
+        let theme = appearance.theme();
+        assert_eq!(theme.font.family.as_ref(), "Example UI");
+        assert_eq!(theme.mono_font.family.as_ref(), "JetBrains Mono");
+        assert_eq!(
+            theme.atelier.typography.mono.family.as_ref(),
+            "JetBrains Mono"
+        );
         assert_eq!(appearance.custom_schemes, vec![valid]);
         assert!(!appearance.glass_effect);
     }

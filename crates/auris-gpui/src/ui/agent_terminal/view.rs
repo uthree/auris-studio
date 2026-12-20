@@ -15,8 +15,8 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Rgb};
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    Focusable, Font, FontFallbacks, FontStyle, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta,
+    Focusable, Font, FontStyle, FontWeight, Hsla, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollDelta,
     ScrollWheelEvent, SharedString, StrikethroughStyle, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, point, prelude::*, px, rgb, size,
 };
@@ -31,30 +31,6 @@ const PADDING_Y: Pixels = px(6.0);
 const FONT_SIZE: Pixels = px(13.0);
 const LINE_HEIGHT_RATIO: f32 = 1.35;
 const POLL_INTERVAL: Duration = Duration::from_millis(16);
-
-/// Monospace font stack with CJK / Japanese and emoji fallbacks per platform.
-pub(crate) fn terminal_font() -> Font {
-    let base = if cfg!(target_os = "macos") {
-        "Menlo"
-    } else if cfg!(target_os = "windows") {
-        "Cascadia Mono"
-    } else {
-        "DejaVu Sans Mono"
-    };
-    let fallbacks: &[&str] = if cfg!(target_os = "macos") {
-        &["SF Mono", "Hiragino Sans", "Apple Color Emoji"]
-    } else if cfg!(target_os = "windows") {
-        &["Consolas", "Yu Gothic UI", "Meiryo", "Segoe UI Emoji"]
-    } else {
-        &["Noto Sans Mono CJK JP", "Noto Sans CJK JP", "DejaVu Sans"]
-    };
-    Font {
-        fallbacks: Some(FontFallbacks::from_fonts(
-            fallbacks.iter().map(|family| (*family).into()).collect(),
-        )),
-        ..gpui::font(base)
-    }
-}
 
 /// Theme colors projected into the terminal view.
 #[derive(Clone, Copy, Debug)]
@@ -125,6 +101,7 @@ pub(crate) struct TerminalView {
     session: Arc<PtySession>,
     focus_handle: FocusHandle,
     colors: TerminalThemeColors,
+    font: Font,
     last_generation: u64,
     marked_text: Option<String>,
     marked_selected: Option<Range<usize>>,
@@ -168,6 +145,7 @@ impl TerminalView {
             session,
             focus_handle,
             colors,
+            font: theme.mono_font.clone(),
             last_generation: initial_gen,
             marked_text: None,
             marked_selected: None,
@@ -179,10 +157,11 @@ impl TerminalView {
         }
     }
 
-    /// Synchronizes terminal colors with the active Auris Studio theme.
+    /// Synchronizes terminal colors and monospace font with the active Auris Studio theme.
     pub(crate) fn sync_theme(&mut self, theme: &Theme) {
         let colors = TerminalThemeColors::from_theme(theme);
         self.colors = colors;
+        self.font = theme.mono_font.clone();
         self.session.set_palette(colors.palette());
     }
 
@@ -582,6 +561,7 @@ impl Render for TerminalView {
         let focused = focus.is_focused(window);
         let entity = cx.entity();
         let colors = self.colors;
+        let font = self.font.clone();
         let marked_text = self.marked_text.clone();
         let cursor_bounds_slot = Rc::clone(&self.cursor_bounds);
         let last_bounds_slot = Rc::clone(&self.last_bounds);
@@ -612,7 +592,6 @@ impl Render for TerminalView {
                             );
                         }
 
-                        let font = terminal_font();
                         let cell_w = measure_cell_width(&font, window);
                         let cell_h = px((f32::from(FONT_SIZE) * LINE_HEIGHT_RATIO).ceil());
                         cell_metrics_slot.set((cell_w, cell_h));
@@ -760,7 +739,9 @@ fn paint_screen(
 
     // 1. Background quads (coalesced per contiguous span) and selection highlights.
     for (row_idx, row) in screen.lines.iter().enumerate() {
-        let y = origin_y + cell_h * row_idx as f32;
+        let y0 = cell_edge(origin_y, cell_h, row_idx);
+        let y1 = cell_edge(origin_y, cell_h, row_idx + 1);
+        let row_h = y1 - y0;
         let mut span: Option<(usize, usize, Hsla)> = None;
         for cell in &row.cells {
             let width_cells = if cell.flags.contains(Flags::WIDE_CHAR) {
@@ -774,7 +755,7 @@ fn paint_screen(
                 cell.bg
             } else {
                 if let Some((start, end, bg)) = span.take() {
-                    paint_cell_bg(window, origin_x, y, cell_w, cell_h, start, end, bg);
+                    paint_cell_bg(window, origin_x, y0, cell_w, row_h, start, end, bg);
                 }
                 continue;
             };
@@ -783,7 +764,7 @@ fn paint_screen(
                     span = Some((start, cell.col + width_cells, bg));
                 }
                 Some((start, end, bg)) => {
-                    paint_cell_bg(window, origin_x, y, cell_w, cell_h, start, end, bg);
+                    paint_cell_bg(window, origin_x, y0, cell_w, row_h, start, end, bg);
                     span = Some((cell.col, cell.col + width_cells, cell_bg));
                 }
                 None => {
@@ -792,14 +773,17 @@ fn paint_screen(
             }
         }
         if let Some((start, end, bg)) = span {
-            paint_cell_bg(window, origin_x, y, cell_w, cell_h, start, end, bg);
+            paint_cell_bg(window, origin_x, y0, cell_w, row_h, start, end, bg);
         }
     }
 
     // 2. Text runs per row (coalescing single-width runs with identical style; wide CJK glyphs
-    //    drawn at their exact cell column so columns stay aligned).
+    //    drawn at their exact cell column; Unicode Block Elements painted as crisp edge-to-edge
+    //    quads so CLI pixel-art logos and bars stay aligned regardless of font metrics).
     for (row_idx, row) in screen.lines.iter().enumerate() {
         let y = origin_y + cell_h * row_idx as f32;
+        let y0 = cell_edge(origin_y, cell_h, row_idx);
+        let y1 = cell_edge(origin_y, cell_h, row_idx + 1);
         let mut run_text = String::new();
         let mut run_start_col: usize = 0;
         let mut run_next_col: usize = 0;
@@ -839,6 +823,14 @@ fn paint_screen(
             );
             if cell.c == ' ' && !has_decoration {
                 flush_run(window, cx, &mut run_text, run_start_col, &mut run_style);
+                continue;
+            }
+
+            if !has_decoration && is_block_element(cell.c) {
+                flush_run(window, cx, &mut run_text, run_start_col, &mut run_style);
+                let x0 = cell_edge(origin_x, cell_w, cell.col);
+                let x1 = cell_edge(origin_x, cell_w, cell.col + if is_wide { 2 } else { 1 });
+                paint_block_element(window, x0, y0, x1 - x0, y1 - y0, cell.c, cell.fg);
                 continue;
             }
 
@@ -988,6 +980,137 @@ fn paint_screen(
     caret_bounds
 }
 
+/// Pixel-snapped coordinate for a cell boundary so adjacent backgrounds and block elements share
+/// identical edges without subpixel seams.
+fn cell_edge(origin: Pixels, step: Pixels, index: usize) -> Pixels {
+    px((f32::from(origin) + f32::from(step) * index as f32).round())
+}
+
+/// Returns whether `ch` is in the Unicode Block Elements block (`U+2580..=U+259F`).
+fn is_block_element(ch: char) -> bool {
+    ('\u{2580}'..='\u{259F}').contains(&ch)
+}
+
+/// Decomposes a Unicode Block Element (`U+2580..=U+259F`) into normalized rectangles
+/// `(x0, y0, x1, y1)` in `[0.0, 1.0]` plus an opacity multiplier (for shade blocks `░▒▓`).
+fn block_element_rects(ch: char) -> (Vec<(f32, f32, f32, f32)>, f32) {
+    let mut rects = Vec::new();
+    let alpha = match ch {
+        '\u{2580}' => {
+            // ▀ Upper half block
+            rects.push((0.0, 0.0, 1.0, 0.5));
+            1.0
+        }
+        '\u{2581}'..='\u{2588}' => {
+            // ▁..█ Lower 1/8 .. Full block
+            let eighths = (ch as u32 - 0x2580) as f32 / 8.0;
+            rects.push((0.0, 1.0 - eighths, 1.0, 1.0));
+            1.0
+        }
+        '\u{2589}'..='\u{258F}' => {
+            // ▉..▏ Left 7/8 .. 1/8 block
+            let eighths = (0x2590 - ch as u32) as f32 / 8.0;
+            rects.push((0.0, 0.0, eighths, 1.0));
+            1.0
+        }
+        '\u{2590}' => {
+            // ▐ Right half block
+            rects.push((0.5, 0.0, 1.0, 1.0));
+            1.0
+        }
+        '\u{2591}' => {
+            // ░ Light shade
+            rects.push((0.0, 0.0, 1.0, 1.0));
+            0.25
+        }
+        '\u{2592}' => {
+            // ▒ Medium shade
+            rects.push((0.0, 0.0, 1.0, 1.0));
+            0.50
+        }
+        '\u{2593}' => {
+            // ▓ Dark shade
+            rects.push((0.0, 0.0, 1.0, 1.0));
+            0.75
+        }
+        '\u{2594}' => {
+            // ▔ Upper 1/8 block
+            rects.push((0.0, 0.0, 1.0, 0.125));
+            1.0
+        }
+        '\u{2595}' => {
+            // ▕ Right 1/8 block
+            rects.push((0.875, 0.0, 1.0, 1.0));
+            1.0
+        }
+        '\u{2596}'..='\u{259F}' => {
+            // Quadrant combinations (UL=1, UR=2, LL=4, LR=8)
+            let mask: u8 = match ch {
+                '\u{2596}' => 0b0100,                   // ▖ LL
+                '\u{2597}' => 0b1000,                   // ▗ LR
+                '\u{2598}' => 0b0001,                   // ▘ UL
+                '\u{2599}' => 0b0001 | 0b0100 | 0b1000, // ▙ UL+LL+LR
+                '\u{259A}' => 0b0001 | 0b1000,          // ▚ UL+LR
+                '\u{259B}' => 0b0001 | 0b0010 | 0b0100, // ▛ UL+UR+LL
+                '\u{259C}' => 0b0001 | 0b0010 | 0b1000, // ▜ UL+UR+LR
+                '\u{259D}' => 0b0010,                   // ▝ UR
+                '\u{259E}' => 0b0010 | 0b0100,          // ▞ UR+LL
+                '\u{259F}' => 0b0010 | 0b0100 | 0b1000, // ▟ UR+LL+LR
+                _ => 0,
+            };
+            if mask & 0b0001 != 0 {
+                rects.push((0.0, 0.0, 0.5, 0.5));
+            }
+            if mask & 0b0010 != 0 {
+                rects.push((0.5, 0.0, 1.0, 0.5));
+            }
+            if mask & 0b0100 != 0 {
+                rects.push((0.0, 0.5, 0.5, 1.0));
+            }
+            if mask & 0b1000 != 0 {
+                rects.push((0.5, 0.5, 1.0, 1.0));
+            }
+            1.0
+        }
+        _ => 1.0,
+    };
+    (rects, alpha)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_block_element(
+    window: &mut Window,
+    x: Pixels,
+    y: Pixels,
+    w: Pixels,
+    h: Pixels,
+    ch: char,
+    fg: Hsla,
+) {
+    let (rects, alpha) = block_element_rects(ch);
+    let mut color = fg;
+    color.a *= alpha;
+    let bx = f32::from(x);
+    let by = f32::from(y);
+    let bw = f32::from(w);
+    let bh = f32::from(h);
+    for (rx0, ry0, rx1, ry1) in rects {
+        let qx0 = (bx + bw * rx0).round();
+        let qy0 = (by + bh * ry0).round();
+        let qx1 = (bx + bw * rx1).round();
+        let qy1 = (by + bh * ry1).round();
+        if qx1 > qx0 && qy1 > qy0 {
+            window.paint_quad(fill(
+                Bounds {
+                    origin: point(px(qx0), px(qy0)),
+                    size: size(px(qx1 - qx0), px(qy1 - qy0)),
+                },
+                color,
+            ));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_cell_bg(
     window: &mut Window,
@@ -999,10 +1122,12 @@ fn paint_cell_bg(
     end_col: usize,
     bg: Hsla,
 ) {
+    let x0 = cell_edge(origin_x, cell_w, start_col);
+    let x1 = cell_edge(origin_x, cell_w, end_col);
     window.paint_quad(fill(
         Bounds {
-            origin: point(origin_x + cell_w * start_col as f32, y),
-            size: size(cell_w * (end_col - start_col) as f32, cell_h),
+            origin: point(x0, y),
+            size: size(x1 - x0, cell_h),
         },
         bg,
     ));
@@ -1173,6 +1298,34 @@ fn byte_to_utf16(text: &str, byte_offset: usize) -> usize {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn block_element_geometry_covers_half_full_shade_and_quadrant_blocks() {
+        assert!(is_block_element('▀'));
+        assert!(is_block_element('▄'));
+        assert!(is_block_element('█'));
+        assert!(!is_block_element('A'));
+
+        let (upper, a_u) = block_element_rects('▀');
+        assert_eq!(upper, vec![(0.0, 0.0, 1.0, 0.5)]);
+        assert_eq!(a_u, 1.0);
+
+        let (lower, a_l) = block_element_rects('▄');
+        assert_eq!(lower, vec![(0.0, 0.5, 1.0, 1.0)]);
+        assert_eq!(a_l, 1.0);
+
+        let (full, a_f) = block_element_rects('█');
+        assert_eq!(full, vec![(0.0, 0.0, 1.0, 1.0)]);
+        assert_eq!(a_f, 1.0);
+
+        let (shade, a_s) = block_element_rects('▒');
+        assert_eq!(shade, vec![(0.0, 0.0, 1.0, 1.0)]);
+        assert_eq!(a_s, 0.5);
+
+        let (quad, a_q) = block_element_rects('▚');
+        assert_eq!(quad, vec![(0.0, 0.0, 0.5, 0.5), (0.5, 0.5, 1.0, 1.0)]);
+        assert_eq!(a_q, 1.0);
+    }
 
     #[gpui::test]
     fn ime_composition_overlays_preedit_and_commits_utf8_to_pty(cx: &mut gpui::TestAppContext) {

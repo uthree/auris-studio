@@ -128,6 +128,8 @@ impl Section {
                 Key::ImportThemeNote,
                 Key::UiFont,
                 Key::UiFontNote,
+                Key::MonoFont,
+                Key::MonoFontNote,
                 Key::ThemeName,
                 Key::ThemeBase,
                 Key::ThemeAccent,
