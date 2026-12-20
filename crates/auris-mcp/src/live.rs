@@ -514,6 +514,7 @@ mod tests {
             dirty: sess.is_dirty(),
             active: true,
             choosing_project: false,
+            opening: false,
             playing: sess.is_playing(),
             playhead_bar: bar,
             playhead_tick: tick.raw(),

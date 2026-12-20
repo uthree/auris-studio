@@ -378,8 +378,19 @@ fn toml_basic_string(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// RFC 3986 percent-encoding (`%20` for spaces rather than `+`), compatible with both
+/// `URLSearchParams` and `decodeURIComponent` deep-link handlers.
 fn encode_query_component(input: &str) -> String {
-    url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
+    let mut out = String::with_capacity(input.len() * 2);
+    for &byte in input.as_bytes() {
+        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -577,6 +588,8 @@ mod tests {
         };
         assert!(url.starts_with("antigravity://open?prompt="));
         assert!(url.contains("tab-42"));
+        assert!(!url.contains('+'), "spaces should use %20, not +: {url}");
+        assert!(url.contains("%20"));
     }
 
     #[test]

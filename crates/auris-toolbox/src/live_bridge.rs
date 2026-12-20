@@ -165,6 +165,9 @@ pub struct LiveWindowInfo {
     /// Whether the tab is currently displaying the start-screen project chooser rather than an
     /// active arrangement.
     pub choosing_project: bool,
+    /// Whether the tab is still loading a project file asynchronously from disk.
+    #[serde(default)]
+    pub opening: bool,
     /// Whether the transport is currently playing.
     pub playing: bool,
     /// Current playhead position in 1-based song bars.
@@ -689,6 +692,21 @@ impl BridgeClient {
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(150));
+            }
+            // Wait for any initial window creation and asynchronous CLI project load to settle so
+            // the caller can call `inspect_project` immediately without racing startup.
+            while std::time::Instant::now() < deadline {
+                if let Ok(BridgePayload::Windows { windows }) =
+                    self.call(BridgeRequest::ListWindows)
+                {
+                    let ready = !windows.is_empty()
+                        && !windows.iter().any(|w| w.opening)
+                        && (project.is_none() || windows.iter().any(|w| w.project_path.is_some()));
+                    if ready {
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
             }
         } else {
             let _ = self.call(BridgeRequest::FocusWindow { target: None });

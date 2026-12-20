@@ -48,6 +48,7 @@ enum PendingWork {
     AgentJob {
         project: Entity<AurisApp>,
         revision: u64,
+        owns_agent_request: bool,
         cancel: Arc<AtomicBool>,
         receiver: Receiver<Result<AgentResult, String>>,
         reply: SyncSender<BridgeResponse>,
@@ -363,6 +364,7 @@ fn project_info(entity: &Entity<AurisApp>, active: bool, cx: &App) -> LiveWindow
         dirty: view.session.is_dirty(),
         active,
         choosing_project: view.project_chooser.is_some(),
+        opening: view.opening_project.is_some(),
         playing: view.is_playing(),
         playhead_bar,
         playhead_tick: playhead.raw(),
@@ -934,28 +936,45 @@ fn dispatch_command(
         }
     };
 
+    let should_tag_history = operation.mutating && !matches!(parsed, Command::History { .. });
+
     if parsed.needs_worker() {
         let started = entity.update(cx, |view, _| {
+            let mut owns_agent_request = false;
             if operation.mutating {
                 view.cancel_auto_sing();
                 view.project_chooser = None;
+                if should_tag_history && !view.agent_chat.busy {
+                    view.session
+                        .begin_agent_request(&format!("MCP: {action_name}"));
+                    owns_agent_request = true;
+                }
             }
             let revision = view.session.revision();
-            let job = view
-                .session
-                .begin_agent_job(parsed, view.settings.clone())?;
-            Ok::<_, String>((revision, job))
+            match view.session.begin_agent_job(parsed, view.settings.clone()) {
+                Ok(job) => Ok::<_, String>((revision, owns_agent_request, job)),
+                Err(error) => {
+                    if owns_agent_request {
+                        view.session.end_agent_request();
+                    }
+                    Err(error)
+                }
+            }
         });
         return match started {
-            Ok((revision, job)) => match spawn_job_thread(job) {
+            Ok((revision, owns_agent_request, job)) => match spawn_job_thread(job) {
                 Ok((cancel, receiver)) => Some(PendingWork::AgentJob {
                     project: entity,
                     revision,
+                    owns_agent_request,
                     cancel,
                     receiver,
                     reply,
                 }),
                 Err(error) => {
+                    if owns_agent_request {
+                        entity.update(cx, |view, _| view.session.end_agent_request());
+                    }
                     let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
                     None
                 }
@@ -1084,10 +1103,18 @@ fn dispatch_command(
     // Ordinary synchronous live command: runs on the foreground thread as one Undo step.
     let window_id = window_id_string(entity.entity_id());
     let outcome = entity.update(cx, |view, cx| {
+        let owns_agent_request = should_tag_history && !view.agent_chat.busy;
+        if owns_agent_request {
+            view.session
+                .begin_agent_request(&format!("MCP: {action_name}"));
+        }
         let revision = view.session.revision();
         let result = view
             .session
             .agent_command_locked(parsed, None, &view.settings.plugin_paths);
+        if owns_agent_request {
+            view.session.end_agent_request();
+        }
         let new_revision = view.session.revision();
         if new_revision != revision {
             view.project_chooser = None;
@@ -1125,6 +1152,7 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
         PendingWork::AgentJob {
             project,
             revision,
+            owns_agent_request,
             cancel,
             receiver,
             reply,
@@ -1135,6 +1163,7 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                     return Some(PendingWork::AgentJob {
                         project,
                         revision,
+                        owns_agent_request,
                         cancel,
                         receiver,
                         reply,
@@ -1152,6 +1181,9 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
             let next = project.update(cx, |view, cx| {
                 let current_rev = view.session.revision();
                 if current_rev != revision {
+                    if owns_agent_request {
+                        view.session.end_agent_request();
+                    }
                     return Next::Done(
                         Err("The project changed while the live bridge operation was running; inspect again and retry".into()),
                         current_rev,
@@ -1171,8 +1203,18 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                 }
                 match step {
                     Ok(AgentStep::Work(job)) => Next::Spawn(job, after_rev),
-                    Ok(AgentStep::Done(text)) => Next::Done(Ok(text), after_rev),
-                    Err(error) => Next::Done(Err(error), after_rev),
+                    Ok(AgentStep::Done(text)) => {
+                        if owns_agent_request {
+                            view.session.end_agent_request();
+                        }
+                        Next::Done(Ok(text), after_rev)
+                    }
+                    Err(error) => {
+                        if owns_agent_request {
+                            view.session.end_agent_request();
+                        }
+                        Next::Done(Err(error), after_rev)
+                    }
                 }
             });
             match next {
@@ -1180,11 +1222,15 @@ fn poll_pending_work(work: PendingWork, cx: &mut App) -> Option<PendingWork> {
                     Ok((next_cancel, next_rx)) => Some(PendingWork::AgentJob {
                         project,
                         revision: next_rev,
+                        owns_agent_request,
                         cancel: next_cancel,
                         receiver: next_rx,
                         reply,
                     }),
                     Err(error) => {
+                        if owns_agent_request {
+                            project.update(cx, |view, _| view.session.end_agent_request());
+                        }
                         let _ = reply.send(BridgeResponse::err(BridgeErrorCode::Failed, error));
                         None
                     }
@@ -1437,14 +1483,47 @@ mod tests {
         assert_eq!(after_tracks, initial_tracks + 1);
         assert!(app.read_with(cx, |view, _| view.session.can_undo()));
 
-        // Undo inside the desktop window reverts the external agent's edit in one step.
-        app.update(cx, |view, _| {
-            assert!(view.session.undo().is_some());
-        });
+        // The external agent can also inspect and reverse its own edit via `history`.
+        let BridgePayload::Command {
+            output: BridgeCommandOutput::Text { text: hist_text },
+            ..
+        } = drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: None,
+                command: serde_json::json!({
+                    "action": "history",
+                    "operation": { "kind": "read" }
+                }),
+            },
+            cx,
+        )
+        .unwrap()
+        else {
+            panic!("expected history text");
+        };
+        let hist_json: serde_json::Value = serde_json::from_str(&hist_text).unwrap();
+        let group = hist_json["undo"]["available_group"]
+            .as_u64()
+            .expect("external MCP edit must carry an undoable agent_group");
+        let rev = hist_json["revision"].as_u64().unwrap();
+        drive_bridge_call(
+            &client,
+            BridgeRequest::ExecuteCommand {
+                target: None,
+                command: serde_json::json!({
+                    "action": "history",
+                    "operation": { "kind": "undo", "group": group, "expected_revision": rev }
+                }),
+            },
+            cx,
+        )
+        .unwrap();
         assert_eq!(
             app.read_with(cx, |view, _| view.session.project().tracks.len()),
             initial_tracks
         );
+        assert!(app.read_with(cx, |view, _| view.session.can_redo()));
 
         // 3. Transport seek moves playhead and reflects in live_context.
         let moved = drive_bridge_call(
