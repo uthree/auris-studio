@@ -1,5 +1,6 @@
 //! Touch adapter for the desktop piano roll's pitch and controller lanes.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::prelude::{CONTROLLER_MAX, ClipCurve, ClipId, CurvePoint, Ticks};
@@ -98,9 +99,9 @@ impl PianoRoll {
     pub(super) fn curve_menu_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         button("roll-curve-lanes", Key::CurveLanes.get(ui_language()))
             .bg(rgb(if self.curve_lane.shown.is_some() {
-                0x26635f
+                palette().selected
             } else {
-                0x354760
+                palette().raised
             }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.curve_lane.menu = true;
@@ -144,9 +145,9 @@ impl PianoRoll {
                         .w_full()
                         .h(px(38.))
                         .bg(rgb(if selected == Some(which) {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.curve_lane.shown = Some(which);
@@ -207,7 +208,7 @@ impl PianoRoll {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .bg(rgb(0x202733))
+                    .bg(rgb(palette().background))
                     .child(
                         canvas(
                             |_, _, _| {},
@@ -260,7 +261,7 @@ impl PianoRoll {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .bg(rgb(0x202733))
+            .bg(rgb(palette().background))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -403,7 +404,7 @@ impl PianoRoll {
                                 .w(view.gutter)
                                 .flex_shrink_0()
                                 .px(px(3.))
-                                .bg(rgb(0x252f40))
+                                .bg(rgb(palette().surface))
                                 .flex()
                                 .flex_col()
                                 .justify_between()
@@ -446,14 +447,14 @@ fn paint_curve(
                 point(left, area.top()),
                 size(right - left, area.size.height),
             ),
-            rgb(0x293445),
+            rgb(palette().grid_beat),
         ));
     }
     let zero =
         (area.origin.y + area.size.height * curve_row(which, 0.)).min(area.bottom() - px(1.));
     window.paint_quad(fill(
         Bounds::new(point(area.left(), zero), size(area.size.width, px(1.))),
-        rgb(0x53627b),
+        rgb(palette().grid_bar),
     ));
     let mut line = curve_line(points, view.clip_length);
     if let Some(first) = line.next() {
@@ -463,7 +464,7 @@ fn paint_curve(
             path.line_to(at(point.at, point.value));
         }
         if let Ok(path) = path.build() {
-            window.paint_path(path, rgb(0x52c9bc));
+            window.paint_path(path, rgb(palette().accent));
         }
     }
     if let Handles::Editable(selected) = handles {
@@ -476,8 +477,15 @@ fn paint_curve(
             let r = px(if selected { 5. } else { 3.5 });
             let dot = Bounds::new(centre - crate::gpui::point(r, r), size(r * 2., r * 2.));
             window.paint_quad(
-                fill(dot, rgb(if selected { 0xffcf7c } else { 0x52c9bc }))
-                    .corner_radii(Corners::all(r)),
+                fill(
+                    dot,
+                    rgb(if selected {
+                        palette().warning
+                    } else {
+                        palette().accent
+                    }),
+                )
+                .corner_radii(Corners::all(r)),
             );
         }
     }
@@ -485,7 +493,7 @@ fn paint_curve(
         let x = view.x(area, tick - view.clip_start);
         window.paint_quad(fill(
             Bounds::new(point(x, area.top()), size(px(1.), area.size.height)),
-            rgb(0xe8c575),
+            rgb(palette().playhead),
         ));
     }
 }

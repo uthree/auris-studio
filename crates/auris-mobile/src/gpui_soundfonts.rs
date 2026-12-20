@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use auris_i18n::{Key, messages};
 use auris_session::prelude::{PresetRef, SoundFontId};
 
@@ -25,7 +26,11 @@ fn row(id: String, label: String, selected: bool) -> Stateful<Div> {
     button(SharedString::from(id), label)
         .w_full()
         .flex_shrink_0()
-        .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+        .bg(rgb(if selected {
+            palette().selected
+        } else {
+            palette().raised
+        }))
 }
 
 impl SoundFontBrowser {
@@ -69,7 +74,7 @@ impl SoundFontBrowser {
                                 "confirm-font-removal",
                                 Key::RemoveSoundFontConfirm.get(lang),
                             )
-                            .bg(rgb(0x893344))
+                            .bg(rgb(palette().danger_soft()))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     if view.soundfonts.removing.take().as_ref() == Some(&target)

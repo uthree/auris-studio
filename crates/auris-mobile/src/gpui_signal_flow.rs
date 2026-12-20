@@ -1,5 +1,6 @@
 //! Android's touch panel for the shared mixer signal-flow graph.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -33,16 +34,24 @@ use shared::{
     wire_activity, wire_details, wire_lanes,
 };
 
-const FOREGROUND: u32 = 0xe2eaf4;
-const ACCENT: u32 = 0x69c4bd;
-
 fn graph_button(id: &'static str, label: &'static str) -> Stateful<Div> {
     button(id, label).px(px(8.)).h(px(32.)).text_size(px(13.))
+}
+
+fn apply_graph_colors(graph: &mut FlowGraph) {
+    let colors = palette();
+    graph.set_colors(
+        rgb(colors.background).into(),
+        rgb(colors.grid_bar).into(),
+        rgb(colors.accent).into(),
+        rgb(colors.text).into(),
+    );
 }
 
 pub(super) struct SignalFlow {
     state: Entity<FlowState>,
     graph: Entity<FlowGraph>,
+    background: u32,
     document: MixerGraph,
     layout: BTreeMap<String, MixerNodePosition>,
     viewport: Viewport,
@@ -119,7 +128,7 @@ impl PianoRoll {
                 state.min_zoom = MIN_ZOOM.min(saved.zoom);
                 state.max_zoom = MAX_ZOOM;
                 state.set_viewport(viewport);
-                state.edge_selection_color = Some(ACCENT);
+                state.edge_selection_color = Some(palette().accent);
                 state
             });
             cx.observe(&state, |view, state, cx| view.apply_signal_flow(&state, cx))
@@ -133,12 +142,7 @@ impl PianoRoll {
                             .update(cx, |view, cx| view.signal_flow_strip(node, cx))
                             .unwrap_or_else(|_| div().into_any_element())
                     });
-                graph.set_colors(
-                    rgb(0x202733).into(),
-                    rgb(0x354760).into(),
-                    rgb(ACCENT).into(),
-                    rgb(FOREGROUND).into(),
-                );
+                apply_graph_colors(&mut graph);
                 graph
             });
             let observed_state = state.clone();
@@ -148,6 +152,7 @@ impl PianoRoll {
             .detach();
             self.signal_flow = Some(SignalFlow {
                 graph,
+                background: palette().background,
                 state: state.clone(),
                 document: editor.session().mixer_graph(),
                 layout: BTreeMap::new(),
@@ -176,6 +181,17 @@ impl PianoRoll {
         }
 
         let flow = self.signal_flow.as_mut().expect("initialized above");
+        if flow.background != palette().background {
+            flow.background = palette().background;
+            flow.graph.update(cx, |graph, cx| {
+                apply_graph_colors(graph);
+                cx.notify();
+            });
+            flow.state.update(cx, |state, _| {
+                state.edge_selection_color = Some(palette().accent)
+            });
+            flow.revision = None;
+        }
         let session = self
             .editor
             .as_mut()
@@ -264,7 +280,7 @@ impl PianoRoll {
                                 tap: auris_session::prelude::Tap::PostFader,
                                 ..
                             } => 0x63a8e3,
-                            MixerEdgeKind::Output { .. } => 0xd4aa6e,
+                            MixerEdgeKind::Output { .. } => palette().warning,
                             MixerEdgeKind::Sidechain { .. } => 0xdf95be,
                             MixerEdgeKind::Notes => 0xa299df,
                         };
@@ -286,7 +302,7 @@ impl PianoRoll {
                 phase: signal_flow_phase(flow.animation_started.elapsed()),
                 spacing: SIGNAL_FLOW_SPACING,
                 length: SIGNAL_FLOW_LENGTH,
-                color: FOREGROUND,
+                color: palette().text,
             });
             for (wire, edge) in state.edges.iter_mut().zip(&flow.document.edges) {
                 wire.activity = wire_activity(session.mixer_edge_peak(edge));
@@ -392,7 +408,11 @@ impl PianoRoll {
                     .child(format!("{:.0}%", zoom * 100.0))
                     .child(
                         graph_button("flow-animate", Key::MixerAnimateSignals.get(ui_language()))
-                            .bg(rgb(if flow.animate { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if flow.animate {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if let Some(flow) = view.signal_flow.as_mut() {
                                     flow.animate = !flow.animate;
@@ -446,7 +466,7 @@ impl PianoRoll {
                                 .gap(px(4.))
                                 .child(
                                     div()
-                                        .text_color(rgb(0xa5b5cd))
+                                        .text_color(rgb(palette().muted))
                                         .child(label.get(ui_language())),
                                 )
                                 .child(value)

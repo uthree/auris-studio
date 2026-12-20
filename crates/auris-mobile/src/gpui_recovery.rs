@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     path::Path,
@@ -418,7 +419,7 @@ impl PianoRoll {
                 .flex_col()
                 .gap(px(12.))
                 .rounded_lg()
-                .bg(rgb(0x222733))
+                .bg(rgb(palette().background))
                 .p(px(14.))
                 .child(
                     div()
@@ -470,7 +471,7 @@ impl PianoRoll {
                         )
                         .child(
                             button("recovery-confirm", confirm.get(ui_language()))
-                                .bg(rgb(0x26635f))
+                                .bg(rgb(palette().selected))
                                 .on_click(cx.listener(
                                     |view, _, _, cx| match view.recovery.dialog {
                                         RecoveryDialog::Snapshot => view.recover_project(cx),

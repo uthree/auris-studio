@@ -1168,6 +1168,28 @@ fn conversation_layout_reserves_room_for_the_composer() {
     assert!(layout(412., 850., 24.).scroll_controls);
 }
 
+#[cfg(target_os = "android")]
+pub(crate) use crate::gpui_android::palette;
+
+#[cfg(not(target_os = "android"))]
+pub(crate) fn palette() -> crate::glass_palette::GlassPalette {
+    crate::glass_palette::GlassPalette::new(true)
+}
+
+#[path = "../../auris-gpui/src/luminance.rs"]
+mod luminance;
+
+// Pick whichever ink gives the higher WCAG contrast on an opaque note or clip.
+fn canvas_ink(fill: crate::gpui::Hsla) -> u32 {
+    let c = fill.to_rgb();
+    let light = luminance::luminance(c.r, c.g, c.b) + 0.05;
+    if light / 0.05 >= 1.05 / light {
+        0
+    } else {
+        0xffffff
+    }
+}
+
 impl Render for PianoRoll {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "android")]
@@ -1198,12 +1220,32 @@ impl Render for PianoRoll {
             .relative()
             .flex()
             .flex_col()
-            .bg(rgb(0x171b24))
-            .text_color(rgb(0xe0e8f5))
+            .bg(rgb(palette().background))
+            .text_color(rgb(palette().text))
             .pt(top + px(12.))
             .pb(bottom + px(12.))
             .pl(left + px(10.))
-            .pr(right + px(10.));
+            .pr(right + px(10.))
+            // Android draws light system icons over our edge-to-edge surface.
+            // Keep the same dark safe areas as the editor, including on API 29.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w_full()
+                    .h(top)
+                    .bg(rgb(0x17_1b_24)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .w_full()
+                    .h(bottom)
+                    .bg(rgb(0x17_1b_24)),
+            );
         #[cfg(target_os = "android")]
         {
             self.sync_back();
@@ -1286,7 +1328,7 @@ impl Render for PianoRoll {
                         .child(crash_offer::message(
                             report,
                             lang,
-                            div().text_color(rgb(0xb3c3d8)),
+                            div().text_color(rgb(palette().muted)),
                         )),
                 )
                 .child(
@@ -1330,7 +1372,7 @@ impl Render for PianoRoll {
         let panel = panel.children(self.autosave.error.clone().map(|message| {
             div()
                 .text_sm()
-                .text_color(rgb(0xf0b47d))
+                .text_color(rgb(palette().warning))
                 .truncate()
                 .child(message)
         }));
@@ -1340,31 +1382,7 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
-            let colors = crate::gpui_android::palette();
-            return panel
-                .bg(rgb(colors.background))
-                .text_color(rgb(colors.text))
-                // Android draws light system icons over our edge-to-edge surface.
-                // Keep the same dark safe areas as the editor, including on API 29.
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w_full()
-                        .h(top)
-                        .bg(rgb(0x171b24)),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .left_0()
-                        .w_full()
-                        .h(bottom)
-                        .bg(rgb(0x171b24)),
-                )
-                .child(self.render_startup(colors, cx));
+            return panel.child(self.render_startup(palette(), cx));
         }
         #[cfg(target_os = "android")]
         if self.projects.is_some()
@@ -1458,9 +1476,9 @@ impl Render for PianoRoll {
         )
         .rounded(px(5.))
         .bg(rgb(if self.panel == Panel::Agent {
-            0x26635f
+            palette().selected
         } else {
-            0x354760
+            palette().raised
         }))
         .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Agent, cx)));
         #[cfg(not(target_os = "android"))]
@@ -1515,7 +1533,11 @@ impl Render for PianoRoll {
                     "roll-arrangement-split",
                     auris_i18n::Key::MobileSplitArrangement.get(ui_language()),
                 )
-                .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                .bg(rgb(if active {
+                    palette().selected
+                } else {
+                    palette().raised
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.split_arrangement = !active;
                     view.split_clips_active = false;
@@ -1539,9 +1561,9 @@ impl Render for PianoRoll {
                     .rounded(px(5.))
                     .bg(rgb(
                         if self.panel == tab || (tab == Panel::Sound && sound_subpanel) {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         },
                     ))
                     .on_click(cx.listener(move |view, _, _, cx| {
@@ -1758,9 +1780,9 @@ impl Render for PianoRoll {
                     .when(self.panel == Panel::Roll, |pane| {
                         pane.border_1()
                             .border_color(rgb(if self.split_clips_active == clips {
-                                0x44998e
+                                palette().accent
                             } else {
-                                0x252b38
+                                palette().border
                             }))
                             .relative()
                             .child(split_focus_surface(clips, cx))
@@ -1892,7 +1914,7 @@ pub(super) fn disclosure_button(
         .child(
             chevron
                 .size(px(18.))
-                .text_color(rgb(0xe9edf5))
+                .text_color(rgb(palette().text))
                 .flex_shrink_0(),
         )
         .child(div().ml(px(5.)).min_w_0().child(label))
@@ -1941,5 +1963,5 @@ fn button_frame(id: impl Into<ElementId>) -> Stateful<Div> {
         .flex()
         .items_center()
         .rounded_full()
-        .bg(rgb(0x354760))
+        .bg(rgb(palette().raised))
 }

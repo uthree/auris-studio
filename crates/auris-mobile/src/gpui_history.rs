@@ -4,6 +4,7 @@ use super::{
     controls::history_controls,
     history_ui::{branch_label, edit_key, version_content},
 };
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use crate::{
     editor::{HistoryTarget, Result},
@@ -244,12 +245,16 @@ impl PianoRoll {
                     .min_w_0()
                     .p(px(8.))
                     .rounded_md()
-                    .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+                    .bg(rgb(if selected {
+                        palette().selected
+                    } else {
+                        palette().raised
+                    }))
                     .child(version_content(
                         version,
                         ui_language(),
-                        rgb(0xcad5e5).into(),
-                        rgb(0xadbed2).into(),
+                        rgb(palette().text).into(),
+                        rgb(palette().muted).into(),
                     ))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.versions.select_version(id);
@@ -285,7 +290,11 @@ impl PianoRoll {
                             )
                             .child(
                                 button(("history-listen", id as usize), t(Key::HistoryListen))
-                                    .bg(rgb(if hearing { 0x26635f } else { 0x354760 }))
+                                    .bg(rgb(if hearing {
+                                        palette().selected
+                                    } else {
+                                        palette().raised
+                                    }))
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         let outcome = view.hear_version(&listen);
                                         view.history_feedback(outcome, cx);

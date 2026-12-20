@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use std::{fs, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use crate::{
@@ -229,7 +230,7 @@ impl PianoRoll {
         // Some Android fonts use the same missing glyph for both checkbox states.
         let inclusion = |id, included: bool, on, off| {
             action(id, if included { on } else { off })
-                .when(included, |row| row.bg(crate::gpui::rgb(0x26635f)))
+                .when(included, |row| row.bg(crate::gpui::rgb(palette().selected)))
         };
         let mut body = div()
             .id("zip-review")
@@ -388,7 +389,7 @@ impl PianoRoll {
                     .min_h(px(44.))
                     .py_2()
                     .flex_shrink_0()
-                    .when(checked, |row| row.bg(crate::gpui::rgb(0x26635f)))
+                    .when(checked, |row| row.bg(crate::gpui::rgb(palette().selected)))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(flag) = v
                             .project_browser

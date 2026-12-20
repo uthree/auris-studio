@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use auris_i18n::Key;
 use auris_session::prelude::{EffectSlotId, ParamTarget, Session, TrackId, gain_to_db};
 
@@ -150,14 +151,22 @@ pub(super) fn mixer_controls(
                 .gap(px(6.))
                 .child(
                     button("mute", label(Key::Mute))
-                        .bg(rgb(if mute { 0x26635f } else { 0x354760 }))
+                        .bg(rgb(if mute {
+                            palette().selected
+                        } else {
+                            palette().raised
+                        }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(|editor| editor.set_mute(!mute), cx)
                         })),
                 )
                 .child(
                     button("solo", label(Key::Solo))
-                        .bg(rgb(if solo { 0x26635f } else { 0x354760 }))
+                        .bg(rgb(if solo {
+                            palette().selected
+                        } else {
+                            palette().raised
+                        }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(|editor| editor.set_solo(!solo), cx)
                         })),
@@ -172,7 +181,7 @@ pub(super) fn mixer_controls(
 fn meter_look() -> MeterLook {
     let clip_color = rgb(0xe47472);
     MeterLook {
-        background: rgb(0x242b38).into(),
+        background: rgb(palette().sunken).into(),
         levels: [
             rgb(0x54bd9c).into(),
             rgb(0xe5bb6f).into(),
@@ -270,7 +279,7 @@ fn meter(
     level_meter(label(Key::MixerSignalLevel), reading, clipped).children(clipped.then(|| {
         button("clear-clips", label(Key::ClearClipping))
             .bg(rgb(0xe47472))
-            .text_color(rgb(0x171b24))
+            .text_color(rgb(0x17_1b_24))
             .on_click(cx.listener(|view, _, _, cx| {
                 if let Ok(editor) = &mut view.editor {
                     editor.clear_meter_clips();
@@ -382,7 +391,11 @@ pub(super) fn effect_chain(
                                     label(Key::MobileEnableEffect)
                                 },
                             )
-                            .bg(rgb(if enabled { 0x354760 } else { 0x765139 }))
+                            .bg(rgb(if enabled {
+                                palette().raised
+                            } else {
+                                palette().warning_soft()
+                            }))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.edit(

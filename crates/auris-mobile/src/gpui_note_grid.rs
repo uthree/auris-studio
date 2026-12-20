@@ -1,5 +1,6 @@
 use super::SelectionAction;
 use super::ruler_labels::{DrumZoom, PitchPage, RowWindow};
+use crate::gpui_roll::palette;
 #[cfg(target_os = "android")]
 #[path = "gpui_reference_grid.rs"]
 mod reference_grid;
@@ -1093,7 +1094,11 @@ impl PianoRoll {
                         ]
                         .map(|(id, label, value)| {
                             button(id, label.get(ui_language()))
-                                .bg(rgb(if value == mode { 0x26635f } else { 0x354760 }))
+                                .bg(rgb(if value == mode {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.grid.cancel_grid_gesture();
                                     view.grid.row_window = None;
@@ -1267,11 +1272,13 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .bg(rgb(match (sounding, row.dark) {
-                        (true, _) => 0x52c9bc,
+                        (true, _) => palette().accent,
                         (false, true) => 0x20242c,
                         (false, false) => 0xd0d8e5,
                     }))
-                    .text_color(rgb(if row.dark && !sounding {
+                    .text_color(rgb(if sounding {
+                        palette().on_accent
+                    } else if row.dark {
                         0xe0e8f5
                     } else {
                         0x20242c
@@ -1302,7 +1309,7 @@ impl PianoRoll {
                         };
                         paint_grid(window, grid, &shading, &drawn_beats, clip_start, playhead);
                         if !lines.is_empty() {
-                            let accent = rgb(0x64c8ff).into();
+                            let accent = rgb(palette().accent).into();
                             super::roll_glissando::paint_runs(
                                 window,
                                 &lines,
@@ -1310,13 +1317,14 @@ impl PianoRoll {
                                 grid.row_height(),
                                 super::roll_glissando::RunStyle {
                                     accent,
-                                    handles: active.then_some((px(10.), rgb(0x20242c).into())),
+                                    handles: active
+                                        .then_some((px(10.), rgb(palette().sunken).into())),
                                 },
                                 |tick| grid.x(tick),
                                 |pitch| grid.run_y(pitch),
                             );
                         }
-                        let mask = rgb(0x20242c).into();
+                        let mask = rgb(palette().sunken).into();
                         region_tint(window, area, area.origin.x, grid.x(Ticks::ZERO), mask);
                         region_tint(
                             window,
@@ -1352,8 +1360,8 @@ impl PianoRoll {
                                     row,
                                     note.velocity,
                                     selected,
-                                    rgb(0x64c8ff).into(),
-                                    rgb(0xf0f4fa).into(),
+                                    rgb(palette().accent).into(),
+                                    rgb(palette().text).into(),
                                 );
                             }
                         };
@@ -1446,7 +1454,7 @@ impl PianoRoll {
                                             bounds,
                                             Hsla {
                                                 a: 0.8,
-                                                ..rgb(0xffcc70).into()
+                                                ..rgb(palette().warning).into()
                                             },
                                         ));
                                     }
@@ -1465,7 +1473,7 @@ impl PianoRoll {
                                     top_pitch,
                                     top: grid.area.origin.y,
                                     row_height: grid.row_height(),
-                                    color: rgb(0xffcc70).into(),
+                                    color: rgb(palette().warning).into(),
                                 }
                                 .paint(
                                     window,
@@ -1530,7 +1538,7 @@ impl PianoRoll {
                         {
                             let tint = Hsla {
                                 a: 0.24,
-                                ..rgb(0x52c9bc).into()
+                                ..rgb(palette().accent).into()
                             };
                             window.paint_quad(fill(band_bounds(drag.origin, drag.current), tint));
                         }
@@ -1956,7 +1964,9 @@ impl PianoRoll {
             .gap(px(4.))
             .children(ScoreLayer::TABS.map(|(layer, id, label)| {
                 button(id, label.get(ui_language()))
-                    .when(self.grid.layer == layer, |tab| tab.bg(rgb(0x29695e)))
+                    .when(self.grid.layer == layer, |tab| {
+                        tab.bg(rgb(palette().selected))
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.grid.switch_layer(layer);
                         #[cfg(target_os = "android")]
@@ -2183,7 +2193,11 @@ impl PianoRoll {
         let option = |key: Key, enabled: bool, next: Glissando| {
             let old = line.clone();
             button(label(key), label(key))
-                .bg(rgb(if enabled { 0x26635f } else { 0x354760 }))
+                .bg(rgb(if enabled {
+                    palette().selected
+                } else {
+                    palette().raised
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(
                         |editor| editor.commit_run(clip, Some(&old), Some(next.clone())),
@@ -2353,9 +2367,9 @@ impl PianoRoll {
                                 .min_w(px(45.))
                                 .justify_center()
                                 .bg(rgb(if division == self.grid.preferences.piano_roll_grid {
-                                    0x26635f
+                                    palette().selected
                                 } else {
-                                    0x354760
+                                    palette().raised
                                 }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.grid.preferences.piano_roll_grid = division;
@@ -2372,7 +2386,7 @@ impl PianoRoll {
                                     .px(px(6.))
                                     .when(
                                         self.grid.preferences.relative_note_snap == relative,
-                                        |b| b.bg(rgb(0x26635f)),
+                                        |b| b.bg(rgb(palette().selected)),
                                     )
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.grid.preferences.relative_note_snap = relative;
@@ -2385,7 +2399,7 @@ impl PianoRoll {
                             button("snap-ends", Key::SnapNoteLengthsShort.get(ui_language()))
                                 .px(px(6.))
                                 .when(self.grid.preferences.snap_note_lengths, |b| {
-                                    b.bg(rgb(0x26635f))
+                                    b.bg(rgb(palette().selected))
                                 })
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.grid.preferences.snap_note_lengths =
@@ -2399,7 +2413,7 @@ impl PianoRoll {
                                 button("note-haptics", Key::MobileNoteHaptics.get(ui_language()))
                                     .min_h(px(44.))
                                     .when(self.grid.preferences.note_haptics, |b| {
-                                        b.bg(rgb(0x26635f))
+                                        b.bg(rgb(palette().selected))
                                     })
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.grid.preferences.note_haptics =
@@ -2431,7 +2445,7 @@ impl PianoRoll {
                             };
                             button(label, label)
                                 .px(px(7.))
-                                .when(grid == Ticks(raw), |b| b.bg(rgb(0x26635f)))
+                                .when(grid == Ticks(raw), |b| b.bg(rgb(palette().selected)))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.edit(
                                         |editor| {
@@ -2533,7 +2547,11 @@ impl PianoRoll {
                         let visible = !self.grid.preferences.hide_sung_pitch;
                         bar.child(
                             button("roll-sung-pitch", Key::SingerPitchCurve.get(ui_language()))
-                                .bg(rgb(if visible { 0x26635f } else { 0x354760 }))
+                                .bg(rgb(if visible {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                }))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.grid.toggle_sung_pitch();
                                     view.remember_roll_preferences();
@@ -2559,7 +2577,11 @@ impl PianoRoll {
                                 let active = self.grid.drum_tool == Some(tool);
                                 bar = bar.child(
                                     button(id, label)
-                                        .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                                        .bg(rgb(if active {
+                                            palette().selected
+                                        } else {
+                                            palette().raised
+                                        }))
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.grid.forget_notes();
                                             view.grid.velocity = false;
@@ -2601,7 +2623,11 @@ impl PianoRoll {
                                 let active = self.grid.run_tool == Some(tool);
                                 bar = bar.child(
                                     button(id, label)
-                                        .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                                        .bg(rgb(if active {
+                                            palette().selected
+                                        } else {
+                                            palette().raised
+                                        }))
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.grid.forget_notes();
                                             view.grid.velocity = false;
@@ -3134,7 +3160,11 @@ impl PianoRoll {
                     .gap_y(px(4.))
                     .child(
                         button("velocity", Key::ToolVelocity.get(ui_language()))
-                            .bg(rgb(if velocity_mode { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if velocity_mode {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.grid.drum_tool = None;
                                 view.grid.run_tool = None;
@@ -3187,7 +3217,7 @@ impl PianoRoll {
                                     Key::MobilePhonemeTiming.get(ui_language()),
                                 )
                                 .when(self.grid.menu == Some(RollMenu::Phonemes), |b| {
-                                    b.bg(rgb(0x26635f))
+                                    b.bg(rgb(palette().selected))
                                 })
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
@@ -3210,9 +3240,9 @@ impl PianoRoll {
                                     auris_i18n::Key::MobileOrnaments.get(ui_language()),
                                 )
                                 .bg(rgb(if self.grid.menu == Some(RollMenu::Ornaments) {
-                                    0x26635f
+                                    palette().selected
                                 } else {
-                                    0x354760
+                                    palette().raised
                                 }))
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
@@ -3313,7 +3343,7 @@ fn beat_ruler(
         .flex_1()
         .h(px(30.))
         .overflow_hidden()
-        .bg(rgb(0x292e39))
+        .bg(rgb(palette().surface))
         .children(beats.iter().map(|beat| {
             let from = fraction(beat.start);
             let to = fraction(beat.end);
@@ -3326,8 +3356,12 @@ fn beat_ruler(
                 .min_w_0()
                 .overflow_hidden()
                 .border_l_1()
-                .border_color(rgb(0x161922))
-                .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
+                .border_color(rgb(palette().border))
+                .bg(rgb(if active {
+                    palette().selected
+                } else {
+                    palette().surface
+                }))
         }))
         .child(
             canvas(
@@ -3348,7 +3382,7 @@ fn beat_ruler(
                         .left(relative(fraction(tick)))
                         .w(px(2.))
                         .h_full()
-                        .bg(rgb(0xffbe63))
+                        .bg(rgb(palette().playhead))
                 }),
         )
 }
@@ -3484,7 +3518,14 @@ fn paint_grid(
                 (grid.row_height() - px(1.)).max(px(0.)),
             ),
         };
-        window.paint_quad(fill(area, rgb(if black_key { 0x292e39 } else { 0x343b49 })));
+        window.paint_quad(fill(
+            area,
+            rgb(if black_key {
+                palette().black_row
+            } else {
+                palette().sunken
+            }),
+        ));
         if period_start {
             let height = px(2.).min(grid.row_height());
             window.paint_quad(fill(
@@ -3492,7 +3533,7 @@ fn paint_grid(
                     origin: point(grid.area.origin.x, y + grid.row_height() - height),
                     size: size(grid.area.size.width, height),
                 },
-                rgb(0x75859c),
+                rgb(palette().grid_beat),
             ));
         }
     }
@@ -3514,26 +3555,34 @@ fn paint_grid(
             let end = (beat.end - clip_start).min(start + grid.length);
             for at in (first.raw()..end.raw()).step_by(step.raw() as usize) {
                 if Ticks(at) > local && Ticks(at) >= start {
-                    line(Ticks(at), 1., 0x1c2029);
+                    line(Ticks(at), 1., palette().grid_subdivision);
                 }
             }
         }
         if local >= start {
-            line(local, 1., 0x75859c);
+            line(
+                local,
+                1.,
+                if beat.number == 1 {
+                    palette().grid_bar
+                } else {
+                    palette().grid_beat
+                },
+            );
         }
     }
     if let Some(position) =
         playhead.filter(|position| (start..start + grid.length).contains(position))
     {
-        line(position, 2., 0xffbe63);
+        line(position, 2., palette().playhead);
     }
 }
 
 fn readout_style() -> super::roll_note::ReadoutStyle {
     super::roll_note::ReadoutStyle {
-        background: rgb(0x252e40).into(),
-        border: rgb(0x75859c).into(),
-        text: rgb(0xe0e8f5).into(),
+        background: rgb(palette().raised).into(),
+        border: rgb(palette().grid_beat).into(),
+        text: rgb(palette().text).into(),
         radius: px(6.),
         clearance: px(18.),
     }
@@ -3560,7 +3609,7 @@ fn paint_note(
         };
         paint_note_body(window, bounds, color);
         if outside_scale {
-            let marker = rgb(0xffce78);
+            let marker = rgb(palette().warning);
             let radius = px(2.5).min(bounds.size.width.min(bounds.size.height) / 2.);
             window.paint_quad(
                 fill(
@@ -3576,11 +3625,7 @@ fn paint_note(
             );
         }
         let labelled = words.is_some_and(|(lyric, phonemes)| {
-            let ink = if selected && bounds.size.width > px(24.) {
-                0x171b24
-            } else {
-                0xffffff
-            };
+            let ink = super::canvas_ink(color);
             super::roll_note::paint_lyric(
                 window,
                 cx,
@@ -3588,7 +3633,7 @@ fn paint_note(
                 lyric,
                 phonemes,
                 false,
-                (rgb(ink).into(), rgb(0xc7d3e6).into()),
+                (rgb(ink).into(), rgb(palette().muted).into()),
             )
         });
         if !labelled {

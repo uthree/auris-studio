@@ -1,5 +1,6 @@
 //! Touch controls for the arrangement's section labels.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::prelude::{SectionMap, Ticks};
@@ -64,7 +65,7 @@ impl PianoRoll {
             "show-structure",
             Key::CmdShowStructureLane.get(ui_language()),
         )
-        .when(visible, |button| button.bg(rgb(0x26635f)))
+        .when(visible, |button| button.bg(rgb(palette().selected)))
         .on_click(cx.listener(move |view, _, _, cx| {
             view.arrangement.structure.visibility = Some(!visible);
             view.arrangement.structure.cancel_interaction();
@@ -97,7 +98,7 @@ impl PianoRoll {
             .relative()
             .flex_1()
             .h(px(30.))
-            .bg(rgb(0x232936))
+            .bg(rgb(palette().background))
             .overflow_hidden()
             .children(blocks.into_iter().map(|(span, shown)| {
                 let movable = span.start == span.change;
@@ -113,12 +114,16 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .bg(rgb(if held { 0x486885 } else { 0x303d52 }))
+                    .bg(rgb(if held {
+                        palette().selected
+                    } else {
+                        palette().soft
+                    }))
                     .children(movable.then(|| {
                         div().w(HANDLE).h_full().flex_shrink_0().bg(rgb(if held {
-                            0x52c9bc
+                            palette().accent
                         } else {
-                            0x6683a4
+                            palette().border
                         }))
                     }))
                     .child(div().px(px(4.)).text_size(px(11.)).truncate().child(shown))

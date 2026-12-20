@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use auris_i18n::Key;
 use auris_session::prelude::Ticks;
 
@@ -89,7 +90,11 @@ pub(super) fn timing_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
                                     Key::MobileTempoHold.get(super::ui_language())
                                 },
                             )
-                            .bg(rgb(if ramp { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if ramp {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.edit(|editor| editor.set_tempo_ramp(at, !ramp), cx);

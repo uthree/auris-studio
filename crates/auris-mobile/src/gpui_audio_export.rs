@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::{
@@ -340,7 +341,7 @@ impl PianoRoll {
                 .flex_col()
                 .gap(px(12.))
                 .rounded_lg()
-                .bg(rgb(0x222733))
+                .bg(rgb(palette().background))
                 .p(px(14.))
                 .child(div().flex_none().text_lg().child(title))
                 .child(
@@ -367,7 +368,7 @@ impl PianoRoll {
                         )
                         .child(
                             button("audio-export-confirm", confirm)
-                                .bg(rgb(0x26635f))
+                                .bg(rgb(palette().selected))
                                 .on_click(
                                     cx.listener(|view, _, _, cx| view.confirm_audio_export(cx)),
                                 ),
@@ -469,7 +470,7 @@ impl PianoRoll {
                 export_group(Key::ExportDither, [dither]).child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xa7b3c6))
+                        .text_color(rgb(palette().muted))
                         .child(Key::ExportDitherNote.get(ui_language())),
                 ),
             )
@@ -481,7 +482,7 @@ impl PianoRoll {
         let loop_allowed = offers_loop && intro_loop_possible(project);
         let loops = loop_allowed && request.intro_loop;
         let intro_loop = button("export-intro-loop", Key::ExportIntroLoop.get(ui_language()))
-            .when(loops, |button| button.bg(rgb(0x26635f)));
+            .when(loops, |button| button.bg(rgb(palette().selected)));
         let intro_loop = if loop_allowed {
             intro_loop.on_click(cx.listener(|view, _, _, cx| {
                 if let Some(ExportPrompt::Options(request)) = &mut view.audio_export.prompt {
@@ -546,14 +547,14 @@ impl PianoRoll {
                 };
                 div()
                     .text_sm()
-                    .text_color(rgb(0xa7b3c6))
+                    .text_color(rgb(palette().muted))
                     .child(note.get(ui_language()))
             }))
             .child(export_group(Key::ExportNormalize, normalizations))
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xa7b3c6))
+                    .text_color(rgb(palette().muted))
                     .child(Key::ExportShapingNote.get(ui_language())),
             )
     }
@@ -567,7 +568,7 @@ fn export_group(label: Key, buttons: impl IntoIterator<Item = Stateful<Div>>) ->
         .child(
             div()
                 .text_sm()
-                .text_color(rgb(0xa7b3c6))
+                .text_color(rgb(palette().muted))
                 .child(label.get(ui_language())),
         )
         .child(div().flex().flex_wrap().gap(px(6.)).children(buttons))
@@ -581,7 +582,7 @@ fn export_choice(
     cx: &Context<PianoRoll>,
 ) -> Stateful<Div> {
     button(id, label)
-        .when(selected, |choice| choice.bg(rgb(0x26635f)))
+        .when(selected, |choice| choice.bg(rgb(palette().selected)))
         .on_click(cx.listener(move |view, _, _, cx| {
             let Ok(editor) = &view.editor else { return };
             if let Some(ExportPrompt::Options(request)) = &mut view.audio_export.prompt {

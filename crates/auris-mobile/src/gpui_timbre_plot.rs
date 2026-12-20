@@ -1,5 +1,6 @@
 //! Touch interaction and GPUI painting for the sound finder's shared 3-D coordinates.
 
+use crate::gpui_roll::palette;
 use std::{collections::BTreeSet, sync::Arc};
 
 use crate::gpui::{
@@ -47,7 +48,9 @@ pub(in crate::gpui_roll) fn view_buttons(
         .children(plot::VIEW_LABELS.into_iter().enumerate().map(|(i, key)| {
             button((id, i), t(key))
                 .min_h(px(44.))
-                .when(camera.preset == Some(i), |tab| tab.bg(rgb(0x26635f)))
+                .when(camera.preset == Some(i), |tab| {
+                    tab.bg(rgb(palette().selected))
+                })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if let Some(camera) = active_camera(view) {
                         camera.set_view(i);
@@ -107,7 +110,7 @@ impl PianoRoll {
             .relative()
             .w_full()
             .h(px(225.))
-            .bg(rgb(0x202733))
+            .bg(rgb(palette().background))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -124,7 +127,11 @@ impl PianoRoll {
                         for (i, xyz) in markers {
                             let highlight = highlighted.contains(&i);
                             let radius = px(if highlight { 4.5 } else { 2.8 });
-                            let color = if highlight { rgb(0x52c9bc) } else { colors[i] };
+                            let color = if highlight {
+                                rgb(palette().accent)
+                            } else {
+                                colors[i]
+                            };
                             dot(screen(bounds, xyz), radius, color, window);
                         }
                         if let Some(index) = selected.and_then(|i| painted.get(i).copied()) {
@@ -133,7 +140,7 @@ impl PianoRoll {
                                 let mut end = index;
                                 start[axis] -= extent * 0.065;
                                 end[axis] += extent * 0.065;
-                                segment(&camera, bounds, [start, end], rgb(0xf4f6fd), window);
+                                segment(&camera, bounds, [start, end], rgb(palette().text), window);
                             }
                         }
                     },
@@ -160,7 +167,7 @@ impl PianoRoll {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xaab4c3))
+                    .text_color(rgb(palette().muted))
                     .child(t(Key::TimbreMapGeometry)),
             )
             .child(self.render_timbre_naming(cx))
@@ -304,7 +311,7 @@ pub(in crate::gpui_roll) fn paint_box(
                 b[across] = a[across];
                 a[along] = -extent;
                 b[along] = extent;
-                segment(camera, bounds, [a, b], rgb(0x374151), window);
+                segment(camera, bounds, [a, b], rgb(palette().border), window);
             }
         }
     }
@@ -312,7 +319,13 @@ pub(in crate::gpui_roll) fn paint_box(
         for axis in 0..3 {
             let j = i | (1 << axis);
             if i != j {
-                segment(camera, bounds, [a, corners[j]], rgb(0x66748a), window);
+                segment(
+                    camera,
+                    bounds,
+                    [a, corners[j]],
+                    rgb(palette().border),
+                    window,
+                );
             }
         }
     }

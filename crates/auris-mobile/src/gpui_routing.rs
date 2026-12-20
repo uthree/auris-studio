@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::{Key, messages};
 use auris_session::prelude::{EffectSlotId, Output, ParamTarget, Session, Tap, TrackId};
@@ -121,7 +122,7 @@ fn output_controls(
         .flex_col()
         .gap(px(6.))
         .border_t_1()
-        .border_color(rgb(0x3c4659))
+        .border_color(rgb(palette().border))
         .pt(px(8.))
         .child(output_label(editor, output))
         .child(parameter_row(target, descriptor, gain_db, preview, cx))
@@ -262,7 +263,11 @@ pub(super) fn sidechain_controls(
 fn checked_button(id: (&'static str, usize), label: &str, checked: bool) -> Stateful<Div> {
     button(id, "")
         .gap(px(8.))
-        .bg(rgb(if checked { 0x26635f } else { 0x354760 }))
+        .bg(rgb(if checked {
+            palette().selected
+        } else {
+            palette().raised
+        }))
         .child(
             div()
                 .w(px(16.))

@@ -1,5 +1,6 @@
 //! Lend hardware to a detached agent score while recording a part.
 use super::{PianoRoll, button, ui_language};
+use crate::gpui_roll::palette;
 use crate::{
     gpui::{Context, Div, Task, div, prelude::*, px, rgb},
     gpui_audio_focus::OutputFocus,
@@ -188,7 +189,7 @@ impl PianoRoll {
             .flex_1()
             .min_h_0()
             .gap(px(12.))
-            .child(div().text_color(rgb(0xff8181)).child(format!(
+            .child(div().text_color(rgb(palette().danger)).child(format!(
                 "●  {}   {}  {}",
                 label.get(lang),
                 Key::AgentMidiBeats.get(lang),
@@ -235,7 +236,11 @@ pub(super) fn take_keys(session: &Session, reference: bool, cx: &Context<PianoRo
         use super::pointer_input::{Pointer, pointer_input_with_kind};
         let surface = button(("record-key", index), text)
             .relative()
-            .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+            .bg(rgb(if active {
+                palette().selected
+            } else {
+                palette().raised
+            }))
             .min_h(px(60.));
         keys = keys.child(pointer_input_with_kind(
             surface,

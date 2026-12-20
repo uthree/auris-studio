@@ -785,17 +785,13 @@ pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
     (brighter + 0.05) / (darker + 0.05)
 }
 
+#[path = "luminance.rs"]
+mod luminance;
+
 /// Relative luminance, as WCAG defines it: linearised channels under human sensitivity weights.
 fn relative_luminance(color: Hsla) -> f32 {
     let rgba: gpui::Rgba = color.into();
-    let linear = |value: f32| {
-        if value <= 0.040_45 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
+    luminance::luminance(rgba.r, rgba.g, rgba.b)
 }
 
 /// A contrasting label on an opaque fill, tinted to match the scheme's neutral colours.
@@ -1531,33 +1527,49 @@ mod tests {
     fn mobile_glass_colors_match_desktop() {
         for id in ["glass-dark", "glass-light"] {
             let theme = Theme::named(id);
-            let colors = [
-                theme.background,
-                theme.text,
-                theme.text_muted,
-                theme.surface_raised,
-                theme.accent,
-                theme.text_on_accent,
-                theme.surface,
-                theme.accent_soft,
-            ]
-            .map(|color| {
+            let packed = |color: Hsla| {
                 let rgb = color.to_rgb();
                 let byte = |v: f32| (v * 255.).round() as u32;
                 (byte(rgb.r) << 16) | (byte(rgb.g) << 8) | byte(rgb.b)
-            });
-            let p = glass_palette::GlassPalette::new(id == "glass-dark");
-            let mobile = [
-                p.background,
-                p.text,
-                p.muted,
-                p.raised,
-                p.accent,
-                p.on_accent,
-                p.surface,
-                p.soft,
-            ];
-            assert_eq!(mobile, colors, "{id}: {colors:06x?}");
+            };
+            let expected = glass_palette::GlassPalette {
+                background: packed(theme.background),
+                text: packed(theme.text),
+                muted: packed(theme.text_muted),
+                raised: packed(theme.surface_raised),
+                accent: packed(theme.accent),
+                on_accent: packed(theme.text_on_accent),
+                surface: packed(theme.surface),
+                soft: packed(theme.accent_soft),
+                sunken: packed(theme.surface_sunken),
+                black_row: packed(theme.key_row_black),
+                grid_bar: packed(theme.grid_bar),
+                grid_beat: packed(theme.grid_beat),
+                grid_subdivision: packed(theme.grid_subdivision),
+                border: packed(theme.surface.blend(theme.border)),
+                accent_text: packed(theme.accent_text),
+                warning: packed(theme.warning),
+                danger: packed(theme.danger),
+                success: packed(theme.playing),
+                selected: packed(theme.surface.blend(Theme::translucent(theme.accent, 0.30))),
+                playhead: packed(theme.playhead),
+            };
+            let mobile = glass_palette::GlassPalette::new(id == "glass-dark");
+            assert_eq!(mobile, expected, "{id}");
+            for fill in [
+                mobile.background,
+                mobile.surface,
+                mobile.raised,
+                mobile.selected,
+                mobile.soft,
+                mobile.warning_soft(),
+                mobile.danger_soft(),
+            ] {
+                assert!(
+                    contrast_ratio(rgb(mobile.text).into(), rgb(fill).into()) >= 4.5,
+                    "{id} {fill:06x}"
+                );
+            }
         }
     }
 

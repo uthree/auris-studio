@@ -1,5 +1,5 @@
 use super::roll_grid::{grid_label_for, next_grid};
-use crate::gpui_roll::ui_language;
+use crate::gpui_roll::{palette, ui_language};
 use auris_i18n::Key;
 use std::rc::Rc;
 
@@ -40,7 +40,10 @@ mod structure;
 
 const PAGE_BARS: u32 = 4;
 const MIN_OVERVIEW_BARS: u32 = 32;
-const TITLE_HEIGHT: Pixels = px(17.);
+// Keep enough of even the compact lane below the title for the audio handles.
+fn clip_title_font(rem: Pixels) -> Pixels {
+    (rem * (11. / 16.)).clamp(px(11.), px(16.))
+}
 const LANE_HEIGHT: Pixels = px(42.);
 #[cfg(target_os = "android")]
 const SPECTRUM_LANE_HEIGHT: Pixels = px(76.);
@@ -206,7 +209,7 @@ fn audio_handle_at(
         return None;
     }
 
-    let y = position.y - row.origin.y - CLIP_INSET - TITLE_HEIGHT;
+    let y = position.y - row.origin.y - CLIP_INSET - range.title_height();
     if y < px(0.) {
         return None;
     }
@@ -299,9 +302,15 @@ pub(super) struct Range {
     start: Ticks,
     end: Ticks,
     grid: Ticks,
+    title_font: Pixels,
 }
 
 impl Range {
+    // The canvas and the gesture hit test must agree on the top of the waveform.
+    fn title_height(self) -> Pixels {
+        self.title_font + px(6.)
+    }
+
     fn fraction(self, tick: Ticks) -> f32 {
         (tick - self.start).raw() as f32 / (self.end - self.start).raw() as f32
     }
@@ -424,7 +433,7 @@ impl PianoRoll {
             .flex_1()
             .h(px(if compact { 28. } else { 42. }))
             .overflow_hidden()
-            .bg(rgb(0x202734))
+            .bg(rgb(palette().sunken))
             .children(
                 lyrics
                     .spans_in(range.start, range.end)
@@ -442,9 +451,9 @@ impl PianoRoll {
                                     && span.start <= at
                                     && at < span.end
                                 {
-                                    0x26635f
+                                    palette().selected
                                 } else {
-                                    0x354760
+                                    palette().raised
                                 },
                             ))
                             .px(px(4.))
@@ -460,7 +469,7 @@ impl PianoRoll {
                     .left(relative(range.fraction(at)))
                     .w(px(2.))
                     .h_full()
-                    .bg(rgb(0xffcf80))
+                    .bg(rgb(palette().playhead))
             }));
         let lane = pointer_input(lane, cx, move |view, area, phase, pos, cx| {
             let Ok(editor) = &view.editor else { return };
@@ -831,6 +840,7 @@ impl PianoRoll {
             .saturating_add(1);
         let range = Range {
             grid: editor.project().grid.max(Ticks(1)),
+            title_font: clip_title_font(window.rem_size()),
             start,
             end,
         };
@@ -912,7 +922,7 @@ impl PianoRoll {
             .unwrap_or(track_view && !editor.project().lyrics.is_empty());
         #[cfg(target_os = "android")]
         let caption_toggle = button("caption-toggle", Key::CmdShowLyricsLane.get(ui_language()))
-            .when(captions, |b| b.bg(rgb(0x26635f)))
+            .when(captions, |b| b.bg(rgb(palette().selected)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.arrangement.captions = Some(!captions);
                 view.arrangement.caption_at = None;
@@ -995,8 +1005,8 @@ impl PianoRoll {
                 super::part::edit_part_button(Some(editor), Panel::Arrangement, cx).unwrap_or_else(
                     || {
                         button("edit-part", Key::PartHeading.get(ui_language()))
-                            .bg(rgb(0x262e3d))
-                            .text_color(rgb(0x788190))
+                            .bg(rgb(palette().raised))
+                            .text_color(rgb(palette().muted))
                     },
                 ),
             );
@@ -1061,12 +1071,12 @@ impl PianoRoll {
             .relative()
             .flex_1()
             .h(px(30.))
-            .bg(rgb(0x292e39))
+            .bg(rgb(palette().surface))
             .child(
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, cx| {
-                        paint_timeline(window, area, range, &ruler_lines, region, 0.6);
+                        paint_bars_and_loop(window, area, range, &ruler_lines, region, 0.30);
                         super::ruler_labels::paint_bars(
                             window,
                             cx,
@@ -1077,7 +1087,13 @@ impl PianoRoll {
                         );
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
-                            region_tint(window, area, x, x + px(2.), rgb(0xffbe63).into());
+                            region_tint(
+                                window,
+                                area,
+                                x,
+                                x + px(2.),
+                                rgb(palette().playhead).into(),
+                            );
                         }
                     },
                 )
@@ -1174,7 +1190,11 @@ impl PianoRoll {
                     } else {
                         header
                     };
-                    let color = rgb(if track.selected { 0x214849 } else { 0x292e39 });
+                    let color = rgb(if track.selected {
+                        palette().soft
+                    } else {
+                        palette().surface
+                    });
                     let strip = div()
                         .flex()
                         .h(lane_height(track.id))
@@ -1218,7 +1238,11 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .px(px(4.))
-                    .bg(rgb(if track.selected { 0x26635f } else { 0x292e39 }))
+                    .bg(rgb(if track.selected {
+                        palette().selected
+                    } else {
+                        palette().surface
+                    }))
                     .child(
                         div()
                             .id(("arrangement-select-track", index))
@@ -1716,7 +1740,11 @@ impl PianoRoll {
         });
         let draw = button("draw-clip", Key::MobileDrawClip.get(ui_language()))
             .flex_1()
-            .bg(rgb(if state.draw_mode { 0x26635f } else { 0x354760 }))
+            .bg(rgb(if state.draw_mode {
+                palette().selected
+            } else {
+                palette().raised
+            }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.arrangement.draw_mode = !view.arrangement.draw_mode;
                 view.arrangement.write_mode = false;
@@ -1725,7 +1753,11 @@ impl PianoRoll {
                 cx.notify();
             }));
         let write = button("write-part", Key::MobileWritePart.get(ui_language()))
-            .bg(rgb(if state.write_mode { 0x26635f } else { 0x354760 }))
+            .bg(rgb(if state.write_mode {
+                palette().selected
+            } else {
+                palette().raised
+            }))
             .on_click(cx.listener(|view, _, _, cx| {
                 let state = &mut view.arrangement;
                 state.write_mode = !state.write_mode;
@@ -1815,7 +1847,7 @@ impl PianoRoll {
                                 Key::MobileFollowPlayhead.get(ui_language()),
                             )
                             .flex_shrink_0()
-                            .when(state.viewport.follow, |b| b.bg(rgb(0x26635f)))
+                            .when(state.viewport.follow, |b| b.bg(rgb(palette().selected)))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 let state = &mut view.arrangement;
                                 state.viewport.follow = !state.viewport.follow;
@@ -1830,7 +1862,7 @@ impl PianoRoll {
                         .child(
                             button("track-harmony", Key::MenuHarmony.get(ui_language()))
                                 .flex_shrink_0()
-                                .when(show_harmony, |b| b.bg(rgb(0x26635f)))
+                                .when(show_harmony, |b| b.bg(rgb(palette().selected)))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.release_audition();
                                     view.arrangement.chord_sweep = false;
@@ -1912,7 +1944,11 @@ impl PianoRoll {
                 "arrangement-comments",
                 auris_i18n::Key::MenuComment.get(ui_language()),
             )
-            .bg(rgb(if state.comments { 0x26635f } else { 0x354760 }))
+            .bg(rgb(if state.comments {
+                palette().selected
+            } else {
+                palette().raised
+            }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.arrangement.comments = !view.arrangement.comments;
                 cx.notify();
@@ -1955,9 +1991,9 @@ impl PianoRoll {
                             },
                         )
                         .bg(rgb(if state.more_controls {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         }))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.arrangement.more_controls = !view.arrangement.more_controls;
@@ -2078,7 +2114,7 @@ impl PianoRoll {
             .relative()
             .flex_1()
             .h(px(24.))
-            .bg(rgb(0x292e39))
+            .bg(rgb(palette().surface))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -2151,7 +2187,7 @@ impl PianoRoll {
             .h(height)
             .flex_shrink_0()
             .w_full()
-            .bg(rgb(0x232936))
+            .bg(rgb(palette().sunken))
             .overflow_hidden()
             .child(
                 canvas(
@@ -2165,11 +2201,11 @@ impl PianoRoll {
                                 Bounds {
                                     origin: point(
                                         area.origin.x,
-                                        area.origin.y + TITLE_HEIGHT + CLIP_INSET,
+                                        area.origin.y + range.title_height() + CLIP_INSET,
                                     ),
                                     size: size(
                                         area.size.width,
-                                        area.size.height - TITLE_HEIGHT - CLIP_INSET,
+                                        area.size.height - range.title_height() - CLIP_INSET,
                                     ),
                                 },
                                 range,
@@ -2178,7 +2214,13 @@ impl PianoRoll {
                         paint_punch(window, area, range, punch, 0.16);
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
-                            region_tint(window, area, x, x + px(1.), rgb(0xffbe63).into());
+                            region_tint(
+                                window,
+                                area,
+                                x,
+                                x + px(1.),
+                                rgb(palette().playhead).into(),
+                            );
                         }
                         if let Some((start, end)) = draft {
                             region_tint(
@@ -2215,14 +2257,14 @@ impl PianoRoll {
                             .left(relative(range.fraction(tick)))
                             .h_full()
                             .w(px(2.))
-                            .bg(rgb(0x52c9bc))
+                            .bg(rgb(palette().accent))
                     }),
             );
         #[cfg(target_os = "android")]
         let lane = lane.children(status.map(|label| {
             div()
                 .absolute()
-                .top(TITLE_HEIGHT + CLIP_INSET)
+                .top(range.title_height() + CLIP_INSET)
                 .px(px(5.0))
                 .text_size(px(10.0))
                 .child(label)
@@ -2252,9 +2294,14 @@ fn clip_element(
         return None;
     }
     let title_color = if selected {
-        rgb(0xafd9d4).into()
+        rgb(palette().accent).into()
     } else {
         color
+    };
+    let title_ink = if selected {
+        palette().on_accent
+    } else {
+        super::canvas_ink(title_color)
     };
     let notes = clip.notes.to_vec();
     let glissandi = clip.glissandi.to_vec();
@@ -2337,7 +2384,7 @@ fn clip_element(
                             )
                             .corner_radii(Corners::all(radius)),
                         );
-                        clip_title_strip(window, full, radius, TITLE_HEIGHT, title_color);
+                        clip_title_strip(window, full, radius, range.title_height(), title_color);
                         let unit = full.size.width / length.raw() as f32;
                         for (index, (offset, span)) in
                             loop_passes(content_length, length).enumerate()
@@ -2345,18 +2392,18 @@ fn clip_element(
                             let visible = Bounds {
                                 origin: point(
                                     full.origin.x + unit * offset.raw() as f32,
-                                    full.origin.y + TITLE_HEIGHT,
+                                    full.origin.y + range.title_height(),
                                 ),
                                 size: size(
                                     unit * span.raw() as f32,
-                                    full.size.height - TITLE_HEIGHT,
+                                    full.size.height - range.title_height(),
                                 ),
                             };
                             let content = Bounds {
                                 origin: visible.origin,
                                 size: size(unit * content_length.raw() as f32, visible.size.height),
                             };
-                            let mut ink: Hsla = rgb(0xe0e8f5).into();
+                            let mut ink: Hsla = rgb(palette().text).into();
                             ink.a = if index == 0 { 0.90 } else { 0.43 };
                             window.with_content_mask(
                                 Some(ContentMask { bounds: visible }),
@@ -2398,8 +2445,14 @@ fn clip_element(
                                 let show_handles =
                                     selected && content_width > AUDIO_HANDLE_MIN_WIDTH;
                                 let waveform = Bounds {
-                                    origin: point(full.origin.x, full.origin.y + TITLE_HEIGHT),
-                                    size: size(full.size.width, full.size.height - TITLE_HEIGHT),
+                                    origin: point(
+                                        full.origin.x,
+                                        full.origin.y + range.title_height(),
+                                    ),
+                                    size: size(
+                                        full.size.width,
+                                        full.size.height - range.title_height(),
+                                    ),
                                 };
                                 let width = |count| {
                                     f32::from(content_width) * (count as f64 / frames as f64) as f32
@@ -2412,10 +2465,10 @@ fn clip_element(
                                     (
                                         Hsla {
                                             a: 0.55,
-                                            ..rgb(0x151a23).into()
+                                            ..rgb(palette().sunken).into()
                                         },
-                                        rgb(0xe0e8f5).into(),
-                                        show_handles.then(|| rgb(0x52c9bc).into()),
+                                        rgb(palette().text).into(),
+                                        show_handles.then(|| rgb(palette().accent).into()),
                                     ),
                                 );
                                 if !show_handles {
@@ -2435,7 +2488,7 @@ fn clip_element(
                                             ),
                                             size: size(handle_width, px(7.)),
                                         },
-                                        rgb(0xafd9d4),
+                                        rgb(palette().accent_text),
                                     ));
                                 }
                             }
@@ -2452,7 +2505,7 @@ fn clip_element(
                 let label = spectrum_loading.then(|| {
                     div()
                         .absolute()
-                        .top(TITLE_HEIGHT)
+                        .top(range.title_height())
                         .px(px(4.))
                         .text_size(px(9.))
                         .truncate()
@@ -2466,8 +2519,9 @@ fn clip_element(
                 div()
                     .relative()
                     .px(px(4.))
-                    .text_size(px(11.))
-                    .text_color(rgb(0x151a23))
+                    .text_size(range.title_font)
+                    .line_height(range.title_height())
+                    .text_color(rgb(title_ink))
                     .truncate()
                     .child(title),
             ),
@@ -2482,25 +2536,43 @@ pub(super) fn paint_timeline(
     region: Option<(Ticks, Ticks)>,
     alpha: f32,
 ) {
-    if let Some((start, end)) = region {
-        let mut tint: Hsla = rgb(0x52c9bc).into();
-        tint.a = alpha;
-        region_tint(window, area, range.x(area, start), range.x(area, end), tint);
-    }
     // Skip dense subdivisions before iterating, especially in free mode and overview.
     if range.grid > Ticks(1) && range.x(area, range.start + range.grid) - area.origin.x >= px(4.) {
         let mut at = range.start.snap_floor(range.grid);
         while at < range.end {
             if at >= range.start {
                 let x = range.x(area, at);
-                region_tint(window, area, x, x + px(1.), rgb(0x354052).into());
+                region_tint(
+                    window,
+                    area,
+                    x,
+                    x + px(1.),
+                    rgb(palette().grid_subdivision).into(),
+                );
             }
             at += range.grid;
         }
     }
+    paint_bars_and_loop(window, area, range, lines, region, alpha);
+}
+
+// Keep the ruler readable even when the edit grid is much finer than a beat.
+fn paint_bars_and_loop(
+    window: &mut crate::gpui::Window,
+    area: Bounds<Pixels>,
+    range: Range,
+    lines: &[(u32, Ticks)],
+    region: Option<(Ticks, Ticks)>,
+    alpha: f32,
+) {
+    if let Some((start, end)) = region {
+        let mut tint: Hsla = rgb(palette().accent).into();
+        tint.a = alpha;
+        region_tint(window, area, range.x(area, start), range.x(area, end), tint);
+    }
     for &(_, tick) in lines {
         let x = range.x(area, tick);
-        region_tint(window, area, x, x + px(1.), rgb(0x566278).into());
+        region_tint(window, area, x, x + px(1.), rgb(palette().grid_bar).into());
     }
 }
 
@@ -2525,6 +2597,20 @@ mod grid_tests {
     use super::*;
 
     #[test]
+    fn title_scales_without_covering_the_compact_audio_handle_band() {
+        for (rem, font) in [(16., 11.), (20., 13.75), (24., 16.), (32., 16.)] {
+            let range = Range {
+                start: Ticks::ZERO,
+                end: Ticks(1920),
+                grid: Ticks(120),
+                title_font: clip_title_font(px(rem)),
+            };
+            assert_eq!(range.title_font, px(font));
+            assert!(range.title_height() + CLIP_INSET * 2. + FADE_HANDLE_BAND < LANE_HEIGHT);
+        }
+    }
+
+    #[test]
     fn caption_double_tap_needs_the_same_line_page_revision_and_nearby_position() {
         let now = std::time::Instant::now();
         let first = CaptionTap {
@@ -2536,6 +2622,7 @@ mod grid_tests {
                 start: Ticks::ZERO,
                 end: Ticks(1920),
                 grid: Ticks(120),
+                title_font: clip_title_font(px(16.)),
             },
         };
         let mut next = CaptionTap {
@@ -2565,6 +2652,7 @@ mod grid_tests {
             start: Ticks(960),
             end: Ticks(1920),
             grid: Ticks(120),
+            title_font: clip_title_font(px(16.)),
         };
         let area = Bounds {
             origin: point(px(0.), px(0.)),

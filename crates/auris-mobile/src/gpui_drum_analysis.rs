@@ -1,5 +1,6 @@
 //! Drum measurement for the Android analysis panel.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     path::PathBuf,
@@ -274,7 +275,7 @@ impl PianoRoll {
                 .child(
                     div()
                         .text_size(crate::gpui::rems(12. / 16.))
-                        .text_color(rgb(0xa5b5cd))
+                        .text_color(rgb(palette().muted))
                         .child(status.get(ui_language())),
                 )
                 .children(match outcome {
@@ -325,7 +326,7 @@ impl PianoRoll {
                         .flex_col()
                         .flex_shrink_0()
                         .text_size(crate::gpui::rems(12. / 16.))
-                        .text_color(rgb(0xa5b5cd))
+                        .text_color(rgb(palette().muted))
                         .child(role.get(ui_language()))
                         .child(detail)
                 }));

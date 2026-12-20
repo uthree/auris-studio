@@ -8,6 +8,7 @@ use super::{
 use crate::gpui::{
     Bounds, Context, Div, Pixels, Point, Stateful, canvas, div, point, prelude::*, px, rgb, size,
 };
+use crate::gpui_roll::palette;
 use auris_session::prelude::{ParamDescriptor, ParamId, ParamTarget};
 
 #[derive(Clone, Copy)]
@@ -68,12 +69,18 @@ pub(super) fn graph(
         .w_full()
         .h(px(112.))
         .flex_shrink_0()
-        .bg(rgb(0x242b38))
+        .bg(rgb(palette().sunken))
         .child(
             canvas(
                 |_, _, _| {},
                 move |area, _, window, _| {
-                    paint_envelope(window, inset(area), displayed, rgb(0x64c8ff).into(), 5.)
+                    paint_envelope(
+                        window,
+                        inset(area),
+                        displayed,
+                        rgb(palette().accent).into(),
+                        5.,
+                    )
                 },
             )
             .size_full(),

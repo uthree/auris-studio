@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     path::{Path, PathBuf},
@@ -633,7 +634,9 @@ impl PianoRoll {
                         .gap(px(4.))
                         .p_2()
                         .when(super::missing_assets::wants_notice(missing), |notice| {
-                            notice.bg(rgb(0x392e28)).text_color(rgb(0xffcc70))
+                            notice
+                                .bg(rgb(palette().warning_soft()))
+                                .text_color(rgb(palette().warning))
                         })
                         .child(Key::MissingAudioTitle.get(ui_language()))
                         .children(lines.into_iter().map(|line| div().child(line))),
@@ -690,7 +693,11 @@ impl PianoRoll {
         let selected_id = id.to_owned();
         let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
             button(format!("project-{id}"), label)
-                .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+                .bg(rgb(if selected {
+                    palette().selected
+                } else {
+                    palette().raised
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.project_browser.confirm_input = None;
                     view.project_browser.selected = Some(selected_id.clone());
@@ -741,7 +748,7 @@ impl PianoRoll {
                                 "project-confirm-delete",
                                 auris_i18n::Key::MobileDeleteProject.get(ui_language()),
                             )
-                            .bg(rgb(0x654454))
+                            .bg(rgb(palette().danger_soft()))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.report_project_operation(cx, |view, _| {

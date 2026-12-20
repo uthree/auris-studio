@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{sync::mpsc::TryRecvError, time::Duration};
 
@@ -110,7 +111,7 @@ impl PianoRoll {
         Some(
             div()
                 .flex_shrink_0()
-                .text_color(rgb(0xffcc85))
+                .text_color(rgb(palette().warning))
                 .child(key.get(ui_language())),
         )
     }
@@ -131,12 +132,13 @@ impl PianoRoll {
                 auris_i18n::Key::CmdRecord.get(ui_language())
             },
         )
+        .when(recording, |b| b.text_color(rgb(0xffffff)))
         .bg(rgb(if recording {
             RECORD_COLOR
         } else if self.panel == Panel::Recording {
-            0x26635f
+            palette().selected
         } else {
-            0x354760
+            palette().raised
         }))
         .on_click(cx.listener(|view, _, _, cx| {
             if view.is_recording() {
@@ -481,9 +483,11 @@ pub(super) fn track_input_buttons(
         session.is_record_target(track, Some(editor.track())),
     );
     let arm = button(("track-arm", index), Key::RecordInitial.get(lang))
-        .when(state == Latch::On, |button| button.bg(rgb(RECORD_COLOR)))
+        .when(state == Latch::On, |button| {
+            button.bg(rgb(RECORD_COLOR)).text_color(rgb(0xffffff))
+        })
         .when(state == Latch::Ready, |button| {
-            button.border_2().border_color(rgb(0xf17d89))
+            button.border_2().border_color(rgb(palette().danger))
         })
         .on_click(cx.listener(move |view, _, _, cx| {
             view.edit_with_status(
@@ -591,7 +595,7 @@ pub(super) fn recording_controls(
             .w_full()
             .min_h(px(76.))
             .justify_center()
-            .bg(rgb(0x26635f));
+            .bg(rgb(palette().selected));
         return panel
             .child(Key::TypingLatency.get(lang))
             .child(super::midi_ui::typing_latency_note(
@@ -732,6 +736,7 @@ pub(super) fn recording_controls(
         .children((!state.requesting && editor.can_record_notes()).then(|| {
             button("start-keyboard-recording", Key::CmdMusicalTyping.get(lang))
                 .bg(rgb(RECORD_COLOR))
+                .text_color(rgb(0xffffff))
                 .on_click(cx.listener(|view, _, window, cx| {
                     window.focus(&view.roll_focus, cx);
                     view.message = view
@@ -753,6 +758,7 @@ pub(super) fn recording_controls(
                     .child(
                         button("record-voice-notes", Key::MenuVoiceInput.get(lang))
                             .bg(rgb(RECORD_COLOR))
+                            .text_color(rgb(0xffffff))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.request_microphone(MicrophoneUse::Voice(selected), cx);
                             })),
@@ -763,6 +769,7 @@ pub(super) fn recording_controls(
         .children((!state.requesting && editor.can_record_midi()).then(|| {
             button("start-midi-recording", Key::MobileRecordMidi.get(lang))
                 .bg(rgb(RECORD_COLOR))
+                .text_color(rgb(0xffffff))
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.message = view
                         .start_take(Editor::start_midi_recording, cx)
@@ -778,6 +785,7 @@ pub(super) fn recording_controls(
                 div().child(
                     button("start-recording", Key::CmdRecord.get(lang))
                         .bg(rgb(RECORD_COLOR))
+                        .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.request_microphone(MicrophoneUse::Record, cx);
                         })),
@@ -1022,7 +1030,11 @@ pub(super) fn recording_controls(
 }
 
 fn choice_color(selected: bool) -> crate::gpui::Rgba {
-    rgb(if selected { 0x26635f } else { 0x354760 })
+    rgb(if selected {
+        palette().selected
+    } else {
+        palette().raised
+    })
 }
 
 impl PianoRoll {

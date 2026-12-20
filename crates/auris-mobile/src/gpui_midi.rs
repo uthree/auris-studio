@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{fs, path::PathBuf, time::Duration};
 
@@ -373,7 +374,11 @@ pub(super) fn midi_controls(
             let label = format!("{name} · {state}");
             button(("midi-device", index), label)
                 .w_full()
-                .bg(rgb(if ignored { 0x354760 } else { 0x26635f }))
+                .bg(rgb(if ignored {
+                    palette().raised
+                } else {
+                    palette().selected
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.change_midi(
                         |midi| {
@@ -466,5 +471,9 @@ fn row() -> Div {
 }
 
 fn choice(id: &'static str, label: &'static str, selected: bool) -> crate::gpui::Stateful<Div> {
-    button(id, label).bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+    button(id, label).bg(rgb(if selected {
+        palette().selected
+    } else {
+        palette().raised
+    }))
 }

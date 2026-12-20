@@ -256,6 +256,7 @@ pub(super) fn paint_bars(
 ) {
     use super::canvas_text::{LINE_HEIGHT, label, measure_label};
     use crate::gpui::{point, px, rgb};
+    use crate::gpui_roll::palette;
     let font = (window.rem_size() * 0.75).min((area.size.height - px(2.)) * (1. / LINE_HEIGHT));
     let y = area.origin.y + (area.size.height - font * LINE_HEIGHT) * 0.5;
     let width = f32::from(area.size.width);
@@ -290,7 +291,7 @@ pub(super) fn paint_bars(
                     point(area.origin.x + px(at), y),
                     text,
                     font,
-                    rgb(0x73dfcd).into(),
+                    rgb(palette().accent_text).into(),
                 );
                 free = at + w + 4.;
                 continue;

@@ -1,5 +1,6 @@
 //! Local previews of files selected in the agent composer and stored in a transcript.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     path::PathBuf,
@@ -189,7 +190,7 @@ fn midi_roll(notes: Arc<[RollNote]>) -> impl IntoElement {
     div()
         .rounded(px(4.))
         .overflow_hidden()
-        .bg(rgb(0x171b24))
+        .bg(rgb(palette().background))
         .child(
             canvas(
                 |_, _, _| {},
@@ -229,7 +230,7 @@ pub(crate) fn audio_slider(
         .w_full()
         .rounded(px(4.))
         .overflow_hidden()
-        .bg(rgb(0x171b24))
+        .bg(rgb(palette().background))
         .child(
             div()
                 .absolute()
@@ -237,7 +238,7 @@ pub(crate) fn audio_slider(
                 .top_0()
                 .h_full()
                 .w(relative(fraction.clamp(0., 1.)))
-                .bg(rgb(0x26635f)),
+                .bg(rgb(palette().selected)),
         )
         .child(div().relative().px(px(8.)).text_ellipsis().child(label));
     pointer_input(surface, cx, move |view, area, phase, position, cx| {
@@ -365,7 +366,7 @@ impl PianoRoll {
                 .gap(px(6.))
                 .p(px(8.))
                 .rounded(px(4.))
-                .bg(rgb(0x292e39))
+                .bg(rgb(palette().surface))
                 .child(
                     div()
                         .flex()

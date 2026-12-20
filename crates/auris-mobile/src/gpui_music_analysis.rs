@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     sync::{
@@ -250,7 +251,11 @@ impl PianoRoll {
             .gap(px(8.))
             .child(status);
         if let MusicAnalysisOutcome::Failed(detail) = &analysis.outcome {
-            body = body.child(div().text_color(rgb(0xf0b47d)).child(detail.clone()));
+            body = body.child(
+                div()
+                    .text_color(rgb(palette().warning))
+                    .child(detail.clone()),
+            );
         }
         body = body.child(controls);
         if self.hum_analysis.worker.is_some() {

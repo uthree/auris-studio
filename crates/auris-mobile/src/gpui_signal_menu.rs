@@ -1,5 +1,6 @@
 //! Track, canvas, and comment commands for the touch mixer graph.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::{track_edits::TrackEdit, ui_language};
 use auris_i18n::{Key, messages};
 use auris_session::{mixer_graph::MixerNode, prelude::*};
@@ -74,7 +75,7 @@ fn panel(title: impl Into<SharedString>, body: Div, cx: &Context<PianoRoll>) -> 
         .flex_col()
         .gap(px(5.))
         .p(px(6.))
-        .bg(rgb(0x202733))
+        .bg(rgb(palette().background))
         .child(
             div()
                 .flex()
@@ -304,7 +305,7 @@ impl PianoRoll {
                     action.label().get(ui_language()),
                 )
                 .flex_shrink_0()
-                .when(selected, |row| row.bg(rgb(0x26635f)))
+                .when(selected, |row| row.bg(rgb(palette().selected)))
                 .when_some(swatch, |row, colour| {
                     row.justify_between()
                         .child(crate::gpui_roll::colour_swatch::colour_swatch(
@@ -474,9 +475,9 @@ impl PianoRoll {
                         .child(super::mixer_note_ui::mixer_note(
                             &note.text,
                             1.,
-                            rgb(0x61c5bc).into(),
-                            rgb(0x263649).into(),
-                            rgb(0xe7eef6).into(),
+                            rgb(palette().accent).into(),
+                            rgb(palette().soft).into(),
+                            rgb(palette().text).into(),
                         ))
                         .child(
                             div()

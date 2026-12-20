@@ -1,5 +1,5 @@
 use crate::agent_modes::phase_turn;
-use crate::gpui_roll::ui_language;
+use crate::gpui_roll::{palette, ui_language};
 
 use auris_toolbox::phase_commands::PhaseCommand;
 #[path = "../../auris-gpui/src/ui/phase_menu.rs"]
@@ -3132,7 +3132,9 @@ impl PianoRoll {
                                 agent_approval::mode_key(mode).get(ui_language()),
                             )
                             .min_h(px(44.))
-                            .when(mode == settings.policy.mode, |b| b.bg(rgb(0x26635f)))
+                            .when(mode == settings.policy.mode, |b| {
+                                b.bg(rgb(palette().selected))
+                            })
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     if !view.agent.busy && view.agent.can_manage_queue() {
@@ -3201,7 +3203,7 @@ impl PianoRoll {
                                         button((id, index), format!("{}K", value / 1024))
                                             .min_h(px(44.))
                                             .when(value == current, |button| {
-                                                button.bg(rgb(0x26635f))
+                                                button.bg(rgb(palette().selected))
                                             })
                                             .on_click(cx.listener(move |view, _, _, cx| {
                                                 if !view.agent.can_switch_conversation()
@@ -3326,7 +3328,9 @@ impl PianoRoll {
                                     button((id, value), value.to_string())
                                         .min_h(px(44.))
                                         .min_w(px(44.))
-                                        .when(current == value, |row| row.bg(rgb(0x26635f)))
+                                        .when(current == value, |row| {
+                                            row.bg(rgb(palette().selected))
+                                        })
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             if !view.agent.can_switch_conversation() {
                                                 return;
@@ -3371,11 +3375,11 @@ impl PianoRoll {
                 let operation = rule.operation;
                 let next = rule.next;
                 let color = if rule.deny {
-                    0x74383b
+                    palette().danger_soft()
                 } else if rule.allow {
-                    0x26635f
+                    palette().selected
                 } else {
-                    0x292e39
+                    palette().surface
                 };
                 rows = rows.child(
                     agent_approval::rule_row(
@@ -3608,7 +3612,7 @@ impl PianoRoll {
                                     reasoning_options::effort_key(effort).get(ui_language()),
                                 )
                                 .min_h(px(44.))
-                                .when(profile.effort == effort, |b| b.bg(rgb(0x26635f)))
+                                .when(profile.effort == effort, |b| b.bg(rgb(palette().selected)))
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
                                         if view.agent.can_switch_conversation()
@@ -3644,7 +3648,7 @@ impl PianoRoll {
                                     ),
                                 )
                                 .min_h(px(44.))
-                                .when(enabled, |b| b.bg(rgb(0x26635f)))
+                                .when(enabled, |b| b.bg(rgb(palette().selected)))
                                 .on_click(cx.listener(
                                     move |view, _, _, cx| {
                                         if view.agent.can_switch_conversation()
@@ -3717,7 +3721,7 @@ impl PianoRoll {
                         div()
                             .text_lg()
                             .font_weight(crate::gpui::FontWeight::SEMIBOLD),
-                        div().text_sm().text_color(rgb(0xa8b5c9)),
+                        div().text_sm().text_color(rgb(palette().muted)),
                     )
                 }),
             )
@@ -3782,7 +3786,7 @@ impl PianoRoll {
                         div()
                             .flex_shrink_0()
                             .p(px(8.))
-                            .bg(rgb(0x292e39))
+                            .bg(rgb(palette().surface))
                             .child(agent_approval::approval_arguments(&approval.command))
                     }),
             );
@@ -3792,9 +3796,9 @@ impl PianoRoll {
                 let label = answer.label().get(ui_language());
                 button(label, label)
                     .bg(rgb(match answer {
-                        Answer::Deny => 0x553942,
-                        Answer::Always => 0x343a48,
-                        _ => 0x26635f,
+                        Answer::Deny => palette().danger_soft(),
+                        Answer::Always => palette().raised,
+                        _ => palette().selected,
                     }))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Ok(editor) = &mut view.editor
@@ -3812,7 +3816,7 @@ impl PianoRoll {
                 .flex_shrink_0()
                 .gap(px(6.))
                 .p(px(8.))
-                .bg(rgb(0x292e39))
+                .bg(rgb(palette().surface))
                 .child(agent_approval::approval_heading(
                     self.editor
                         .as_ref()
@@ -3932,7 +3936,7 @@ impl PianoRoll {
                 frame.child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xffbf66))
+                        .text_color(rgb(palette().warning))
                         .child(Key::AgentBypassWarning.get(ui_language())),
                 )
             })
@@ -3983,15 +3987,15 @@ impl PianoRoll {
                             )
                             .children(ratio.map(|fraction| {
                                 let color = if fraction >= 0.85 {
-                                    0xe06c75
+                                    palette().danger
                                 } else if fraction >= 0.6 {
-                                    0xffbf66
+                                    palette().warning
                                 } else {
-                                    0x58bdb4
+                                    palette().success
                                 };
                                 agent_usage::meter(
                                     fraction,
-                                    rgb(0x343a48).into(),
+                                    rgb(palette().raised).into(),
                                     rgb(color).into(),
                                 )
                                 .flex_1()
@@ -4188,8 +4192,12 @@ fn search_field(
                 .min_w_0()
                 .rounded(px(14.))
                 .p(px(10.))
-                .bg(rgb(0x252e40))
-                .text_color(rgb(if query.is_empty() { 0xa8b5c9 } else { 0xe0e8f5 }))
+                .bg(rgb(palette().raised))
+                .text_color(rgb(if query.is_empty() {
+                    palette().muted
+                } else {
+                    palette().text
+                }))
                 .child(div().truncate().child(if query.is_empty() {
                     hint.get(ui_language()).to_owned()
                 } else {

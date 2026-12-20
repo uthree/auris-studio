@@ -1,5 +1,6 @@
 //! Strip controls embedded in the shared signal-flow canvas.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::mixer_graph::MixerNode;
@@ -15,7 +16,7 @@ use crate::{
 };
 
 use super::{
-    ACCENT, FOREGROUND, Panel, PianoRoll,
+    Panel, PianoRoll,
     menu::GraphMenu,
     mixer_note_ui::mixer_note,
     shared::{NODE_WIDTH, node_id, output_levels_shown, strip_of, strip_targets},
@@ -55,7 +56,7 @@ impl PianoRoll {
         let track = owner.and_then(|id| project.track(id));
         let color = owner
             .and_then(|id| editor.track_rows().find(|row| row.id == id))
-            .map_or(ACCENT, |row| row.color & 0xffffff);
+            .map_or(palette().accent, |row| row.color & 0xffffff);
         let (peaks, stereo, clipped) = editor.mixer_meter(owner);
         let gap = px(4. * scale);
         let mut card = div()
@@ -66,9 +67,13 @@ impl PianoRoll {
             .flex_col()
             .border_1()
             .rounded(px(5. * scale))
-            .border_color(rgb(if node.selected { ACCENT } else { color }))
-            .bg(rgb(0x252f40))
-            .text_color(rgb(FOREGROUND))
+            .border_color(rgb(if node.selected {
+                palette().accent
+            } else {
+                color
+            }))
+            .bg(rgb(palette().surface))
+            .text_color(rgb(palette().text))
             .text_size(px(12. * scale))
             .on_mouse_down(
                 MouseButton::Right,
@@ -87,7 +92,7 @@ impl PianoRoll {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_color(rgb(0xa5b5cd))
+                            .text_color(rgb(palette().muted))
                             .child(node.label.clone()),
                     )
                     .child(tap_control(
@@ -138,7 +143,11 @@ impl PianoRoll {
                     .child(tap_control(
                         "graph-mute-control",
                         card_button("mute", Key::MuteInitial.get(ui_language()), scale)
-                            .bg(rgb(if mute { 0x824b4b } else { 0x354760 }))
+                            .bg(rgb(if mute {
+                                palette().danger_soft()
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit(
                                     |editor| {
@@ -151,7 +160,11 @@ impl PianoRoll {
                     .child(tap_control(
                         "graph-solo-control",
                         card_button("solo", Key::SoloInitial.get(ui_language()), scale)
-                            .bg(rgb(if solo { 0x80652e } else { 0x354760 }))
+                            .bg(rgb(if solo {
+                                palette().warning_soft()
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.edit(
                                     |editor| {
@@ -214,9 +227,9 @@ impl PianoRoll {
                         mixer_note(
                             &comment.text,
                             scale,
-                            rgb(0xd4aa6e).into(),
-                            rgb(0x354760).into(),
-                            rgb(FOREGROUND).into(),
+                            rgb(palette().warning).into(),
+                            rgb(palette().raised).into(),
+                            rgb(palette().text).into(),
                         )
                         .id(("signal-note", id.0))
                         .on_mouse_down(
@@ -284,7 +297,11 @@ fn insert_row(
                 .child(tap_control(
                     ("toggle-insert", slot.0),
                     card_button("enabled", if enabled { "●" } else { "○" }, scale)
-                        .bg(rgb(if enabled { 0x26635f } else { 0x354760 }))
+                        .bg(rgb(if enabled {
+                            palette().selected
+                        } else {
+                            palette().raised
+                        }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(
                                 |editor| editor.enable_insert(identity.0, slot, !enabled),
@@ -306,11 +323,14 @@ fn insert_row(
                 .sidechain
                 .and_then(|id| editor.project().track(id))
                 .map(|source| {
-                    div().truncate().text_color(rgb(0xa5b5cd)).child(format!(
-                        "{} ← {}",
-                        Key::MenuSidechain.get(ui_language()),
-                        source.name,
-                    ))
+                    div()
+                        .truncate()
+                        .text_color(rgb(palette().muted))
+                        .child(format!(
+                            "{} ← {}",
+                            Key::MenuSidechain.get(ui_language()),
+                            source.name,
+                        ))
                 }),
         )
 }
@@ -332,7 +352,7 @@ fn mixer_slider(
         .map_or(stored, |(_, value)| value);
     let label = div()
         .truncate()
-        .text_color(rgb(0xa5b5cd))
+        .text_color(rgb(palette().muted))
         .child(label.into());
     if editor.session().is_automated(target) {
         return div().child(label).child(descriptor.format(value));

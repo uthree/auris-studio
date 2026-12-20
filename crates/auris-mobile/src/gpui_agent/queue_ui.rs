@@ -1,6 +1,7 @@
 //! Touch controls for the conversation's unsent messages.
 
 use crate::gpui::{Context, Div, SharedString, div, prelude::*, px, rgb};
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 
@@ -224,7 +225,7 @@ impl PianoRoll {
                 .flex_shrink_0()
                 .gap(px(4.))
                 .p(px(6.))
-                .bg(rgb(0x292e39))
+                .bg(rgb(palette().surface))
                 .child(div().text_ellipsis().child(SharedString::from(preview)))
                 .children(selection.as_ref().map(super::selection_label))
                 .children((attachments > 0).then(|| {

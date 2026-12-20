@@ -1,6 +1,7 @@
 //! Touch interaction for the shared sung-pitch overlay.
 use super::super::roll_singing::{self, OrnamentHandle, PitchContour};
 use super::{Grid, PianoRoll, button};
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use crate::{
     editor::{Editor, Result, RollNote},
@@ -102,7 +103,7 @@ impl Overlay {
             },
             |tick| grid.x(tick - self.start),
             |_| rgb(0xffffff).into(),
-            rgb(0xc7d3e6).into(),
+            rgb(palette().muted).into(),
         );
     }
 
@@ -113,7 +114,7 @@ impl Overlay {
             &self.contour,
             &self.spans,
             project,
-            rgb(0xffce78).into(),
+            rgb(palette().warning).into(),
         );
         roll_singing::paint_handles(
             window,
@@ -121,7 +122,7 @@ impl Overlay {
             self.start,
             &self.tempo,
             project,
-            rgb(0x64c8ff).into(),
+            rgb(palette().accent).into(),
             px(8.),
         );
         if let Some(drag) = drag.filter(|d| d.moved()) {
@@ -130,7 +131,7 @@ impl Overlay {
                     origin: drag.spot + (drag.current - drag.origin) - point(px(5.), px(5.)),
                     size: size(px(10.), px(10.)),
                 },
-                rgb(0xffce78),
+                rgb(palette().warning),
             ));
         }
     }
@@ -254,7 +255,7 @@ impl Boundary {
                 origin: point(grid.x(tick - geometry.start) - px(1.), bounds.origin.y),
                 size: size(px(2.), bounds.size.height),
             },
-            rgb(0xffce78),
+            rgb(palette().warning),
         ));
         super::super::roll_note::paint_readout(
             window,

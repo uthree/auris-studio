@@ -1,5 +1,6 @@
 use super::{Color, Context, Div, Key, PianoRoll, VideoColourSlot, button, choices, step_row};
 use crate::gpui::{ElementId, Stateful, div, prelude::*, px, rgb};
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 
 #[derive(Clone, Copy)]
@@ -134,7 +135,7 @@ impl PianoRoll {
                 .p(px(8.))
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(0x354760))
+                .border_color(rgb(palette().raised))
                 .child(button("video-colour-code", code).on_click(
                     cx.listener(move |view, _, _, cx| view.edit_video_colour_code(slot, cx)),
                 ))
@@ -247,6 +248,10 @@ fn swatch(id: ElementId, color: Color, selected: bool) -> Stateful<Div> {
         .p(px(4.))
         .rounded_md()
         .border_2()
-        .border_color(rgb(if selected { 0xe0e8f5 } else { 0x354760 }))
+        .border_color(rgb(if selected {
+            palette().text
+        } else {
+            palette().raised
+        }))
         .child(div().size_full().rounded_sm().bg(rgb(color.0)))
 }

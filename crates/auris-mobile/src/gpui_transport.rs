@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::prelude::{Session, SignatureMap, Ticks};
@@ -265,6 +266,7 @@ impl PianoRoll {
             .as_ref()
             .is_ok_and(|editor| editor.session().punch_enabled());
         button(id, Key::MenuPunchTitle.get(ui_language()))
+            .when(enabled, |b| b.text_color(rgb(0xffffff)))
             .bg(rgb(if enabled {
                 super::arrangement::RECORD_COLOR
             } else {
@@ -357,5 +359,9 @@ impl PianoRoll {
 }
 
 fn toggle_color(active: bool) -> u32 {
-    if active { 0x26635f } else { 0x354760 }
+    if active {
+        palette().selected
+    } else {
+        palette().raised
+    }
 }

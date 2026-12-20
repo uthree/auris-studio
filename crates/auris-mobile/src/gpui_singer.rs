@@ -1,4 +1,5 @@
 use crate::gpui;
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 #[path = "../../auris-gpui/src/ui/singer_artwork.rs"]
 mod artwork;
@@ -229,7 +230,11 @@ impl SingerPanel {
             div()
                 .text_size(px(11.))
                 .truncate()
-                .text_color(gpui::rgb(if singing { 0x75dfcf } else { 0xffbf66 }))
+                .text_color(gpui::rgb(if singing {
+                    palette().accent_text
+                } else {
+                    palette().warning
+                }))
                 .child(key.get(ui_language())),
         )
     }
@@ -290,8 +295,8 @@ impl SingerPanel {
                     singer_labels::TakeStatus::Rendering(status)
                         .row(
                             lang,
-                            gpui::rgb(0x75dfcf).into(),
-                            gpui::rgb(0xffbf66).into(),
+                            gpui::rgb(palette().accent_text).into(),
+                            gpui::rgb(palette().warning).into(),
                             None,
                         )
                         .text_sm()
@@ -404,8 +409,8 @@ impl SingerPanel {
             status
                 .row(
                     lang,
-                    gpui::rgb(0xb7c7dd).into(),
-                    gpui::rgb(0xffbf66).into(),
+                    gpui::rgb(palette().muted).into(),
+                    gpui::rgb(palette().warning).into(),
                     None,
                 )
                 .w_full()
@@ -597,7 +602,7 @@ impl SingerPanel {
                         .map(|(index, speaker)| {
                             button(("singer-speaker-choice", index), speaker.clone())
                                 .when(info.speaker.as_ref() == Some(&speaker), |row| {
-                                    row.bg(gpui::rgb(0x246562))
+                                    row.bg(gpui::rgb(palette().selected))
                                 })
                                 .h_auto()
                                 .py_2()
@@ -632,7 +637,7 @@ impl SingerPanel {
             .children(singer_labels::phoneme_hint(&info.capabilities).map(|hint| {
                 div()
                     .text_sm()
-                    .text_color(gpui::rgb(0xb7c7dd))
+                    .text_color(gpui::rgb(palette().muted))
                     .child(hint.get(lang))
             }))
             .children((info.backend == BackendKind::LeapSinger).then(|| {
@@ -759,7 +764,7 @@ impl SingerPanel {
                         )
                         .child(
                             button(("singer-voice-choice", index), voice.name.clone())
-                                .when(selected, |row| row.bg(gpui::rgb(0x246562)))
+                                .when(selected, |row| row.bg(gpui::rgb(palette().selected)))
                                 .min_h(px(44.))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.run_singer_action(
@@ -2027,7 +2032,7 @@ pub(super) fn lyric_button(
             .children((single && !manual_phonemes).then(|| {
                 div()
                     .text_sm()
-                    .text_color(gpui::rgb(0xb7c7dd))
+                    .text_color(gpui::rgb(palette().muted))
                     .child(Key::VoicevoxPhonemesMenu.get(ui_language()))
             }))
             .children(pinned.map(|note| {

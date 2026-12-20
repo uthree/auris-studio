@@ -1,5 +1,6 @@
 //! Arrangement spectrograms use shared analysis and textures with a single Android worker.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -346,7 +347,7 @@ impl PianoRoll {
                 )
                 .flex_shrink_0()
                 .when(self.spectrograms.enabled(track) == enabled, |row| {
-                    row.bg(rgb(0x26635f))
+                    row.bg(rgb(palette().selected))
                 })
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if enabled {
@@ -390,7 +391,9 @@ impl PianoRoll {
                     "project-spectrum",
                     Key::MenuProjectSpectrogram.get(ui_language()),
                 )
-                .when(self.spectrograms.project, |row| row.bg(rgb(0x26635f)))
+                .when(self.spectrograms.project, |row| {
+                    row.bg(rgb(palette().selected))
+                })
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.spectrograms.project = !view.spectrograms.project;
                     cx.notify();
@@ -465,7 +468,7 @@ impl PianoRoll {
                             .relative()
                             .flex_1()
                             .overflow_hidden()
-                            .bg(rgb(0x232936))
+                            .bg(rgb(palette().background))
                             .child(
                                 canvas(
                                     |_, _, _| {},

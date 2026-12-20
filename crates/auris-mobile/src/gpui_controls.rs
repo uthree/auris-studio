@@ -1,4 +1,4 @@
-use crate::gpui_roll::ui_language;
+use crate::gpui_roll::{palette, ui_language};
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/drum_map_label.rs"]
 mod drum_map_label;
@@ -303,7 +303,7 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
             menu = menu.child(
                 button(("performance-preset", index), label(item, ui_language()))
                     .flex_shrink_0()
-                    .when(active, |row| row.bg(rgb(0x246662)))
+                    .when(active, |row| row.bg(rgb(palette().selected)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.edit(|editor| editor.apply_preset(clip, &name), cx);
                         if view.message.is_none() {
@@ -602,9 +602,9 @@ impl PianoRoll {
                         .w_full()
                         .flex_shrink_0()
                         .bg(rgb(if selected {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         }));
                         #[cfg(target_os = "android")]
                         let row = row.justify_between().children(instrument_icons.remove(&id));
@@ -974,7 +974,11 @@ pub(super) fn track_header(
         .rounded(px(8.))
         .px(px(4.))
         .py(px(4.))
-        .bg(rgb(if selected { 0x214849 } else { 0x292e39 }))
+        .bg(rgb(if selected {
+            palette().soft
+        } else {
+            palette().surface
+        }))
         .child(
             div()
                 .w(px(4.))
@@ -1009,7 +1013,11 @@ pub(super) fn track_header(
                             div()
                                 .text_sm()
                                 .truncate()
-                                .text_color(rgb(if sound.is_unset() { 0xffbf66 } else { 0xb7c5d8 }))
+                                .text_color(rgb(if sound.is_unset() {
+                                    palette().warning
+                                } else {
+                                    palette().muted
+                                }))
                                 .child(if timeline_stacked.is_some() {
                                     sound.text(lang)
                                 } else {
@@ -1035,9 +1043,9 @@ pub(super) fn track_header(
                                 .justify_center()
                                 .when(active, |b| {
                                     b.bg(rgb(if key == Key::MuteInitial {
-                                        0x923e49
+                                        palette().danger_soft()
                                     } else {
-                                        0x886415
+                                        palette().warning_soft()
                                     }))
                                 })
                                 .on_click(cx.listener(move |view, _, _, cx| {
@@ -1070,7 +1078,11 @@ pub(super) fn track_clip_row(
         .truncate()
         .border_l_1()
         .border_color(rgb(color & 0xffffff))
-        .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+        .bg(rgb(if selected {
+            palette().selected
+        } else {
+            palette().raised
+        }))
 }
 
 pub(super) fn paste_clip_button(
@@ -1233,7 +1245,7 @@ pub(super) fn clip_actions(
                             .into_iter()
                             .map(|(key, label, action, active)| {
                                 let control = button(key, label.get(ui_language()))
-                                    .when(active, |b| b.bg(rgb(0x26635f)));
+                                    .when(active, |b| b.bg(rgb(palette().selected)));
                                 if let BatchClipEdit::Split(at) = action
                                     && !super::track_edits::can_split(
                                         editor.project(),
@@ -1330,7 +1342,7 @@ pub(super) fn clip_actions(
                         let choice = button(("clip-join-target", target.0 as usize), label)
                             .flex_shrink_0()
                             .truncate()
-                            .when(marked, |b| b.bg(rgb(0x26635f)));
+                            .when(marked, |b| b.bg(rgb(palette().selected)));
                         if id == target {
                             choice
                         } else {
@@ -1395,7 +1407,7 @@ pub(super) fn clip_actions(
         })
         .child(
             button("clip-mute", Key::MenuMuteClip.get(ui_language()))
-                .when(muted, |button| button.bg(rgb(0x26635f)))
+                .when(muted, |button| button.bg(rgb(palette().selected)))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(|editor| editor.set_clip_muted(id, !muted), cx);
                 })),
@@ -1421,7 +1433,7 @@ pub(super) fn clip_actions(
         )
         .child(
             button("clip-loop", Key::MenuLoopClip.get(ui_language()))
-                .when(looped, |button| button.bg(rgb(0x26635f)))
+                .when(looped, |button| button.bg(rgb(palette().selected)))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(|editor| editor.toggle_clip_loop(id), cx);
                 })),
@@ -1583,7 +1595,7 @@ fn track_palette(track: crate::editor::TrackRow<'_>, cx: &Context<PianoRoll>) ->
                     )
                     .flex_shrink_0()
                     .justify_between()
-                    .when(selected, |row| row.bg(rgb(0x26635f)))
+                    .when(selected, |row| row.bg(rgb(palette().selected)))
                     .child(super::colour_swatch::colour_swatch(rgb(colour.0).into()))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.show_panel(view.graph_mixer_back(Panel::Tracks), cx);
@@ -2018,8 +2030,8 @@ pub(super) fn parameter_row(
                 .px(px(12.))
                 .rounded_full()
                 .border_1()
-                .border_color(rgb(0x3c4659))
-                .bg(rgb(0x242b38))
+                .border_color(rgb(palette().border))
+                .bg(rgb(palette().sunken))
                 .child(
                     div()
                         .flex_1()
@@ -2037,7 +2049,7 @@ pub(super) fn parameter_row(
                             chevron.line_to(origin + point(px(6.), px(8.)));
                             chevron.line_to(origin + point(px(10.), px(4.)));
                             if let Ok(path) = chevron.build() {
-                                window.paint_path(path, rgb(0xa5b5cd));
+                                window.paint_path(path, rgb(palette().muted));
                             }
                         },
                     )
@@ -2142,7 +2154,7 @@ impl PianoRoll {
             rows = rows.child(
                 button(("parameter-action", index), label)
                     .flex_shrink_0()
-                    .when(checked == Some(true), |b| b.bg(rgb(0x26635f)))
+                    .when(checked == Some(true), |b| b.bg(rgb(palette().selected)))
                     .when(!enabled, |b| b.opacity(0.45))
                     .when(enabled, |b| {
                         b.on_click(cx.listener(move |view, _, window, cx| {
@@ -2236,7 +2248,7 @@ impl PianoRoll {
                             .gap(px(8.))
                             .px(px(10.))
                             .rounded(px(5.))
-                            .when(selected, |row| row.bg(rgb(0x26635f)))
+                            .when(selected, |row| row.bg(rgb(palette().selected)))
                             .child(div().w(px(16.)).child(if selected { "✓" } else { "" }))
                             .child(
                                 div()
@@ -2272,7 +2284,7 @@ impl PianoRoll {
             .gap(px(8.))
             .p(px(12.))
             .rounded_lg()
-            .bg(rgb(0x222733))
+            .bg(rgb(palette().background))
             .child(
                 div()
                     .flex()
@@ -2367,11 +2379,11 @@ fn value_bar(
 pub(super) fn slider_look() -> SliderLook {
     SliderLook {
         radius: px(5.),
-        background: rgb(0x242b38).into(),
-        border: rgb(0x3c4659).into(),
-        edge: rgb(0x64728b).into(),
-        accent: rgb(0x52c9bc).into(),
-        ink: rgb(0xe0e8f5).into(),
+        background: rgb(palette().sunken).into(),
+        border: rgb(palette().border).into(),
+        edge: rgb(palette().border).into(),
+        accent: rgb(palette().accent).into(),
+        ink: rgb(palette().text).into(),
     }
 }
 
