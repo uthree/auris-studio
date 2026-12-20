@@ -4,6 +4,8 @@ import android.Manifest;
 import android.app.AlertDialog;
 import android.app.NativeActivity;
 import android.content.ClipData;
+import android.content.Context;
+import android.content.res.Configuration;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
@@ -259,7 +261,7 @@ public final class SketchActivity extends NativeActivity {
             Uri uri = Uri.parse(value);
             if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
-            new AlertDialog.Builder(this).setTitle(label).setMessage(value)
+            systemDialog(this).setTitle(label).setMessage(value)
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(label, (dialog, which) -> {
                         if (!openWebPage(value)) {
@@ -992,10 +994,21 @@ public final class SketchActivity extends NativeActivity {
         AgentCredentials.write(this, endpoint, credential);
     }
 
+    // The Activity handles uiMode without restarting. Resolve the theme for each
+    // new dialog, keeping any in-progress IME composition in the existing one.
+    static AlertDialog.Builder systemDialog(Context context) {
+        int mode = context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        int theme = mode == Configuration.UI_MODE_NIGHT_NO
+                ? android.R.style.Theme_Material_Light_Dialog_Alert
+                : android.R.style.Theme_Material_Dialog_Alert;
+        return new AlertDialog.Builder(context, theme);
+    }
+
     public void selectTranscript(String value, String title, String close, String failure) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || transcriptDialog != null) return;
-            android.widget.TextView text = new android.widget.TextView(this) {
+            AlertDialog.Builder builder = systemDialog(this);
+            android.widget.TextView text = new android.widget.TextView(builder.getContext()) {
                 @Override
                 public boolean onTextContextMenuItem(int id) {
                     if (id != android.R.id.copy) return super.onTextContextMenuItem(id);
@@ -1017,9 +1030,9 @@ public final class SketchActivity extends NativeActivity {
             text.setTextSize(16);
             text.setTextIsSelectable(true);
             text.setText(value);
-            android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+            android.widget.ScrollView scroll = new android.widget.ScrollView(builder.getContext());
             scroll.addView(text);
-            transcriptDialog = new AlertDialog.Builder(this)
+            transcriptDialog = builder
                     .setTitle(title)
                     .setView(scroll)
                     .setPositiveButton(close, null)
@@ -1332,33 +1345,34 @@ public final class SketchActivity extends NativeActivity {
 
     // With a landscape keyboard the stock title and button panels can leave
     // the custom view zero pixels. Measure again when the IME or rotation changes.
-    private AlertDialog multilineDialog(String title, EditText input) {
+    private AlertDialog multilineDialog(AlertDialog.Builder builder, String title, EditText input) {
+        Context context = builder.getContext();
         float density = getResources().getDisplayMetrics().density;
         int gap = Math.round(8 * density);
-        TextView description = new TextView(this);
+        TextView description = new TextView(context);
         description.setText(title);
         input.setId(android.view.View.generateViewId());
         description.setLabelFor(input.getId());
         description.setTextSize(16);
         description.setPadding(gap, gap, gap, gap);
-        ScrollView help = new ScrollView(this);
+        ScrollView help = new ScrollView(context);
         help.addView(description);
         help.setVerticalScrollBarEnabled(true);
         help.setScrollbarFadingEnabled(false);
         input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
         input.setMaxLines(8);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        LinearLayout actions = new LinearLayout(this);
+        LinearLayout actions = new LinearLayout(context);
         actions.setGravity(android.view.Gravity.END);
-        Button cancel = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        Button cancel = new Button(context, null, android.R.attr.borderlessButtonStyle);
         cancel.setText(android.R.string.cancel);
-        Button accept = new Button(this, null, android.R.attr.borderlessButtonStyle);
+        Button accept = new Button(context, null, android.R.attr.borderlessButtonStyle);
         accept.setText(android.R.string.ok);
         minimumTouchTarget(cancel);
         minimumTouchTarget(accept);
         actions.addView(cancel);
         actions.addView(accept);
-        LinearLayout panel = new LinearLayout(this) {
+        LinearLayout panel = new LinearLayout(context) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
                 int height = MeasureSpec.getSize(heightSpec);
@@ -1390,7 +1404,7 @@ public final class SketchActivity extends NativeActivity {
         panel.addView(help);
         panel.addView(input);
         panel.addView(actions, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        AlertDialog dialog = new AlertDialog.Builder(this).setView(panel).create();
+        AlertDialog dialog = builder.setView(panel).create();
         cancel.setOnClickListener(v -> dialog.cancel());
         accept.setOnClickListener(v -> {
             textDialog = null;
@@ -1500,7 +1514,8 @@ public final class SketchActivity extends NativeActivity {
                 textDialog = null;
                 previous.dismiss();
             }
-            EditText input = new EditText(this);
+            AlertDialog.Builder builder = systemDialog(this);
+            EditText input = new EditText(builder.getContext());
             minimumTouchTarget(input);
             int variant = multiline
                 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
@@ -1523,16 +1538,16 @@ public final class SketchActivity extends NativeActivity {
             input.setText(current);
             input.setSelection(input.length());
             if (multiline) {
-                textDialog = multilineDialog(title, input);
+                textDialog = multilineDialog(builder, title, input);
             } else {
-                FrameLayout content = new FrameLayout(this);
+                FrameLayout content = new FrameLayout(builder.getContext());
                 int padding = Math.round(20 * getResources().getDisplayMetrics().density);
                 content.setPadding(padding, 0, padding, 0);
                 content.addView(input);
                 // Keep a validation explanation in the scrollable message area.
                 int detail = title.indexOf('\n');
                 input.setHint(detail < 0 ? title : title.substring(0, detail));
-                textDialog = new AlertDialog.Builder(this)
+                textDialog = builder
                     .setTitle(detail < 0 ? title : title.substring(0, detail))
                     .setMessage(detail < 0 ? null : title.substring(detail + 1))
                     .setView(content)

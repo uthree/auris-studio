@@ -461,7 +461,7 @@ final class ChatGptAuth {
             SharedPreferences preferences = activity.getSharedPreferences("chatgpt-ui", Context.MODE_PRIVATE);
             if (preferences.getBoolean("welcome_shown", false)) return;
             boolean ja = isJapanese(activity);
-            AlertDialog welcome = new AlertDialog.Builder(activity)
+            AlertDialog welcome = SketchActivity.systemDialog(activity)
                 .setTitle(ja ? "ChatGPT プランをご利用いただけます" : "You’re using your ChatGPT plan")
                 .setMessage(ja ? "対象の AI リクエストには、お使いの ChatGPT プランが適用されます。使用量は ChatGPT の設定で確認・管理できます。"
                     : "Eligible AI requests use your ChatGPT plan. You can review and manage usage in ChatGPT settings.")
