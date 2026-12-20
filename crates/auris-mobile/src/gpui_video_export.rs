@@ -98,7 +98,7 @@ impl VideoExportState {
         };
         dialog.picker = dialog.picker.filter(|picker| picker.shown(&self.style));
         self.retired.extend(dialog.preview.take());
-        if dialog.score.notes.is_empty() {
+        if dialog.score.is_empty() {
             return;
         }
         if let Some(path) = &self.style.background_image
@@ -350,15 +350,43 @@ impl PianoRoll {
                         cx,
                     ))
                     .child(video_switch("video-flash", common::FLASH, style, cx))
+                    .child(video_switch(
+                        "video-pitch-bend",
+                        common::PITCH_BEND,
+                        style,
+                        cx,
+                    ))
+                    .child(video_switch(
+                        "video-audio-waveforms",
+                        common::AUDIO_WAVEFORMS,
+                        style,
+                        cx,
+                    ))
                     .children(
                         [common::SINK, common::PARTICLES, common::PARALLAX]
                             .map(|control| style_step(control, style, cx)),
                     )
                     .child(Key::VideoNotes.get(ui_language()))
+                    .child(video_switch("video-velocity", common::VELOCITY, style, cx))
                     .children(
                         [common::THICKNESS, common::ROUNDNESS, common::PLAYED]
                             .map(|control| style_step(control, style, cx)),
                     ),
+            )
+            .child(
+                section(Key::VideoVisualizerSection)
+                    .child(video_switch("video-spectrum", common::SPECTRUM, style, cx))
+                    .child(video_switch(
+                        "video-stereogram",
+                        common::STEREOGRAM,
+                        style,
+                        cx,
+                    ))
+                    .children(self.video_caption_colour(
+                        VideoColourSlot::Visualizer,
+                        Key::VideoVisualizerColour,
+                        cx,
+                    )),
             )
             .child(
                 section(Key::VideoChordSection)

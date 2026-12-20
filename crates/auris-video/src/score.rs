@@ -1,6 +1,78 @@
 //! The notes a video draws, taken from the document once and kept in seconds.
 
-use auris_core::{Color, Project, Ticks};
+use auris_core::project::{CURVE_STEP, ClipCurve, stretch_key};
+use auris_core::{AudioBuffer, AudioClip, AudioSourceBank, Color, Project, Ticks, loop_passes};
+
+/// Downsampled waveform peak resolution for scrolling audio clips, in buckets per second.
+const AUDIO_PEAKS_PER_SECOND: f64 = 240.0;
+/// Cap on peaks per clip so a corrupted or hours-long clip cannot allocate unbounded memory.
+const MAX_CLIP_PEAKS: usize = 200_000;
+
+/// One point of a track's pitch-bend curve, placed in seconds.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ScoreBendPoint {
+    /// When the bend reads `semitones`, in seconds from the start of the song.
+    pub at: f64,
+    /// Pitch shift in semitones: positive shifts upward, negative downward.
+    pub semitones: f32,
+}
+
+/// Pitch-bend curve over one clip on a track, in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreBendSpan {
+    /// When the clip starts, in seconds from the start of the song.
+    pub start: f64,
+    /// When the clip ends, in seconds from the start of the song.
+    pub end: f64,
+    /// Bend points inside `[start, end]`, sorted by [`ScoreBendPoint::at`].
+    pub points: Vec<ScoreBendPoint>,
+}
+
+impl ScoreBendSpan {
+    /// Evaluates the bend in semitones at `seconds`, linearly interpolating between points.
+    pub fn value_at(&self, seconds: f64) -> f64 {
+        let (Some(first), Some(last)) = (self.points.first(), self.points.last()) else {
+            return 0.0;
+        };
+        if seconds <= first.at {
+            return f64::from(first.semitones);
+        }
+        if seconds >= last.at {
+            return f64::from(last.semitones);
+        }
+        let after = self.points.partition_point(|point| point.at <= seconds);
+        let prev = self.points[after.saturating_sub(1)];
+        let next = self.points[after.min(self.points.len() - 1)];
+        let span = next.at - prev.at;
+        if span <= 1e-12 {
+            return f64::from(prev.semitones);
+        }
+        let t = (seconds - prev.at) / span;
+        f64::from(prev.semitones) + (f64::from(next.semitones) - f64::from(prev.semitones)) * t
+    }
+}
+
+/// An audio track that contributed scrolling waveforms.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreAudioTrack {
+    /// The track's name in the arrangement.
+    pub name: String,
+    /// The track's colour in the arrangement.
+    pub color: Color,
+}
+
+/// One audio clip placed in time, carrying a downsampled min/max peak envelope for drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScoreAudioClip {
+    /// When the clip starts, in seconds from the start of the song.
+    pub start: f64,
+    /// When the clip ends, in seconds from the start of the song.
+    pub end: f64,
+    /// Index into [`NoteScore::audio_tracks`].
+    pub track: usize,
+    /// `(min, max)` sample peaks per time bucket across `[start, end]`, each in `-1.0..=1.0`.
+    pub peaks: Vec<(f32, f32)>,
+}
 
 /// One sounding note, placed in time.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -26,6 +98,8 @@ pub struct ScoreTrack {
     pub color: Color,
     /// Whether the track is a drum track, whose "pitches" are kit pieces.
     pub drum: bool,
+    /// Pitch-bend spans contributed by this track's clips, sorted by start.
+    pub bends: Vec<ScoreBendSpan>,
 }
 
 /// A chord sounding over a stretch of the song, named for the key it sits in.
@@ -81,6 +155,10 @@ pub struct NoteScore {
     pub tracks: Vec<ScoreTrack>,
     /// The notes, sorted by [`ScoreNote::start`].
     pub notes: Vec<ScoreNote>,
+    /// The audio tracks that contributed waveforms, in arrangement order.
+    pub audio_tracks: Vec<ScoreAudioTrack>,
+    /// The audio clips, sorted by [`ScoreAudioClip::start`].
+    pub audio_clips: Vec<ScoreAudioClip>,
     /// The chord progression, sorted and never overlapping, with gaps where nothing is in force.
     ///
     /// [`Self::from_project`] fills it from the chords written into the project's harmony. A
@@ -100,12 +178,38 @@ impl NoteScore {
     /// muted or un-soloed tracks left out — the same reading the renderer and the MIDI export
     /// take, so a bar lights up exactly when its note is heard.
     ///
-    /// Singer tracks contribute their melody. Audio tracks and buses have no notes to show.
+    /// Singer tracks contribute their melody. Call [`Self::from_project_with_audio`] when decoded
+    /// audio buffers are available so audio tracks also contribute scrolling waveforms.
     pub fn from_project(project: &Project) -> Self {
+        Self::from_project_with_audio(project, &AudioSourceBank::new())
+    }
+
+    /// Like [`Self::from_project`], also extracting downsampled waveform peaks for every audible
+    /// audio track whose decoded samples are present in `bank`.
+    pub fn from_project_with_audio(project: &Project, bank: &AudioSourceBank) -> Self {
         let audible = project.solo_resolution();
         let mut score = Self::default();
         for (track, audible) in project.tracks.iter().zip(audible) {
             if track.mixer.mute || !audible {
+                continue;
+            }
+            if let Some(audio_track) = track.kind.as_audio() {
+                let index = score.audio_tracks.len();
+                let before = score.audio_clips.len();
+                let track_gain = db_to_gain(track.mixer.gain_db);
+                for clip in audio_track.clips.iter().filter(|clip| !clip.muted) {
+                    if let Some(extracted) =
+                        extract_audio_clip(project, bank, clip, index, track_gain)
+                    {
+                        score.audio_clips.push(extracted);
+                    }
+                }
+                if score.audio_clips.len() > before {
+                    score.audio_tracks.push(ScoreAudioTrack {
+                        name: track.name.clone(),
+                        color: track.color,
+                    });
+                }
                 continue;
             }
             let Some(played) = project.played_clips(track) else {
@@ -113,6 +217,7 @@ impl NoteScore {
             };
             let index = score.tracks.len();
             let before = score.notes.len();
+            let mut bends = Vec::new();
             for clip in played.clips.iter().filter(|clip| !clip.muted) {
                 let bpm = project.tempo_map.bpm_at(clip.start);
                 for note in played.sounding_notes(clip, bpm, project.signatures.clone()) {
@@ -130,16 +235,50 @@ impl NoteScore {
                         track: index,
                     });
                 }
+                if !clip.bend.is_empty() {
+                    let clip_start = project.tempo_map.ticks_to_seconds(clip.start).0;
+                    let clip_end = project.tempo_map.ticks_to_seconds(clip.sounding_end()).0;
+                    if clip_start.is_finite() && clip_end.is_finite() && clip_end > clip_start {
+                        let mut points: Vec<ScoreBendPoint> = Vec::new();
+                        for (at_tick, semitones) in
+                            clip.sounding_curve_events(ClipCurve::Bend, CURVE_STEP)
+                        {
+                            let at = project.tempo_map.ticks_to_seconds(clip.start + at_tick).0;
+                            if !at.is_finite() || !semitones.is_finite() {
+                                continue;
+                            }
+                            if let Some(last) = points.last_mut()
+                                && (at - last.at).abs() <= 1e-9
+                            {
+                                last.semitones = semitones;
+                            } else {
+                                points.push(ScoreBendPoint { at, semitones });
+                            }
+                        }
+                        if !points.is_empty() {
+                            bends.push(ScoreBendSpan {
+                                start: clip_start,
+                                end: clip_end,
+                                points,
+                            });
+                        }
+                    }
+                }
             }
             if score.notes.len() > before {
+                bends.sort_by(|a, b| a.start.total_cmp(&b.start));
                 score.tracks.push(ScoreTrack {
                     name: track.name.clone(),
                     color: track.color,
                     drum: track.kind.is_drum(),
+                    bends,
                 });
             }
         }
         score.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
+        score
+            .audio_clips
+            .sort_by(|a, b| a.start.total_cmp(&b.start));
 
         // The written harmony, from the start of the song until the last clip ends — or until
         // the last chord change, when the chart runs on past the music.
@@ -245,6 +384,31 @@ impl NoteScore {
         (seconds < self.chords[index].end).then_some(index)
     }
 
+    /// The pitch bend in semitones active on `track` at `seconds`, or `0.0` outside any bent clip.
+    pub fn bend_at(&self, track: usize, seconds: f64) -> f64 {
+        let Some(track) = self.tracks.get(track) else {
+            return 0.0;
+        };
+        if track.bends.is_empty() {
+            return 0.0;
+        }
+        let after = track.bends.partition_point(|span| span.start <= seconds);
+        let Some(index) = after.checked_sub(1) else {
+            return 0.0;
+        };
+        let span = &track.bends[index];
+        if seconds <= span.end {
+            span.value_at(seconds)
+        } else {
+            0.0
+        }
+    }
+
+    /// Whether the score has neither MIDI notes nor audio clips to draw.
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.audio_clips.is_empty()
+    }
+
     /// The same score without its drum tracks.
     pub fn without_drums(&self) -> Self {
         let mut kept = Vec::new();
@@ -262,6 +426,8 @@ impl NoteScore {
                 .iter()
                 .filter_map(|note| remap[note.track].map(|track| ScoreNote { track, ..*note }))
                 .collect(),
+            audio_tracks: self.audio_tracks.clone(),
+            audio_clips: self.audio_clips.clone(),
             chords: self.chords.clone(),
             lyrics: self.lyrics.clone(),
             tempos: self.tempos.clone(),
@@ -276,9 +442,15 @@ impl NoteScore {
         Some((low, high))
     }
 
-    /// When the last note ends, in seconds.
+    /// When the last note or audio clip ends, in seconds.
     pub fn end(&self) -> f64 {
-        self.notes.iter().map(|note| note.end).fold(0.0, f64::max)
+        let notes_end = self.notes.iter().map(|note| note.end).fold(0.0, f64::max);
+        let audio_end = self
+            .audio_clips
+            .iter()
+            .map(|clip| clip.end)
+            .fold(0.0, f64::max);
+        notes_end.max(audio_end)
     }
 
     /// The longest note, which bounds how far back a frame has to look for one still sounding.
@@ -288,6 +460,134 @@ impl NoteScore {
             .map(|note| note.end - note.start)
             .fold(0.0, f64::max)
     }
+
+    /// The longest audio clip, which bounds how far back a frame has to look for one in view.
+    pub fn longest_audio(&self) -> f64 {
+        self.audio_clips
+            .iter()
+            .map(|clip| clip.end - clip.start)
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Linear amplitude multiplier from decibels.
+fn db_to_gain(db: f32) -> f32 {
+    if !db.is_finite() || db <= -120.0 {
+        0.0
+    } else {
+        10.0f32.powf(db / 20.0)
+    }
+}
+
+/// Extracts a downsampled `(min, max)` peak envelope for one audio clip, with loops, stretch,
+/// trim, gain and fades applied.
+fn extract_audio_clip(
+    project: &Project,
+    bank: &AudioSourceBank,
+    clip: &AudioClip,
+    track: usize,
+    track_gain: f32,
+) -> Option<ScoreAudioClip> {
+    let stretch = clip.stretch_in(&project.tempo_map);
+    let stretched_key = stretch_key(stretch);
+    let (buffer, effective_stretch): (&AudioBuffer, f64) =
+        if let Some(buf) = bank.stretched(clip.source, stretched_key) {
+            (buf.as_ref(), stretch)
+        } else {
+            (bank.get(clip.source)?.as_ref(), 1.0)
+        };
+    if buffer.channel_count() == 0 || buffer.frame_count() == 0 || clip.length_frames == 0 {
+        return None;
+    }
+
+    let content_ticks = project.audio_clip_length_ticks(clip);
+    let sounding_ticks = project.audio_clip_sounding_ticks(clip);
+    let start = project.tempo_map.ticks_to_seconds(clip.start).0;
+    let end = project
+        .tempo_map
+        .ticks_to_seconds(clip.start + sounding_ticks)
+        .0;
+    if !(start.is_finite() && end.is_finite()) || end <= start {
+        return None;
+    }
+
+    let duration = end - start;
+    let bucket_count =
+        ((duration * AUDIO_PEAKS_PER_SECOND).ceil() as usize).clamp(1, MAX_CLIP_PEAKS);
+    let mut peaks = vec![(0.0f32, 0.0f32); bucket_count];
+    let gain = db_to_gain(clip.gain_db) * track_gain;
+    let sample_rate = project.sample_rate.max(1.0);
+    let source_offset = (clip.offset_frames as f64 * effective_stretch).round() as usize;
+    let pass_frames = ((clip.length_frames as f64 * effective_stretch).round() as usize).max(1);
+    let total_frames = buffer.frame_count();
+    let channels = buffer.channels();
+
+    for (pass_offset, pass_span) in loop_passes(content_ticks, clip.loop_end) {
+        let pass_start = project
+            .tempo_map
+            .ticks_to_seconds(clip.start + pass_offset)
+            .0;
+        let pass_end = project
+            .tempo_map
+            .ticks_to_seconds(clip.start + pass_offset + pass_span)
+            .0;
+        if !(pass_start.is_finite() && pass_end.is_finite()) || pass_end <= pass_start {
+            continue;
+        }
+        let b0 = (((pass_start - start) / duration) * bucket_count as f64)
+            .floor()
+            .max(0.0) as usize;
+        let b1 = (((pass_end - start) / duration) * bucket_count as f64)
+            .ceil()
+            .clamp(0.0, bucket_count as f64) as usize;
+        for (bucket, peak) in peaks
+            .iter_mut()
+            .enumerate()
+            .take(b1.min(bucket_count))
+            .skip(b0)
+        {
+            let t0 = start + (bucket as f64 / bucket_count as f64) * duration;
+            let t1 = start + ((bucket + 1) as f64 / bucket_count as f64) * duration;
+            let rel0 = (t0 - pass_start).max(0.0);
+            let rel1 = (t1 - pass_start).min(pass_end - pass_start);
+            if rel1 <= rel0 {
+                continue;
+            }
+            let f0 = ((rel0 * sample_rate).floor() as usize).min(pass_frames);
+            let f1 = (((rel1 * sample_rate).ceil() as usize).max(f0 + 1)).min(pass_frames);
+            let (mut lo, mut hi) = *peak;
+            let mid_pos = ((f0 + f1) / 2) as f64 / effective_stretch;
+            let fade = clip.fade_gain_at(mid_pos.round() as u64);
+            let scale = gain * fade;
+            if scale <= 0.0 {
+                continue;
+            }
+            let s0 = (source_offset + f0).min(total_frames);
+            let s1 = (source_offset + f1).min(total_frames);
+            if s0 >= s1 {
+                continue;
+            }
+            for channel in channels {
+                for &sample in &channel[s0..s1] {
+                    let v = (sample * scale).clamp(-1.0, 1.0);
+                    if v < lo {
+                        lo = v;
+                    }
+                    if v > hi {
+                        hi = v;
+                    }
+                }
+            }
+            *peak = (lo, hi);
+        }
+    }
+
+    Some(ScoreAudioClip {
+        start,
+        end,
+        track,
+        peaks,
+    })
 }
 
 /// The most beats a score lists: hours of music at any sensible tempo, and a bound on what a
@@ -709,5 +1009,68 @@ mod tests {
         assert_eq!(names, ["C", "G"], "overlapping and empty spans are dropped");
         let beat = 60.0 / project.tempo_map.bpm_at(Ticks::ZERO);
         assert!((score.chords[0].end - 2.0 * beat).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pitch_bend_and_audio_clips_are_extracted_into_score() {
+        use auris_core::project::CurvePoint;
+        use auris_core::{AssetPath, AudioBuffer, AudioSourceBank};
+        use std::sync::Arc;
+
+        let mut project = Project::default();
+        let q = TICKS_PER_QUARTER;
+        let inst = project.add_instrument_track("Lead", "test");
+        let clip_id = project
+            .add_midi_clip(inst, "Lead", Ticks::ZERO, Ticks(q * 2))
+            .unwrap();
+        let clip = project.midi_clip_mut(clip_id).unwrap();
+        clip.notes.push(note(60, 0, q * 2));
+        clip.bend = vec![
+            CurvePoint {
+                at: Ticks::ZERO,
+                value: 0.0,
+            },
+            CurvePoint {
+                at: Ticks(q),
+                value: 2.0,
+            },
+            CurvePoint {
+                at: Ticks(q * 2),
+                value: 0.0,
+            },
+        ];
+
+        let audio_track = project.add_audio_track("Vox");
+        let frames = (project.sample_rate as usize) / 2;
+        let mut buf = AudioBuffer::new(2, frames, project.sample_rate);
+        for i in 0..frames {
+            buf.channel_mut(0)[i] = 0.6;
+            buf.channel_mut(1)[i] = -0.4;
+        }
+        let source_id = project.add_audio_source(
+            "vox",
+            AssetPath::inside("Audio/vox.wav"),
+            frames as u64,
+            project.sample_rate,
+            2,
+        );
+        project
+            .add_audio_clip(audio_track, source_id, Ticks::ZERO)
+            .unwrap();
+        let mut bank = AudioSourceBank::new();
+        bank.insert(source_id, Arc::new(buf));
+
+        let score = NoteScore::from_project_with_audio(&project, &bank);
+        let beat = 60.0 / project.tempo_map.bpm_at(Ticks::ZERO);
+        assert!((score.bend_at(0, beat) - 2.0).abs() < 0.05);
+        assert!((score.bend_at(0, beat * 0.5) - 1.0).abs() < 0.05);
+        assert_eq!(score.bend_at(0, beat * 3.0), 0.0);
+
+        assert_eq!(score.audio_tracks.len(), 1);
+        assert_eq!(score.audio_clips.len(), 1);
+        assert!(!score.audio_clips[0].peaks.is_empty());
+        let (lo, hi) = score.audio_clips[0].peaks[score.audio_clips[0].peaks.len() / 2];
+        assert!((lo - (-0.4)).abs() < 1e-4, "lo={lo}");
+        assert!((hi - 0.6).abs() < 1e-4, "hi={hi}");
     }
 }

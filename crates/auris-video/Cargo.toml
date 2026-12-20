@@ -9,6 +9,10 @@ rust-version.workspace = true
 
 [dependencies]
 auris-core.workspace = true
+# Spectrum FFT and logarithmic band binning for the audio visualiser overlay.
+auris-dsp.workspace = true
+# Reading the rendered 32-bit float stereo mix WAV for the audio visualiser (and Android muxing).
+hound.workspace = true
 # Software rasterisation of the frames. Already in the lock file through gpui's SVG renderer, so
 # naming it here adds no second copy. No PNG support: frames go to ffmpeg as raw pixels.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
@@ -28,9 +32,6 @@ unicode-width = "0.2"
 serde.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
-
-[target.'cfg(target_os = "android")'.dependencies]
-hound.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
