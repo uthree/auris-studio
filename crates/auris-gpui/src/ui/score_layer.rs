@@ -155,7 +155,7 @@ mod tests {
     #[gpui::test]
     fn preview_tracks_live_dials_undo_loops_and_clip_selection(cx: &mut TestAppContext) {
         let (app, cx, track, clip) = with_a_clip(cx);
-        let original = app.update(cx, |this, _| {
+        let (strum, original) = app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             for pitch in [60, 64, 67] {
                 this.session
@@ -179,8 +179,15 @@ mod tests {
                 )
                 .unwrap();
             this.open_clip_in_editor(clip);
-            this.show_techniques(clip, &[crate::ui::techniques::Technique::Strum]);
-            this.session.midi_clip(clip).unwrap().notes.clone()
+            this.add_performance_slot(clip, PerformanceKind::Strum);
+            let strum = this
+                .session
+                .clip_performance_slots(clip)
+                .unwrap()
+                .last()
+                .unwrap()
+                .id;
+            (strum, this.session.midi_clip(clip).unwrap().notes.clone())
         });
         paint(&app, cx);
         click("score-performed", cx);
@@ -197,7 +204,8 @@ mod tests {
                 &this.score_preview.as_ref().unwrap().notes
             ));
         });
-        let at = cx.debug_bounds("perform-dial-3").unwrap().center();
+        assert_eq!(strum, PerformanceSlotId(2));
+        let at = cx.debug_bounds("perf-slot-2-param-0").unwrap().center();
         press(cx, at);
         drag_to(cx, point(at.x + px(24.0), at.y));
         paint(&app, cx);

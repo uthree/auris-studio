@@ -53,6 +53,7 @@ pub mod envelope;
 mod envelope_ui;
 pub mod event_list;
 mod export_report;
+#[allow(dead_code)]
 pub(crate) mod expression;
 pub(crate) mod glissando;
 mod graph_paint;
@@ -83,7 +84,9 @@ pub mod palette;
 pub(crate) mod param_widget;
 pub mod part;
 mod part_recipe;
+#[allow(dead_code)]
 pub mod performance;
+#[allow(dead_code)]
 mod performance_dials;
 pub mod performance_presets;
 pub(crate) mod physical_bodies;
@@ -91,6 +94,7 @@ pub(crate) mod physical_model;
 pub(crate) mod physical_stage;
 pub mod piano_roll;
 mod picker_label;
+#[allow(dead_code)]
 pub(crate) mod pitch_performance;
 pub mod plugin_editor;
 pub mod plugin_window;
@@ -143,9 +147,11 @@ pub(crate) mod spectrogram;
 mod spectrogram_ui;
 pub mod status_bar;
 mod structure_ui;
+#[allow(dead_code)]
 pub(crate) mod strum;
 pub(crate) mod synth_edit;
 pub(crate) mod synth_view;
+#[allow(dead_code)]
 pub mod techniques;
 pub mod text_area;
 pub mod text_field;

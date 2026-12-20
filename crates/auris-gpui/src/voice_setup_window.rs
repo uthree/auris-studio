@@ -61,7 +61,6 @@ enum Field {
     VoicevoxDecode,
     VoicevoxSampleRate,
     VoicevoxFrameRate,
-    VoicevoxEngine,
     DiffFolder,
     DiffPhonemes,
     DiffAcoustic,
@@ -79,7 +78,7 @@ enum Field {
 
 impl Field {
     /// Every field, in the order of the enum, so `Field as usize` indexes it.
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 20] = [
         Self::VoicevoxName,
         Self::VoicevoxUrl,
         Self::VoicevoxStyle,
@@ -87,7 +86,6 @@ impl Field {
         Self::VoicevoxDecode,
         Self::VoicevoxSampleRate,
         Self::VoicevoxFrameRate,
-        Self::VoicevoxEngine,
         Self::DiffFolder,
         Self::DiffPhonemes,
         Self::DiffAcoustic,
@@ -121,7 +119,6 @@ const VOICEVOX_ADVANCED_FIELDS: &[Field] = &[
     Field::VoicevoxDecode,
     Field::VoicevoxSampleRate,
     Field::VoicevoxFrameRate,
-    Field::VoicevoxEngine,
 ];
 const DIFFSINGER_FIELDS: &[Field] = &[
     Field::DiffFolder,
@@ -149,7 +146,6 @@ struct VoicevoxFields {
     decode: TextField,
     sample_rate: TextField,
     frame_rate: TextField,
-    engine: TextField,
 }
 
 impl Default for VoicevoxFields {
@@ -163,7 +159,6 @@ impl Default for VoicevoxFields {
             decode: TextField::new(setup.decode_style_id.to_string()),
             sample_rate: TextField::new(setup.sample_rate.to_string()),
             frame_rate: TextField::new(setup.frame_rate.to_string()),
-            engine: TextField::new(String::new()),
         }
     }
 }
@@ -246,17 +241,7 @@ impl VoiceSetupWindow {
             language,
             tab,
             active: Field::first(tab),
-            voicevox: VoicevoxFields {
-                // The executable chosen in Settings, so both places name the same Engine.
-                engine: TextField::new(
-                    VoicevoxSupervisor::global()
-                        .preferences()
-                        .engine
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default(),
-                ),
-                ..VoicevoxFields::default()
-            },
+            voicevox: VoicevoxFields::default(),
             policy: Default::default(),
             catalog: None,
             styles_selected: false,
@@ -322,7 +307,6 @@ impl VoiceSetupWindow {
             VoicevoxDecode => &self.voicevox.decode,
             VoicevoxSampleRate => &self.voicevox.sample_rate,
             VoicevoxFrameRate => &self.voicevox.frame_rate,
-            VoicevoxEngine => &self.voicevox.engine,
             DiffFolder => &self.diffsinger.folder,
             DiffPhonemes => &self.diffsinger.phonemes,
             DiffAcoustic => &self.diffsinger.acoustic,
@@ -349,7 +333,6 @@ impl VoiceSetupWindow {
             VoicevoxDecode => &mut self.voicevox.decode,
             VoicevoxSampleRate => &mut self.voicevox.sample_rate,
             VoicevoxFrameRate => &mut self.voicevox.frame_rate,
-            VoicevoxEngine => &mut self.voicevox.engine,
             DiffFolder => &mut self.diffsinger.folder,
             DiffPhonemes => &mut self.diffsinger.phonemes,
             DiffAcoustic => &mut self.diffsinger.acoustic,
@@ -471,22 +454,32 @@ impl VoiceSetupWindow {
 
     fn render_voicevox(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
+        // Official VOICEVOX Engines expose a single singing-teacher style (ID 6000) for every
+        // voice, so only show the teacher picker in the main section when there is a choice to
+        // make; single-teacher Engines still expose it under Advanced for inspection.
+        let show_query_in_basic = self
+            .catalog
+            .as_ref()
+            .is_some_and(|catalog| catalog.query.len() > 1);
         div()
             .flex()
             .flex_col()
             .gap(theme.atelier.spacing.md)
             .child(group_title(self.t(Key::VoiceSetupConnection), &theme))
             .children([
-                self.render_field(Field::VoicevoxName, Key::VoiceSetupName, cx),
+                self.render_field(Field::VoicevoxName, Key::VoiceSetupConnectionName, cx),
                 self.render_field(Field::VoicevoxUrl, Key::VoiceSetupUrl, cx),
             ])
             .child(group_title(self.t(Key::VoiceSetupSingers), &theme))
+            .child(note(self.t(Key::VoiceSetupDefaultSingerNote), &theme))
             .when(self.catalog.is_none(), |this| {
                 this.child(note(self.t(Key::VoiceSetupChooseSingers), &theme))
             })
             .when_some(self.catalog.as_ref(), |this, catalog| {
-                this.child(self.render_styles(&catalog.query, true, cx))
-                    .child(self.render_styles(&catalog.decode, false, cx))
+                this.child(self.render_styles(&catalog.decode, false, cx))
+                    .when(show_query_in_basic, |this| {
+                        this.child(self.render_styles(&catalog.query, true, cx))
+                    })
                     .children(
                         self.policy
                             .render(self.voicevox.url.content().trim(), self.language),
@@ -509,15 +502,16 @@ impl VoiceSetupWindow {
                 }),
             ))
             .when(self.advanced, |this| {
-                this.children(
+                this.when_some(
+                    self.catalog
+                        .as_ref()
+                        .filter(|catalog| !show_query_in_basic && !catalog.query.is_empty()),
+                    |this, catalog| this.child(self.render_styles(&catalog.query, true, cx)),
+                )
+                .children(
                     VoiceField::ADVANCED
                         .map(|field| self.render_field(field.into(), field.label(), cx)),
                 )
-                .child(self.render_field(
-                    Field::VoicevoxEngine,
-                    Key::VoiceSetupEngine,
-                    cx,
-                ))
             })
             .into_any_element()
     }
@@ -552,6 +546,9 @@ impl VoiceSetupWindow {
                 }),
                 &theme,
             ))
+            .when(query, |this| {
+                this.child(note(self.t(Key::VoiceSetupQueryVoiceNote), &theme))
+            })
             .child(voicevox_form::style_list(
                 id,
                 styles,
@@ -627,15 +624,6 @@ impl VoiceSetupWindow {
             .border_color(theme.border_subtle);
         match self.tab {
             VoiceSetupTab::Voicevox => actions
-                .child(button(
-                    "voicevox-choose-engine",
-                    self.t(Key::VoiceSetupChooseEngine),
-                    ButtonStyle::Normal,
-                    false,
-                    theme.accent,
-                    &theme,
-                    cx.listener(|this, _, _, cx| this.choose_engine(cx)),
-                ))
                 .child(button(
                     "voicevox-start",
                     self.t(Key::VoiceSetupStartEngine),
@@ -924,23 +912,6 @@ impl VoiceSetupWindow {
         self.diffsinger.parse(self.language, TextField::content)
     }
 
-    fn choose_engine(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let picked = rfd::AsyncFileDialog::new().pick_file().await;
-            if let Some(picked) = picked {
-                let path = picked.path().display().to_string();
-                let _ = this.update(cx, |this, cx| {
-                    this.voicevox.engine = TextField::new(path);
-                    this.active = Field::VoicevoxEngine;
-                    this.advanced = true;
-                    this.text_changed();
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     fn choose_voicebank(&mut self, cx: &mut Context<Self>) {
         self.invalidate_request();
         let generation = self.request_generation;
@@ -1171,21 +1142,9 @@ impl VoiceSetupWindow {
     /// Starts the Engine through the application's supervisor, so Auris stops it on exit, then
     /// loads its singers once it answers.
     ///
-    /// An executable typed or chosen here becomes the one Settings names; an empty field leaves
-    /// the supervisor to use the one it finds.
+    /// Uses the Engine executable chosen in Settings → Singing, or the one VOICEVOX installed.
     fn start_engine(&mut self, cx: &mut Context<Self>) {
         self.invalidate_request();
-        let typed = self.voicevox.engine.content().trim().to_string();
-        if !typed.is_empty() {
-            let mut preferences = VoicevoxSupervisor::global().preferences();
-            let path = PathBuf::from(typed);
-            if preferences.engine.as_ref() != Some(&path) {
-                preferences.engine = Some(path);
-                let _ = self
-                    .app
-                    .update(cx, |app, _| app.apply_voicevox_preferences(preferences));
-            }
-        }
         let generation = self.request_generation;
         let url = self.voicevox.url.content().trim().to_string();
         self.checking = true;
@@ -1292,14 +1251,6 @@ impl VoiceSetupWindow {
         if query {
             self.voicevox.query = TextField::new(style.id.to_string());
         } else {
-            if let Some(name) = voicevox_form::suggested_name(
-                self.voicevox.name.content(),
-                self.catalog.as_ref(),
-                self.voicevox.decode.content(),
-                style,
-            ) {
-                self.voicevox.name = TextField::new(name);
-            }
             self.voicevox.decode = TextField::new(style.id.to_string());
             self.voicevox.style = TextField::new(style.label());
         }
@@ -1704,7 +1655,8 @@ mod tests {
             })
             .unwrap();
         assert!(!path.exists());
-        crate::harness::click("voice-setup-field-17", cx);
+        assert_eq!(Field::LeapName as usize, 16);
+        crate::harness::click("voice-setup-field-16", cx);
         cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("My LeapSinger");
         crate::harness::click("leap-save", cx);
@@ -1733,7 +1685,7 @@ mod tests {
             );
         });
         // The saved source snapshot allows a second edit without reopening the dialog.
-        crate::harness::click("voice-setup-field-17", cx);
+        crate::harness::click("voice-setup-field-16", cx);
         cx.simulate_keystrokes("secondary-a");
         cx.simulate_input("Renamed LeapSinger");
         cx.simulate_keystrokes("enter");
@@ -1844,10 +1796,15 @@ mod tests {
             })
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_resize(size(px(820.0), px(760.0)));
         cx.run_until_parked();
         assert!(
             cx.debug_bounds("voice-setup-field-3").is_none(),
             "numeric IDs belong to Advanced"
+        );
+        assert!(
+            cx.debug_bounds("voicevox-choose-engine").is_none(),
+            "Engine executable selection lives in Settings -> Singing"
         );
         crate::harness::click("voicevox-query-options-72", cx);
         crate::harness::click("voicevox-decode-options-82", cx);
@@ -1856,10 +1813,17 @@ mod tests {
                 let setup = this.voicevox_setup().unwrap();
                 assert_eq!(setup.query_style_id, 72);
                 assert_eq!(setup.decode_style_id, 82);
-                assert_eq!(setup.name, "Setup test singer");
+                assert_eq!(
+                    setup.name, "VOICEVOX",
+                    "choosing a default singing voice keeps the connection name"
+                );
                 assert_eq!(setup.style_name, "Setup test singer / Soft");
             })
             .unwrap();
+        // Use a dedicated test connection name so saving never touches a real VOICEVOX.voicevox.json.
+        crate::harness::click("voice-setup-field-0", cx);
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input("Setup test connection");
         cx.simulate_resize(size(px(480.0), px(360.0)));
         cx.run_until_parked();
         let save = cx
@@ -1875,13 +1839,76 @@ mod tests {
             .unwrap();
         let path = auris_session::config_dir()
             .join("Voices")
-            .join("Setup test singer.voicevox.json");
+            .join("Setup test connection.voicevox.json");
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["format_version"], 1);
         assert_eq!(saved["styles"][0]["query_style_id"], 72);
         assert_eq!(saved["styles"][0]["decode_style_id"], 82);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn single_teacher_engine_hides_query_picker_until_advanced_is_opened(cx: &mut TestAppContext) {
+        let single_teacher = VoicevoxCatalog {
+            version: "0.26.2".into(),
+            query: vec![VoicevoxStyle {
+                id: 6000,
+                singer: "波音リツ".into(),
+                name: "ノーマル".into(),
+            }],
+            decode: vec![
+                VoicevoxStyle {
+                    id: 3002,
+                    singer: "四国めたん".into(),
+                    name: "ノーマル".into(),
+                },
+                VoicevoxStyle {
+                    id: 3003,
+                    singer: "ずんだもん".into(),
+                    name: "ノーマル".into(),
+                },
+            ],
+        };
+        let (app, cx) = crate::harness::open(cx);
+        app.update(cx, |this, cx| {
+            this.open_voice_setup(VoiceSetupTab::Voicevox, cx)
+        });
+        cx.run_until_parked();
+        let handle = app.read_with(cx, |this, _| this.voice_setup_window.unwrap());
+        handle
+            .update(cx, |this, _, cx| {
+                this.finish_connection(this.request_generation, Ok(single_teacher));
+                cx.notify();
+            })
+            .unwrap();
+        let cx = &mut gpui::VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_resize(size(px(820.0), px(900.0)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("voicevox-decode-options-3002").is_some(),
+            "the default singing voice list is shown"
+        );
+        assert!(
+            cx.debug_bounds("voicevox-query-options-6000").is_none(),
+            "a lone singing teacher needs no choice in the basic section"
+        );
+        crate::harness::click("voicevox-decode-options-3003", cx);
+        handle
+            .update(cx, |this, _, _| {
+                let setup = this.voicevox_setup().unwrap();
+                assert_eq!(setup.name, "VOICEVOX");
+                assert_eq!(setup.query_style_id, 6000);
+                assert_eq!(setup.decode_style_id, 3003);
+                assert_eq!(setup.style_name, "ずんだもん / ノーマル");
+            })
+            .unwrap();
+        crate::harness::click("voicevox-advanced", cx);
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("voicevox-query-options-6000").is_some(),
+            "Advanced reveals the singing teacher style for inspection"
+        );
     }
 
     #[gpui::test]
@@ -1955,6 +1982,7 @@ mod tests {
             })
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_resize(size(px(820.0), px(900.0)));
         cx.run_until_parked();
         crate::harness::click("voicevox-query-options-72", cx);
         crate::harness::click("voicevox-decode-options-82", cx);
@@ -1998,6 +2026,8 @@ mod tests {
         cx.run_until_parked();
         let handle = app.read_with(cx, |this, _| this.voice_setup_window.unwrap());
         let cx = &mut gpui::VisualTestContext::from_window(handle.into(), cx);
+        cx.simulate_resize(size(px(820.0), px(900.0)));
+        cx.run_until_parked();
         crate::harness::click("voicevox-advanced", cx);
         crate::harness::click("voice-setup-field-3", cx);
         cx.simulate_keystrokes("secondary-a");

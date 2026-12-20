@@ -315,6 +315,22 @@ pub mod tool_help {
         parameters: &serde_json::Value,
         live: bool,
     ) -> Result<String, String> {
+        if name == "edit_notes" && args.operation.as_deref() == Some("shape") {
+            let mut schema = parameters.clone();
+            let variants = schema
+                .pointer_mut("/properties/input/oneOf/0/properties/edits/items/oneOf")
+                .and_then(|v| v.as_array_mut())
+                .ok_or("Missing inline edit schema")?;
+            variants.retain(|v| v["properties"]["kind"]["const"] == "shape");
+            if variants.is_empty() {
+                return Err("Missing shape operation".into());
+            }
+            let mut example = serde_json::json!({"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"shape","clip":1,"settings":{"select":{"bars":[1,4]},"ramp":[0.4,0.9],"preview":true}}]}});
+            if !live {
+                example["project"] = "/absolute/path/Song/Song.auris".into()
+            }
+            return Ok(serde_json::json!({"name":name,"parameters":schema,"description":"Shape notes atomically. Use preview true on all edits first. Omit preview to write.","examples":[example]}).to_string());
+        }
         let variants = parameters["properties"]["operation"]["oneOf"].as_array();
         let variant_name = |variant: &serde_json::Value| {
             ["action", "kind"]
@@ -363,6 +379,11 @@ pub mod tool_help {
                 {"project":project,"operation":{"kind":"analyze","source":{"kind":"file","path":"samples/kick.wav"},"profile":{}}},
                 {"project":project,"operation":{"kind":"inspect_join","outgoing":{"source":{"kind":"clip","clip":2},"at_seconds":0.8},"incoming":{"source":{"kind":"clip","clip":2},"at_seconds":0.15}}},
                 {"project":project,"operation":{"kind":"preview_instrument","track":1,"pitch":60,"profile":{}}}
+            ]),
+            "search_instruments" => serde_json::json!([
+                {"project":project,"request":{"name":"piano","limit":5}},
+                {"project":project,"request":{"targets":{"brightness":0.3,"attack":0.3,"sustain":0.8},"limit":5}},
+                {"project":project,"request":{"audio":"samples/flute_melody.wav","limit":5}}
             ]),
             "mixer_graph" => serde_json::json!([
                 {"project":project,"operation":{"action":"read"}},

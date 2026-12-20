@@ -64,14 +64,16 @@ pub use project::{
     EffectSlotId, Excerpt, ExcerptAssets, Expression, FadeCurve, Fall, GhostNotes, GhostPattern,
     Glissando, GlissandoId, InstrumentTrack, Interpretation, JoinRefusal, LayerShape, LayerVoice,
     MAX_EXCERPT_TRACKS, MAX_LAYER_OFFSET, MAX_STRING_MS, MidiClip, MixerStrip, NoAssets, Note,
-    NoteSource, NoteTransform, Output, PerformanceContext, PerformancePreset, PerformanceStyle,
-    PitchClasses, PitchPerformance, PlaceOptions, PlacedTrack, Placement, PlayedClips,
-    PresetFamily, PresetRef, Project, STRUM_VALUES, Scoop, SingerPitch, SingerTake, SingerTrack,
-    SingerVoice, SkippedPart, SoundFontId, SoundFontRef, SourceId, StrokeDirection, Strum,
-    StrumClock, Subdivision, Tap, Track, TrackId, TrackKind, Vibrato, builtin_performance_preset,
+    NoteSource, NoteTransform, Output, PerformanceContext, PerformanceKind, PerformancePreset,
+    PerformanceSlot, PerformanceSlotId, PerformanceStyle, PitchClasses, PitchPerformance,
+    PlaceOptions, PlacedTrack, Placement, PlayedClips, PresetFamily, PresetRef, Project,
+    STRUM_VALUES, Scoop, SingerPitch, SingerTake, SingerTrack, SingerVoice, SkippedPart,
+    SoundFontId, SoundFontRef, SourceId, StrokeDirection, Strum, StrumClock, Subdivision, Tap,
+    Track, TrackId, TrackKind, Vibrato, active_transforms, builtin_performance_preset,
     builtin_performance_presets, default_frame_hop, default_loop_end, loop_passes,
     migrate_transforms_json, notes_digest, notes_trimmed_from_front, performed,
-    performed_note_slots, performed_notes, sounding_length, strum_ticks, swing_position,
+    performed_note_slots, performed_notes, slots_from_transforms, sounding_length, strum_ticks,
+    swing_position,
 };
 pub use registry::{PluginPack, PluginRegistry};
 pub use structure::{SectionMap, SectionPoint, SectionSpan};

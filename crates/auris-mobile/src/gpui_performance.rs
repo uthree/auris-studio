@@ -44,6 +44,7 @@ enum Choice {
 impl Choice {
     fn apply(self, editor: &mut Editor, clip: ClipId) -> crate::editor::Result<()> {
         let stack = editor.session().clip_transforms(clip)?;
+        let stack = stack.as_slice();
         let next = match self {
             Self::Add(technique) => {
                 let Some((dial, fraction)) = technique.start() else {
@@ -109,20 +110,17 @@ fn added_for(added: &[(ClipId, Technique)], clip: ClipId) -> Vec<Technique> {
 }
 
 fn available(editor: &Editor, clip: ClipId, added: &[(ClipId, Technique)]) -> Vec<Technique> {
-    let Some((id, midi)) = editor.project().midi_clip(clip) else {
+    let Some((id, _)) = editor.project().midi_clip(clip) else {
         return Vec::new();
     };
     let Some(track) = editor.project().track(id) else {
         return Vec::new();
     };
-    techniques_to_add(
-        family_hint(track),
-        &midi.transforms,
-        &added_for(added, clip),
-    )
-    .into_iter()
-    .filter(|t| *t != Technique::Pitch || !(editor.is_drum() || editor.is_singer()))
-    .collect()
+    let stack = editor.session().clip_transforms(clip).unwrap_or_default();
+    techniques_to_add(family_hint(track), &stack, &added_for(added, clip))
+        .into_iter()
+        .filter(|t| *t != Technique::Pitch || !(editor.is_drum() || editor.is_singer()))
+        .collect()
 }
 
 pub(super) fn choices(
@@ -147,6 +145,7 @@ pub(super) fn choices(
     };
     let session = editor.session();
     let stack = session.clip_transforms(clip).unwrap_or_default();
+    let stack = stack.as_slice();
     let settings = ghost_settings(stack, clip.0);
     let option = |index: usize, label: String, active: bool, choice: Choice| {
         button(("performance-option", index), label)
@@ -263,7 +262,8 @@ pub(super) fn panel(
     };
     let family = family_hint(track);
     let revision = session.revision();
-    let stack = &midi.transforms;
+    let stack = session.clip_transforms(clip).unwrap_or_default();
+    let stack = stack.as_slice();
     rows = rows.child(format!("{} · {}", track.name, midi.name));
     use PerformDial::*;
     let mut details = Vec::new();
@@ -390,6 +390,7 @@ pub(super) fn panel(
                                     return Ok(());
                                 }
                                 let stack = editor.session().clip_transforms(clip)?;
+                                let stack = stack.as_slice();
                                 editor.update_performance(
                                     clip,
                                     adjusted_stack(stack, dial, fraction, clip, family),
@@ -488,6 +489,7 @@ pub(super) fn panel(
                                 StrokeDirection::Alternate => StrokeDirection::LowToHigh,
                             };
                             let stack = editor.session().clip_transforms(clip)?;
+                            let stack = stack.as_slice();
                             editor.update_performance(clip, with_direction(stack, next))
                         },
                         cx,
@@ -516,6 +518,7 @@ pub(super) fn panel(
                                 Subdivision::Eighth
                             };
                             let stack = editor.session().clip_transforms(clip)?;
+                            let stack = stack.as_slice();
                             editor.update_performance(clip, with_swing_grid(stack, next))
                         },
                         cx,
@@ -611,7 +614,7 @@ mod tests {
         );
         let before = editor.project().clone();
         let read = |editor: &Editor| {
-            ghost_settings(editor.session().clip_transforms(clip).unwrap(), clip.0)
+            ghost_settings(&editor.session().clip_transforms(clip).unwrap(), clip.0)
         };
         Choice::Pattern(GhostPattern::Pickup)
             .apply(&mut editor, clip)

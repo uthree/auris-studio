@@ -297,10 +297,41 @@ impl ClipClock<'_> {
     }
 }
 
-/// One clip's patch or complete replacement within an atomic edit.
+/// A figure written into an existing note window.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Figure {
+    /// Alternate the main pitch and a signed interval.
+    Trill,
+    /// Rearticulate the main pitch at fixed velocity.
+    Tremolo,
+    /// Repeated strokes rising from half to the original velocity.
+    Roll,
+    /// A soft pitched pickup followed by the main note.
+    Grace,
+    /// A soft same-pitch pickup followed by the main stroke.
+    Flam,
+}
+
+/// One clip's patch, ornament or complete replacement within an atomic edit.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NoteEdit {
+    /// Expand instrumental or drum notes into ordinary editable notes.
+    Ornament {
+        /// MIDI clip ID.
+        clip: u64,
+        /// Figure to write within each selected note.
+        figure: Figure,
+        /// Original storage indices. Omit to match all.
+        indices: Option<Vec<usize>>,
+        /// Keep only notes at least this many ticks long.
+        min_ticks: Option<i64>,
+        /// Stroke spacing or pickup length, 960 ticks per quarter.
+        step_ticks: i64,
+        /// Signed semitones for trill or grace, default +2.
+        interval: Option<i8>,
+    },
     /// Update and remove original indices, then append new notes.
     Patch {
         /// Stable MIDI clip ID.
@@ -315,6 +346,13 @@ pub enum NoteEdit {
         #[serde(default)]
         add: Vec<AuthoredNote>,
     },
+    /// Apply a filtered velocity, duration or timing pattern in timeline order.
+    Shape {
+        /// Stable MIDI clip ID.
+        clip: u64,
+        /// Choose a pattern and filters. Use preview first.
+        settings: Box<super::note_shape::Shape>,
+    },
     /// Replace all authored notes; an empty array clears the clip.
     Replace {
         /// Stable MIDI clip ID.
@@ -328,8 +366,9 @@ impl NoteEdit {
     /// Whether this edit may remove or replace existing note data.
     pub fn requires_confirmation(&self) -> bool {
         match self {
-            Self::Replace { .. } => true,
+            Self::Replace { .. } | Self::Ornament { .. } => true,
             Self::Patch { remove, .. } => !remove.is_empty(),
+            Self::Shape { settings, .. } => !settings.preview,
         }
     }
 }
@@ -498,18 +537,44 @@ impl Session {
         let clips: Vec<ClipId> = edits
             .iter()
             .map(|edit| match edit {
-                NoteEdit::Patch { clip, .. } | NoteEdit::Replace { clip, .. } => ClipId(*clip),
+                NoteEdit::Ornament { clip, .. }
+                | NoteEdit::Patch { clip, .. }
+                | NoteEdit::Replace { clip, .. }
+                | NoteEdit::Shape { clip, .. } => ClipId(*clip),
             })
             .collect();
+        let previews = edits
+            .iter()
+            .filter(|e| matches!(e,NoteEdit::Shape{settings,..} if settings.preview))
+            .count();
+        if previews > 0 && previews != edits.len() {
+            return Err("Submit previews separately from writes".into());
+        }
+        // Selection can depend on tempo, sections and other clips.
+        if edits.iter().any(|e| matches!(e, NoteEdit::Shape { .. }))
+            && self.agent_document_revision()? != expected_revision
+        {
+            return Err("Document changed. Read notes again before shaping".into());
+        }
         if let Some(stale) = self.stale_for(expected_revision, &clips)? {
             return Err(stale);
         }
-        let replacements = note_replacements(self.project(), edits)?;
+        let mut reports = Vec::new();
+        let replacements = note_replacements(self.project(), edits, &mut reports)?;
+        if previews > 0 {
+            return Ok(
+                serde_json::json!({"preview":true,"revision":expected_revision,"shapes":reports})
+                    .to_string(),
+            );
+        }
         let changed = self.replace_notes_batch(replacements)?;
         let mut response = serde_json::json!({
             "changed_clips": changed,
             "revision": self.agent_document_revision()?,
         });
+        if !reports.is_empty() {
+            response["shapes"] = reports.into();
+        }
         let singer_overlaps = edited_singer_overlaps(self.project(), &clips);
         if !singer_overlaps.is_empty() {
             response["singer_overlap_warnings"] = serde_json::json!({
@@ -553,9 +618,82 @@ fn edited_singer_overlaps(project: &Project, clips: &[ClipId]) -> Vec<serde_json
     overlaps
 }
 
+impl Figure {
+    fn expand(
+        self,
+        source: &[Note],
+        limit: Ticks,
+        indices: Option<Vec<usize>>,
+        min: i64,
+        step: i64,
+        interval: Option<i8>,
+    ) -> Result<Vec<Note>, String> {
+        let pitched = matches!(self, Self::Trill | Self::Grace);
+        if step <= 0 || min < 0 || interval == Some(0) || (!pitched && interval.is_some()) {
+            return Err("Use positive step_ticks, nonnegative min_ticks and a nonzero interval only for trill or grace".into());
+        }
+        let mut selected = vec![indices.is_none(); source.len()];
+        for i in indices.unwrap_or_default() {
+            let slot = selected.get_mut(i).ok_or("Unknown note index")?;
+            if std::mem::replace(slot, true) {
+                return Err("Duplicate note index".into());
+            }
+        }
+        let mut out = Vec::new();
+        let mut matched = false;
+        for (note, apply) in source.iter().zip(selected) {
+            let len = note.length.raw();
+            if !apply || len < min {
+                out.push(note.clone());
+                continue;
+            }
+            matched = true;
+            if note.start.raw() < 0
+                || step >= len
+                || note
+                    .start
+                    .raw()
+                    .checked_add(len)
+                    .is_none_or(|end| end > limit.raw())
+            {
+                return Err("Each note must fit the clip and exceed step_ticks".into());
+            }
+            let other = i16::from(note.pitch) + i16::from(interval.unwrap_or(2));
+            if pitched && !(0..=127).contains(&other) {
+                return Err("Pitch outside MIDI range".into());
+            }
+            let pickup = matches!(self, Self::Grace | Self::Flam);
+            let count = if pickup { 2 } else { 1 + (len - 1) / step };
+            if count > 4096 || out.len() + count as usize > 65536 {
+                return Err("Too many generated strokes".into());
+            }
+            for k in 0..count {
+                let mut stroke = note.clone();
+                stroke.start = note.start + Ticks(k * step);
+                stroke.length = Ticks(if k + 1 == count { len - k * step } else { step });
+                if pickup && k == 0 {
+                    stroke.velocity *= 0.5
+                }
+                if matches!(self, Self::Roll) {
+                    stroke.velocity *= 0.5 + 0.5 * k as f32 / (count - 1) as f32
+                }
+                if pitched && ((pickup && k == 0) || (!pickup && k % 2 == 1)) {
+                    stroke.pitch = other as u8
+                }
+                out.push(stroke);
+            }
+        }
+        if !matched {
+            return Err("No matching notes".into());
+        }
+        Ok(out)
+    }
+}
+
 fn note_replacements(
     project: &Project,
     edits: Vec<NoteEdit>,
+    reports: &mut Vec<serde_json::Value>,
 ) -> Result<Vec<(ClipId, Vec<Note>)>, String> {
     if edits.is_empty() || edits.len() > 16 {
         return Err("edits must contain 1..16 clips".into());
@@ -565,12 +703,15 @@ fn note_replacements(
     let mut total = 0usize;
     for edit in edits {
         let clip = match &edit {
-            NoteEdit::Patch { clip, .. } | NoteEdit::Replace { clip, .. } => ClipId(*clip),
+            NoteEdit::Ornament { clip, .. }
+            | NoteEdit::Patch { clip, .. }
+            | NoteEdit::Replace { clip, .. }
+            | NoteEdit::Shape { clip, .. } => ClipId(*clip),
         };
         if !seen.insert(clip) {
             return Err("Duplicate clip in edits".into());
         }
-        let (_, target) = project.midi_clip(clip).ok_or("Unknown MIDI clip ID")?;
+        let (track_id, target) = project.midi_clip(clip).ok_or("Unknown MIDI clip ID")?;
         let clock = ClipClock {
             signatures: &project.signatures,
             id: clip,
@@ -585,6 +726,29 @@ fn note_replacements(
                 .collect()
         };
         let notes = match edit {
+            NoteEdit::Ornament {
+                figure,
+                indices,
+                min_ticks,
+                step_ticks,
+                interval,
+                ..
+            } => {
+                let track = project.track(track_id).ok_or("Unknown track")?;
+                if track.kind.is_singer()
+                    || (track.kind.is_drum() && matches!(figure, Figure::Trill | Figure::Grace))
+                {
+                    return Err("Use pitched figures on instruments and unpitched figures on instruments or drums".into());
+                }
+                figure.expand(
+                    &target.notes,
+                    target.length,
+                    indices,
+                    min_ticks.unwrap_or(0),
+                    step_ticks,
+                    interval,
+                )?
+            }
             NoteEdit::Replace { notes, .. } => authored(notes)?,
             NoteEdit::Patch {
                 remove,
@@ -637,6 +801,11 @@ fn note_replacements(
                 notes.extend(authored(add)?);
                 notes
             }
+            NoteEdit::Shape { settings, .. } => {
+                let (notes, report) = settings.apply(project, clip)?;
+                reports.push(report);
+                notes
+            }
         };
         total += notes.len();
         if total > 65_536 {
@@ -650,6 +819,65 @@ fn note_replacements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ornaments_preserve_windows_and_filter_original_indices() {
+        let source = [
+            Note::new(62, Ticks(20), Ticks(721)),
+            Note::new(70, Ticks(800), Ticks(40)),
+        ];
+        let run = |figure: Figure| {
+            figure
+                .expand(&source, Ticks(1000), None, 120, 240, None)
+                .unwrap()
+        };
+        let trill = run(Figure::Trill);
+        assert_eq!(
+            trill.iter().map(|n| n.pitch).collect::<Vec<_>>(),
+            [62, 64, 62, 64, 70]
+        );
+        assert_eq!(trill[3].start, Ticks(740));
+        assert_eq!(trill[3].length, Ticks(1));
+        assert_eq!(trill[4], source[1]);
+        let grace = run(Figure::Grace);
+        assert_eq!(grace[0].pitch, 64);
+        assert_eq!(grace[1].length, Ticks(481));
+        assert_eq!(run(Figure::Flam)[0].velocity, source[0].velocity * 0.5);
+        assert_eq!(run(Figure::Tremolo)[1].pitch, 62);
+        let roll = run(Figure::Roll);
+        assert!(roll[0].velocity < roll[1].velocity);
+        assert_eq!(roll[3].velocity, source[0].velocity);
+    }
+
+    #[test]
+    fn ornaments_reject_invalid_batches_and_undo_together() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = s.add_default_instrument_track("Lead").unwrap();
+        let clip = s
+            .add_midi_clip(track, "Phrase", Ticks(0), Ticks(3840))
+            .unwrap();
+        s.replace_notes(
+            clip,
+            vec![
+                Note::new(60, Ticks(0), Ticks(960)),
+                Note::new(127, Ticks(960), Ticks(960)),
+            ],
+        )
+        .unwrap();
+        let before = s.project().clone();
+        let rev = s.agent_document_revision().unwrap();
+        let edit = |indices: Vec<usize>| {
+            serde_json::from_value::<NoteEdit>(serde_json::json!({"kind":"ornament","figure":"trill","clip":clip.0,"indices":indices,"step_ticks":120})).unwrap()
+        };
+        for indices in [vec![0, 1], vec![0, 0], vec![2]] {
+            assert!(s.agent_edit_notes(&rev, vec![edit(indices)]).is_err());
+            assert_eq!(s.project(), &before);
+        }
+        assert!(edit(vec![0]).requires_confirmation());
+        s.agent_edit_notes(&rev, vec![edit(vec![0])]).unwrap();
+        assert_eq!(s.project().midi_clip(clip).unwrap().1.notes.len(), 9);
+        s.undo().unwrap();
+        assert_eq!(s.project(), &before);
+    }
 
     #[test]
     fn inspection_and_wrong_track_id_distinguish_the_clip_address() {

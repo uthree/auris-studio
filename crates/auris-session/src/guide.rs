@@ -278,9 +278,9 @@
 //! instrument with its presets. The desktop map ([`crate::Session::timbre_map_job`]) is drawn from
 //! the same catalog and the same acoustic index, so a sound the agent can find is a point on the
 //! map and the other way round. `search_instruments` takes one [`crate::SoundSearch`]: name
-//! words alone page through the catalogue, and `like`, `targets` or `envelope` rank measured
-//! sounds through a reusable background acoustic index instead. Each page holds at most 50
-//! exact, process-local preset IDs. Both MCP and Rig use the same session implementation. MCP
+//! words alone page through the catalogue, and `like`, `audio`, `targets` or `envelope` rank
+//! measured sounds through a reusable background acoustic index instead. Each page holds at most
+//! 50 exact, process-local preset IDs. Both MCP and Rig use the same session implementation. MCP
 //! resolves IDs against the named saved project and passes them as `sound_id`; Rig resolves
 //! against the unsaved document and passes them as `set_instrument.instrument`.
 //!
@@ -315,8 +315,10 @@
 //! a point on the map mean the same thing. Words such as "soft" are translated into targets by the
 //! calling agent; a person reads the map directly.
 //! Responses expose the axes, measured envelopes and relative mismatch, never a probability or
-//! listening judgment. `like` alone orders by full-feature distance; with targets it blends that
-//! resemblance with the target distance. Name, source and library constraints always apply.
+//! listening judgment. `like` alone orders by full-feature distance; `audio` extracts monophonic
+//! notes through [`crate::AudioTimbreQuery`] and ranks by pitch-aligned timbre mismatch against
+//! the catalog's C3/C4/C5 planes; with targets either blends resemblance with the target distance.
+//! Name, source and library constraints always apply.
 //!
 //! The measured envelope ([`crate::SoundEnvelope`]) is a separate render: C2, C4 and C6 at velocity
 //! 100, held until the level settles or dies and recorded until the tail falls 60 dB, each phase

@@ -81,6 +81,12 @@ fn top_pitch() -> u8 {
 pub struct Inspection {
     /// Document revision captured before rendering.
     pub revision: u64,
+    /// Content revision hash matching `inspect_project`'s `revision` field.
+    #[serde(default)]
+    pub content_revision: String,
+    /// Session lifetime identifier matching `inspect_project`'s `document_instance`.
+    #[serde(default)]
+    pub document_instance: String,
     /// Range and measurement metadata, distinct from subjective listening judgements.
     pub measurements: serde_json::Value,
     /// Number of equally spaced time columns.
@@ -107,6 +113,8 @@ pub struct Inspection {
 pub struct InspectionJob {
     render: RenderJob,
     revision: u64,
+    content_revision: String,
+    document_instance: String,
     track: Option<TrackId>,
     start: Ticks,
     end: Ticks,
@@ -250,6 +258,8 @@ impl Session {
             + 1;
         Ok(InspectionJob {
             revision: self.revision(),
+            content_revision: self.agent_document_revision()?,
+            document_instance: self.document_instance().to_owned(),
             render: self.render_job_at(Some(48_000.0)),
             track: request.track.map(TrackId),
             start: region.start,
@@ -370,6 +380,8 @@ impl InspectionJob {
         };
         Ok(Inspection {
             revision: self.revision,
+            content_revision: self.content_revision,
+            document_instance: self.document_instance,
             low_pitch,
             high_pitch,
             measurements: serde_json::json!({"start_bar":self.start_bar,"bars":self.end_bar - self.start_bar,"end_bar":self.end_bar,"start_tick":self.start.raw(),"end_tick":self.end.raw(),"section":section,"instance":instance,"section_occurrences":occurrences,"piano_roll_pitches":[low_pitch,high_pitch],"notes_outside_piano_roll":outside,"mel_hz_range":[self.hz.0,self.hz.1.min(audio.sample_rate() / 2.0)],"start_seconds":start_seconds,"seconds":seconds,"sample_rate":audio.sample_rate(),"peak_dbfs":db(peak),"rms_dbfs":db(rms),"crest_factor_db":metrics.crest_factor_db,"stereo":{"correlation":metrics.stereo_correlation,"width_db":metrics.stereo_width_db,"pan_balance":metrics.pan_balance},"spectral":metrics.bands,"samples_at_or_above_full_scale":clipping,"silent":peak < 0.000001,"track":self.track.map(|id|id.0),"tracks":tracks,"harmony_at_bar_starts":harmony,"harmony_events":harmony_events,"harmony_event_count":harmony_event_count,"harmony_events_truncated":harmony_event_count > harmony_events.len(),"score_note_count":total_notes,"score_truncated":total_notes > notes.len(),"score_representation":"authored notes before performance transforms; includes muted score parts","render_representation":"actual mix with mute/solo, or requested track solo routing; no appended tail","mel_representation":"2048-frame Hann FFT; 64 triangular HTK mel filters; average channel power; fixed power reference 1; display -90 to 0 dB"}),

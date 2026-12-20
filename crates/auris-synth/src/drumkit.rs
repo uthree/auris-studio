@@ -27,6 +27,29 @@ const BANDS: usize = BAND_HZ.len();
 
 const VOICE_COUNT: usize = 24;
 const PAD_COUNT: usize = 7;
+
+const P_LEVEL: u32 = 0;
+const P_HARDNESS: u32 = 1;
+const P_POSITION: u32 = 2;
+const P_DAMPING: u32 = 3;
+const P_DECAY: u32 = 4;
+const P_CYMBAL_DECAY: u32 = 5;
+const P_CYMBAL_LEVEL: u32 = 6;
+const P_KICK_TUNE: u32 = 7;
+const P_KICK_DECAY: u32 = 8;
+const P_KICK_CLICK: u32 = 9;
+const P_SNARE_TUNE: u32 = 10;
+const P_SNARE_WIRES: u32 = 11;
+const P_ROOM: u32 = 12;
+const P_DRIVE: u32 = 13;
+
+/// Seconds above which a band's second decay represents room/ring rather than a stick transient.
+const ROOM_SECOND_T30_MIN: f32 = 0.15;
+/// Centre frequency and sharpness of the kick beater click burst.
+const KICK_CLICK_HZ: f32 = 3_200.0;
+const KICK_CLICK_Q: f32 = 1.1;
+const KICK_CLICK_WIDTH: f32 = 0.0035;
+const KICK_CLICK_GAIN: f32 = 3.8;
 /// How far velocity moves the beater hardness of a membrane, around a velocity of 0.75.
 const VELOCITY_HARDNESS: f32 = 0.5;
 /// How far each line of a cymbal varies from one strike to the next, in decibels.
@@ -247,6 +270,8 @@ struct Hit {
     second_gain: [f32; BANDS],
     second_level: [f32; BANDS],
     second_loss: [f32; BANDS],
+    /// Whether each band's second decay carries room/ring energy (scaled by `room`).
+    second_is_room: [bool; BANDS],
     /// The share of the field a cymbal rings on as resolved modes rather than noise.
     lines: Lines,
     /// The slowest of the hit's losses: once it is 80 dB down, the hit is over.
@@ -476,6 +501,10 @@ impl Hit {
             }),
             second_level: [1.0; BANDS],
             second_loss: std::array::from_fn(|band| t30_loss(bands.second_t30[band], sample_rate)),
+            second_is_room: std::array::from_fn(|band| {
+                second_gain(bands.second_db[band]) > 0.0
+                    && bands.second_t30[band] >= ROOM_SECOND_T30_MIN
+            }),
             field_loss: std::array::from_fn(|band| t30_loss(bands.t30[band], sample_rate)),
             bloom: bands.bloom_depth,
             bloom_loss: std::array::from_fn(|band| {
@@ -662,14 +691,43 @@ impl DrumKit {
     /// A kit with its default pad balance and a six-decibel output attenuation.
     pub fn new() -> Self {
         let params = ParamBank::new(vec![
-            ParamDescriptor::decibels(0u32, "level", "Level", -60.0, 6.0, -1.6),
-            ParamDescriptor::percent(1u32, "hardness", "Beater hardness", 0.65),
-            ParamDescriptor::percent(2u32, "position", "Strike position", 0.6),
-            ParamDescriptor::percent(3u32, "damping", "Damping", 0.35),
-            ParamDescriptor::new(4u32, "decay", "Resonance decay", 0.5, 2.0, 1.0)
+            ParamDescriptor::decibels(P_LEVEL, "level", "Level", -60.0, 6.0, -1.6),
+            ParamDescriptor::percent(P_HARDNESS, "hardness", "Beater hardness", 0.65),
+            ParamDescriptor::percent(P_POSITION, "position", "Strike position", 0.6),
+            ParamDescriptor::percent(P_DAMPING, "damping", "Damping", 0.35),
+            ParamDescriptor::new(P_DECAY, "decay", "Resonance decay", 0.5, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
+            ParamDescriptor::new(
+                P_CYMBAL_DECAY,
+                "cymbal_decay",
+                "Cymbal Decay",
+                0.2,
+                2.0,
+                1.0,
+            )
+            .with_unit(ParamUnit::Percent),
+            ParamDescriptor::decibels(
+                P_CYMBAL_LEVEL,
+                "cymbal_level",
+                "Cymbal Level",
+                -12.0,
+                6.0,
+                0.0,
+            ),
+            ParamDescriptor::new(P_KICK_TUNE, "kick_tune", "Kick Tune", -6.0, 12.0, 0.0)
+                .with_unit(ParamUnit::Semitones),
+            ParamDescriptor::new(P_KICK_DECAY, "kick_decay", "Kick Decay", 0.25, 2.0, 1.0)
+                .with_unit(ParamUnit::Percent),
+            ParamDescriptor::percent(P_KICK_CLICK, "kick_click", "Kick Click", 0.0),
+            ParamDescriptor::new(P_SNARE_TUNE, "snare_tune", "Snare Tone", -6.0, 8.0, 0.0)
+                .with_unit(ParamUnit::Semitones),
+            ParamDescriptor::new(P_SNARE_WIRES, "snare_wires", "Snare Snap", 0.0, 2.0, 1.0)
+                .with_unit(ParamUnit::Percent),
+            ParamDescriptor::new(P_ROOM, "room", "Room", 0.0, 1.5, 1.0)
+                .with_unit(ParamUnit::Percent),
+            ParamDescriptor::percent(P_DRIVE, "drive", "Drive", 0.0),
         ]);
-        let gain = db_to_gain(params.at(0));
+        let gain = db_to_gain(params.at(P_LEVEL));
         Self {
             params,
             templates: Vec::new(),
@@ -778,26 +836,51 @@ impl DrumKit {
 
             _ => (0.0, 0.0),
         };
-        let hardness = (tip + self.params.at(1) - 0.65 + calibrated.hardness + blow + hard_jitter)
-            .clamp(0.0, 1.0);
+        let hardness =
+            (tip + self.params.at(P_HARDNESS) - 0.65 + calibrated.hardness + blow + hard_jitter)
+                .clamp(0.0, 1.0);
         let position = match self.touch.take() {
             // A touch says where the stick landed; the calibration only says where it usually does.
             Some(at) => finite_or(at, 0.5).clamp(0.0, 0.95),
-            None => (radius + self.params.at(2) - 0.6 + calibrated.position + pos_jitter)
+            None => (radius + self.params.at(P_POSITION) - 0.6 + calibrated.position + pos_jitter)
                 .clamp(0.0, 1.0),
         };
-        let damping = (self.params.at(3) - 0.35 + calibrated.damping).clamp(0.0, 1.0);
+        let damping = (self.params.at(P_DAMPING) - 0.35 + calibrated.damping).clamp(0.0, 1.0);
         voice.current.contact = position;
-        let decay = self.params.at(4) * calibrated.decay;
+        let pad_decay = if pad.is_metal() {
+            self.params.at(P_CYMBAL_DECAY)
+        } else if pad == Pad::Kick {
+            self.params.at(P_KICK_DECAY)
+        } else {
+            1.0
+        };
+        let decay = self.params.at(P_DECAY) * calibrated.decay * pad_decay;
         // Every loss shortens with damping and lengthens with decay; neither moves a pitch.
         let exponent = damping_scale(damping) / decay;
+        let room = self.params.at(P_ROOM);
+        let snare_wires = self.params.at(P_SNARE_WIRES);
+        let kick_click = self.params.at(P_KICK_CLICK);
+        let bloom_exponent = if pad.is_metal() && pad_decay < 1.0 {
+            pad_decay.clamp(0.2, 1.0).powf(-0.75)
+        } else {
+            1.0
+        };
         let hit = &mut voice.current;
         for band in 0..BANDS {
             hit.field_loss[band] = hit.field_loss[band].powf(exponent);
             hit.second_loss[band] = hit.second_loss[band].powf(exponent);
+            if bloom_exponent != 1.0 && hit.bloom_loss[band] > 0.0 {
+                hit.bloom_loss[band] = hit.bloom_loss[band].powf(bloom_exponent);
+            }
+            if hit.second_is_room[band] && (room - 1.0).abs() > 1e-6 {
+                hit.second_gain[band] *= room;
+            }
             if membrane {
                 let octaves = (BAND_HZ[band] / 250.0).log2().clamp(0.0, 5.0);
                 hit.field_gain[band] *= velocity.powf(FIELD_VELOCITY_TILT * octaves);
+                if pad == Pad::Snare && matches!(pitch, 38 | 40) && band >= 4 {
+                    hit.field_gain[band] *= snare_wires;
+                }
             } else {
                 // Soft cymbal hits stay dark and tip-focused; loud strikes open the upper wash,
                 // anchored around velocity 0.8 so reference tuning and role spectra hold steady.
@@ -805,9 +888,47 @@ impl DrumKit {
                 hit.field_gain[band] *= (velocity / 0.8).max(0.1).powf(0.28 * octaves);
             }
         }
+        let semitones = match pad {
+            Pad::Kick => self.params.at(P_KICK_TUNE),
+            Pad::Snare if pitch != 39 => self.params.at(P_SNARE_TUNE),
+            _ => 0.0,
+        };
+        if semitones.abs() > 1e-6 {
+            let ratio = (semitones / 12.0).exp2();
+            hit.resonators.retune(ratio, self.rate);
+            let shell_hz = (hit.profile.tone * ratio * 0.8).clamp(20.0, self.rate * 0.4);
+            hit.shell.set_coefficients(BiquadCoefficients::bandpass(
+                f64::from(self.rate),
+                shell_hz,
+                0.9,
+            ));
+        }
+        if membrane && (room - 1.0).abs() > 1e-6 {
+            hit.resonators.scale_second(room);
+        }
+        if pad == Pad::Kick && kick_click > 0.0 && KICK_CLICK_HZ < self.rate * 0.45 {
+            let density = (self.rate / 48_000.0).sqrt();
+            hit.stick_delay = 0;
+            hit.stick_width = (KICK_CLICK_WIDTH * self.rate).max(1.0) as u32;
+            hit.stick_gain = kick_click * KICK_CLICK_GAIN * density * (0.6 + 0.4 * velocity);
+            let coeffs = BiquadCoefficients::bandpass(
+                f64::from(self.rate),
+                KICK_CLICK_HZ.min(self.rate * 0.4),
+                KICK_CLICK_Q,
+            );
+            for filter in &mut hit.stick {
+                filter.set_coefficients(coeffs);
+                filter.reset();
+            }
+        }
         hit.tail_loss = hit.tail_loss.powf(exponent);
         hit.lines.strike(exponent, LINE_JITTER_DB, &mut rng);
-        let glide = hit.profile.glide * velocity * velocity;
+        let click_glide = if pad == Pad::Kick {
+            1.0 + 0.65 * kick_click
+        } else {
+            1.0
+        };
+        let glide = hit.profile.glide * click_glide * velocity * velocity;
         hit.resonators
             .strike(hardness, position, damping_scale(damping), decay, glide);
         if pad == Pad::Ride && pitch != 53 {
@@ -869,7 +990,7 @@ impl Parameterized for DrumKit {
 
     fn set_param(&mut self, id: ParamId, value: f32) {
         if self.params.set(id, value) {
-            self.gain = db_to_gain(self.params.at(0));
+            self.gain = db_to_gain(self.params.at(P_LEVEL));
         }
     }
 }
@@ -954,6 +1075,8 @@ impl SegmentRenderer for DrumKit {
         // Sum each family before its linear radiation bank, including stolen/choked
         // hits. Storage and coefficients are prepared; these loops never allocate.
         let kill_frames = (self.rate * 0.002).ceil();
+        let cymbal_gain = db_to_gain(self.params.at(P_CYMBAL_LEVEL));
+        let drive = self.params.at(P_DRIVE);
         let out_channels = out.channels_mut();
         for pad in Pad::ALL {
             let pad_index = pad as usize;
@@ -961,27 +1084,42 @@ impl SegmentRenderer for DrumKit {
             let sections_l = &mut rad_l[pad_index];
             let sections_r = &mut rad_r[pad_index];
             let remaining = &mut self.radiation_kill[pad_index];
-            let gain = self.gain * calibration::profile(pad).normalization;
+            let metal = pad.is_metal();
+            let pad_gain =
+                calibration::profile(pad).normalization * if metal { cymbal_gain } else { 1.0 };
+            let pad_drive = if metal { drive * 0.12 } else { drive };
+            let drive_gain = 1.0 + pad_drive * 4.5;
+            let drive_norm = if pad_drive > 0.0 {
+                1.0 / drive_gain.tanh()
+            } else {
+                1.0
+            };
             for frame in start..end {
                 let fade = if *remaining == 0 {
                     1.0
                 } else {
                     *remaining as f32 / kill_frames
                 };
-                let left = gain
+                let mut left = pad_gain
                     * fade
                     * sections_l
                         .iter_mut()
                         .fold(self.pad_audio[0][pad_index][frame], |value, section| {
                             section.process_sample(value)
                         });
-                let right = gain
+                let mut right = pad_gain
                     * fade
                     * sections_r
                         .iter_mut()
                         .fold(self.pad_audio[1][pad_index][frame], |value, section| {
                             section.process_sample(value)
                         });
+                if pad_drive > 0.0 {
+                    left = (left * drive_gain).tanh() * drive_norm;
+                    right = (right * drive_gain).tanh() * drive_norm;
+                }
+                left *= self.gain;
+                right *= self.gain;
                 if channels == 1 {
                     out_channels[0][frame] += 0.5 * (left + right);
                 } else {
@@ -1410,6 +1548,15 @@ mod tests {
     fn dense_chokes_voice_steals_and_reset_allocate_nothing() {
         let mut kit = DrumKit::new();
         kit.prepare(&PrepareContext::new(48_000.0, 512, 2));
+        kit.set_param_by_key("cymbal_decay", 0.35);
+        kit.set_param_by_key("cymbal_level", -3.0);
+        kit.set_param_by_key("kick_tune", 6.0);
+        kit.set_param_by_key("kick_decay", 0.7);
+        kit.set_param_by_key("kick_click", 0.6);
+        kit.set_param_by_key("snare_tune", 3.0);
+        kit.set_param_by_key("snare_wires", 1.5);
+        kit.set_param_by_key("room", 0.25);
+        kit.set_param_by_key("drive", 0.45);
         kit.motion_monitor().unwrap().watch(true);
         let mut output = AudioBuffer::stereo(512, 48_000.0);
         let context = ProcessContext::realtime(48_000.0, 512, 0, 120.0, true);
@@ -1533,6 +1680,92 @@ mod tests {
     }
 
     #[test]
+    fn part_controls_isolate_cymbals_kick_snare_room_and_drive() {
+        let render = |key, pairs: &[(&str, f32)], frames| {
+            let mut instrument = rig(256);
+            for &(parameter, value) in pairs {
+                instrument.set_param(parameter, value);
+            }
+            instrument.render(frames, &[hit(0, key)])
+        };
+        let default_kick = render(36, &[], 48_000);
+        let default_snare = render(38, &[], 48_000);
+        let default_crash = render(49, &[], 96_000);
+
+        // Shortening cymbal decay trims the crash tail without touching kick or snare.
+        let short_crash = render(49, &[("cymbal_decay", 0.3)], 96_000);
+        assert!(rms(&short_crash[24_000..]) < rms(&default_crash[24_000..]) * 0.45);
+        assert_eq!(render(36, &[("cymbal_decay", 0.3)], 48_000), default_kick);
+        assert_eq!(render(38, &[("cymbal_decay", 0.3)], 48_000), default_snare);
+
+        // Cymbal level scales cymbals only.
+        let quiet_crash = render(49, &[("cymbal_level", -6.0)], 48_000);
+        let crash_ratio = rms(&quiet_crash) / rms(&default_crash[..48_000]);
+        assert!((crash_ratio - 0.501).abs() < 0.03, "{crash_ratio}");
+        assert_eq!(render(36, &[("cymbal_level", -6.0)], 48_000), default_kick);
+        assert_eq!(render(38, &[("cymbal_level", -6.0)], 48_000), default_snare);
+
+        // Kick tuning raises the settled fundamental from ~42 Hz to ~63 Hz at +7 st.
+        let tuned_kick = render(36, &[("kick_tune", 7.0)], 48_000);
+        let strongest = |audio: &[f32]| {
+            let window = &audio[14_400..17_280];
+            (30..90)
+                .map(|hz| (hz, band_amplitude(window, 48_000.0, f64::from(hz))))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap()
+                .0
+        };
+        assert!(
+            strongest(&tuned_kick) > strongest(&default_kick) + 15,
+            "{} -> {}",
+            strongest(&default_kick),
+            strongest(&tuned_kick)
+        );
+        assert_eq!(render(38, &[("kick_tune", 7.0)], 48_000), default_snare);
+
+        // Kick decay shortens only the kick.
+        let tight_kick = render(36, &[("kick_decay", 0.4)], 48_000);
+        assert!(rms(&tight_kick[4_800..14_400]) < rms(&default_kick[4_800..14_400]) * 0.5);
+        assert_eq!(render(49, &[("kick_decay", 0.4)], 96_000), default_crash);
+
+        // Kick click adds high-frequency beater attack at 3.2 kHz.
+        let clicky_kick = render(36, &[("kick_click", 0.8)], 48_000);
+        assert!(
+            band_amplitude(&clicky_kick[..960], 48_000.0, 3_200.0)
+                > band_amplitude(&default_kick[..960], 48_000.0, 3_200.0) * 3.0
+        );
+        assert_eq!(render(38, &[("kick_click", 0.8)], 48_000), default_snare);
+
+        // Snare tuning and wires adjust snare without affecting kick.
+        let high_snare = render(38, &[("snare_tune", 4.0)], 48_000);
+        assert!(
+            band_amplitude(&high_snare[..4_800], 48_000.0, 240.0)
+                > band_amplitude(&default_snare[..4_800], 48_000.0, 240.0) * 1.4
+        );
+        assert_eq!(render(36, &[("snare_tune", 4.0)], 48_000), default_kick);
+
+        let snappy_snare = render(38, &[("snare_wires", 1.8)], 48_000);
+        let dry_wires = render(38, &[("snare_wires", 0.2)], 48_000);
+        assert!(
+            band_amplitude(&snappy_snare[..9_600], 48_000.0, 4_000.0)
+                > band_amplitude(&dry_wires[..9_600], 48_000.0, 4_000.0) * 3.0
+        );
+        assert_eq!(render(36, &[("snare_wires", 1.8)], 48_000), default_kick);
+
+        // Lowering room trims the snare's long 250 Hz ring.
+        let close_snare = render(38, &[("room", 0.0)], 48_000);
+        assert!(
+            band_amplitude(&close_snare[9_600..24_000], 48_000.0, 250.0)
+                < band_amplitude(&default_snare[9_600..24_000], 48_000.0, 250.0) * 0.25
+        );
+
+        // Drive adds punch and harmonic density on membranes while staying bounded.
+        let driven_kick = render(36, &[("drive", 0.7)], 48_000);
+        assert!(rms(&driven_kick[..9_600]) > rms(&default_kick[..9_600]) * 1.1);
+        assert!(driven_kick.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
     fn extreme_controls_rates_and_repeated_preparation_remain_finite() {
         for rate in [8_000.0, 22_050.0, 44_100.0, 96_000.0, 192_000.0] {
             let mut kit = DrumKit::new();
@@ -1541,11 +1774,24 @@ mod tests {
             monitor.watch(true);
             let mut out = AudioBuffer::stereo(256, rate);
             let context = ProcessContext::realtime(rate, 256, 0, 120.0, true);
-            for value in [0.0, 1.0, f32::NAN, f32::INFINITY] {
-                kit.set_param_by_key("hardness", value);
-                kit.set_param_by_key("position", value);
-                kit.set_param_by_key("damping", value);
-                kit.set_param_by_key("decay", value);
+            for value in [-10.0, 0.0, 1.0, 12.0, f32::NAN, f32::INFINITY] {
+                for key in [
+                    "hardness",
+                    "position",
+                    "damping",
+                    "decay",
+                    "cymbal_decay",
+                    "cymbal_level",
+                    "kick_tune",
+                    "kick_decay",
+                    "kick_click",
+                    "snare_tune",
+                    "snare_wires",
+                    "room",
+                    "drive",
+                ] {
+                    kit.set_param_by_key(key, value);
+                }
                 for key in PAD_KEYS {
                     kit.process(&[hit(0, key)], &mut out, &context);
                     assert!(out.channel(0).iter().all(|value| value.is_finite()));

@@ -243,18 +243,19 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
         return menu;
     };
     let session = editor.session();
-    let Some((track, midi)) = session.project().midi_clip(clip) else {
+    let Some((track, _)) = session.project().midi_clip(clip) else {
         return menu;
     };
     let suggested = session
         .project()
         .track(track)
         .map_or(PresetFamily::Other, family_hint);
-    let current = matching(session, clip, &midi.transforms);
+    let stack = session.clip_transforms(clip).unwrap_or_default();
+    let current = matching(session, clip, &stack);
     let presets = session.performance_presets();
     #[cfg(target_os = "android")]
     {
-        if !midi.transforms.is_empty() {
+        if !stack.is_empty() {
             menu = menu.child(
                 button("save-performance", Panel::SavePerformance.label())
                     .flex_shrink_0()
@@ -683,7 +684,7 @@ impl PianoRoll {
                         use auris_i18n::Key;
                         let session = editor.session();
                         let stack = session.clip_transforms(clip).unwrap_or_default();
-                        let label = super::preset_picker::matching(session, clip, stack)
+                        let label = super::preset_picker::matching(session, clip, &stack)
                             .map(|listed| super::preset_picker::label(&listed, ui_language()))
                             .unwrap_or_else(|| {
                                 if stack.is_empty() {

@@ -65,6 +65,7 @@ const P_DETUNE: u32 = 7;
 const P_SYMPATHETIC: u32 = 8;
 const P_DAMPER_NOISE: u32 = 9;
 const P_PEDAL_NOISE: u32 = 10;
+const P_KEY_NOISE: u32 = 11;
 
 /// Most partials of one string of three. A hammer that strikes one string or two leaves room
 /// in the same pool for half as many again, which is where a wound bass string needs them:
@@ -98,23 +99,23 @@ const TOUCH: f32 = 32.0;
 /// Brings a blow's impulse, in newton seconds, to the scale the rest of the instrument works at.
 const DRIVE: f32 = 60.0;
 /// How hard a blow knocks the case, against how hard it drives a string.
-const KNOCK: f32 = 0.036;
+const KNOCK: f32 = 0.023;
 /// Decibels added to the knock at each C. The treble's strings were brought up to the
 /// recorded grand's level with [`REGISTER`], and the knock beneath them is voiced across the
-/// keyboard so mechanical keybed and action impact remains clear from tenor through treble.
-const KNOCK_REGISTER: [f32; 8] = [1.5, 2.0, 2.5, 2.5, 5.0, 6.5, 5.0, -2.0];
+/// keyboard so mechanical keybed and action impact stays natural without overpowering soft notes.
+const KNOCK_REGISTER: [f32; 8] = [0.0, 0.0, 0.5, 1.5, 2.5, 5.5, 4.5, -2.0];
 /// Time from note-on to keyframe impact, and half the impact pulse's duration at full velocity.
 const KEYBED_DELAY_MS: f32 = 2.5;
 const KEYBED_HALF_SECONDS: f32 = 0.000_35;
 /// Extra pulse width multiplier for the softest keybed landing, where the key cushions into felt.
-const KEYBED_SOFT_SPREAD: f32 = 1.4;
+const KEYBED_SOFT_SPREAD: f32 = 2.0;
 /// Modes of the case and keybed that a blow knocks, and the span they lie across, in hertz.
 const CASE_MODES: usize = 56;
-const CASE_SPAN: (f32, f32) = (55.0, 5_000.0);
+const CASE_SPAN: (f32, f32) = (50.0, 3_600.0);
 /// Base decay of the wooden case and keybed, in decibels per second, plus frequency-proportional
-/// wood damping so upper modes die as a crisp wooden knock rather than ringing like a metal pipe.
-const CASE_DECAY: f32 = 165.0;
-const CASE_HF_DECAY: f32 = 0.11;
+/// wood damping so upper modes die as a woody knock rather than a bright click.
+const CASE_DECAY: f32 = 170.0;
+const CASE_HF_DECAY: f32 = 0.20;
 /// Modes of the key-strike wooden soundboard/rim bloom (50–3,600 Hz) that supply the sustained
 /// sub-fundamental and inter-partial wooden cloud heard on a concert grand without prolonging
 /// pedal-stop knocks.
@@ -129,18 +130,17 @@ const BLOOM_BRIDGE_DRIVE: f32 = 0.008;
 /// Share of a key strike's keybed/case impulse also injected into the soundboard before body
 /// radiation.
 const SOUNDBOARD_KNOCK: f32 = 0.25;
-/// Corner above which case modes roll off in amplitude, preserving the wooden key-action click
-/// without turning papery.
-const CASE_ROLLOFF_HZ: f32 = 2_800.0;
+/// Corner above which case modes roll off in amplitude, preserving a woody keybed thud
+/// without turning clicky or papery.
+const CASE_ROLLOFF_HZ: f32 = 1_500.0;
 /// Below this the case moves less air, down to a wooden rim floor so treble blows retain
 /// their low-frequency thump without disturbing the 125–250 Hz band.
-const CASE_FLOOR: f32 = 360.0;
-const CASE_LOW_FLOOR: f32 = 0.12;
-/// Velocity exponent applied to the case/keybed knock on top of hammer momentum. Because hammer
-/// speed spans 32 dB while key-bottom impact varies much less steeply with touch, a mild
-/// negative exponent keeps soft and medium keystrokes audibly present relative to the strings,
-/// matching the recorded Steinway's sub-fundamental knock ratio.
-const KNOCK_VELOCITY_EXPONENT: f32 = -0.35;
+const CASE_FLOOR: f32 = 340.0;
+const CASE_LOW_FLOOR: f32 = 0.14;
+/// Velocity exponent applied to the case/keybed knock on top of hammer momentum. A small
+/// positive exponent keeps soft keystrokes from sounding dominated by mechanical knock while
+/// preserving realistic keybed weight at mezzo-forte and fortissimo.
+const KNOCK_VELOCITY_EXPONENT: f32 = 0.15;
 /// Modes of the duplex scale (aliquot string terminations beyond the bridge), agraffe/capo bar,
 /// and cast-iron plate that supply the metallic hammer-strike ping and shimmer of a concert grand.
 const DUPLEX_MODES: usize = 56;
@@ -154,7 +154,7 @@ const DUPLEX_SLOW_HF_DECAY: f32 = 0.006;
 /// How strongly a blow excites the duplex/plate metallic modes relative to the hammer force,
 /// how much high-passed force edge drives the metallic attack ping, and subtle continuous bridge
 /// coupling into the undamped duplex wires.
-const DUPLEX_DRIVE: f32 = 0.044;
+const DUPLEX_DRIVE: f32 = 0.028;
 const DUPLEX_EDGE_HZ: f32 = 1_500.0;
 const DUPLEX_EDGE_GAIN: f32 = 3.0;
 const DUPLEX_BRIDGE_DRIVE: f32 = 0.0014;
@@ -254,7 +254,7 @@ const FELT_PIVOT: f32 = 5.0e-4;
 /// B4 rather than against one key: the recorded C4 is among the dullest of its octave, and a
 /// scale anchored to it alone had left the fifth octave six to nine decibels under the
 /// recording while the fourth stood three over.
-const REGISTER: [f32; 8] = [4.8, -0.3, -1.6, -5.0, 9.4, 5.7, 12.3, 13.0];
+const REGISTER: [f32; 8] = [4.8, 2.0, 0.8, -5.0, 6.2, 5.7, 12.3, 13.0];
 /// Damper time relative to the release control: bass dampers take longer to stop their strings.
 const DAMPER: [f32; 8] = [2.5, 2.0, 1.4, 1.0, 0.8, 0.7, 0.6, 0.6];
 /// Unison mistuning the hertz bound below applies to, in cents: a freshly tuned piano.
@@ -616,6 +616,12 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
             "Pedal Noise",
             0.5,
         ));
+        descriptors.push(ParamDescriptor::percent(
+            P_KEY_NOISE,
+            "key_noise",
+            "Key Noise",
+            0.5,
+        ));
     }
     descriptors
 }
@@ -638,9 +644,10 @@ struct Settings {
     stiffness: f32,
     detune: f32,
     sympathetic: f32,
-    /// Gains of the dampers' hiss and of the pedal's knock, from [`noise_gain`].
+    /// Gains of the dampers' hiss, the pedal's knock, and the keybed/case knock, from [`noise_gain`].
     damper_noise: f32,
     pedal_noise: f32,
+    key_noise: f32,
 }
 
 /// The strings one hammer strikes: how many, how far apart they are tuned, how each pulls on
@@ -2406,6 +2413,11 @@ impl Engine for Struck {
             } else {
                 0.0
             },
+            key_noise: if self.is_piano() {
+                noise_gain(params.at(P_KEY_NOISE))
+            } else {
+                0.0
+            },
         };
         if self.tuned_for != self.settings.stiffness {
             self.tune_keyboard();
@@ -2535,9 +2547,9 @@ impl Engine for Struck {
         // treble hammer knocks as hard as a heavy one: it goes by the blow's speed alone.
         let middle = across_keys(grand::MASS, 60.0) * 3.0;
         let heavier = across_keys(grand::MASS, key) * struck / middle;
-        voice.knock = if piano {
+        voice.knock = if piano && settings.key_noise > 0.0 {
             let voiced = between(&KNOCK_REGISTER, key) + dial_across(dials::KNOCK, key, 0.0);
-            KNOCK / heavier * 10.0_f32.powf(voiced / 20.0)
+            KNOCK * settings.key_noise / heavier * 10.0_f32.powf(voiced / 20.0)
         } else {
             0.0
         };

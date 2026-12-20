@@ -1,0 +1,502 @@
+//! Ordered performance slots on a MIDI clip, mirroring [`EffectSlot`](super::EffectSlot).
+//!
+//! A clip's performance chain holds one [`PerformanceSlot`] per stage so each stage carries a
+//! stable clip-local identity, a bypass switch, and a uniform [`ParamDescriptor`] surface shared
+//! with audio effects.
+
+use std::borrow::Cow;
+
+use serde::{Deserialize, Serialize};
+
+use crate::param::{ParamDescriptor, ParamId, ParamUnit};
+
+use super::strum::MAX_STRING_MS;
+use super::{
+    Expression, GhostNotes, GhostPattern, Interpretation, NoteTransform, PitchPerformance,
+    StrokeDirection, Strum, StrumClock, Subdivision,
+};
+
+/// Identifies one slot in a MIDI clip's performance chain.
+///
+/// Unique within its clip only, the way [`GlissandoId`](super::GlissandoId) is: clips are copied
+/// and split whole without renumbering internal slot ids.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct PerformanceSlotId(pub u64);
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// One stage in a MIDI clip's performance chain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PerformanceSlot {
+    /// Unique within its clip.
+    pub id: PerformanceSlotId,
+    /// Bypass switch. A bypassed slot keeps its settings without affecting playback.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// The note transformation applied at this point in the chain.
+    pub transform: NoteTransform,
+}
+
+impl PerformanceSlot {
+    /// An enabled performance slot wrapping `transform`.
+    pub fn new(id: PerformanceSlotId, transform: NoteTransform) -> Self {
+        Self {
+            id,
+            enabled: true,
+            transform,
+        }
+    }
+
+    /// Which built-in performance processor this slot holds, or `None` for a drum-voice scope.
+    pub fn kind(&self) -> Option<PerformanceKind> {
+        PerformanceKind::of(&self.transform)
+    }
+
+    /// Parameter descriptors for this slot's transform.
+    pub fn param_descriptors(&self) -> Vec<ParamDescriptor> {
+        self.kind()
+            .map(PerformanceKind::descriptors)
+            .unwrap_or_default()
+    }
+
+    /// Reads one parameter value from this slot's transform.
+    pub fn param_value(&self, param: ParamId) -> f32 {
+        transform_param_value(&self.transform, param)
+    }
+
+    /// Writes one parameter value into this slot's transform.
+    ///
+    /// Returns `true` when the parameter index was valid for this transform.
+    pub fn set_param(&mut self, param: ParamId, value: f32) -> bool {
+        set_transform_param(&mut self.transform, param, value)
+    }
+}
+
+/// Built-in score-processing stages that can be added to a clip's performance chain.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PerformanceKind {
+    /// Offbeat swing delay.
+    Swing,
+    /// Note length shortening.
+    Gate,
+    /// Harmonic sustain pedal and CC64 generation.
+    Pedal,
+    /// Timing/velocity wander, phrase swell, accent, push/lay-back and ensemble motion.
+    Expression,
+    /// Deterministic melodic contour, chord voicing and contextual articulation.
+    Interpretation,
+    /// Chord strokes and metrical strumming.
+    Strum,
+    /// Seeded ghost notes and brushes.
+    Ghost,
+    /// Derived pitch-bend and brightness gestures.
+    Pitch,
+}
+
+impl PerformanceKind {
+    /// Every user-addable performance processor, in menu order.
+    pub const ALL: &'static [Self] = &[
+        Self::Swing,
+        Self::Gate,
+        Self::Interpretation,
+        Self::Ghost,
+        Self::Strum,
+        Self::Expression,
+        Self::Pedal,
+        Self::Pitch,
+    ];
+
+    /// Stable machine key for this processor kind.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Swing => "swing",
+            Self::Gate => "gate",
+            Self::Pedal => "pedal",
+            Self::Expression => "expression",
+            Self::Interpretation => "interpretation",
+            Self::Strum => "strum",
+            Self::Ghost => "ghost",
+            Self::Pitch => "pitch",
+        }
+    }
+
+    /// Classifies a [`NoteTransform`], returning `None` for [`NoteTransform::ForDrumVoice`].
+    pub fn of(transform: &NoteTransform) -> Option<Self> {
+        match transform {
+            NoteTransform::Swing { .. } => Some(Self::Swing),
+            NoteTransform::Gate { .. } => Some(Self::Gate),
+            NoteTransform::Pedal { .. } => Some(Self::Pedal),
+            NoteTransform::Expression { .. } => Some(Self::Expression),
+            NoteTransform::Interpretation { .. } => Some(Self::Interpretation),
+            NoteTransform::Strum { .. } => Some(Self::Strum),
+            NoteTransform::Ghost { .. } => Some(Self::Ghost),
+            NoteTransform::Pitch { .. } => Some(Self::Pitch),
+            NoteTransform::ForDrumVoice { .. } => None,
+        }
+    }
+
+    /// A freshly inserted transform with audible, moderate defaults and `seed` for random stages.
+    pub fn default_transform(self, seed: u64) -> NoteTransform {
+        match self {
+            Self::Swing => NoteTransform::Swing {
+                percent: 58,
+                subdivision: Subdivision::Eighth,
+            },
+            Self::Gate => NoteTransform::Gate { amount: 0.75 },
+            Self::Pedal => NoteTransform::Pedal { amount: 0.7 },
+            Self::Expression => NoteTransform::Expression {
+                settings: Expression {
+                    timing: 0.25,
+                    velocity: 0.25,
+                    seed,
+                    ..Expression::default()
+                },
+            },
+            Self::Interpretation => NoteTransform::Interpretation {
+                settings: Interpretation {
+                    contour: 0.5,
+                    voicing: 0.4,
+                    articulate: 0.5,
+                },
+            },
+            Self::Strum => NoteTransform::Strum {
+                settings: Strum::default(),
+            },
+            Self::Ghost => NoteTransform::Ghost {
+                settings: GhostNotes {
+                    seed,
+                    ..GhostNotes::default()
+                },
+            },
+            Self::Pitch => NoteTransform::Pitch {
+                settings: PitchPerformance {
+                    vibrato: 0.2,
+                    ..PitchPerformance::default()
+                },
+            },
+        }
+    }
+
+    /// Parameter descriptors for this processor kind.
+    pub fn descriptors(self) -> Vec<ParamDescriptor> {
+        match self {
+            Self::Swing => vec![
+                ParamDescriptor::new(0, "percent", "Swing", 0.50, 0.75, 0.58)
+                    .with_unit(ParamUnit::Percent)
+                    .with_steps(26),
+                ParamDescriptor::new(1, "subdivision", "Grid", 0.0, 1.0, 0.0)
+                    .with_choices(SWING_SUBDIVISION_CHOICES),
+            ],
+            Self::Gate => vec![
+                ParamDescriptor::new(0, "amount", "Gate", 0.05, 1.0, 0.75)
+                    .with_unit(ParamUnit::Percent),
+            ],
+            Self::Pedal => vec![ParamDescriptor::percent(0, "amount", "Pedal", 0.7)],
+            Self::Expression => vec![
+                ParamDescriptor::percent(0, "timing", "Timing", 0.25),
+                ParamDescriptor::percent(1, "velocity", "Velocity", 0.25),
+                ParamDescriptor::percent(2, "swell", "Swell", 0.0),
+                ParamDescriptor::new(3, "accent", "Accent", -1.0, 1.0, 0.0)
+                    .with_unit(ParamUnit::Percent),
+                ParamDescriptor::new(4, "delay_ms", "Delay", -50.0, 50.0, 0.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::percent(5, "shared", "Shared", 0.0),
+            ],
+            Self::Interpretation => vec![
+                ParamDescriptor::percent(0, "contour", "Contour", 0.5),
+                ParamDescriptor::percent(1, "voicing", "Voicing", 0.4),
+                ParamDescriptor::percent(2, "articulate", "Articulation", 0.5),
+            ],
+            Self::Strum => vec![
+                ParamDescriptor::new(0, "spread_ms", "Spread", 0.0, 100.0, 20.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::new(1, "direction", "Direction", 0.0, 2.0, 2.0)
+                    .with_choices(STROKE_DIRECTION_CHOICES),
+                ParamDescriptor::percent(2, "up_velocity", "Upstroke Velocity", 1.0),
+                ParamDescriptor::percent(3, "low_accent", "Low Accent", 0.0),
+                ParamDescriptor::new(4, "string_ms", "Per String", 0.0, MAX_STRING_MS, 0.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::percent(5, "variation", "Variation", 0.3),
+                ParamDescriptor::new(6, "clock", "Hand Clock", 0.0, 2.0, 2.0)
+                    .with_choices(STRUM_CLOCK_CHOICES),
+                ParamDescriptor::new(7, "up_notes", "Upstroke Strings", 0.0, 6.0, 0.0)
+                    .with_choices(STRUM_UP_NOTES_CHOICES),
+            ],
+            Self::Ghost => vec![
+                ParamDescriptor::percent(0, "density", "Density", 0.5),
+                ParamDescriptor::percent(1, "velocity", "Velocity", 0.3),
+                ParamDescriptor::new(2, "length_ms", "Length", 1.0, 100.0, 20.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::new(3, "pattern", "Pattern", 0.0, 3.0, 2.0)
+                    .with_choices(GHOST_PATTERN_CHOICES),
+                ParamDescriptor::percent(4, "variation", "Variation", 0.15),
+                ParamDescriptor::toggle(5, "preserve_rests", "Preserve Rests", true),
+                ParamDescriptor::new(6, "max_gap_beats", "Max Gap", 0.5, 8.0, 2.0)
+                    .with_unit(ParamUnit::Plain),
+            ],
+            Self::Pitch => vec![
+                ParamDescriptor::new(0, "scoop", "Scoop", 0.0, 4.0, 0.0)
+                    .with_unit(ParamUnit::Semitones),
+                ParamDescriptor::new(1, "scoop_ms", "Scoop Time", 10.0, 300.0, 100.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::new(2, "vibrato", "Vibrato", 0.0, 1.0, 0.2)
+                    .with_unit(ParamUnit::Semitones),
+                ParamDescriptor::new(3, "vibrato_hz", "Vibrato Rate", 2.0, 9.0, 5.8)
+                    .with_unit(ParamUnit::Hertz),
+                ParamDescriptor::new(4, "vibrato_delay_ms", "Vibrato Delay", 0.0, 1000.0, 300.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::percent(5, "vibrato_variation", "Vibrato Variation", 0.0),
+                ParamDescriptor::new(6, "fall", "Fall", 0.0, 12.0, 0.0)
+                    .with_unit(ParamUnit::Semitones),
+                ParamDescriptor::new(7, "fall_ms", "Fall Time", 10.0, 500.0, 150.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::new(8, "glide_ms", "Glide", 0.0, 250.0, 0.0)
+                    .with_unit(ParamUnit::Milliseconds),
+                ParamDescriptor::percent(9, "brightness", "Brightness", 0.0),
+                ParamDescriptor::percent(10, "intonation", "Intonation", 0.0),
+            ],
+        }
+    }
+}
+
+const SWING_SUBDIVISION_CHOICES: &[Cow<'static, str>] =
+    &[Cow::Borrowed("Eighth"), Cow::Borrowed("Sixteenth")];
+
+const STROKE_DIRECTION_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Low to High"),
+    Cow::Borrowed("High to Low"),
+    Cow::Borrowed("Alternate"),
+];
+
+const STRUM_CLOCK_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Attacks"),
+    Cow::Borrowed("Eighths"),
+    Cow::Borrowed("Sixteenths"),
+];
+
+const STRUM_UP_NOTES_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("All"),
+    Cow::Borrowed("1"),
+    Cow::Borrowed("2"),
+    Cow::Borrowed("3"),
+    Cow::Borrowed("4"),
+    Cow::Borrowed("5"),
+    Cow::Borrowed("6"),
+];
+
+const GHOST_PATTERN_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Sixteenths"),
+    Cow::Borrowed("Offbeats"),
+    Cow::Borrowed("Pickup"),
+    Cow::Borrowed("Repeating"),
+];
+
+fn transform_param_value(transform: &NoteTransform, param: ParamId) -> f32 {
+    match (transform, param.raw()) {
+        (NoteTransform::Swing { percent, .. }, 0) => f32::from(*percent) / 100.0,
+        (
+            NoteTransform::Swing {
+                subdivision: Subdivision::Sixteenth,
+                ..
+            },
+            1,
+        ) => 1.0,
+        (NoteTransform::Swing { .. }, 1) => 0.0,
+        (NoteTransform::Gate { amount }, 0) => *amount,
+        (NoteTransform::Pedal { amount }, 0) => *amount,
+        (NoteTransform::Expression { settings }, 0) => settings.timing,
+        (NoteTransform::Expression { settings }, 1) => settings.velocity,
+        (NoteTransform::Expression { settings }, 2) => settings.swell,
+        (NoteTransform::Expression { settings }, 3) => settings.accent,
+        (NoteTransform::Expression { settings }, 4) => settings.delay_ms,
+        (NoteTransform::Expression { settings }, 5) => settings.shared,
+        (NoteTransform::Interpretation { settings }, 0) => settings.contour,
+        (NoteTransform::Interpretation { settings }, 1) => settings.voicing,
+        (NoteTransform::Interpretation { settings }, 2) => settings.articulate,
+        (NoteTransform::Strum { settings }, 0) => settings.spread_ms,
+        (NoteTransform::Strum { settings }, 1) => match settings.direction {
+            StrokeDirection::LowToHigh => 0.0,
+            StrokeDirection::HighToLow => 1.0,
+            StrokeDirection::Alternate => 2.0,
+        },
+        (NoteTransform::Strum { settings }, 2) => settings.up_velocity,
+        (NoteTransform::Strum { settings }, 3) => settings.low_accent,
+        (NoteTransform::Strum { settings }, 4) => settings.string_ms,
+        (NoteTransform::Strum { settings }, 5) => settings.variation,
+        (NoteTransform::Strum { settings }, 6) => match settings.clock {
+            StrumClock::Attacks => 0.0,
+            StrumClock::Eighths => 1.0,
+            StrumClock::Sixteenths => 2.0,
+        },
+        (NoteTransform::Strum { settings }, 7) => f32::from(settings.up_notes.min(6)),
+        (NoteTransform::Ghost { settings }, 0) => settings.density,
+        (NoteTransform::Ghost { settings }, 1) => settings.velocity,
+        (NoteTransform::Ghost { settings }, 2) => settings.length_ms,
+        (NoteTransform::Ghost { settings }, 3) => match settings.pattern {
+            GhostPattern::Sixteenths => 0.0,
+            GhostPattern::Offbeats => 1.0,
+            GhostPattern::Pickup => 2.0,
+            GhostPattern::Repeating => 3.0,
+        },
+        (NoteTransform::Ghost { settings }, 4) => settings.variation,
+        (NoteTransform::Ghost { settings }, 5) => {
+            if settings.preserve_rests {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        (NoteTransform::Ghost { settings }, 6) => settings.max_gap_beats,
+        (NoteTransform::Pitch { settings }, 0) => settings.scoop,
+        (NoteTransform::Pitch { settings }, 1) => settings.scoop_ms,
+        (NoteTransform::Pitch { settings }, 2) => settings.vibrato,
+        (NoteTransform::Pitch { settings }, 3) => settings.vibrato_hz,
+        (NoteTransform::Pitch { settings }, 4) => settings.vibrato_delay_ms,
+        (NoteTransform::Pitch { settings }, 5) => settings.vibrato_variation,
+        (NoteTransform::Pitch { settings }, 6) => settings.fall,
+        (NoteTransform::Pitch { settings }, 7) => settings.fall_ms,
+        (NoteTransform::Pitch { settings }, 8) => settings.glide_ms,
+        (NoteTransform::Pitch { settings }, 9) => settings.brightness,
+        (NoteTransform::Pitch { settings }, 10) => settings.intonation,
+        _ => 0.0,
+    }
+}
+
+fn set_transform_param(transform: &mut NoteTransform, param: ParamId, value: f32) -> bool {
+    let Some(kind) = PerformanceKind::of(transform) else {
+        return false;
+    };
+    let descriptors = kind.descriptors();
+    let Some(descriptor) = descriptors.get(param.index()) else {
+        return false;
+    };
+    let value = descriptor.clamp(value);
+    match (transform, param.raw()) {
+        (NoteTransform::Swing { percent, .. }, 0) => {
+            *percent = (value * 100.0).round().clamp(50.0, 75.0) as u8;
+        }
+        (NoteTransform::Swing { subdivision, .. }, 1) => {
+            *subdivision = if value >= 0.5 {
+                Subdivision::Sixteenth
+            } else {
+                Subdivision::Eighth
+            };
+        }
+        (NoteTransform::Gate { amount }, 0) => *amount = value,
+        (NoteTransform::Pedal { amount }, 0) => *amount = value,
+        (NoteTransform::Expression { settings }, 0) => settings.timing = value,
+        (NoteTransform::Expression { settings }, 1) => settings.velocity = value,
+        (NoteTransform::Expression { settings }, 2) => settings.swell = value,
+        (NoteTransform::Expression { settings }, 3) => settings.accent = value,
+        (NoteTransform::Expression { settings }, 4) => settings.delay_ms = value,
+        (NoteTransform::Expression { settings }, 5) => settings.shared = value,
+        (NoteTransform::Interpretation { settings }, 0) => settings.contour = value,
+        (NoteTransform::Interpretation { settings }, 1) => settings.voicing = value,
+        (NoteTransform::Interpretation { settings }, 2) => settings.articulate = value,
+        (NoteTransform::Strum { settings }, 0) => settings.spread_ms = value,
+        (NoteTransform::Strum { settings }, 1) => {
+            settings.direction = match value.round() as u32 {
+                0 => StrokeDirection::LowToHigh,
+                1 => StrokeDirection::HighToLow,
+                _ => StrokeDirection::Alternate,
+            };
+        }
+        (NoteTransform::Strum { settings }, 2) => settings.up_velocity = value,
+        (NoteTransform::Strum { settings }, 3) => settings.low_accent = value,
+        (NoteTransform::Strum { settings }, 4) => settings.string_ms = value,
+        (NoteTransform::Strum { settings }, 5) => settings.variation = value,
+        (NoteTransform::Strum { settings }, 6) => {
+            settings.clock = match value.round() as u32 {
+                0 => StrumClock::Attacks,
+                1 => StrumClock::Eighths,
+                _ => StrumClock::Sixteenths,
+            };
+        }
+        (NoteTransform::Strum { settings }, 7) => {
+            settings.up_notes = (value.round() as u8).min(6);
+        }
+        (NoteTransform::Ghost { settings }, 0) => settings.density = value,
+        (NoteTransform::Ghost { settings }, 1) => settings.velocity = value,
+        (NoteTransform::Ghost { settings }, 2) => settings.length_ms = value,
+        (NoteTransform::Ghost { settings }, 3) => {
+            settings.pattern = match value.round() as u32 {
+                0 => GhostPattern::Sixteenths,
+                1 => GhostPattern::Offbeats,
+                2 => GhostPattern::Pickup,
+                _ => GhostPattern::Repeating,
+            };
+        }
+        (NoteTransform::Ghost { settings }, 4) => settings.variation = value,
+        (NoteTransform::Ghost { settings }, 5) => settings.preserve_rests = value >= 0.5,
+        (NoteTransform::Ghost { settings }, 6) => settings.max_gap_beats = value,
+        (NoteTransform::Pitch { settings }, 0) => settings.scoop = value,
+        (NoteTransform::Pitch { settings }, 1) => settings.scoop_ms = value,
+        (NoteTransform::Pitch { settings }, 2) => settings.vibrato = value,
+        (NoteTransform::Pitch { settings }, 3) => settings.vibrato_hz = value,
+        (NoteTransform::Pitch { settings }, 4) => settings.vibrato_delay_ms = value,
+        (NoteTransform::Pitch { settings }, 5) => settings.vibrato_variation = value,
+        (NoteTransform::Pitch { settings }, 6) => settings.fall = value,
+        (NoteTransform::Pitch { settings }, 7) => settings.fall_ms = value,
+        (NoteTransform::Pitch { settings }, 8) => settings.glide_ms = value,
+        (NoteTransform::Pitch { settings }, 9) => settings.brightness = value,
+        (NoteTransform::Pitch { settings }, 10) => settings.intonation = value,
+        _ => return false,
+    }
+    true
+}
+
+/// Wraps a sequence of [`NoteTransform`]s into enabled [`PerformanceSlot`]s with sequential ids
+/// starting at 1.
+pub fn slots_from_transforms(
+    transforms: impl IntoIterator<Item = NoteTransform>,
+) -> Vec<PerformanceSlot> {
+    transforms
+        .into_iter()
+        .enumerate()
+        .map(|(i, transform)| PerformanceSlot::new(PerformanceSlotId((i + 1) as u64), transform))
+        .collect()
+}
+
+/// Extracts the active (enabled) transforms from a slice of [`PerformanceSlot`]s in chain order.
+pub fn active_transforms(slots: &[PerformanceSlot]) -> Vec<NoteTransform> {
+    slots
+        .iter()
+        .filter(|slot| slot.enabled)
+        .map(|slot| slot.transform.clone())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_performance_kind_round_trips_its_parameters() {
+        for &kind in PerformanceKind::ALL {
+            let mut slot = PerformanceSlot::new(PerformanceSlotId(1), kind.default_transform(42));
+            let descriptors = slot.param_descriptors();
+            assert!(
+                !descriptors.is_empty(),
+                "{kind:?} should expose descriptors"
+            );
+            for (index, descriptor) in descriptors.iter().enumerate() {
+                assert_eq!(descriptor.id.index(), index);
+                let target = descriptor.denormalize(0.6);
+                let clamped = descriptor.clamp(target);
+                assert!(slot.set_param(descriptor.id, clamped));
+                let read_back = slot.param_value(descriptor.id);
+                assert!(
+                    (read_back - clamped).abs() < 0.02,
+                    "{kind:?}.{} wrote {clamped}, read {read_back}",
+                    descriptor.key
+                );
+            }
+        }
+    }
+}

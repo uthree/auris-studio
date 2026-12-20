@@ -1246,7 +1246,7 @@ mod tests {
         paint(&app, cx);
         assert!(cx.debug_bounds("drummer-pad").is_none());
         assert!(cx.debug_bounds("part-dial-0").is_none());
-        assert!(cx.debug_bounds("perform-dial-0").is_some());
+        assert!(cx.debug_bounds("inspector-performance-add").is_some());
         assert!(cx.debug_bounds("perform-dial-2").is_none());
         let intensity = cx
             .debug_bounds("part-dial-1")

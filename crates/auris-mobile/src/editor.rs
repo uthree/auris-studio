@@ -7804,7 +7804,7 @@ mod tests {
         let patch = |param: &str| InstrumentControl {
             track,
             param: param.into(),
-            value: descriptor.min,
+            value: auris_session::live_agent::ControlValue::Number(descriptor.min),
         };
         editor.begin_agent_request("Adjust the lead and loop two bars");
         editor.agent_command(inspect(), None).unwrap();

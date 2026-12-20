@@ -96,6 +96,7 @@ pub(crate) fn style_list<E: IntoElement>(
 }
 
 /// Keep a custom connection name when changing the singing style.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn suggested_name(
     name: &str,
     catalog: Option<&VoicevoxCatalog>,

@@ -217,6 +217,10 @@ pub use delivery::{
 };
 pub use session::cue::{CueKind, CueReport, CueRequest};
 pub use session::sfx_design::{SfxDesign, sfx_categories};
+pub use session::{
+    AudioTimbreQuery, MAX_QUERY_SECONDS, PatchOrigin, TimbreCluster, TimbreMap, TimbreMapControl,
+    TimbreMapJob, TimbrePreviewJob, TimbreSound, TimbreSource,
+};
 pub use session::{BrokenPluginLink, PluginRelink, PluginRelinkJob, PluginRelinkPlan, PluginSite};
 pub use session::{
     DrumKitAnalysis, DrumProbeFont, DrumProbeRequest, DrumProbeSample, DrumScanOptions,
@@ -225,10 +229,6 @@ pub use session::{
 pub use session::{InstrumentParamChange, InstrumentParamEdit};
 pub use session::{MissingAsset, MissingAssetKind, PreparedAudioSource, prepare_audio_source};
 pub use session::{MusicalClipAnalysis, RenderedSpectrogramJob, SpectrogramJob};
-pub use session::{
-    PatchOrigin, TimbreCluster, TimbreMap, TimbreMapControl, TimbreMapJob, TimbrePreviewJob,
-    TimbreSound, TimbreSource,
-};
 pub use session::{
     SongCandidate, SongIdea, SongRequest, SongSinger, SongSinging, SongSourceChoice, WorkshopDraft,
 };
@@ -366,7 +366,10 @@ pub mod prelude {
     pub use auris_core::{Comment, CommentId, JoinRefusal};
     pub use auris_core::{Expression, Interpretation, PitchPerformance, Strum, StrumClock};
     pub use auris_core::{Glissando, GlissandoId, PitchClasses};
-    pub use auris_core::{PerformancePreset, PresetFamily, builtin_performance_presets};
+    pub use auris_core::{
+        PerformanceKind, PerformancePreset, PerformanceSlot, PerformanceSlotId, PresetFamily,
+        builtin_performance_presets,
+    };
     pub use auris_core::{Tuning, TuningError, TuningPreset};
     /// Offline source analysis, prepared through [`Session::spectrogram_job`].
     pub use auris_dsp::Spectrogram;

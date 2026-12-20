@@ -8,7 +8,10 @@
 //! trades it away: freezing writes the performance into the notes and clears it, the same
 //! trade [`Session::freeze_clip`] makes with a recipe.
 
-use auris_core::{ClipId, NoteTransform};
+use auris_core::{
+    ClipId, NoteTransform, ParamDescriptor, ParamId, PerformanceKind, PerformanceSlot,
+    PerformanceSlotId,
+};
 
 use crate::error::SessionError;
 use crate::history::Edit;
@@ -16,18 +19,24 @@ use crate::history::Edit;
 use super::Session;
 
 impl Session {
-    /// The transform stack a clip is performed through, in the order it is applied.
-    pub fn clip_transforms(&self, clip: ClipId) -> Result<&[NoteTransform], SessionError> {
+    /// The ordered performance slots on a clip, including bypassed stages.
+    pub fn clip_performance_slots(&self, clip: ClipId) -> Result<&[PerformanceSlot], SessionError> {
         self.project
             .midi_clip(clip)
             .map(|(_, target)| target.transforms.as_slice())
             .ok_or(SessionError::UnknownClip(clip.0))
     }
 
-    /// Replaces a clip's transform stack.
+    /// The active (enabled) transform stack a clip is performed through, in the order it is applied.
+    pub fn clip_transforms(&self, clip: ClipId) -> Result<Vec<NoteTransform>, SessionError> {
+        self.project
+            .midi_clip(clip)
+            .map(|(_, target)| target.active_transforms())
+            .ok_or(SessionError::UnknownClip(clip.0))
+    }
+
+    /// Replaces a clip's transform stack with enabled slots wrapping `transforms`.
     ///
-    /// The whole stack at once rather than one slot at a time, because the stack is small and a
-    /// gesture — a dial, a reorder, a removal — is simplest described by what it leaves behind.
     /// Records as a repeating edit, so a dial still turning folds into one undo step, and a
     /// stack set to what it already is records nothing at all.
     pub fn set_clip_transforms(
@@ -38,11 +47,196 @@ impl Session {
         let Some((_, target)) = self.project.midi_clip(clip) else {
             return Err(SessionError::UnknownClip(clip.0));
         };
-        if target.transforms == transforms {
+        let unchanged = target.transforms.len() == transforms.len()
+            && target
+                .transforms
+                .iter()
+                .zip(&transforms)
+                .all(|(slot, next)| slot.enabled && &slot.transform == next);
+        if unchanged {
             return Ok(());
         }
         let mut candidate = target.clone();
-        candidate.transforms = transforms;
+        candidate.set_transforms(transforms);
+        candidate.looped_note_instances()?;
+
+        self.record_repeating(Edit::SetClipTransforms(clip));
+        *self
+            .project
+            .midi_clip_mut(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))? = candidate;
+        self.invalidate_graph();
+        Ok(())
+    }
+
+    /// Appends a new enabled performance processor of `kind` to `clip` and returns its slot id.
+    pub fn add_performance_slot(
+        &mut self,
+        clip: ClipId,
+        kind: PerformanceKind,
+    ) -> Result<PerformanceSlotId, SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let mut candidate = target.clone();
+        let next_id = candidate.next_performance_slot_id();
+        let seed = clip
+            .0
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(next_id.0);
+        let id = candidate.push_transform(kind.default_transform(seed));
+        candidate.looped_note_instances()?;
+
+        self.record(Edit::SetClipTransforms(clip));
+        *self
+            .project
+            .midi_clip_mut(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))? = candidate;
+        self.invalidate_graph();
+        Ok(id)
+    }
+
+    /// Removes one performance slot from `clip`.
+    pub fn remove_performance_slot(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+    ) -> Result<(), SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let Some(index) = target.transforms.iter().position(|s| s.id == slot) else {
+            return Err(SessionError::UnknownPerformanceSlot(slot.0));
+        };
+        self.record(Edit::SetClipTransforms(clip));
+        self.project
+            .midi_clip_mut(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))?
+            .transforms
+            .remove(index);
+        self.invalidate_graph();
+        Ok(())
+    }
+
+    /// Toggles whether one performance slot is active without discarding its settings.
+    pub fn set_performance_slot_enabled(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        enabled: bool,
+    ) -> Result<(), SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let Some(existing) = target.performance_slot(slot) else {
+            return Err(SessionError::UnknownPerformanceSlot(slot.0));
+        };
+        if existing.enabled == enabled {
+            return Ok(());
+        }
+        let mut candidate = target.clone();
+        candidate
+            .performance_slot_mut(slot)
+            .expect("slot verified above")
+            .enabled = enabled;
+        candidate.looped_note_instances()?;
+
+        self.record(Edit::SetClipTransforms(clip));
+        *self
+            .project
+            .midi_clip_mut(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))? = candidate;
+        self.invalidate_graph();
+        Ok(())
+    }
+
+    /// Moves one performance slot by `delta` positions within `clip`'s chain, clamping at ends.
+    pub fn move_performance_slot(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        delta: isize,
+    ) -> Result<(), SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let Some(from) = target.transforms.iter().position(|s| s.id == slot) else {
+            return Err(SessionError::UnknownPerformanceSlot(slot.0));
+        };
+        let len = target.transforms.len();
+        let to = (from as isize + delta).clamp(0, len.saturating_sub(1) as isize) as usize;
+        if from == to {
+            return Ok(());
+        }
+        let mut candidate = target.clone();
+        let item = candidate.transforms.remove(from);
+        candidate.transforms.insert(to, item);
+        candidate.looped_note_instances()?;
+
+        self.record(Edit::SetClipTransforms(clip));
+        *self
+            .project
+            .midi_clip_mut(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))? = candidate;
+        self.invalidate_graph();
+        Ok(())
+    }
+
+    /// Parameter descriptors for one performance slot.
+    pub fn performance_slot_descriptors(
+        &self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+    ) -> Result<Vec<ParamDescriptor>, SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let Some(entry) = target.performance_slot(slot) else {
+            return Err(SessionError::UnknownPerformanceSlot(slot.0));
+        };
+        Ok(entry.param_descriptors())
+    }
+
+    /// Reads one parameter value from a performance slot.
+    pub fn performance_param_value(
+        &self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        param: ParamId,
+    ) -> Result<f32, SessionError> {
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let Some(entry) = target.performance_slot(slot) else {
+            return Err(SessionError::UnknownPerformanceSlot(slot.0));
+        };
+        Ok(entry.param_value(param))
+    }
+
+    /// Writes one parameter value into a performance slot.
+    pub fn set_performance_param(
+        &mut self,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        param: ParamId,
+        value: f32,
+    ) -> Result<(), SessionError> {
+        if !value.is_finite() {
+            return Ok(());
+        }
+        let Some((_, target)) = self.project.midi_clip(clip) else {
+            return Err(SessionError::UnknownClip(clip.0));
+        };
+        let Some(existing) = target.performance_slot(slot) else {
+            return Err(SessionError::UnknownPerformanceSlot(slot.0));
+        };
+        let mut candidate = target.clone();
+        let entry = candidate
+            .performance_slot_mut(slot)
+            .expect("slot verified above");
+        if !entry.set_param(param, value) || existing == entry {
+            return Ok(());
+        }
         candidate.looped_note_instances()?;
 
         self.record_repeating(Edit::SetClipTransforms(clip));
@@ -77,7 +271,7 @@ impl Session {
             return Ok(0);
         }
         let bpm = self.project.tempo_map.bpm_at(target.start);
-        let transforms = target.transforms.clone();
+        let transforms = target.active_transforms();
         let controllers: Vec<_> = [
             auris_core::project::ClipCurve::SUSTAIN,
             auris_core::project::ClipCurve::BRIGHTNESS,
@@ -320,7 +514,7 @@ mod tests {
         assert_eq!(session.undo(), Some(Edit::FreezeClipTransforms));
         let (_, thawed) = session.project().midi_clip(clip).unwrap();
         assert_eq!(thawed.notes[off].start, Ticks(480));
-        assert_eq!(thawed.transforms, vec![swing()]);
+        assert_eq!(thawed.active_transforms(), vec![swing()]);
     }
 
     #[test]
@@ -545,5 +739,89 @@ mod tests {
         assert_eq!(frozen.sounding_notes(120.0).collect::<Vec<_>>(), heard);
         assert_eq!(frozen.notes[1], hidden);
         assert_eq!(frozen.notes[0].length, Ticks(480));
+    }
+
+    #[test]
+    fn performance_slots_support_add_bypass_reorder_params_and_remove() {
+        let mut session = Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = session.add_default_instrument_track("Guitar").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Part", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        session
+            .replace_notes(clip, vec![Note::new(60, Ticks(480), Ticks(480))])
+            .unwrap();
+
+        let swing_slot = session
+            .add_performance_slot(clip, PerformanceKind::Swing)
+            .unwrap();
+        let gate_slot = session
+            .add_performance_slot(clip, PerformanceKind::Gate)
+            .unwrap();
+        assert_eq!(session.clip_performance_slots(clip).unwrap().len(), 2);
+
+        // Parameter edit through unified ParamDescriptor surface.
+        let descriptors = session
+            .performance_slot_descriptors(clip, swing_slot)
+            .unwrap();
+        assert_eq!(descriptors[0].key, "percent");
+        session
+            .set_performance_param(clip, swing_slot, ParamId(0), 0.67)
+            .unwrap();
+        assert!(
+            (session
+                .performance_param_value(clip, swing_slot, ParamId(0))
+                .unwrap()
+                - 0.67)
+                .abs()
+                < 0.01
+        );
+        let swung_start = session
+            .midi_clip(clip)
+            .unwrap()
+            .sounding_notes(120.0)
+            .next()
+            .unwrap()
+            .start;
+        assert_eq!(swung_start, Ticks(643));
+
+        // Bypassing swing restores the straight start while keeping the slot and its setting.
+        session
+            .set_performance_slot_enabled(clip, swing_slot, false)
+            .unwrap();
+        let straight_start = session
+            .midi_clip(clip)
+            .unwrap()
+            .sounding_notes(120.0)
+            .next()
+            .unwrap()
+            .start;
+        assert_eq!(straight_start, Ticks(480));
+        assert!(
+            (session
+                .performance_param_value(clip, swing_slot, ParamId(0))
+                .unwrap()
+                - 0.67)
+                .abs()
+                < 0.01
+        );
+
+        // Reordering moves gate before swing.
+        session.move_performance_slot(clip, gate_slot, -1).unwrap();
+        let ids: Vec<_> = session
+            .clip_performance_slots(clip)
+            .unwrap()
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(ids, vec![gate_slot, swing_slot]);
+
+        // Removing a slot leaves the other intact.
+        session.remove_performance_slot(clip, gate_slot).unwrap();
+        assert_eq!(session.clip_performance_slots(clip).unwrap().len(), 1);
+        assert_eq!(
+            session.clip_performance_slots(clip).unwrap()[0].id,
+            swing_slot
+        );
     }
 }

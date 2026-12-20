@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClipOperation {
+    /// Move selected non-overlapping notes onto a matching independent instrument
+    /// track for pitch and CC expression. Returns the new track and clip IDs.
+    IsolateVoice {
+        /// Storage indices from read_notes.
+        indices: Vec<usize>,
+        /// Revision from read_notes.
+        expected_revision: String,
+    },
     /// Move a clip without altering its contents.
     Move {
         /// Absolute timeline tick.
@@ -156,15 +164,48 @@ pub struct CurveValue {
     pub value: f32,
 }
 
+mod patterns;
+pub use patterns::Pattern;
+
 /// Read or atomically modify one authored clip curve.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CurveOperation {
+    /// Sample a ramp, periodic wave or seeded walk on an unoccupied span.
+    Generate {
+        /// Tick window and native value endpoints.
+        shape: super::curve_generator::Generator,
+    },
     /// Read up to 128 points.
     Read {
         /// Zero-based point offset.
         #[serde(default)]
         offset: usize,
+    },
+    /// List local and built-in pattern summaries.
+    ListPatterns,
+    /// Keep a new cross-project pattern without overwriting existing names.
+    SavePattern {
+        /// Unique name up to 64 characters.
+        name: String,
+        /// Shape for this lane and optional CC lanes.
+        pattern: Pattern,
+    },
+    /// Stamp a pattern into note windows in one undo step.
+    ApplyPattern {
+        /// Saved or built-in name.
+        name: String,
+        /// Storage indices from read_notes. Omit for all notes.
+        notes: Option<Vec<usize>>,
+        /// Minimum note length filter in ticks.
+        min_ticks: Option<i64>,
+        /// Primary value multiplier. Negative inverts bend.
+        depth: Option<f32>,
+        /// Fraction of note duration in (0,1].
+        duration: Option<f32>,
+        /// Permit channel-wide changes during chords.
+        #[serde(default)]
+        allow_chords: bool,
     },
     /// Merge supplied positions, preserving other points.
     Merge {
@@ -183,7 +224,7 @@ pub enum CurveOperation {
 impl CurveOperation {
     /// Whether this operation only reads the document.
     pub fn is_read_only(&self) -> bool {
-        matches!(self, Self::Read { .. })
+        matches!(self, Self::Read { .. } | Self::ListPatterns)
     }
 }
 
@@ -397,6 +438,93 @@ impl Session {
         let error = |e: crate::SessionError| e.to_string();
         let mut result_clip = clip;
         match operation {
+            ClipOperation::IsolateVoice {
+                indices,
+                expected_revision,
+            } => {
+                if self.agent_document_revision()? != expected_revision {
+                    return Err("Stale note indices. Read notes again".into());
+                }
+                let source = self.project().track(owner).ok_or("Unknown track")?;
+                if !source.kind.is_instrument()
+                    || source.kind.is_drum()
+                    || !source.kind.holds_notes()
+                    || self.project().tracks.iter().any(|t| {
+                        t.kind
+                            .as_instrument()
+                            .and_then(|i| i.follows.as_ref())
+                            .is_some_and(|layer| layer.track == owner)
+                    })
+                {
+                    return Err(
+                        "Select an independent pitched instrument without dependent layers".into(),
+                    );
+                }
+                if source.kind.as_instrument().is_some_and(|i| i.is_hosted())
+                    || source.mixer.effects.iter().any(|fx| fx.is_hosted())
+                {
+                    return Err("Voice isolation requires a built-in instrument and effects".into());
+                }
+                let clips = source.kind.note_clips().ok_or("Missing instrument clips")?;
+                let position = clips
+                    .iter()
+                    .position(|c| c.id == clip)
+                    .ok_or("Missing source clip")?;
+                let midi = &clips[position];
+                if midi.recipe.is_some()
+                    || !midi.glissandi.is_empty()
+                    || !midi.transforms.is_empty()
+                {
+                    return Err("Freeze the recipe and bake glissandi and performance before separating notes".into());
+                }
+                if indices.is_empty() || indices.len() >= midi.notes.len() {
+                    return Err("Select a nonempty subset of notes".into());
+                }
+                let mut selected = vec![false; midi.notes.len()];
+                for i in indices {
+                    let slot = selected.get_mut(i).ok_or("Unknown note index")?;
+                    if std::mem::replace(slot, true) {
+                        return Err("Duplicate note index".into());
+                    }
+                }
+                let mut voice = Vec::new();
+                let mut rest = Vec::new();
+                for (note, take) in midi.notes.iter().zip(selected) {
+                    if take {
+                        voice.push(note.clone())
+                    } else {
+                        rest.push(note.clone())
+                    }
+                }
+                voice.sort_by_key(|n| n.start);
+                if voice
+                    .windows(2)
+                    .any(|w| w[0].start.raw().saturating_add(w[0].length.raw()) > w[1].start.raw())
+                {
+                    return Err("Each isolated voice must be monophonic".into());
+                }
+                let count = voice.len();
+                let new_track = self.duplicate_track(owner).map_err(error)?;
+                let copies = self
+                    .project()
+                    .track(new_track)
+                    .and_then(|t| t.kind.note_clips())
+                    .ok_or("Missing copied clips")?;
+                let new_clip = copies.get(position).ok_or("Missing copied clip")?.id;
+                let others: Vec<_> = copies
+                    .iter()
+                    .filter(|c| c.id != new_clip)
+                    .map(|c| c.id)
+                    .collect();
+                if !others.is_empty() {
+                    self.remove_clips(&others).map_err(error)?
+                }
+                self.replace_notes(new_clip, voice).map_err(error)?;
+                self.replace_notes(clip, rest).map_err(error)?;
+                return Ok(
+                    serde_json::json!({"track":new_track.0,"clip":new_clip.0,"source_clip":clip.0,"notes":count,"next":"Use edit_clip_curve on the returned clip for independent pitch or controllers"}),
+                );
+            }
             ClipOperation::Move { start_tick, track } => {
                 let at = tick(start_tick)?;
                 if let Some(track) = track {
@@ -575,6 +703,9 @@ impl Session {
             .project()
             .midi_clip(clip)
             .ok_or("Unknown MIDI clip ID")?;
+        if matches!(operation, CurveOperation::ListPatterns) {
+            return patterns::list(self.agent_document_revision()?);
+        }
         if let CurveOperation::Read { offset } = operation {
             let lanes = authored_curves(midi);
             let all = midi.curve(curve);
@@ -595,11 +726,49 @@ impl Session {
                 "Document changed or revision missing; read the lane before editing".into(),
             );
         }
+        match operation {
+            CurveOperation::SavePattern { name, pattern } => {
+                pattern.validate(curve)?;
+                return patterns::save(name, pattern);
+            }
+            CurveOperation::ApplyPattern { ref name, .. } => {
+                let plan = patterns::load(name)?.expand(midi, curve, &operation)?;
+                let count = plan.len();
+                self.begin_transaction(Edit::ExternalChanges);
+                for (lane, remove, insert) in plan {
+                    for at in remove {
+                        self.remove_curve_point(clip, lane, Ticks(at));
+                    }
+                    for (at, value) in insert {
+                        self.set_curve_point(clip, lane, Ticks(at), value);
+                    }
+                }
+                self.end_transaction();
+                return Ok(serde_json::json!({"clip":clip.0,"pattern":name,"lanes":count,"revision":self.agent_document_revision()?}).to_string());
+            }
+            _ => {}
+        }
         let replace = matches!(
             operation,
             CurveOperation::Replace { .. } | CurveOperation::Clear
         );
         let points = match operation {
+            CurveOperation::Generate { shape } => {
+                if midi
+                    .curve(curve)
+                    .iter()
+                    .any(|p| (shape.start_tick..=shape.end_tick).contains(&p.at.raw()))
+                {
+                    return Err("Choose a free span on the clip lane".into());
+                }
+                shape
+                    .sample(midi.length.raw(), curve.range(), |tick| {
+                        midi.curve_at(curve, Ticks(tick))
+                    })?
+                    .into_iter()
+                    .map(|(at_tick, value)| CurveValue { at_tick, value })
+                    .collect()
+            }
             CurveOperation::Merge { points } | CurveOperation::Replace { points } => points,
             _ => Vec::new(),
         };
@@ -636,7 +805,7 @@ impl Session {
 mod tests {
     use super::*;
 
-    fn fixture() -> (Session, TrackId, ClipId) {
+    pub(super) fn fixture() -> (Session, TrackId, ClipId) {
         let mut session = Session::new(crate::SessionOptions::headless()).unwrap();
         let track = session.add_default_instrument_track("Lead").unwrap();
         let clip = session
@@ -652,6 +821,62 @@ mod tests {
             )
             .unwrap();
         (session, track, clip)
+    }
+
+    #[test]
+    fn isolate_voice_bends_only_the_selected_chord_tone() {
+        let (mut s, track, clip) = fixture();
+        s.add_midi_clip(track, "Other", Ticks(4000), Ticks(960))
+            .unwrap();
+        s.replace_notes(
+            clip,
+            vec![
+                Note::new(60, Ticks(0), Ticks(960)),
+                Note::new(64, Ticks(0), Ticks(960)),
+                Note::new(67, Ticks(0), Ticks(960)),
+            ],
+        )
+        .unwrap();
+        let before = s.project().clone();
+        let rev = s.agent_document_revision().unwrap();
+        let op = |indices| ClipOperation::IsolateVoice {
+            indices,
+            expected_revision: rev.clone(),
+        };
+        assert!(s.agent_edit_clip(clip.0, op(vec![0, 1])).is_err());
+        assert_eq!(s.project(), &before);
+        let answer: serde_json::Value =
+            serde_json::from_str(&s.agent_edit_clip(clip.0, op(vec![2])).unwrap()).unwrap();
+        let id = ClipId(answer["clip"].as_u64().unwrap());
+        let (owner, isolated) = s.project().midi_clip(id).unwrap();
+        assert_ne!(owner, track);
+        assert_eq!(isolated.notes.len(), 1);
+        assert_eq!(isolated.notes[0].pitch, 67);
+        assert_eq!(
+            s.project()
+                .track(owner)
+                .unwrap()
+                .kind
+                .note_clips()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(s.agent_edit_clip(clip.0, op(vec![0])).is_err());
+        let bend = auris_core::project::ClipCurve::Bend;
+        s.set_curve_point(id, bend, Ticks(480), 2.);
+        assert_eq!(
+            s.project()
+                .midi_clip(id)
+                .unwrap()
+                .1
+                .curve_at(bend, Ticks(480)),
+            2.
+        );
+        assert!(s.project().midi_clip(clip).unwrap().1.bend.is_empty());
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert_eq!(s.project(), &before);
     }
 
     #[test]
@@ -696,6 +921,18 @@ mod tests {
         assert_eq!(session.project(), &before);
     }
 
+    #[test]
+    fn generated_clip_bend_resets_outside_the_window() {
+        let (mut s, _, clip) = fixture();
+        let op=serde_json::from_str(r#"{"kind":"generate","shape":{"start_tick":20,"end_tick":980,"from":0,"to":2,"wave":"triangle","cycles":2}}"#).unwrap();
+        let rev = s.agent_document_revision().unwrap();
+        s.agent_clip_curve(clip.0, CurveTarget::Bend, op, Some(rev))
+            .unwrap();
+        let midi = s.project().midi_clip(clip).unwrap().1;
+        let bend = auris_core::project::ClipCurve::Bend;
+        assert_eq!(midi.curve_at(bend, Ticks(260)), 2.);
+        assert_eq!(midi.curve_at(bend, Ticks(981)), 0.);
+    }
     #[test]
     fn a_join_glues_clips_on_one_track_and_is_one_undo_step() {
         let (mut session, track, clip) = fixture();

@@ -626,14 +626,23 @@ fn armed(
             definition.description = "Preview then import an external piano transcription or multitrack draft. Read tool_help for draft fields. Multitrack apply requires expected_revision and preview_digest from preview.".into();
         }
         let operation_help = match definition.name.as_str() {
-            "mixer_graph" if compact_reads => Some(
-                "Read or edit mixer routing, effects, faders and sends. Read first. Fetch tool_help for mixer_graph operation arguments and stable node IDs.",
+            "edit_clip_curve" => Some(
+                "Read or edit clip bend and CC lanes. Use tool_help with operation for arguments and revision rules.",
             ),
-            "edit_clip" if compact_reads => Some(
-                "Edit one MIDI or audio clip by stable clip ID in absolute ticks. Fetch tool_help for edit_clip operation arguments.",
+            "automation" => Some(
+                "Read or edit parameter automation in native units. Use tool_help with operation for exact arguments.",
             ),
-            "edit_timeline" if compact_reads => Some(
-                "Read or edit tempo, meter and style in absolute ticks. Read first. Fetch tool_help for edit_timeline operation arguments.",
+            "edit_clip" => Some(
+                "Move, copy, loop, split or edit a clip by stable ID. Use tool_help with operation for arguments.",
+            ),
+            "edit_recipe" => {
+                Some("Inspect or edit clip recipes. Use tool_help with operation for arguments.")
+            }
+            "edit_timeline" => Some(
+                "Read or change tempo, meter and song style. Use tool_help with operation for arguments.",
+            ),
+            "mixer_graph" => Some(
+                "Read or edit the mixer graph by stable node ID. Use tool_help with operation set to the action for exact arguments.",
             ),
             "sound_design" => Some(
                 "Measure sounds, profile RMS, quiet regions and band energy, or inspect cut and loop seams. Fetch tool_help for each sound_design operation's arguments.",
@@ -667,17 +676,21 @@ fn armed(
             } else {
                 "kind"
             };
-            let kinds = definition.parameters["properties"]["operation"]["oneOf"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|schema| schema["properties"][tag]["const"].as_str())
-                .collect::<Vec<_>>();
-            definition.parameters["properties"]["operation"] = serde_json::json!({
-                "type":"object", "required":[tag],
-                "properties":{(tag):{"type":"string","enum":kinds}}
+            let variants = &definition.parameters["properties"]["operation"]["oneOf"];
+            let kinds = variants.as_array().and_then(|branches| {
+                branches
+                    .iter()
+                    .map(|schema| schema["properties"][tag]["const"].as_str())
+                    .collect::<Option<Vec<_>>>()
             });
-            definition.description = description.into();
+            // Mixed or untagged operations keep the original schema.
+            if let Some(kinds) = kinds.filter(|v| !v.is_empty()) {
+                definition.parameters["properties"]["operation"] = serde_json::json!({
+                    "type":"object", "required":[tag],
+                    "properties":{(tag):{"type":"string","enum":kinds}}
+                });
+                definition.description = description.into();
+            }
         }
         let selectable = compact_reads && compact_reply::supports(&definition.name);
         if selectable {
@@ -3056,6 +3069,34 @@ mod tests {
                 }
                 assert!(expected.parameters.to_string().contains("timeline_policy"));
                 assert!(tool.parameters.to_string().len() < expected.parameters.to_string().len());
+                continue;
+            }
+            if matches!(
+                expected.name.as_str(),
+                "mixer_graph"
+                    | "edit_clip_curve"
+                    | "edit_clip"
+                    | "edit_recipe"
+                    | "edit_timeline"
+                    | "automation"
+            ) {
+                let tag = if expected.name == "mixer_graph" {
+                    "action"
+                } else {
+                    "kind"
+                };
+                let mut full = expected.parameters;
+                let original = &mut full["properties"]["operation"];
+                let names: Vec<_> = original["oneOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| b["properties"][tag]["const"].as_str().unwrap())
+                    .collect();
+                assert!(!names.is_empty());
+                *original = serde_json::json!({"type":"object","required":[tag],"properties":{(tag):{"type":"string","enum":names}}});
+                assert_eq!(tool.parameters, full, "{}", expected.name);
+                assert!(tool.description.contains("tool_help"));
                 continue;
             }
             let operation_names = match expected.name.as_str() {

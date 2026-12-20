@@ -120,10 +120,13 @@ pub enum MenuCommand {
         name: String,
     },
     /// Independent note expression, without rewriting the score.
+    #[allow(dead_code)]
     SetExpressionSettings { clip: ClipId, settings: Expression },
     /// Updates right-hand clock, pitch coverage and stroke dynamics.
+    #[allow(dead_code)]
     SetStrumSettings { clip: ClipId, settings: Strum },
     /// Updates one clip's non-destructive ghost-note settings.
+    #[allow(dead_code)]
     SetGhostSettings { clip: ClipId, settings: GhostNotes },
     /// Recognize written chords on one track, or across all pitched tracks.
     AnalyzeChords(Option<TrackId>),
@@ -556,6 +559,54 @@ pub enum MenuCommand {
         /// Where to put the menu.
         at: Point<Pixels>,
     },
+    /// Append a performance processor to a MIDI clip's chain.
+    AddPerformanceSlot {
+        /// Clip receiving the slot.
+        clip: ClipId,
+        /// Which built-in processor to insert.
+        kind: PerformanceKind,
+    },
+    /// Bypass or re-enable a performance slot.
+    TogglePerformanceSlot {
+        /// Clip owning the chain.
+        clip: ClipId,
+        /// Slot to toggle.
+        slot: PerformanceSlotId,
+    },
+    /// Move a performance slot up or down its clip's chain.
+    MovePerformanceSlot {
+        /// Clip owning the chain.
+        clip: ClipId,
+        /// Slot to move.
+        slot: PerformanceSlotId,
+        /// How far, in positions.
+        delta: isize,
+    },
+    /// Remove a performance slot from its clip.
+    RemovePerformanceSlot {
+        /// Clip owning the chain.
+        clip: ClipId,
+        /// Slot to remove.
+        slot: PerformanceSlotId,
+    },
+    /// Open the picker of performance processors for a MIDI clip.
+    ShowPerformancePicker {
+        /// Clip to add to.
+        clip: ClipId,
+        /// Where to put the menu.
+        at: Point<Pixels>,
+    },
+    /// Write one parameter of a performance slot (used by choice menus).
+    SetPerformanceParam {
+        /// Clip owning the chain.
+        clip: ClipId,
+        /// Target slot.
+        slot: PerformanceSlotId,
+        /// Parameter index.
+        param: ParamId,
+        /// New real value.
+        value: f32,
+    },
     /// Open the list of tracks an effect could be keyed from.
     ShowSidechainPicker {
         /// Strip the effect sits in, or `None` for the master bus.
@@ -820,6 +871,7 @@ pub enum MenuCommand {
         subdivision: Subdivision,
     },
     /// Point a clip's swing transform at a different grid.
+    #[allow(dead_code)]
     SetPerformSwingGrid {
         /// Clip whose performance is being shaped.
         clip: ClipId,
@@ -864,6 +916,7 @@ pub enum MenuCommand {
     /// Delete a kept preset.
     DeletePerformPreset(String),
     /// Add a playing technique to a clip's performance.
+    #[allow(dead_code)]
     AddPerformTechnique {
         /// Clip whose performance is being shaped.
         clip: ClipId,
@@ -871,6 +924,7 @@ pub enum MenuCommand {
         technique: crate::ui::techniques::Technique,
     },
     /// Set the pitch order of a chord stroke.
+    #[allow(dead_code)]
     SetPerformStrokeDirection {
         /// Clip whose performance is being shaped.
         clip: ClipId,
@@ -1007,7 +1061,7 @@ impl AurisApp {
             MenuCommand::VideoSize(size) => self.edit_video_style(|style| style.size = size),
             MenuCommand::SetExpressionSettings { clip, settings } => {
                 if let Ok(stack) = self.session.clip_transforms(clip) {
-                    let next = crate::ui::expression::with_expression_settings(stack, settings);
+                    let next = crate::ui::expression::with_expression_settings(&stack, settings);
                     self.session
                         .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
                     let _ = self.session.set_clip_transforms(clip, next);
@@ -1016,7 +1070,7 @@ impl AurisApp {
             }
             MenuCommand::SetStrumSettings { clip, settings } => {
                 if let Ok(stack) = self.session.clip_transforms(clip) {
-                    let next = crate::ui::strum::with_strum_settings(stack, settings);
+                    let next = crate::ui::strum::with_strum_settings(&stack, settings);
                     self.session
                         .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
                     let _ = self.session.set_clip_transforms(clip, next);
@@ -1025,7 +1079,7 @@ impl AurisApp {
             }
             MenuCommand::SetGhostSettings { clip, settings } => {
                 if let Ok(stack) = self.session.clip_transforms(clip) {
-                    let next = crate::ui::performance::with_ghost_settings(stack, settings);
+                    let next = crate::ui::performance::with_ghost_settings(&stack, settings);
                     self.session
                         .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
                     let _ = self.session.set_clip_transforms(clip, next);
@@ -1533,6 +1587,33 @@ impl AurisApp {
             MenuCommand::ShowEffectPicker { track, at } => {
                 let menu = self.effect_picker_menu(at, track);
                 self.open_menu(menu);
+            }
+            MenuCommand::AddPerformanceSlot { clip, kind } => {
+                self.add_performance_slot(clip, kind);
+            }
+            MenuCommand::TogglePerformanceSlot { clip, slot } => {
+                self.toggle_performance_slot(clip, slot);
+            }
+            MenuCommand::MovePerformanceSlot { clip, slot, delta } => {
+                self.move_performance_slot(clip, slot, delta);
+            }
+            MenuCommand::RemovePerformanceSlot { clip, slot } => {
+                self.remove_performance_slot(clip, slot);
+            }
+            MenuCommand::ShowPerformancePicker { clip, at } => {
+                let menu = self.performance_picker_menu(at, clip);
+                self.open_menu(menu);
+            }
+            MenuCommand::SetPerformanceParam {
+                clip,
+                slot,
+                param,
+                value,
+            } => {
+                self.session
+                    .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
+                let _ = self.session.set_performance_param(clip, slot, param, value);
+                self.session.end_transaction();
             }
             MenuCommand::ShowInputPicker { track, at } => {
                 let menu = self.input_menu(at, track);

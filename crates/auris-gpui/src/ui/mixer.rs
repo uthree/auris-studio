@@ -470,7 +470,12 @@ impl AurisApp {
                 MouseButton::Left,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     if this.drag.is_none() {
-                        this.begin_drag(crate::app::Drag::EffectReorder { track, slot });
+                        this.begin_drag(crate::app::Drag::EffectReorder {
+                            track,
+                            slot,
+                            toggle_on_click: false,
+                            moved: false,
+                        });
                         cx.notify();
                     }
                 }),

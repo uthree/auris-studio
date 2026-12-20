@@ -822,7 +822,8 @@ fn tight_strums(project: &Project) -> Vec<Diagnostic> {
             let spread = |strings: usize| {
                 clip.transforms
                     .iter()
-                    .find_map(|stage| match stage {
+                    .filter(|slot| slot.enabled)
+                    .find_map(|slot| match &slot.transform {
                         NoteTransform::Strum { settings } if settings.string_ms > 0.0 => Some(
                             settings.string_ms.min(auris_core::MAX_STRING_MS)
                                 * (strings - 1) as f32,
@@ -1686,7 +1687,7 @@ mod tests {
                 [40, 47, 52].map(|pitch| Note::new(pitch, Ticks(3840 * bar), Ticks(1920)))
             })
             .collect();
-        clip.transforms = transforms;
+        clip.set_transforms(transforms);
         project
     }
 
@@ -2003,8 +2004,10 @@ mod tests {
         let held = project.midi_clip_mut(first).unwrap();
         held.notes = vec![Note::new(60, Ticks(0), Ticks(960))];
         assert!(overlaps(&project)[0].fix.is_some());
-        project.midi_clip_mut(first).unwrap().transforms =
-            vec![auris_core::project::NoteTransform::Pedal { amount: 1.0 }];
+        project
+            .midi_clip_mut(first)
+            .unwrap()
+            .set_transforms([auris_core::project::NoteTransform::Pedal { amount: 1.0 }]);
         assert!(overlaps(&project)[0].fix.is_none());
         project.midi_clip_mut(first).unwrap().transforms.clear();
 

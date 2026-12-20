@@ -72,6 +72,11 @@ pub struct Point {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    /// Sample a ramp, periodic wave or seeded walk on an unoccupied span.
+    Generate {
+        /// Tick window and native value endpoints.
+        shape: super::curve_generator::Generator,
+    },
     /// Read descriptor, static value, interpolation, points and choice labels.
     Read {
         /// Zero-based point page offset.
@@ -237,6 +242,29 @@ impl Session {
             return Err("Read automation first and supply its current revision".into());
         }
         match operation {
+            Operation::Generate { shape } => {
+                let lane = self.automation().lane(target);
+                if lane.is_some_and(|l| {
+                    l.curve == AutomationCurve::Hold
+                        || l.points()
+                            .iter()
+                            .any(|p| (shape.start_tick..=shape.end_tick).contains(&p.tick.raw()))
+                }) {
+                    return Err("Choose a free span on a linear lane".into());
+                }
+                let base = self.param_value(target, &descriptor);
+                let points: Vec<_> = shape
+                    .sample(
+                        Ticks::QUARTER.raw() * 1_000_000,
+                        (descriptor.min, descriptor.max),
+                        |tick| lane.map_or(base, |l| l.value_at(Ticks(tick))),
+                    )?
+                    .into_iter()
+                    .map(|(tick, value)| AutomationPoint::new(Ticks(tick), value))
+                    .collect();
+                self.write_automation_points(target, &points, false, Some(AutomationCurve::Linear))
+                    .map_err(|e| e.to_string())?;
+            }
             Operation::GainRide {
                 start_tick,
                 full_tick,
@@ -322,6 +350,27 @@ impl Session {
 mod tests {
     use super::*;
 
+    #[test]
+    fn generated_automation_pins_and_protects_a_span() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        let track = s.add_default_instrument_track("Lead").unwrap();
+        let before = s.project().clone();
+        let addr = || ControlTarget::TrackPan { track: track.0 };
+        let op = || {
+            serde_json::from_str(r#"{"kind":"generate","shape":{"start_tick":10,"end_tick":970,"from":-1,"to":1,"wave":"ramp"}}"#).unwrap()
+        };
+        let rev = s.agent_document_revision().unwrap();
+        s.agent_automation(addr(), op(), Some(rev.clone())).unwrap();
+        let target = ParamTarget::TrackPan(track);
+        assert_eq!(s.automated_value(target, Ticks(490)), Some(0.));
+        assert_eq!(s.automated_value(target, Ticks(970)), Some(1.));
+        assert_eq!(s.automated_value(target, Ticks(971)), Some(0.));
+        assert!(s.agent_automation(addr(), op(), Some(rev)).is_err());
+        let rev = s.agent_document_revision().unwrap();
+        assert!(s.agent_automation(addr(), op(), Some(rev)).is_err());
+        s.undo().unwrap();
+        assert_eq!(&before, s.project());
+    }
     #[test]
     fn local_gain_ride_follows_the_existing_slope_and_undoes_in_one_step() {
         let mut s = Session::new(crate::SessionOptions::headless()).unwrap();

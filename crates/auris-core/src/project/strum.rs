@@ -232,7 +232,7 @@ mod tests {
     ) -> Vec<Note> {
         MidiClip {
             notes: source,
-            transforms: vec![NoteTransform::Strum { settings }],
+            transforms: crate::slots_from_transforms([NoteTransform::Strum { settings }]),
             ..MidiClip::new(ClipId(1), "Strum", start, Ticks(3840))
         }
         .sounding_notes_with_meter(120.0, meter)

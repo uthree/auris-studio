@@ -98,10 +98,10 @@ impl AurisApp {
 
     /// The techniques that can still be added to `clip`.
     fn add_technique_menu(&self, anchor: Point<Pixels>, clip: ClipId) -> ContextMenu {
-        let stack = self.session.clip_transforms(clip).unwrap_or(&[]);
+        let stack = self.session.clip_transforms(clip).unwrap_or_default();
         let family = self.clip_preset_family(clip);
         let mut menu = ContextMenu::new(anchor, self.t(Key::PerformAddTechniqueMenu));
-        for technique in techniques_to_add(family, stack, &self.added_techniques(clip)) {
+        for technique in techniques_to_add(family, &stack, &self.added_techniques(clip)) {
             menu = menu.item(
                 self.t(technique.label()),
                 MenuCommand::AddPerformTechnique { clip, technique },
@@ -189,29 +189,29 @@ mod tests {
             this.select_clip(Some(clip));
         });
         paint(&app, cx);
-        // Nothing is in use, so no technique has a row yet; the pedal's is dial 46.
-        assert!(cx.debug_bounds("perform-dial-46").is_none());
-        click("perform-add-technique", cx);
+        assert!(cx.debug_bounds("perf-slot-row-1").is_none());
+        click("inspector-performance-add", cx);
         choose(
             &app,
             cx,
-            &MenuCommand::AddPerformTechnique {
+            &MenuCommand::AddPerformanceSlot {
                 clip,
-                technique: Technique::Pedal,
+                kind: PerformanceKind::Pedal,
             },
         );
         paint(&app, cx);
-        assert!(cx.debug_bounds("perform-dial-46").is_some());
+        assert!(cx.debug_bounds("perf-slot-row-1").is_some());
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
         app.update(cx, |this, _| {
             assert_eq!(
                 this.session.clip_transforms(clip).unwrap(),
-                &[NoteTransform::Pedal { amount: 0.7 }]
+                vec![NoteTransform::Pedal { amount: 0.7 }]
             );
-            // Turned back to nothing, the stage goes but the row stays under the pointer.
-            this.set_perform_dial(clip, PerformDial::Pedal, 0.0);
+            // Bypassing removes it from active playback while keeping the slot in the chain.
+            this.toggle_performance_slot(clip, PerformanceSlotId(1));
             assert!(this.session.clip_transforms(clip).unwrap().is_empty());
         });
         paint(&app, cx);
-        assert!(cx.debug_bounds("perform-dial-46").is_some());
+        assert!(cx.debug_bounds("perf-slot-row-1").is_some());
     }
 }

@@ -478,6 +478,109 @@ impl AurisApp {
         )
     }
 
+    /// The menu for one performance processor slot in a clip's chain.
+    pub(crate) fn performance_slot_menu(
+        &self,
+        anchor: Point<Pixels>,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        name: impl Into<SharedString>,
+    ) -> ContextMenu {
+        let enabled = self
+            .session
+            .clip_performance_slots(clip)
+            .ok()
+            .and_then(|slots| slots.iter().find(|s| s.id == slot))
+            .map(|s| s.enabled)
+            .unwrap_or(true);
+        ContextMenu::new(anchor, name)
+            .toggle(
+                self.t(Key::MenuEnabled),
+                MenuCommand::TogglePerformanceSlot { clip, slot },
+                enabled,
+            )
+            .separator()
+            .item(
+                self.t(Key::MenuMoveUp),
+                MenuCommand::MovePerformanceSlot {
+                    clip,
+                    slot,
+                    delta: -1,
+                },
+            )
+            .item(
+                self.t(Key::MenuMoveDown),
+                MenuCommand::MovePerformanceSlot {
+                    clip,
+                    slot,
+                    delta: 1,
+                },
+            )
+            .item(
+                self.t(Key::MenuRemove),
+                MenuCommand::RemovePerformanceSlot { clip, slot },
+            )
+            .separator()
+            .item(
+                self.t(Key::PerformHeading),
+                MenuCommand::ShowPerformancePicker { clip, at: anchor },
+            )
+    }
+
+    /// The menu of built-in performance processors that can be appended to `clip`.
+    pub(crate) fn performance_picker_menu(
+        &self,
+        anchor: Point<Pixels>,
+        clip: ClipId,
+    ) -> ContextMenu {
+        let is_drum = self
+            .project()
+            .midi_clip(clip)
+            .and_then(|(track_id, _)| self.project().track(track_id))
+            .is_some_and(|track| track.kind.is_drum());
+        let mut menu = ContextMenu::new(anchor, self.t(Key::PerformHeading));
+        for &kind in PerformanceKind::ALL {
+            if is_drum && kind == PerformanceKind::Pitch {
+                continue;
+            }
+            menu = menu.item(
+                self.performance_kind_label(kind),
+                MenuCommand::AddPerformanceSlot { clip, kind },
+            );
+        }
+        menu
+    }
+
+    /// The choice menu for a discrete parameter of a performance slot.
+    pub(crate) fn performance_param_choice_menu(
+        &self,
+        anchor: Point<Pixels>,
+        clip: ClipId,
+        slot: PerformanceSlotId,
+        kind: PerformanceKind,
+        descriptor: &ParamDescriptor,
+    ) -> ContextMenu {
+        let current = self
+            .session
+            .performance_param_value(clip, slot, descriptor.id)
+            .unwrap_or(descriptor.default)
+            .round() as usize;
+        let mut menu = ContextMenu::new(anchor, self.performance_param_label(kind, descriptor));
+        for (index, choice) in descriptor.choices.iter().enumerate() {
+            menu = menu.toggle(
+                self.performance_choice_label(kind, &descriptor.key, choice),
+                MenuCommand::SetPerformanceParam {
+                    clip,
+                    slot,
+                    param: descriptor.id,
+                    value: index as f32,
+                },
+                index == current,
+            );
+        }
+        menu
+    }
+
     /// Every track an effect could be keyed from, with a tick on the one it listens to now.
     ///
     /// The tracks that would close a loop are simply not here — the session leaves them out of

@@ -207,7 +207,7 @@ For a baked single speaker, export with `--speaker bake --spk-id 0 --spk-name si
 ```
 
 File paths are relative to this entry. `variant`, `sample_rate`, `hop_size`, and `num_mel_bins`
-default to the values shown. In **Settings → General → Voice Setup → Set Up LeapSinger…**,
+default to the values shown. In **Settings → Singing → Set Up LeapSinger…**,
 open the generated entry or choose its folder. Edit the name and acoustic, vocoder and dictionary
 paths; choose the full or DiffSinger layout and its matching hop. The full layout fixes the hop
 to 256. Existing speaker names and projected embeddings are preserved when saving.
@@ -419,18 +419,19 @@ The connection's output sample rate must divide into whole samples per Engine fr
 and is rejected when loading the connection. This is the voice connection's rate, independent
 of the project's audio output rate.
 
-The settings' **Set Up VOICEVOX…** button opens a connection editor for the Engine URL and the query
-and frame-decode style IDs. The same screen can choose and start a local Engine executable, check
-`/version` and `/singers`, and save a `*.voicevox.json` entry into Auris Studio's managed Voices
-folder. Each singing style the Engine offers then appears on the shelf as a voice of its own,
-with a **VOICEVOX** badge and the style's face; choosing one saves that style into the entry.
-Only an Engine on this machine (loopback) is asked for its singers automatically; a
-connection to another machine lists the styles it has saved.
+The **Settings → Singing → Set Up VOICEVOX…** button opens a connection editor for the Engine URL
+and default singing style. The same screen can start the local Engine, check `/version` and
+`/singers`, and save a `*.voicevox.json` entry into Auris Studio's managed Voices folder (the
+Engine executable itself is chosen in **Settings → Singing → VOICEVOX Engine**). Each singing style
+the Engine offers then appears on the shelf as a voice of its own, with a **VOICEVOX** badge and
+the style's face; choosing one saves that style into the entry. Only an Engine on this machine
+(loopback) is asked for its singers automatically; a connection to another machine lists the styles
+it has saved.
 
 ### Starting and stopping the Engine
 
-Auris can run the Engine for you, so VOICEVOX does not have to be opened first. Settings >
-Singing Synthesis > **VOICEVOX Engine** shows whether an Engine answers at
+Auris can run the Engine for you, so VOICEVOX does not have to be opened first. **Settings →
+Singing → VOICEVOX Engine** shows whether an Engine answers at
 `http://127.0.0.1:50021`, which executable Auris would start, and **Start**, **Stop** and
 **Restart**. The executable is found where VOICEVOX installs it — an Engine installed from a
 `.vvpp` package under the VOICEVOX editor's settings folder first, then the editor's bundled

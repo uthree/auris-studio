@@ -790,6 +790,32 @@ mod tests {
         };
         let agent = build_for_worker(&options, None, false).unwrap();
         let guard = Guard::new(&agent, Some(32768), 4096).await.unwrap();
+        let definitions = agent.tool_definitions(None).await.unwrap();
+        let items = serde_json::to_value(&definitions).unwrap();
+        let mut sizes: Vec<_> = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    estimated_tokens(&item.to_string()),
+                    item["name"].as_str().unwrap_or("?"),
+                )
+            })
+            .collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        eprintln!(
+            "native tools={} definitions={} preamble={} output={} total={} remaining={}",
+            sizes.len(),
+            estimated_tokens(&items.to_string()),
+            estimated_tokens(agent.run_spec().preamble.as_deref().unwrap_or_default()),
+            4096,
+            guard.schema_tokens,
+            32768usize.saturating_sub(guard.schema_tokens)
+        );
+        for (tokens, name) in sizes {
+            eprintln!("{tokens:5} {name}");
+        }
         assert!(
             guard.schema_tokens + 1024 <= 32768,
             "catalog estimate {} leaves too little default context",

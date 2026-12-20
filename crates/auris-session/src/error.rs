@@ -214,6 +214,10 @@ pub enum SessionError {
     #[error("no clip with id {0}")]
     UnknownClip(u64),
 
+    /// The requested performance slot does not exist on the clip.
+    #[error("no performance slot with id {0}")]
+    UnknownPerformanceSlot(u64),
+
     /// A lint fix was found at another revision, or has no fix to apply; lint again.
     #[error("the document changed since this problem was found; lint again before fixing it")]
     LintStale,

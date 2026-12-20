@@ -13,23 +13,21 @@ pub struct SongPlanner {
     deadline: Instant,
 }
 
-// The planner cannot use tools. Advertising the editing schemas still consumes
-// most of a native model's 32K window before the first brief reaches the model.
-fn isolate_planner(prefs: &mut AgentPreferences) {
-    prefs.policy = Policy {
-        mode: Mode::Plan,
-        allow: vec![],
-        deny: vec!["*".into()],
-    };
-    if matches!(prefs.backend.as_str(), "" | "rig") {
+impl SongPlanner {
+    fn restrict_to_planning(prefs: &mut AgentPreferences) {
+        // Permissions govern execution. Also omit the definitions so the model
+        // is never invited to dispatch a tool instead of answering with JSON.
         prefs.withheld_tools = crate::host::ToolHost::catalog_for(true)
             .into_iter()
             .map(|tool| tool.name)
             .collect();
+        prefs.policy = Policy {
+            mode: Mode::Plan,
+            allow: vec![],
+            deny: vec!["*".into()],
+        };
     }
-}
 
-impl SongPlanner {
     fn deadline(prefs: &AgentPreferences) -> Instant {
         // The streaming watchdog enforces idle time. Allow slow Ollama planning
         // the same overall budget as a candidate instead of cutting it off at 3 min.
@@ -53,7 +51,7 @@ impl SongPlanner {
     ) -> Result<Self, String> {
         crate::validate_attachments(&prefs, attachments)?;
         let mut prefs = prefs;
-        isolate_planner(&mut prefs);
+        Self::restrict_to_planning(&mut prefs);
         prefs.system_prompt = format!(
             "{}\n{}",
             crate::MUSICAL_DESIGN_INSTRUCTIONS,
@@ -76,7 +74,7 @@ impl SongPlanner {
         if brief.trim().is_empty() || brief.chars().count() > 12000 {
             return Err("Describe the song in 1..12000 characters".into());
         }
-        isolate_planner(&mut prefs);
+        Self::restrict_to_planning(&mut prefs);
         prefs.system_prompt = format!(
             "You are a music director planning three song candidates.\n{}\n\
              This task selects directions, not authored notes. Apply the musical principles through \
@@ -179,6 +177,48 @@ fn parse(text: &str) -> Result<[SongIdea; 3], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn assert_no_tools(body: &serde_json::Value) {
+        assert!(
+            body.get("tools")
+                .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
+        );
+    }
+
+    #[test]
+    fn ollama_director_receives_no_tools_on_the_first_request() {
+        let answer =
+            serde_json::json!({"reply":"Which mood?", "directions":[], "choices":null}).to_string();
+        let (url, seen) = crate::tests::mock_server(vec![
+            serde_json::json!({"capabilities":["tools"],"model_info":{"mock.context_length":32768}}).to_string(),
+            serde_json::json!({
+                "model":"mock","created_at":"2026-09-06T00:00:00Z",
+                "message":{"role":"assistant","content":answer},
+                "done":true,"done_reason":"stop","prompt_eval_count":100,"eval_count":1
+            }).to_string(),
+        ]);
+        let prefs = AgentPreferences {
+            provider: "ollama".into(),
+            model: "mock".into(),
+            url,
+            ..Default::default()
+        };
+        let mut planner = SongPlanner::conversation(prefs, "Plan a song".into()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(result) = planner.poll_text() {
+                assert_eq!(result.unwrap(), answer);
+                break;
+            }
+            assert!(Instant::now() < deadline, "director did not answer");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        let body: serde_json::Value = serde_json::from_str(&requests[1]).unwrap();
+        assert!(body["messages"].is_array());
+        assert_no_tools(&body);
+    }
+
     #[test]
     fn configured_worker_returns_three_directions_without_a_live_project() {
         let ideas = (0..3).map(|i| serde_json::json!({"title":format!("Draft {i}"),"description":"Bright keys","tempo":100+i*10,"key":"C major","density":0.5,"lead":"piano"})).collect::<Vec<_>>();
@@ -207,7 +247,7 @@ mod tests {
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 1);
         let body: serde_json::Value = serde_json::from_str(&requests[0]).unwrap();
-        assert!(body["tools"].as_array().is_none_or(Vec::is_empty));
+        assert_no_tools(&body);
         let system = body["messages"][0]["content"][0]["text"].as_str().unwrap();
         assert!(system.contains(crate::MUSICAL_DESIGN_INSTRUCTIONS));
         assert!(system.contains("This task selects directions, not authored notes"));

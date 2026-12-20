@@ -9,6 +9,21 @@ use crate::drum_analysis::{AcousticCharacter, analyze_drum_audio};
 mod character;
 pub use character::{TimbreCharacter, timbre_character};
 
+#[path = "timbre_query.rs"]
+mod query;
+pub use query::{
+    NOTE_FEATURE_COUNT, NoteTimbreObservation, REFERENCE_PITCHES, REFERENCE_VELOCITIES,
+    TimbreStandardization, audio_query_distances, measure_note_observation,
+};
+
+/// Internal timbre extraction shared by reference-note indexing and audio-query observations.
+pub(crate) struct RawTimbre {
+    pub(crate) features: Vec<f64>,
+    pub(crate) region_frames: [usize; 3],
+    pub(crate) onset_seconds: f64,
+    pub(crate) duration_from_onset: f64,
+}
+
 /// Measures gain-independent MFCC statistics, spectra and envelope over attack, body and release.
 ///
 /// `release_seconds` is the known note-off time in this recording. Stereo powers are summed,
@@ -24,6 +39,13 @@ pub fn timbre_features(
     {
         return Err("timbre analysis requires note-off inside the recording");
     }
+    Ok(extract_raw_timbre(audio, release_seconds)?.map(|raw| raw.features))
+}
+
+pub(crate) fn extract_raw_timbre(
+    audio: &AudioBuffer,
+    release_seconds: f64,
+) -> Result<Option<RawTimbre>, &'static str> {
     let measured = analyze_drum_audio(audio)?;
     if measured.character == AcousticCharacter::Silent {
         return Ok(None);
@@ -103,7 +125,8 @@ pub fn timbre_features(
         };
         regions[region].push(coefficients);
     }
-    let mut features = Vec::new();
+    let region_frames = [regions[0].len(), regions[1].len(), regions[2].len()];
+    let mut features = Vec::with_capacity(NOTE_FEATURE_COUNT);
     for region in &regions {
         for k in 0..12 {
             let mean =
@@ -131,7 +154,13 @@ pub fn timbre_features(
         measured.energy_duration_seconds,
         measured.sustained_energy,
     ]);
-    Ok(Some(features))
+    let duration_from_onset = (audio.frame_count() as f64 / rate - measured.onset_seconds).max(0.0);
+    Ok(Some(RawTimbre {
+        features,
+        region_frames,
+        onset_seconds: measured.onset_seconds,
+        duration_from_onset,
+    }))
 }
 
 /// Standardized features and deterministic k-means memberships fitted in that space.

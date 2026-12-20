@@ -11,9 +11,10 @@ Guitars, bass and drums as a band: eight-beat drums, power chords, a riff that c
 
 ## Arrangement
 
-- Two guitars on `auris.physical.electric_guitar`: one rhythm (`rock_rhythm_guitar`, power chords and palm-muted eighths), one for the riff, fills and the solo (`lead_guitar`). Bass (`finger_bass`) locks to the kick in root eighths. Drums (`pop_drums`, groove `basic-rock` or `eight-beat`): kick on one and three, snare on two and four, eighth hats in the verse, crash and open hats in the chorus.
+- Two guitars on `auris.physical.electric_guitar`: one rhythm (`rock_rhythm_guitar`, power chords and palm-muted eighths), one for the riff, fills and the solo (`lead_guitar`). Bass (`finger_bass`) locks to the kick in root eighths. Drums: choose `Rock drum kit` via `search_instruments` (or `Tight pop kit` for fast punk/J-rock, never leaving the long-tailed overhead default untouched), with performance `pop_drums` and groove `basic-rock` or `eight-beat` — kick on one and three, snare on two and four, eighth hats in the verse, crash and open hats in the chorus. Use `set_instrument_params` (`cymbal_decay`, `kick_click`, `kick_tune`, `room`) if crashes still ring across fast phrases or the kick hides behind the guitars.
 - Build by register and density: verse guitars muted and low, chorus open chords and the second guitar an octave up. Alternate short fills with a pickup, a slide or a gap before the next section. Straight feel: swing stays at 50.
 - Each guitar gets `auris.fx.guitar_amp` when it is chosen: rhythm `drive_db` about 18 to 24 with `cabinet` 2 (closed), the lead 28 to 34, a clean verse part 0 to 6. A dry pickup is not a rock guitar. The bass stays dry or takes a little `auris.fx.tube`.
+- Turn off `finger_noise` (`0`) with `set_instrument_params` on the physical electric guitars and bass so high-gain amps and dense rock mixes do not exaggerate string squeaks.
 - For a wide chorus use a second rhythm take with its own expression seed or accents. Start around pan -0.55 and +0.55. Check `arrangement_shape` for matching takes in `guitar_doubles`. Leave space for the lead.
 - Look up Sounds that need an insert, Kick and bass together and Fills and crashes at transitions.
 

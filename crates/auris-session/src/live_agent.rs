@@ -3,6 +3,7 @@
 use crate::{Session, prelude::*};
 pub mod automation;
 pub mod comments;
+pub mod curve_generator;
 pub mod document_editing;
 pub mod file_jobs;
 pub mod glissando;
@@ -16,6 +17,7 @@ pub mod vocal_editing;
 pub use jobs::{AgentJob, AgentResult, AgentStep};
 mod harmony;
 pub mod note_editing;
+pub mod note_shape;
 pub mod performance;
 
 /// Read or reverse one complete live agent request using the session's ordinary history.
@@ -452,15 +454,18 @@ pub enum Command {
         #[serde(default)]
         accents: Vec<crate::session::lyric_accent::AccentOverride>,
     },
-    /// Draw a singer track's lines on their beat grid, one token per slot with the moras each note sings, so the rhythm can be read rather than heard, and measure how the Japanese lyric sits in time, section by section: moras per second, the shortest mora, which lines end on a held mora, ん or diphthong い held at least twice as long as the mora before it inside a line (a note: songs do it, if less often than with other moras), moras too short to keep their vowel in synthesis (a warning), and rests of a sixteenth or more inside one word, such as マフ・ラー (a note once, a warning from two in a section; needs the Japanese dictionary). Spots list clip and note for edit_notes. Read it after the lyrics are written onto the melody. With the dictionary, notes also suggest checking sustained particles, upward leaps on final particles and unbroken runs across spoken phrases. Treat these as optional. For pitch accent read lyric_accent as well, and read both again after editing the lead's notes, since a mora moved to another note is sung at that note's pitch. Changes nothing.
+    /// Show a singer's mora grid and diagnose Japanese lyric timing by section. Each slot shows the moras sung on its note. The report covers moras per second, the shortest mora, which lines end on a held mora, ん or diphthong い held at least twice as long as the mora before it inside a line (a note: songs do it, if less often than with other moras), moras too short to keep their vowel in synthesis (a warning), and rests of a sixteenth or more inside one word, such as マフ・ラー (a note once, a warning from two in a section; needs the Japanese dictionary). Spots list clip and note for edit_notes. Read it after the lyrics are written onto the melody. With the dictionary, notes also suggest checking sustained particles, upward leaps on final particles and unbroken runs across spoken phrases. Treat these as optional. For pitch accent read lyric_accent as well, and read both again after editing the lead's notes, since a mora moved to another note is sung at that note's pitch. Changes nothing.
     LyricRhythm {
         /// The singer track whose sung lyrics to draw and measure.
         track: u64,
     },
-    /// Measure the arrangement against the form: which parts play in each section, how many different bars each part plays, whether the drums change in the bar before each chorus, and how many bars of intro and outro surround the voice. Warns when every section has the same parts, a chorus adds nothing to the section before it, no fill leads into a chorus, or the intro or outro is shorter than eight bars; also when three or more sections share one main drum bar, or a chorus loops a verse's progression started on another chord. Read it after writing the backing and act on its warnings; it measures the written notes, not how they sound.
+    /// Measure how the arrangement follows the song form. Reports which parts play in each section, how many different bars each part plays, whether the drums change in the bar before each chorus, and how many bars of intro and outro surround the voice. Warns when every section has the same parts, a chorus adds nothing to the section before it, no fill leads into a chorus, or the intro or outro is shorter than eight bars; also when three or more sections share one main drum bar, or a chorus loops a verse's progression started on another chord. Read it after writing the backing and act on its warnings; it measures the written notes, not how they sound.
     ArrangementShape {},
     /// Workshop candidates only: tell the user, in one short line, what you are working on now. The candidate's card shows it while you work until the next one replaces it; elsewhere it is not shown. Call it when you start each new step, before that step's first tool call, in the language of the assignment. Keep it short, about 30 characters, since the card has room for two lines. Name the concrete musical work, such as "Fitting the chorus lyrics to the melody" or "Thinning the strings under the second verse", never a generic "Working" or a tool name. Changes nothing.
     ReportStatus {
+        /// Workshop only. Persist a substitution, approximation or unmet request on the candidate card.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<crate::workshop::ProductionIssue>,
         /// The line, 1-80 characters.
         #[schemars(length(min = 1, max = 80))]
         status: String,
@@ -655,6 +660,7 @@ pub enum Command {
         operation: document_editing::ClipOperation,
     },
     /// Read or edit authored pitch bend or normalized MIDI controllers, including sustain CC64. Derived performance curves are preserved. Read the lane first; mutations require its revision. Every read also returns authored_curves: exactly the lanes this clip carries, with their point counts, so one read tells you which controllers exist. read_notes reports the same inventory.
+    /// For repeated gestures use edit_clip_curve operation kind list_patterns then apply_pattern with name bend_hold, notes `[0,3]`, depth 2. Omit notes for all, optionally filter with min_ticks. Channel-wide: avoid chords. save_pattern keeps a named local pattern with description, normalized points `[[0,0],[0.5,-1],[1,0]]` and optional controllers keyed by CC number.
     EditClipCurve {
         /// Stable MIDI clip ID.
         clip: u64,
@@ -682,7 +688,7 @@ pub enum Command {
         #[serde(default)]
         offset: usize,
     },
-    /// Set 1..256 static instrument controls atomically in the inspected value_domain (VST3: normalized 0..1). Discover exact keys/ranges/steps with inspect_instrument; read_only controls cannot be changed. Omitted controls and existing automation are preserved. Identical retries are no-ops.
+    /// Set 1..256 static controls atomically by value or named technique. For example {"track":1,"param":"technique","value":"pizzicato"}. Use the inspected value_domain for numbers (VST3: normalized 0..1). Discover exact keys/ranges/steps with inspect_instrument; read_only controls cannot be changed. Omitted controls and existing automation are preserved. Identical retries are no-ops.
     SetInstrumentParams {
         /// One or more parameter targets; duplicate targets are refused.
         #[schemars(length(min = 1, max = 256))]
@@ -872,7 +878,7 @@ pub enum Command {
     },
     /// Read the current arrangement and stable track/clip IDs. Use read_notes for note data.
     Inspect {},
-    /// Lint the song for mechanical problems with one right answer: too many notes struck at once, bars too dense to hear, held minor seconds, muddy low seconds, held notes outside both the written key and chord, avoid notes, duplicate or inaudible notes, impossible pitches, and bars that sound chords with no chord written (fix: the chords the notes spell, when one per bar is unambiguous). It also flags a singer asked for two notes at once and sung notes with no lyric. audio=true also renders the mix and each sounding track (seconds of work) to find clipping, a mix far too loud or quiet, tracks that play notes but make no sound, single notes that sound off their written pitch or with no pitch, notes written into a chord that the instrument does not play (a one-note-at-a-time sound, a full voice pool, a preset with no sample there), and stretches that cancel when summed to mono. Returns diagnostics with stable ids, ticks/bars, note {clip,index} refs and an obvious fix when one exists; pass those ids to apply_lint_fixes. No edits. Passing lint is not musical quality, and a finding may be deliberate: judge it against the user's intent before changing anything. ignore_rules lists what the user chose to ignore, with their reason when written; never undo or work around those.
+    /// Lint notes, harmony and vocals, optionally rendering audio to check the mix. Mechanical checks include too many notes struck at once, bars too dense to hear, held minor seconds, muddy low seconds, held notes outside both the written key and chord, avoid notes, duplicate or inaudible notes, impossible pitches, and bars that sound chords with no chord written (fix: the chords the notes spell, when one per bar is unambiguous). It also flags a singer asked for two notes at once and sung notes with no lyric. audio=true also renders the mix and each sounding track (seconds of work) to find clipping, a mix far too loud or quiet, tracks that play notes but make no sound, single notes that sound off their written pitch or with no pitch, notes written into a chord that the instrument does not play (a one-note-at-a-time sound, a full voice pool, a preset with no sample there), and stretches that cancel when summed to mono. Returns diagnostics with stable ids, ticks/bars, note {clip,index} refs and an obvious fix when one exists; pass those ids to apply_lint_fixes. No edits. Passing lint is not musical quality, and a finding may be deliberate: judge it against the user's intent before changing anything. ignore_rules lists what the user chose to ignore, with their reason when written; never undo or work around those.
     LintProject {
         /// Also render and measure the audio. Default false.
         #[serde(default)]
@@ -987,7 +993,7 @@ pub enum Command {
         #[serde(default)]
         bands: crate::modulation::Bands,
     },
-    /// Hear the open song yourself: renders a section, explicit bar range, or the whole unsaved mix (up to ten minutes) and delivers the WAV to you as audio input with your next request. Offered only to a model that accepts audio. Supply tracks to solo one or more tracks non-destructively (e.g. [vocal, guitar] to hear masking, [drums, bass] for groove) without changing mixer switches; set include_tail true to hear ending reverb/release decay. To hear an edit, call it again on the same bars/section/tracks with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision, exact WAV measurements, spectral bands and stereo image; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
+    /// Hear the open song yourself as 48 kHz stereo WAV audio with spectral, stereo and peak measurements: pass section or start_bar/bars (omit for the whole mix up to ten minutes), tracks to solo non-destructively, include_tail for endings, or compare_to an earlier audition_id for before/after A/B comparison. Offered only to a model that accepts audio. Supply tracks to solo one or more tracks non-destructively (e.g. [vocal, guitar] to hear masking, [drums, bass] for groove) without changing mixer switches; set include_tail true to hear ending reverb/release decay. To hear an edit, call it again on the same bars/section/tracks with compare_to set to an earlier audition_id: you then receive before, then after, at one common protective gain. Returns audition_id, revision, exact WAV measurements, spectral bands and stereo image; up to four IDs are retained, fewer when they are long. Judge only what you actually hear. No save or Undo.
     Listen {
         /// A section label exactly as inspect_project lists it, such as サビ or Chorus.
         section: Option<String>,
@@ -1011,15 +1017,22 @@ pub enum Command {
         compare_to: Option<String>,
     },
 
-    /// Search instruments by name words, resemblance to a returned sound (like), 0..1 targets on the sound map's axes (brightness, attack speed, held sustain level, noise) and measured envelope ranges; with none of them it browses. Translate impressions into targets yourself. Inspect returned axes, envelope and relative distance, then render a musical phrase before adopting. Copy returned sound IDs into set_instrument. Retry indexing results later without refreshing. Shared by desktop Agent and MCP.
+    /// Search instruments by name words, resemblance to a returned sound (like) or a monophonic
+    /// instrument audio file (audio), 0..1 targets on the sound map's axes (brightness, attack
+    /// speed, held sustain level, noise) and measured envelope ranges; with none of them it
+    /// browses. Translate impressions into targets yourself. Inspect returned axes, envelope and
+    /// relative distance, then render a musical phrase before adopting. Copy returned sound IDs
+    /// into set_instrument. Retry indexing results later without refreshing. Shared by desktop
+    /// Agent and MCP.
     SearchInstruments {
-        /// Name words, like, targets and envelope ranges; all optional.
+        /// Name words, like, audio, targets and envelope ranges; all optional.
         request: crate::SoundSearch,
         /// Rescan only on the first page; invalidates existing acoustic measurements.
         #[serde(default)]
         refresh: bool,
     },
-    /// Edit authored notes atomically across 1..16 clips at musical positions: bar is the 1-based song bar (as in add_clip, not counted from the clip), beat is 1-based within that bar in the meter's beat (quarter in 4/4, eighth in 6/8), fractional for subdivisions (2.5 offbeat, 2.25 sixteenth, 2.333 triplet), and length_beats counts the same beat. Attacks must sit on a straight subdivision down to an eighth of a beat or a triplet down to a sixth; anything between is refused with the nearest choices, so use swing/humanize performance for feel. Velocity is normalized 0..1, never MIDI 0..127; for example {"pitch":60,"bar":5,"beat":1,"length_beats":1,"velocity":0.75}. Use input {"kind":"inline","edits":[...]} or {"kind":"file","source_path":"/absolute/notes.json"}, never both. Edits are typed objects, not JSON strings; expected_revision belongs at the top level. Read read_notes first and supply its revision. Patch indices address original storage order. Preserves recipes, curves, metadata on updated notes and performance. Identical replacements are no-ops.
+    /// Patch, replace or ornament notes atomically in 1..16 clips. For patch and replace, bar is the 1-based song bar (as in add_clip, not counted from the clip), beat is 1-based within that bar in the meter's beat (quarter in 4/4, eighth in 6/8), fractional for subdivisions (2.5 offbeat, 2.25 sixteenth, 2.333 triplet), and length_beats counts the same beat. Attacks must sit on a straight subdivision down to an eighth of a beat or a triplet down to a sixth; anything between is refused with the nearest choices, so use swing/humanize performance for feel. Velocity is normalized 0..1, never MIDI 0..127; for example {"pitch":60,"bar":5,"beat":1,"length_beats":1,"velocity":0.75}. Use input {"kind":"inline","edits":[...]} or {"kind":"file","source_path":"/absolute/notes.json"}, never both. Edits are typed objects, not JSON strings; expected_revision belongs at the top level. Read read_notes first and supply its revision. Patch indices address original storage order. Preserves recipes, curves, metadata on updated notes and performance. Identical replacements are no-ops.
+    /// To write repeated strokes or pickups use an inline edit such as `{"kind":"ornament","clip":1,"figure":"trill","step_ticks":120,"indices":[0,2]}`. Use storage indices from read_notes, or omit indices for all notes. Optional min_ticks filters by length. Trill and grace take a signed semitone interval (default +2). Tremolo, roll and flam repeat the original pitch. This rewrites selected notes within their original time span. Use only on instruments or drums.
     EditNotes {
         /// Exact content revision from the latest read_notes or inspect_project, or from the
         /// answer of the last command that changed the document.
@@ -1226,6 +1239,14 @@ impl Command {
                         .as_ref()
                         .is_none_or(|request| inside(&request.manifest_path))
             }
+            Self::SearchInstruments { request, .. } => request.audio.as_deref().is_some_and(inside),
+            Self::SearchInstrumentsBatch { requests, .. } => {
+                requests.iter().any(|request| request.audio.is_some())
+                    && requests
+                        .iter()
+                        .filter_map(|request| request.audio.as_deref())
+                        .all(inside)
+            }
             _ => false,
         }
     }
@@ -1233,6 +1254,10 @@ impl Command {
     /// Whether this operation can change the document; file output alone does not change it.
     pub fn is_mutating(&self) -> bool {
         match self {
+            Self::EditNotes { edits, .. } => edits.is_empty()
+                || !edits.iter().all(
+                    |e| matches!(e,note_editing::NoteEdit::Shape{settings,..} if settings.preview),
+                ),
             Self::ImportTranscription { preview, .. } => !preview,
             Self::AudioAssets { operation } => operation.is_mutating(),
             Self::RepairLyrics { request } => request.apply,
@@ -1416,8 +1441,78 @@ pub struct InstrumentControl {
     pub track: u64,
     /// Exact parameter key returned by inspect_instrument.
     pub param: String,
-    /// Value in native descriptor units.
-    pub value: f32,
+    /// Numeric value or a named choice advertised by this instrument.
+    pub value: ControlValue,
+}
+
+/// A static parameter setting in native units or by its displayed option.
+#[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum ControlValue {
+    /// Existing numeric wire format.
+    Number(f32),
+    /// Choice name resolved independently for each instrument.
+    Choice(String),
+}
+
+fn technique_control(d: &auris_core::ParamDescriptor) -> bool {
+    !d.read_only
+        && !d.choices.is_empty()
+        && ["technique", "articulation"]
+            .iter()
+            .any(|key| d.key.eq_ignore_ascii_case(key) || d.name.eq_ignore_ascii_case(key))
+}
+
+impl InstrumentControl {
+    fn resolve(self, session: &mut Session) -> Result<crate::InstrumentParamEdit, String> {
+        let track = TrackId(self.track);
+        let mut param = self.param;
+        let value = match self.value {
+            ControlValue::Number(value) => value,
+            ControlValue::Choice(name) => {
+                if name.trim().is_empty() || name.len() > 256 {
+                    return Err("Choice must contain 1..256 bytes".into());
+                }
+                let descriptors = session.instrument_descriptors(track);
+                let technique = param == "technique";
+                let label = name.trim();
+                let lower = label.to_ascii_lowercase();
+                let alias = match lower.as_str() {
+                    "pizz" => "pizzicato",
+                    "harmonic" => "harmonics",
+                    "pull" => "pop",
+                    other => other,
+                };
+                let mut found = None;
+                for d in descriptors.iter().filter(|d| {
+                    if technique {
+                        technique_control(d)
+                    } else {
+                        d.key.as_ref() == param
+                    }
+                }) {
+                    for (i, choice) in d.choices.iter().enumerate() {
+                        if choice.eq_ignore_ascii_case(label)
+                            || (technique && choice.eq_ignore_ascii_case(alias))
+                        {
+                            if found.is_some() {
+                                return Err("Ambiguous instrument choice. Use an exact key and numeric value".into());
+                            }
+                            found = Some((d.key.to_string(), i as f32));
+                        }
+                    }
+                }
+                let (key,value)=found.ok_or_else(||format!("Track {} does not advertise this choice for {param}. See inspect_instrument for supported techniques",track.0))?;
+                param = key;
+                value
+            }
+        };
+        Ok(crate::InstrumentParamEdit {
+            track,
+            param,
+            value,
+        })
+    }
 }
 
 /// Adds the document revision to a command's JSON object answer, unless it carries one already.
@@ -1681,6 +1776,14 @@ impl Session {
                 {
                     report["sample_map"] = self.agent_sample_map_report(track)["zones"].take();
                 }
+                let techniques: Vec<_> = descriptors
+                    .iter()
+                    .filter(|d| technique_control(d))
+                    .map(|d| serde_json::json!({"param":d.key,"choices":d.choices}))
+                    .collect();
+                if !techniques.is_empty() {
+                    report["techniques"] = serde_json::json!(techniques)
+                }
                 Ok(report.to_string())
             }
             Command::EditSampleMap {
@@ -1699,12 +1802,8 @@ impl Session {
                 }
                 let edits: Vec<_> = edits
                     .into_iter()
-                    .map(|edit| crate::InstrumentParamEdit {
-                        track: TrackId(edit.track),
-                        param: edit.param,
-                        value: edit.value,
-                    })
-                    .collect();
+                    .map(|edit| edit.resolve(self))
+                    .collect::<Result<_, _>>()?;
                 serde_json::to_string(&self.set_instrument_params(&edits)?)
                     .map_err(|e| e.to_string())
             }
@@ -2012,7 +2111,10 @@ impl Session {
                         .map(|report| report.to_string())
                 }
             }
-            Command::ReportStatus { status } => report_status(&status)
+            Command::ReportStatus { issue: Some(_), .. } => {
+                Err("Production reports require a Workshop candidate".into())
+            }
+            Command::ReportStatus { status, .. } => report_status(&status)
                 .map(|status| serde_json::json!({ "shown": status }).to_string()),
             Command::Inspect {} => {
                 let project = self.project();
@@ -2859,6 +2961,7 @@ mod tests {
         let mut session = session();
         let before = session.project().clone();
         let command = |status: &str| Command::ReportStatus {
+            issue: None,
             status: status.into(),
         };
         assert!(!command("x").is_mutating());
@@ -2942,6 +3045,7 @@ mod tests {
         let status = answer(
             session
                 .agent_command(Command::ReportStatus {
+                    issue: None,
                     status: "Writing".into(),
                 })
                 .unwrap(),
@@ -3853,5 +3957,51 @@ mod tests {
 
         let refused = session.agent_command(assign(true, None)).unwrap_err();
         assert!(refused.starts_with("remap_clips needs"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod technique_tests {
+    use super::*;
+    #[test]
+    fn named_techniques_follow_the_current_instrument_and_fail_atomically() {
+        let mut s = Session::new(crate::SessionOptions::headless()).unwrap();
+        let add = |s: &mut Session, id: &str| s.add_instrument_track(id, id).unwrap().0;
+        let violin = add(&mut s, "auris.physical.violin");
+        let bass = add(&mut s, "auris.physical.bass");
+        let guitar = add(&mut s, "auris.physical.guitar");
+        let inspect = s
+            .agent_command(Command::InspectInstrument {
+                track: violin,
+                offset: 0,
+            })
+            .unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&inspect).unwrap()["techniques"][0]["choices"].as_array().unwrap().iter().any(|v|v=="Pizzicato"));
+        let edit = |track, value: &str| InstrumentControl {
+            track,
+            param: "technique".into(),
+            value: ControlValue::Choice(value.into()),
+        };
+        let batch = |edits| Command::SetInstrumentParams {
+            edits,
+            expected_revision: None,
+        };
+        let before = s.project().clone();
+        assert!(
+            s.agent_command(batch(vec![edit(violin, "pizz"), edit(guitar, "slap")]))
+                .is_err()
+        );
+        assert_eq!(s.project(), &before);
+        assert_eq!(edit(guitar, "harmonics").resolve(&mut s).unwrap().value, 1.);
+        assert_eq!(edit(bass, "Harmonics").resolve(&mut s).unwrap().value, 4.);
+        s.agent_command(batch(vec![
+            edit(violin, "pizzicato"),
+            edit(bass, "slap"),
+            edit(guitar, "harmonic"),
+        ]))
+        .unwrap();
+        assert_ne!(s.project(), &before);
+        s.undo().unwrap();
+        assert_eq!(s.project(), &before);
     }
 }

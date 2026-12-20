@@ -11,7 +11,7 @@ Songs in verse, pre-chorus and chorus (Aメロ, Bメロ, サビ), with the choru
 
 ## Arrangement
 
-- Band plus keys: drums (`pop_drums`), bass (`finger_bass`), piano (`piano_pop_comp`) or electric guitar (`rock_rhythm_guitar`, `acoustic_strum`), a pad or strings (`string_legato`) in the chorus. Straight feel: swing stays at 50.
+- Band plus keys: drums (`Tight pop kit` or `Rock drum kit` via `search_instruments`, performance `pop_drums`), bass (`finger_bass`), piano (`piano_pop_comp`) or electric guitar (`rock_rhythm_guitar`, `acoustic_strum`), a pad or strings (`string_legato`) in the chorus. Straight feel: swing stays at 50.
 - Aメロ thin (piano and bass, hats only), Bメロ building (half time or toms, a rising line), サビ full with the ride or crash on eighths. Mark every way into a サビ with a fill and a crash.
 - A countermelody on strings or a synth lead fills the gaps between the chorus lines; it never doubles the voice's rhythm.
 - An electric guitar goes through `auris.fx.guitar_amp`: `drive_db` 0 to 8 for clean arpeggios and cutting, 15 to 22 for the chorus's power chords.

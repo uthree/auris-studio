@@ -2401,7 +2401,7 @@ mod tests {
             edits: vec![InstrumentControl {
                 track: track.0,
                 param: instrument_key.clone(),
-                value: 0.5,
+                value: crate::live_agent::ControlValue::Number(0.5),
             }],
         };
         session.agent_command(edit()).unwrap();
@@ -2456,12 +2456,12 @@ mod tests {
                 InstrumentControl {
                     track: track.0,
                     param: descriptors[0].key.to_string(),
-                    value: 0.25,
+                    value: crate::live_agent::ControlValue::Number(0.25),
                 },
                 InstrumentControl {
                     track: track.0,
                     param: descriptors[1].key.to_string(),
-                    value: 12.0,
+                    value: crate::live_agent::ControlValue::Number(12.0),
                 },
             ],
         });

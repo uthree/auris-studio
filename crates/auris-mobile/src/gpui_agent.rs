@@ -456,7 +456,7 @@ impl Approval {
                 "renaming a track",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::ReportStatus { status } => ("reporting progress", approval_value(status)),
+            Command::ReportStatus { status, .. } => ("reporting progress", approval_value(status)),
             Command::SearchInstrumentsBatch { .. } => (
                 "searching instruments",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,

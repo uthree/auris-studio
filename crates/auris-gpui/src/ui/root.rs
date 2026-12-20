@@ -2258,6 +2258,31 @@ impl AurisApp {
                 let delta = f32::from(event.position.x - start_x);
                 self.drag_perform_dial(clip, dial, start_fraction, delta);
             }
+            Drag::PerformanceReorder { .. } => {}
+            Drag::PerformanceParam {
+                clip,
+                slot,
+                param,
+                start_value,
+                start_x,
+                fine,
+            } => {
+                if event.modifiers.shift != fine {
+                    self.reanchor_performance_param_drag(
+                        clip,
+                        slot,
+                        param,
+                        event.position.x,
+                        event.modifiers.shift,
+                    );
+                    return;
+                }
+                let delta = crate::ui::widgets::fine_scaled(
+                    f32::from(event.position.x - start_x),
+                    event.modifiers,
+                );
+                self.drag_performance_param(clip, slot, param, start_value, delta);
+            }
             Drag::LayerDial {
                 track,
                 dial,

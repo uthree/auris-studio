@@ -71,6 +71,10 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         },
         SessionError::UnknownTrack(_) => Key::ErrorUnknownTrack.get(language).to_string(),
         SessionError::UnknownClip(_) => Key::ErrorUnknownClip.get(language).to_string(),
+        SessionError::UnknownPerformanceSlot(_) => match language {
+            Language::Japanese => "その演奏スロットは見つかりませんでした".to_string(),
+            Language::English => "That performance slot no longer exists".to_string(),
+        },
         SessionError::UnknownPerformancePreset(_) => {
             Key::ErrorUnknownPerformancePreset.get(language).to_string()
         }

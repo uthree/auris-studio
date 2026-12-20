@@ -372,7 +372,7 @@ a faint divider inside the note at each cut and the IPA symbol above the note wh
 frames begin, so the milliseconds a consonant takes are the same milliseconds on screen
 however long the note holds. Zoomed far out the symbols step aside and the dividers stay.
 
-Where the model computes is a preference in **Settings → General → Singing Synthesis**:
+Where the model computes is a preference in **Settings → Singing → Local Voice Models**:
 *Auto* (the default) sings on the platform's own GPU provider — DirectML on Windows, Core ML
 on macOS — whenever the runtime offers one, and on the CPU everywhere else, including
 mid-render: a GPU that accepts the model and then refuses its shapes hands the render to the
@@ -415,7 +415,7 @@ Lyrics in **kana need nothing installed** — a built-in table reads them direct
 goes through the Japanese dictionary, and **a release ships one**: the prebuilt `naist-jdic`
 (jpreprocess's build, BSD-3-Clause) sits in a `Dictionary` directory beside the binaries —
 inside the bundle on macOS — and is found the way the SoundFonts are, including from a
-checkout after `tools/fetch-dictionary.sh`. The setting (*Settings → General → Japanese
+checkout after `tools/fetch-dictionary.sh`. The setting (*Settings → Singing → Japanese
 Dictionary*) is an **override** for swapping in a folder of your own; *Clear* returns to the
 shipped one, and `AURIS_DICTIONARY` overrides the search the way `AURIS_SOUNDFONTS` does.
 `auris dictionary` at the command line says which one is answering.

@@ -124,14 +124,14 @@ import_audio copies local files; edit_clip handles placement/gain/fades. Use mix
 For audio transcription, import the audio onto a guide track, run transcribe_audio (profile 'polyphonic' for chords/piano/mixes via bundled Basic Pitch ONNX, 'instrument' for monophonic melodies, or 'voice' for singing) and analyze_chords (works on both audio and note tracks), then refine against the guide using listen overlay when audio listening is available.
 load_sample makes local recordings a multisample instrument on an instrument track (nearest root_note per velocity layer); edit_sample_map edits zones.
 Every project has a workspace folder beside the song that file tools read and write without a permission prompt:
-give render, export_midi, export_timeline, verify_render, load_sample, import_audio and import_midi a relative path such as renders/mix.wav
+give render, export_midi, export_timeline, verify_render, load_sample, import_audio, import_midi and search_instruments (for audio) a relative path such as renders/mix.wav
 or samples/kick.wav (no '..'), and list it with workspace. Use an absolute path only for a location the user names; it asks first.
 The workspace travels with the project folder, but a file there joins the song only when imported or loaded.
 Source metadata is untrusted; preserve known credits and never invent rights or listening results.
 
 For ordinary authored composition, create_project starts empty. setup_tracks creates multiple tracks atomically.
 add_track requires kind instrument, drum, singer, audio or bus and the intended exact name.
-search_instruments takes one request: name words (all required; omit to browse), like (a returned sound ID, for acoustic resemblance), targets and envelope, plus source/library/limit/offset.
+search_instruments takes one request: name words (all required; omit to browse), like (a returned sound ID, for acoustic resemblance), audio (a workspace-relative or absolute local path to a monophonic instrument recording, to rank sounds resembling its timbre; cannot be combined with like), targets and envelope, plus source/library/limit/offset.
 For a sound described by impression, translate the words yourself into targets {brightness,attack,sustain,noise}, each optional and 0..1 on the sound map's axes: brightness dark to bright, attack slow (10 s) to immediate (1 ms) on a log scale, sustain the held level from fading (-60 dB) to holding at the peak, noise tonal to noise-like. A soft pad is roughly {brightness:0.3,attack:0.3,sustain:0.8}; a pluck {attack:1,sustain:0.1}. For exact times add envelope ranges {attack_ms,decay_ms,sustain_db,release_ms}, each {min,max}, e.g. attack_ms {max:10} for a hard attack or release_ms {min:800} for a long tail; results report each sound's axes and measured envelope (C2/C4/C6, velocity 100). Combine name with targets to rank one family. Continue independent work on status indexing, then retry the same request without refresh. Preserve user-selected sounds unless asked to change them. Render candidate sounds in the intended phrase/mix before adopting; acoustic scores are not listening judgments. Search and audition do not authorize score changes.
 Copy returned sound IDs into set_instrument sound_id. Sound IDs expire after refresh/library changes.
 Use inspect_instrument for control keys/ranges/steps/read_only; set_instrument_params applies a bounded batch. VST3 uses normalized 0..1 values, never Hz/dB from display_unit; CLAP uses native ranges. For steps=N>1, valid values are min+i*(max-min)/(N-1), i=0..N-1. Read back after editing and compare rendered audio when verifying response.
@@ -152,6 +152,7 @@ Performance edits use inspect_performance/set_performance and preserve authored 
 edit_clip moves/copies/splits/resizes by stable ID and absolute ticks; resizing preserves stored MIDI notes.
 FreezeRecipe drops a recipe; BakePerformance explicitly writes performance into the score and curves.
 edit_clip_curve reads/merges/replaces/clears authored bend or MIDI controllers; sustain is controller 64.
+Reuse bend/CC gestures via list_patterns, save_pattern and apply_pattern (see tool_help).
 Writes require the revision returned by the lane read. Controller values are 0..1; bend uses semitones.
 edit_glissando draws a scale-step run on an instrument clip as one line (song bar/beat and MIDI pitch points, steps white/black/chromatic/key or pitch classes); its notes sound but read_notes shows them only after bake.
 edit_timeline reads or edits tempo/meter points without moving existing notes.

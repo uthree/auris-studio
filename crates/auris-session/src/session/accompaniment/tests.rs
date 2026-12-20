@@ -108,7 +108,7 @@ fn decorate(session: &mut Session, id: ClipId) {
             value: 1.0,
         }],
     );
-    clip.transforms = auris_compose::clip_performance(ClipPreset::Chords, 71);
+    clip.set_transforms(auris_compose::clip_performance(ClipPreset::Chords, 71));
     clip.length_is_explicit = true;
 }
 
