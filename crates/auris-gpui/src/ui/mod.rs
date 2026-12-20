@@ -92,6 +92,9 @@ pub mod plugin_editor;
 pub mod plugin_window;
 pub(crate) mod preference_form;
 mod preset_picker;
+// Shared with `crates/auris-mobile` via `#[path]`; desktop uses it for AI Workshop candidate audition.
+#[allow(dead_code)]
+pub(crate) mod preview_player;
 mod problems_ui;
 mod progression_ui;
 pub(crate) mod project_chooser;

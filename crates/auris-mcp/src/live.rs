@@ -177,6 +177,17 @@ fn recover_live_argument_error(
     }
 }
 
+/// Optional environment variable set on isolated workshop subagent CLIs so every live MCP tool
+/// call automatically targets that candidate's headless session without touching user windows.
+const DEFAULT_WINDOW_ENV: &str = "AURIS_LIVE_DEFAULT_WINDOW";
+
+fn default_window_target() -> Option<String> {
+    std::env::var(DEFAULT_WINDOW_ENV)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn dispatch_live_tool(
     client: &BridgeClient,
     catalog: &[toolbox::live_agent::Definition],
@@ -189,8 +200,15 @@ fn dispatch_live_tool(
         return reference_result.map(|text| vec![ContentBlock::text(text)]);
     }
 
+    let pinned_window = default_window_target();
+
     match name {
         "live_launch" => {
+            if let Some(target) = &pinned_window {
+                return Err(format!(
+                    "live_launch is disabled inside a workshop candidate session pinned to '{target}'. Edit the assigned project directly."
+                ));
+            }
             let args: LiveLaunchArgs = serde_json::from_value(arguments)
                 .map_err(|error| format!("Invalid arguments for live_launch: {error}"))?;
             let timeout_secs = args.timeout_seconds.unwrap_or(15).clamp(2, 60);
@@ -210,6 +228,11 @@ fn dispatch_live_tool(
             return Ok(vec![ContentBlock::text(text)]);
         }
         "live_project" => {
+            if let Some(target) = &pinned_window {
+                return Err(format!(
+                    "live_project is disabled inside a workshop candidate session pinned to '{target}'. Auris Workshop saves the candidate automatically."
+                ));
+            }
             let args: LiveProjectArgs = serde_json::from_value(arguments)
                 .map_err(|error| format!("Invalid arguments for live_project: {error}"))?;
             let (target, action) = args.into_action()?;
@@ -235,7 +258,7 @@ fn dispatch_live_tool(
             let args: LiveContextArgs = serde_json::from_value(arguments)
                 .map_err(|error| format!("Invalid arguments for live_context: {error}"))?;
             let payload = client.call(BridgeRequest::GetContext {
-                target: args.window,
+                target: args.window.or(pinned_window),
             })?;
             let BridgePayload::Context { context } = payload else {
                 return Err("Unexpected response from Auris live bridge".into());
@@ -247,7 +270,10 @@ fn dispatch_live_tool(
             let args: LiveTransportArgs = serde_json::from_value(arguments)
                 .map_err(|error| format!("Invalid arguments for live_transport: {error}"))?;
             let (target, action) = args.into_action()?;
-            let payload = client.call(BridgeRequest::Transport { target, action })?;
+            let payload = client.call(BridgeRequest::Transport {
+                target: target.or(pinned_window),
+                action,
+            })?;
             let BridgePayload::Context { context } = payload else {
                 return Err("Unexpected response from Auris live bridge".into());
             };
@@ -258,6 +284,7 @@ fn dispatch_live_tool(
     }
 
     let (target, stripped) = extract_window_target(arguments)?;
+    let target = target.or(pinned_window);
     let command = translate_live_command(name, &stripped)?;
     let command_json = serde_json::to_value(&command).map_err(|error| error.to_string())?;
     let payload = client.call(BridgeRequest::ExecuteCommand {

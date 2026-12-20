@@ -147,6 +147,20 @@ impl PtySession {
         rows: usize,
         palette: TerminalPalette,
     ) -> Result<Self, String> {
+        Self::spawn_with_env(program, args, cwd, cols, rows, palette, &[])
+    }
+
+    /// Spawns `program` in a PTY with additional environment variables applied after scrubbing
+    /// parent coding-agent state.
+    pub(crate) fn spawn_with_env(
+        program: &Path,
+        args: &[String],
+        cwd: &Path,
+        cols: usize,
+        rows: usize,
+        palette: TerminalPalette,
+        extra_env: &[(&str, &str)],
+    ) -> Result<Self, String> {
         let cols = cols.max(20);
         let rows = rows.max(6);
         let pty_system = native_pty_system();
@@ -168,6 +182,9 @@ impl PtySession {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("LANG", "en_US.UTF-8");
+        for &(key, value) in extra_env {
+            cmd.env(key, value);
+        }
 
         let child = pair
             .slave

@@ -185,6 +185,24 @@ impl QueuedBrief {
     }
 }
 
+/// A candidate assignment delegated to an external CLI subagent (desktop embedded terminal)
+/// instead of the built-in background worker.
+#[derive(Clone, Debug)]
+pub struct ExternalCandidate {
+    /// Stable candidate ID inside the active workshop conversation.
+    pub id: u64,
+    /// Human-readable candidate title chosen by the director.
+    pub title: String,
+    /// Short creative summary shown on the candidate card.
+    pub description: String,
+    /// Full musical brief / instructions for the CLI subagent.
+    pub assignment: String,
+    /// Dedicated candidate artifact folder on disk (`.../candidates/<id>`).
+    pub folder: PathBuf,
+    /// Optional parent candidate's `.auris` document to iterate on.
+    pub parent: Option<PathBuf>,
+}
+
 /// Commands accepted by the background workshop owner.
 pub enum Command {
     /// A request bound by [Command::via_relay] or [Command::via_chatgpt].
@@ -238,6 +256,34 @@ pub enum Command {
     Forget,
     /// Remove one incorrect or no-longer-relevant preference observation.
     ForgetChoice(String, u64),
+    /// Start an external-composer round directly without waiting for the director model.
+    StartExternalRound {
+        /// User brief recorded as a message in the conversation.
+        user_message: String,
+        /// Directions for the parallel candidate CLI subagents (1 to 3).
+        directions: Vec<Direction>,
+    },
+    /// Publish an updated in-progress audition preview rendered for an external CLI candidate.
+    ExternalCandidatePreview {
+        /// Candidate ID.
+        id: u64,
+        /// Rendered immutable audio preview and timeline.
+        preview: Preview,
+    },
+    /// Mark an external CLI candidate finished with its saved/rendered [`SongCandidate`].
+    ExternalCandidateComplete {
+        /// Candidate ID.
+        id: u64,
+        /// Loaded finished candidate (audio + saved `.auris` project).
+        candidate: Arc<SongCandidate>,
+    },
+    /// Record failure or cancellation of an external CLI candidate.
+    ExternalCandidateFailed {
+        /// Candidate ID.
+        id: u64,
+        /// Human-readable diagnostic.
+        error: String,
+    },
 }
 
 /// Live production across the open and parked conversations.
@@ -297,6 +343,9 @@ pub struct Snapshot {
     /// How many commands the owner had handled when this snapshot was taken, to compare with
     /// [`Workshop::sent`]: a snapshot that has caught up has seen the effect of every send.
     pub handled: u64,
+    /// Candidates waiting for or driven by external CLI subagents (populated only when started
+    /// with [`Workshop::start_external_composers`]).
+    pub external_pending: BTreeMap<u64, ExternalCandidate>,
 }
 
 /// One background owner; dropping it cancels all child workers.
@@ -330,6 +379,20 @@ impl Workshop {
     /// [`Store::library`]. When another window already has that conversation open, this window
     /// starts a new one rather than failing, so a second window still reaches the history.
     pub fn start(library: Store, settings: Settings) -> Result<Self, String> {
+        Self::start_with_mode(library, settings, false)
+    }
+
+    /// Starts the workshop director while delegating candidate composition to host-managed
+    /// external CLI subagents (used by the desktop embedded-terminal AI Workshop).
+    pub fn start_external_composers(library: Store, settings: Settings) -> Result<Self, String> {
+        Self::start_with_mode(library, settings, true)
+    }
+
+    fn start_with_mode(
+        library: Store,
+        settings: Settings,
+        external_composers: bool,
+    ) -> Result<Self, String> {
         let (sender, commands) = mpsc::channel();
         let (events, receiver) = mpsc::channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -349,6 +412,7 @@ impl Workshop {
                     // Do not overwrite an unreadable history with a fresh default.
                     store.load()?;
                     let mut owner = Owner::new(store, settings, events.clone());
+                    owner.external_composers = external_composers;
                     owner.lease = Some(lease);
                     owner.run(commands, cancelled);
                     Ok::<(), String>(())
@@ -372,6 +436,7 @@ impl Workshop {
                         working: BTreeSet::new(),
                         composition: CompositionProgress::default(),
                         handled: 0,
+                        external_pending: BTreeMap::new(),
                     });
                 }
             })
@@ -860,6 +925,9 @@ struct Owner {
     handled: u64,
     /// Shared by all the conversation owners in this window, including short-lived parked owners.
     failures: Arc<std::sync::Mutex<FailureState>>,
+    /// When `true`, `launch()` delegates candidate composition to host-managed external CLI
+    /// subagents via `snapshot.external_pending` instead of spawning built-in `compose_guided`.
+    external_composers: bool,
 }
 
 #[derive(Default)]
@@ -986,6 +1054,7 @@ impl Owner {
             parked_changed: false,
             handled: 0,
             failures: Default::default(),
+            external_composers: false,
             snapshot: Snapshot {
                 threads,
                 document,
@@ -1004,6 +1073,7 @@ impl Owner {
                 working: BTreeSet::new(),
                 composition: CompositionProgress::default(),
                 handled: 0,
+                external_pending: BTreeMap::new(),
             },
         }
     }
@@ -1072,6 +1142,7 @@ impl Owner {
             working,
             composition,
             handled: self.handled,
+            external_pending: self.snapshot.external_pending.clone(),
         });
     }
     fn run(&mut self, commands: mpsc::Receiver<Command>, stopped: Arc<AtomicBool>) {
@@ -1880,11 +1951,132 @@ impl Owner {
                 if id.is_none() {
                     self.planner = None;
                 }
+                if self.external_composers {
+                    let targets: Vec<u64> = self
+                        .snapshot
+                        .external_pending
+                        .keys()
+                        .copied()
+                        .filter(|&job| id.is_none_or(|target| target == job))
+                        .collect();
+                    for job in targets {
+                        self.jobs.remove(&job);
+                        self.snapshot.external_pending.remove(&job);
+                        self.snapshot.progress.remove(&job);
+                        self.snapshot.running_since.remove(&job);
+                        self.snapshot.live_timings.remove(&job);
+                        if let Some(candidate) = self
+                            .snapshot
+                            .document
+                            .rounds
+                            .iter_mut()
+                            .flat_map(|r| &mut r.candidates)
+                            .find(|c| c.id == job)
+                            && !candidate.ready
+                        {
+                            candidate.error = Some("Composition stopped".into());
+                        }
+                    }
+                }
                 for (&job, cancel) in &self.jobs {
                     if id.is_none_or(|id| job == id) {
                         cancel.store(true, Ordering::Release);
                         self.snapshot.progress.insert(job, "stopping".into());
                     }
+                }
+            }
+            Command::StartExternalRound {
+                user_message,
+                directions,
+            } if self.external_composers && self.planner.is_none() && self.jobs.is_empty() => {
+                if !user_message.trim().is_empty() {
+                    self.snapshot.document.messages.push(Message {
+                        choices: None,
+                        references: vec![],
+                        attachments: Vec::new(),
+                        user: true,
+                        text: user_message,
+                    });
+                }
+                let mut candidates = Vec::new();
+                for direction in directions.into_iter().take(3) {
+                    self.snapshot.document.next_id += 1;
+                    candidates.push(Candidate {
+                        id: self.snapshot.document.next_id,
+                        parent: self.planned_parent,
+                        direction,
+                        ready: false,
+                        error: None,
+                        issues: Vec::new(),
+                        recoveries: 0,
+                        tools: Default::default(),
+                        feedback: None,
+                        production: Default::default(),
+                    });
+                }
+                if !candidates.is_empty() {
+                    self.snapshot.document.rounds.push(Round {
+                        after_message: self.snapshot.document.messages.len(),
+                        candidates: candidates.clone(),
+                    });
+                    for candidate in candidates {
+                        self.launch(candidate);
+                    }
+                }
+            }
+            Command::ExternalCandidatePreview { id, preview } => {
+                self.snapshot.previews.insert(id, preview);
+                self.snapshot.preview_errors.remove(&id);
+            }
+            Command::ExternalCandidateComplete { id, candidate } => {
+                self.jobs.remove(&id);
+                self.snapshot.external_pending.remove(&id);
+                self.snapshot.progress.remove(&id);
+                let elapsed = self
+                    .snapshot
+                    .running_since
+                    .remove(&id)
+                    .map_or(0.0, |started| started.elapsed().as_secs_f64());
+                self.snapshot.live_timings.remove(&id);
+                self.snapshot.status.remove(&id);
+                self.snapshot.previews.remove(&id);
+                self.snapshot.preview_errors.remove(&id);
+                self.snapshot.candidates.insert(id, candidate);
+                if let Some(entry) = self
+                    .snapshot
+                    .document
+                    .rounds
+                    .iter_mut()
+                    .flat_map(|r| &mut r.candidates)
+                    .find(|c| c.id == id)
+                {
+                    entry.ready = true;
+                    entry.error = None;
+                    entry.production.seconds += elapsed;
+                }
+            }
+            Command::ExternalCandidateFailed { id, error } => {
+                self.jobs.remove(&id);
+                self.snapshot.external_pending.remove(&id);
+                self.snapshot.progress.remove(&id);
+                let elapsed = self
+                    .snapshot
+                    .running_since
+                    .remove(&id)
+                    .map_or(0.0, |started| started.elapsed().as_secs_f64());
+                self.snapshot.live_timings.remove(&id);
+                self.snapshot.status.remove(&id);
+                if let Some(entry) = self
+                    .snapshot
+                    .document
+                    .rounds
+                    .iter_mut()
+                    .flat_map(|r| &mut r.candidates)
+                    .find(|c| c.id == id)
+                {
+                    entry.ready = false;
+                    entry.error = Some(error);
+                    entry.production.seconds += elapsed;
                 }
             }
             Command::View(index) => {
@@ -2054,6 +2246,7 @@ impl Owner {
         next.parked = std::mem::take(&mut self.parked);
         next.handled = self.handled;
         next.failures = self.failures.clone();
+        next.external_composers = self.external_composers;
         let mut previous = std::mem::replace(self, next);
         if let Ok(threads) = self.store.threads() {
             self.snapshot.threads = threads;
@@ -2087,6 +2280,33 @@ impl Owner {
         Ok(())
     }
     fn launch(&mut self, candidate: Candidate) {
+        if self.external_composers {
+            let id = candidate.id;
+            let folder = self.store.candidate_path(id);
+            let parent = candidate
+                .parent
+                .map(|parent_id| self.store.candidate_path(parent_id).join("song/song.auris"));
+            let assignment = composition_assignment(&candidate, &self.snapshot.document);
+            self.jobs.insert(id, Arc::new(AtomicBool::new(false)));
+            self.snapshot.progress.insert(id, "compose".into());
+            let started = Instant::now();
+            self.snapshot.running_since.insert(id, started);
+            self.snapshot
+                .live_timings
+                .insert(id, LiveTiming::new(started));
+            self.snapshot.external_pending.insert(
+                id,
+                ExternalCandidate {
+                    id,
+                    title: candidate.direction.title.clone(),
+                    description: candidate.direction.description.clone(),
+                    assignment,
+                    folder,
+                    parent,
+                },
+            );
+            return;
+        }
         if crate::uses_ollama(&self.prefs) {
             self.jobs
                 .insert(candidate.id, Arc::new(AtomicBool::new(false)));
@@ -6064,6 +6284,7 @@ mod tests {
             working: BTreeSet::new(),
             composition: CompositionProgress::default(),
             handled: 0,
+            external_pending: BTreeMap::new(),
         };
         snapshot.progress.insert(1, "melody".into());
         assert_eq!(snapshot.status_line(1), None);

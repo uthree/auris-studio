@@ -1967,6 +1967,11 @@ impl AurisApp {
         Self::new_editor_state(cx, false)
     }
 
+    /// Builds a headless, device-free project owner used for parallel AI Workshop candidates.
+    pub(crate) fn new_workshop_candidate(cx: &mut Context<Self>) -> Self {
+        Self::new_editor_state(cx, true)
+    }
+
     fn new_editor_state(cx: &mut Context<Self>, reference: bool) -> Self {
         if !reference {
             cx.on_release(|this, cx| {
@@ -2105,6 +2110,7 @@ impl AurisApp {
                 if this
                     .update(cx, |this, cx| {
                         this.poll_pending_audition(cx);
+                        this.poll_cli_workshop(cx);
                         this.session.poll();
                         if this.session.take_output_changed() {
                             this.set_status(audio_line(

@@ -105,6 +105,39 @@ struct LiveBridgeState {
 
 impl Global for LiveBridgeState {}
 
+/// Headless workshop candidate projects registered for live MCP routing under explicit target IDs
+/// (for example `workshop-c1`). Kept in its own global so registration works even before or
+/// without a running TCP bridge in headless tests.
+#[derive(Default)]
+struct WorkshopBridgeTargets {
+    targets: std::collections::BTreeMap<String, gpui::WeakEntity<AurisApp>>,
+}
+
+impl Global for WorkshopBridgeTargets {}
+
+/// Registers a headless workshop candidate `entity` under an explicit live MCP target ID.
+pub(crate) fn register_workshop_target(
+    target_id: String,
+    entity: gpui::WeakEntity<AurisApp>,
+    cx: &mut App,
+) {
+    if !cx.has_global::<WorkshopBridgeTargets>() {
+        cx.set_global(WorkshopBridgeTargets::default());
+    }
+    cx.global_mut::<WorkshopBridgeTargets>()
+        .targets
+        .insert(target_id, entity);
+}
+
+/// Removes a previously registered workshop candidate target from live MCP routing.
+pub(crate) fn unregister_workshop_target(target_id: &str, cx: &mut App) {
+    if cx.has_global::<WorkshopBridgeTargets>() {
+        cx.global_mut::<WorkshopBridgeTargets>()
+            .targets
+            .remove(target_id);
+    }
+}
+
 impl LiveBridgeState {
     fn stop(&mut self) {
         if !self.shutdown.swap(true, Ordering::AcqRel) {
@@ -425,6 +458,14 @@ fn resolve_target(
     target: Option<&str>,
     cx: &App,
 ) -> Result<(Entity<AurisApp>, bool), (BridgeErrorCode, String)> {
+    if let Some(query) = target.map(str::trim).filter(|s| !s.is_empty())
+        && cx.has_global::<WorkshopBridgeTargets>()
+        && let Some(weak) = cx.global::<WorkshopBridgeTargets>().targets.get(query)
+        && let Some(entity) = weak.upgrade()
+    {
+        return Ok((entity, false));
+    }
+
     let open = crate::project_windows::open_projects_with_active(cx);
     if open.is_empty() {
         return Err((

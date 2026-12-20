@@ -108,10 +108,13 @@ impl AgentTerminalState {
             .any(|tab| !tab.view.read(cx).session().is_exited())
     }
 
-    /// Returns whether the active terminal view holds keyboard focus in `window`.
+    /// Returns whether the active terminal view (or any embedded workshop candidate terminal /
+    /// workshop source-chat input) holds keyboard focus in `window`.
     pub(crate) fn is_active_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         self.active_tab()
             .is_some_and(|tab| tab.view.read(cx).is_focused(window))
+            || self.workshop.is_candidate_terminal_focused(window, cx)
+            || self.workshop.is_chat_input_focused(window)
     }
 
     /// Synchronizes `self.focused` with GPUI's live focus state and returns whether the terminal
