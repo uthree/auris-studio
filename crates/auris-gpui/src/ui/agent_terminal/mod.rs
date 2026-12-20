@@ -463,19 +463,16 @@ impl AurisApp {
         let popout_label = if is_ja { "別窓" } else { "External" };
         let in_workshop = self.agent_terminal.workshop.active;
 
-        let cli_picker = div()
-            .flex_shrink_0()
-            .debug_selector(|| "agent-cli-picker".to_owned())
-            .child(
-                Button::new("agent-cli-picker", cli_short_label(selected_cli))
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .icon_after(IconName::ChevronDown)
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        this.open_agent_cli_menu(event.position(), is_ja);
-                        cx.notify();
-                    })),
-            );
+        let cli_picker = div().flex_shrink_0().child(
+            Button::new("agent-cli-picker", cli_short_label(selected_cli))
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    this.open_agent_cli_menu(event.position(), is_ja);
+                    cx.notify();
+                })),
+        );
 
         let effort_supported = !cli_effort_choices(selected_cli).is_empty();
         let effort_label = self.composer_effort_button_label(selected_cli, is_ja);
@@ -490,22 +487,19 @@ impl AurisApp {
         } else {
             "Composer CLI reasoning effort (applied on start or restart)"
         };
-        let effort_picker = div()
-            .flex_shrink_0()
-            .debug_selector(|| "agent-effort-picker".to_owned())
-            .child(
-                Button::new("agent-effort-picker", effort_label)
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .icon_after(IconName::ChevronDown)
-                    .tooltip(effort_tip)
-                    .disabled(!effort_supported)
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        let cli = this.agent_terminal.selected_cli;
-                        this.open_composer_effort_menu(event.position(), cli);
-                        cx.notify();
-                    })),
-            );
+        let effort_picker = div().flex_shrink_0().child(
+            Button::new("agent-effort-picker", effort_label)
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .tooltip(effort_tip)
+                .disabled(!effort_supported)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    let cli = this.agent_terminal.selected_cli;
+                    this.open_composer_effort_menu(event.position(), cli);
+                    cx.notify();
+                })),
+        );
 
         let (launch_label, launch_icon, launch_primary, launch_tip) = match active_session {
             None => (
@@ -560,52 +554,43 @@ impl AurisApp {
             .child(launch_btn);
 
         let close_btn = active_session.map(|_| {
-            div()
-                .flex_shrink_0()
-                .debug_selector(|| "agent-terminal-close".to_owned())
-                .child(
-                    Button::icon_only("agent-terminal-close", IconName::Close)
-                        .ghost()
-                        .size(ControlSize::Small)
-                        .tooltip(if is_ja {
-                            "現在のセッションを閉じてランチャーへ戻る"
-                        } else {
-                            "Close the active CLI session"
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.agent_terminal_close_session(window, cx);
-                        })),
-                )
+            div().flex_shrink_0().child(
+                Button::icon_only("agent-terminal-close", IconName::Close)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .tooltip(if is_ja {
+                        "現在のセッションを閉じてランチャーへ戻る"
+                    } else {
+                        "Close the active CLI session"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.agent_terminal_close_session(window, cx);
+                    })),
+            )
         });
 
         let workshop_btn = (!in_workshop).then(|| {
-            div()
-                .flex_shrink_0()
-                .debug_selector(|| "agent-terminal-workshop".to_owned())
-                .child(
-                    Button::new("agent-terminal-workshop", workshop_label)
-                        .ghost()
-                        .size(ControlSize::Small)
-                        .icon(IconName::Sparkles)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_cli_workshop(window, cx);
-                        })),
-                )
-        });
-
-        let popout_btn = div()
-            .flex_shrink_0()
-            .debug_selector(|| "agent-terminal-popout".to_owned())
-            .child(
-                Button::new("agent-terminal-popout", popout_label)
+            div().flex_shrink_0().child(
+                Button::new("agent-terminal-workshop", workshop_label)
                     .ghost()
                     .size(ControlSize::Small)
-                    .icon_after(IconName::ChevronDown)
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        this.open_external_agent_menu(event.position(), is_ja);
-                        cx.notify();
+                    .icon(IconName::Sparkles)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_cli_workshop(window, cx);
                     })),
-            );
+            )
+        });
+
+        let popout_btn = div().flex_shrink_0().child(
+            Button::new("agent-terminal-popout", popout_label)
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    this.open_external_agent_menu(event.position(), is_ja);
+                    cx.notify();
+                })),
+        );
 
         let header_row = div()
             .w_full()
@@ -907,18 +892,15 @@ impl AurisApp {
             )
             .child(cli_grid)
             .child(
-                div()
-                    .w_full()
-                    .debug_selector(|| "agent-terminal-empty-start".to_owned())
-                    .child(
-                        Button::new("agent-terminal-empty-start", start_btn)
-                            .primary()
-                            .icon(IconName::Plus)
-                            .disabled(!selected_available)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.agent_terminal_launch(selected_cli, window, cx);
-                            })),
-                    ),
+                div().w_full().child(
+                    Button::new("agent-terminal-empty-start", start_btn)
+                        .primary()
+                        .icon(IconName::Plus)
+                        .disabled(!selected_available)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.agent_terminal_launch(selected_cli, window, cx);
+                        })),
+                ),
             )
             .child(quick_links);
 

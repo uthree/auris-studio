@@ -2739,22 +2739,17 @@ impl AurisApp {
                 .child(input)
         });
 
-        let model_dropdown = div()
-            .min_w_0()
-            .max_w(px(360.0))
-            .overflow_hidden()
-            .debug_selector(|| "workshop-model".to_owned())
-            .child(
-                Button::new("workshop-model", model_label)
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .icon_after(IconName::ChevronDown)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        this.workshop_model_menu(event.position());
-                        cx.notify();
-                    })),
-            );
+        let model_dropdown = div().min_w_0().max_w(px(360.0)).overflow_hidden().child(
+            Button::new("workshop-model", model_label)
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .disabled(busy)
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    this.workshop_model_menu(event.position());
+                    cx.notify();
+                })),
+        );
 
         let subagent_cli = self.agent_terminal.selected_cli;
         let effort_supported = !cli_effort_choices(subagent_cli).is_empty();
@@ -2771,38 +2766,30 @@ impl AurisApp {
             "Composer subagent reasoning effort (director stays fixed at Medium)"
         };
 
-        let subagent_dropdown = div()
-            .min_w_0()
-            .flex_shrink_0()
-            .debug_selector(|| "workshop-subagent-cli".to_owned())
-            .child(
-                Button::new("workshop-subagent-cli", subagent_label)
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .icon_after(IconName::ChevronDown)
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        this.workshop_subagent_cli_menu(event.position(), is_ja);
-                        cx.notify();
-                    })),
-            );
+        let subagent_dropdown = div().min_w_0().flex_shrink_0().child(
+            Button::new("workshop-subagent-cli", subagent_label)
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    this.workshop_subagent_cli_menu(event.position(), is_ja);
+                    cx.notify();
+                })),
+        );
 
-        let effort_dropdown = div()
-            .min_w_0()
-            .flex_shrink_0()
-            .debug_selector(|| "workshop-composer-effort".to_owned())
-            .child(
-                Button::new("workshop-composer-effort", effort_label)
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .icon_after(IconName::ChevronDown)
-                    .tooltip(effort_tip)
-                    .disabled(!effort_supported)
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        let cli = this.agent_terminal.selected_cli;
-                        this.open_composer_effort_menu(event.position(), cli);
-                        cx.notify();
-                    })),
-            );
+        let effort_dropdown = div().min_w_0().flex_shrink_0().child(
+            Button::new("workshop-composer-effort", effort_label)
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .tooltip(effort_tip)
+                .disabled(!effort_supported)
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                    let cli = this.agent_terminal.selected_cli;
+                    this.open_composer_effort_menu(event.position(), cli);
+                    cx.notify();
+                })),
+        );
 
         let settings_btn = Button::icon_only("workshop-model-settings", IconName::Settings)
             .ghost()
@@ -2822,15 +2809,13 @@ impl AurisApp {
                 }))
         });
 
-        let send_btn = div().debug_selector(|| "workshop-send".to_owned()).child(
-            Button::new("workshop-send", self.t(Key::WorkshopSend))
-                .primary()
-                .size(ControlSize::Small)
-                .disabled(!can_send)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.workshop_submit_chat(cx);
-                })),
-        );
+        let send_btn = Button::new("workshop-send", self.t(Key::WorkshopSend))
+            .primary()
+            .size(ControlSize::Small)
+            .disabled(!can_send)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.workshop_submit_chat(cx);
+            }));
 
         let controls_row = div()
             .w_full()
