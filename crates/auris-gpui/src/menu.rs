@@ -834,6 +834,11 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                             actions::OpenInOpenCodeDesktop,
                             "window.open_opencode_desktop",
                         ),
+                        command(
+                            t(Key::CmdOpenInT3Code),
+                            actions::OpenInT3Code,
+                            "window.open_t3_code",
+                        ),
                         MenuRow::Separator,
                         command(
                             t(Key::CmdOpenInCodexCli),

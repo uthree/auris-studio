@@ -654,6 +654,8 @@ pub enum ExternalAgentApp {
     AntigravityDesktop,
     /// OpenCode Desktop app (`opencode://open-project?directory=...`).
     OpenCodeDesktop,
+    /// T3 Code desktop app (`t3 app` + `t3 thread start`).
+    T3Code,
     /// OpenAI Codex CLI opened in a fresh terminal window (`codex <prompt>`).
     CodexCli,
     /// Anthropic Claude Code CLI opened in a fresh terminal window (`claude --mcp-config ... <prompt>`).
@@ -666,11 +668,12 @@ pub enum ExternalAgentApp {
 
 impl ExternalAgentApp {
     /// All supported external agents in priority order (desktop apps first, then CLIs).
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::CodexDesktop,
         Self::ClaudeDesktop,
         Self::AntigravityDesktop,
         Self::OpenCodeDesktop,
+        Self::T3Code,
         Self::CodexCli,
         Self::ClaudeCodeCli,
         Self::AntigravityCli,
@@ -684,6 +687,7 @@ impl ExternalAgentApp {
             Self::ClaudeDesktop => "Claude Desktop",
             Self::AntigravityDesktop => "Antigravity Desktop",
             Self::OpenCodeDesktop => "OpenCode Desktop",
+            Self::T3Code => "T3 Code",
             Self::CodexCli => "Codex CLI",
             Self::ClaudeCodeCli => "Claude Code (CLI)",
             Self::AntigravityCli => "Antigravity CLI",

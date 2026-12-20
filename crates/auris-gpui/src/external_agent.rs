@@ -1,7 +1,7 @@
 //! Launch an external coding agent — either a desktop GUI app (Codex Desktop, Claude Desktop,
-//! Antigravity Desktop, OpenCode Desktop) or a CLI in a fresh terminal window (Codex CLI, Claude
-//! Code, Antigravity CLI, OpenCode CLI) — bound to the currently open Auris Studio project tab
-//! over `auris-mcp --live`.
+//! Antigravity Desktop, OpenCode Desktop, T3 Code) or a CLI in a fresh terminal window (Codex
+//! CLI, Claude Code, Antigravity CLI, OpenCode CLI) — bound to the currently open Auris Studio
+//! project tab over `auris-mcp --live`.
 
 use std::path::{Path, PathBuf};
 
@@ -18,6 +18,7 @@ pub(crate) struct ConfiguredCliPaths<'a> {
     pub(crate) claude: &'a str,
     pub(crate) antigravity: &'a str,
     pub(crate) opencode: &'a str,
+    pub(crate) t3: &'a str,
 }
 
 /// Snapshot of the open Auris Studio tab handed off to an external coding agent.
@@ -60,6 +61,18 @@ pub(crate) enum LaunchPlan {
         /// Deep-link URL to hand to the OS.
         url: String,
         /// Handoff prompt copied to clipboard as a backup.
+        clipboard_prompt: String,
+    },
+    /// Open a project and start a new thread in T3 Code via its bundled `t3` CLI
+    /// (`t3 project add` → `t3 app` → `t3 thread start --generate-title <dir> -`).
+    LaunchT3Code {
+        /// Path to the `t3` CLI launcher (`t3.cmd` / `t3.exe` / `t3`).
+        program: PathBuf,
+        /// Workspace directory to register and open as a T3 Code project.
+        workspace_dir: PathBuf,
+        /// Clean project title used when registering a new T3 Code project.
+        project_title: String,
+        /// Handoff prompt fed via stdin to `t3 thread start` and copied to clipboard as backup.
         clipboard_prompt: String,
     },
     /// Open a fresh OS terminal window in `workspace_dir` and start an interactive CLI session
@@ -191,6 +204,16 @@ pub(crate) fn build_launch_plan(
                 clipboard_prompt: prompt,
             })
         }
+        ExternalAgentApp::T3Code => {
+            let program = find_t3_cli(paths.t3)?;
+            let project_title = sanitize_t3_project_title(&ctx.title);
+            Ok(LaunchPlan::LaunchT3Code {
+                program,
+                workspace_dir: ctx.workspace_dir.clone(),
+                project_title,
+                clipboard_prompt: prompt,
+            })
+        }
         ExternalAgentApp::CodexCli => {
             let program = find_codex_launcher(paths.codex)?;
             Ok(LaunchPlan::SpawnTerminal {
@@ -306,6 +329,12 @@ pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> 
                 .map(PathBuf::from);
             Some(resolve_opencode_mcp_config_path(xdg.as_deref(), &home))
         }
+        ExternalAgentApp::T3Code => {
+            let t3_home = std::env::var_os("T3CODE_HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from);
+            Some(resolve_t3_code_mcp_config_path(t3_home.as_deref(), &home))
+        }
         ExternalAgentApp::ClaudeCodeCli => unreachable!(),
     }
 }
@@ -413,6 +442,15 @@ fn resolve_opencode_mcp_config_path(xdg_config_home: Option<&Path>, home: &Path)
     base.join("opencode").join("opencode.json")
 }
 
+/// Resolves T3 Code's global `settings.json` (`$T3CODE_HOME/userdata/settings.json` when
+/// `T3CODE_HOME` is set, otherwise `~/.t3/userdata/settings.json`).
+fn resolve_t3_code_mcp_config_path(t3code_home: Option<&Path>, home: &Path) -> PathBuf {
+    let base = t3code_home
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".t3"));
+    base.join("userdata").join("settings.json")
+}
+
 /// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s MCP config file without
 /// clobbering any existing user entries.
 pub(crate) fn ensure_mcp_registered(
@@ -442,6 +480,7 @@ pub(crate) fn ensure_mcp_registered_at(
         ExternalAgentApp::OpenCodeDesktop | ExternalAgentApp::OpenCodeCli => {
             upsert_opencode_json_mcp(path, mcp_bin)
         }
+        ExternalAgentApp::T3Code => upsert_t3_code_json_mcp(path, mcp_bin),
         ExternalAgentApp::ClaudeCodeCli => write_claude_cli_mcp_file(path, mcp_bin),
     }
 }
@@ -572,6 +611,48 @@ fn upsert_opencode_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistratio
         serde_json::json!({
             "type": "local",
             "command": [mcp_bin, "--live"]
+        }),
+    );
+    let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+    write_atomic(path, &bytes)?;
+    Ok(McpRegistration::Registered)
+}
+
+/// Registers `auris-live` in T3 Code's `userdata/settings.json` using T3 Code's stdio transport
+/// schema (`mcpServers["auris-live"] = { enabled, transport: { type: "stdio", command, args, env } }`).
+fn upsert_t3_code_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
+    let mut root: serde_json::Value = match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({}),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("Invalid JSON in {}: {error}", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let Some(obj) = root.as_object_mut() else {
+        return Err(format!("{} must contain a JSON object", path.display()));
+    };
+    let servers = obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(servers_obj) = servers.as_object_mut() else {
+        return Err(format!(
+            "mcpServers in {} must be a JSON object",
+            path.display()
+        ));
+    };
+    if servers_obj.contains_key("auris-live") || servers_obj.contains_key("auris_live") {
+        return Ok(McpRegistration::AlreadyConfigured);
+    }
+    servers_obj.insert(
+        "auris-live".into(),
+        serde_json::json!({
+            "enabled": true,
+            "transport": {
+                "type": "stdio",
+                "command": mcp_bin,
+                "args": ["--live"],
+                "env": []
+            }
         }),
     );
     let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
@@ -947,6 +1028,159 @@ fn find_opencode_cli(configured: &str) -> Result<PathBuf, String> {
     Err("Could not find `opencode` CLI. Install OpenCode or set the OpenCode path in Settings → Agent.".into())
 }
 
+fn find_t3_cli(configured: &str) -> Result<PathBuf, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "Configured T3 Code CLI path '{}' does not exist",
+            path.display()
+        ));
+    }
+    if let Some(env_cli) = std::env::var_os("T3CODE_CLI_PATH") {
+        let candidate = PathBuf::from(env_cli);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    let bin_names: &[&str] = if cfg!(windows) {
+        &["t3.cmd", "t3.exe"]
+    } else {
+        &["t3"]
+    };
+    for bin_name in bin_names {
+        if let Some(found) = find_on_path(bin_name) {
+            return Ok(found);
+        }
+    }
+    if let Some(t3_home) = std::env::var_os("T3CODE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+    {
+        for bin_name in bin_names {
+            let candidate = t3_home.join("bin").join(bin_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if let Some(home) = user_home_dir() {
+        for bin_name in bin_names {
+            let candidate = home.join(".t3").join("bin").join(bin_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(
+        "Could not find `t3` CLI. Install T3 Code and open it once to install the `t3` command."
+            .into(),
+    )
+}
+
+/// Strips the `" — Auris Studio"` window suffix and shell-hostile characters from a window title
+/// before passing it to `t3 project add --title`.
+fn sanitize_t3_project_title(window_title: &str) -> String {
+    let stripped = window_title
+        .trim()
+        .strip_suffix("— Auris Studio")
+        .unwrap_or(window_title)
+        .trim();
+    stripped
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn configure_hidden_command(cmd: &mut std::process::Command) {
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+/// Runs `t3 project add` → `t3 app` → `t3 thread start --generate-title <dir> -` on a background
+/// thread so Auris Studio's UI never blocks while T3 Code boots or starts the thread.
+fn spawn_t3_code_thread(
+    program: PathBuf,
+    workspace_dir: PathBuf,
+    project_title: String,
+    prompt: String,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("auris-t3-launch".into())
+        .spawn(move || {
+            use std::io::Write;
+
+            // 1. Register the project directory if T3 Code does not know it yet (idempotent).
+            let mut add = std::process::Command::new(&program);
+            add.arg("project").arg("add");
+            if !project_title.is_empty() {
+                add.arg("--title").arg(&project_title);
+            }
+            add.arg(&workspace_dir);
+            configure_hidden_command(&mut add);
+            let _ = add.output();
+
+            // 2. Open / focus the project in the T3 Code desktop app (starts T3 Code if closed).
+            let mut app = std::process::Command::new(&program);
+            app.arg("app").arg(&workspace_dir);
+            configure_hidden_command(&mut app);
+            if let Err(error) = app.output() {
+                log::warn!("T3 Code `t3 app` failed: {error}");
+            }
+
+            // 3. Start a new thread with the UTF-8 handoff prompt delivered via stdin (`-`).
+            // Retry briefly in case T3 Code's local server is still cold-starting.
+            let mut last_error = String::new();
+            for attempt in 0..8 {
+                let mut start = std::process::Command::new(&program);
+                start
+                    .arg("thread")
+                    .arg("start")
+                    .arg("--generate-title")
+                    .arg(&workspace_dir)
+                    .arg("-");
+                configure_hidden_command(&mut start);
+                start.stdin(std::process::Stdio::piped());
+                match start.spawn() {
+                    Ok(mut child) => {
+                        if let Some(mut stdin) = child.stdin.take() {
+                            let _ = stdin.write_all(prompt.as_bytes());
+                        }
+                        match child.wait_with_output() {
+                            Ok(output) if output.status.success() => return,
+                            Ok(output) => {
+                                last_error =
+                                    String::from_utf8_lossy(&output.stderr).trim().to_string();
+                            }
+                            Err(error) => last_error = error.to_string(),
+                        }
+                    }
+                    Err(error) => last_error = error.to_string(),
+                }
+                if attempt < 7 {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                }
+            }
+            if !last_error.is_empty() {
+                log::warn!("T3 Code `t3 thread start` failed: {last_error}");
+            }
+        })
+        .map(|_| ())
+        .map_err(|error| format!("Could not start T3 Code launcher thread ({error})"))
+}
+
 fn user_home_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("USERPROFILE")
@@ -1059,6 +1293,7 @@ impl AurisApp {
             claude: &self.settings.agent.claude_path,
             antigravity: &self.settings.agent.antigravity_path,
             opencode: &self.settings.agent.opencode_path,
+            t3: "",
         };
         let claude_cfg = (app == ExternalAgentApp::ClaudeCodeCli)
             .then_some(mcp_config_path.as_deref())
@@ -1084,6 +1319,15 @@ impl AurisApp {
                 cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt));
                 cx.open_url(&url);
                 Ok(())
+            }
+            LaunchPlan::LaunchT3Code {
+                program,
+                workspace_dir,
+                project_title,
+                clipboard_prompt,
+            } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt.clone()));
+                spawn_t3_code_thread(program, workspace_dir, project_title, clipboard_prompt)
             }
             LaunchPlan::SpawnTerminal {
                 slug,
@@ -1219,21 +1463,25 @@ mod tests {
         let fake_claude = dir.path().join("claude.exe");
         let fake_agy = dir.path().join("agy.exe");
         let fake_opencode = dir.path().join("opencode.exe");
+        let fake_t3 = dir.path().join("t3.cmd");
         let claude_mcp = dir.path().join("claude-mcp.json");
         std::fs::write(&fake_codex, b"").unwrap();
         std::fs::write(&fake_claude, b"").unwrap();
         std::fs::write(&fake_agy, b"").unwrap();
         std::fs::write(&fake_opencode, b"").unwrap();
+        std::fs::write(&fake_t3, b"").unwrap();
 
         let codex_s = fake_codex.to_string_lossy().into_owned();
         let claude_s = fake_claude.to_string_lossy().into_owned();
         let agy_s = fake_agy.to_string_lossy().into_owned();
         let opencode_s = fake_opencode.to_string_lossy().into_owned();
+        let t3_s = fake_t3.to_string_lossy().into_owned();
         let paths = ConfiguredCliPaths {
             codex: &codex_s,
             claude: &claude_s,
             antigravity: &agy_s,
             opencode: &opencode_s,
+            t3: &t3_s,
         };
         let ctx = sample_ctx(true, Language::Japanese);
 
@@ -1307,6 +1555,24 @@ mod tests {
         assert_eq!(slug, "opencode");
         assert_eq!(program, fake_opencode);
         assert_eq!(args_before_prompt, vec!["--prompt"]);
+
+        // T3 Code
+        let mut t3_ctx = ctx.clone();
+        t3_ctx.title = "Midnight Express — Auris Studio".into();
+        let t3 = build_launch_plan(ExternalAgentApp::T3Code, &t3_ctx, paths, None).unwrap();
+        let LaunchPlan::LaunchT3Code {
+            program,
+            workspace_dir,
+            project_title,
+            clipboard_prompt,
+        } = t3
+        else {
+            panic!("expected LaunchT3Code for T3 Code");
+        };
+        assert_eq!(program, fake_t3);
+        assert_eq!(workspace_dir, t3_ctx.workspace_dir);
+        assert_eq!(project_title, "Midnight Express");
+        assert!(clipboard_prompt.contains("tab-42"));
     }
 
     #[test]
@@ -1497,6 +1763,54 @@ mod tests {
         assert_eq!(
             resolve_opencode_mcp_config_path(Some(xdg), home),
             xdg.join("opencode").join("opencode.json")
+        );
+    }
+
+    #[test]
+    fn t3_code_mcp_registration_and_path_resolution() {
+        let home = Path::new("/users/alice");
+        assert_eq!(
+            resolve_t3_code_mcp_config_path(None, home),
+            home.join(".t3").join("userdata").join("settings.json")
+        );
+        let custom = Path::new("/custom/t3");
+        assert_eq!(
+            resolve_t3_code_mcp_config_path(Some(custom), home),
+            custom.join("userdata").join("settings.json")
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("settings.json");
+        std::fs::write(
+            &cfg,
+            r#"{"favorites":[],"mcpServers":{"miloa":{"enabled":true,"transport":{"type":"http","url":"https://mcp.miloa.io/","headers":[]}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::T3Code, &cfg, r"C:\bin\auris-mcp.exe")
+                .unwrap(),
+            McpRegistration::Registered
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert!(parsed["favorites"].is_array());
+        assert_eq!(parsed["mcpServers"]["miloa"]["transport"]["type"], "http");
+        assert_eq!(
+            parsed["mcpServers"]["auris-live"],
+            serde_json::json!({
+                "enabled": true,
+                "transport": {
+                    "type": "stdio",
+                    "command": r"C:\bin\auris-mcp.exe",
+                    "args": ["--live"],
+                    "env": []
+                }
+            })
+        );
+        assert_eq!(
+            ensure_mcp_registered_at(ExternalAgentApp::T3Code, &cfg, r"C:\bin\auris-mcp.exe")
+                .unwrap(),
+            McpRegistration::AlreadyConfigured
         );
     }
 

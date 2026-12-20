@@ -688,6 +688,7 @@ impl AurisApp {
                         Self::on_open_in_antigravity_desktop,
                     ))
                     .on_action(Self::window_listener(cx, Self::on_open_in_opencode_desktop))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_t3_code))
                     .on_action(Self::window_listener(cx, Self::on_open_in_codex_cli))
                     .on_action(Self::window_listener(cx, Self::on_open_in_claude_code_cli))
                     .on_action(Self::window_listener(cx, Self::on_open_in_antigravity_cli))
@@ -4047,6 +4048,15 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) {
         self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeDesktop, cx);
+    }
+
+    fn on_open_in_t3_code(
+        &mut self,
+        _: &actions::OpenInT3Code,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::T3Code, cx);
     }
 
     fn on_open_in_codex_cli(

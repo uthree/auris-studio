@@ -228,6 +228,8 @@ actions!(
         OpenInAntigravityDesktop,
         /// Open OpenCode Desktop in a new session bound to this open Auris Studio project.
         OpenInOpenCodeDesktop,
+        /// Open T3 Code in a new thread bound to this open Auris Studio project.
+        OpenInT3Code,
         /// Open Codex CLI in a new terminal window bound to this open Auris Studio project.
         OpenInCodexCli,
         /// Open Claude Code CLI in a new terminal window bound to this open Auris Studio project.
@@ -619,6 +621,7 @@ bindable! {
         "window.open_claude_desktop",      MenuWindow, CmdOpenInClaudeDesktop,      "" => OpenInClaudeDesktop;
         "window.open_antigravity_desktop", MenuWindow, CmdOpenInAntigravityDesktop, "" => OpenInAntigravityDesktop;
         "window.open_opencode_desktop",    MenuWindow, CmdOpenInOpenCodeDesktop,    "" => OpenInOpenCodeDesktop;
+        "window.open_t3_code",             MenuWindow, CmdOpenInT3Code,             "" => OpenInT3Code;
         "window.open_codex_cli",           MenuWindow, CmdOpenInCodexCli,           "" => OpenInCodexCli;
         "window.open_claude_code_cli",     MenuWindow, CmdOpenInClaudeCodeCli,      "" => OpenInClaudeCodeCli;
         "window.open_antigravity_cli",     MenuWindow, CmdOpenInAntigravityCli,     "" => OpenInAntigravityCli;

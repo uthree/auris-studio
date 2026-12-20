@@ -66,6 +66,9 @@ desktop GUI app or interactive CLI terminal window already targeting the current
   if missing, copies the starter prompt, and opens `antigravity://open?prompt=...`.
 - **Open in OpenCode Desktop** — registers `auris-live` in `~/.config/opencode/opencode.json`
   if missing, copies the starter prompt, and opens `opencode://open-project?directory=...`.
+- **Open in T3 Code** — registers `auris-live` in `~/.t3/userdata/settings.json` if missing,
+  copies the starter prompt, opens the project via `t3 app`, and starts a new thread via
+  `t3 thread start --generate-title <project-folder> -`.
 - **Open in Codex CLI** — registers `auris-live` in `~/.codex/config.toml` if missing and opens a
   new OS terminal window in the project folder running `codex "<starter prompt>"`.
 - **Open in Claude Code (CLI)** — writes a dedicated `claude-mcp.json` pointing at
