@@ -650,6 +650,12 @@ impl BridgeClient {
             cmd.stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+            }
             if let Some(file) = &self.endpoint_file {
                 cmd.env(BRIDGE_FILE_ENV, file);
             }

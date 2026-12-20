@@ -112,7 +112,45 @@ impl ServerHandler for LiveAurisMcp {
                 ContentBlock::text(error),
             ]))),
         };
-        crate::recover_argument_error(result, &name, known, Some(&arguments))
+        recover_live_argument_error(result, &name, known)
+    }
+}
+
+/// Live-mode counterpart of `recover_argument_error`: never consults the saved-file schema
+/// (which requires `project`), since `toolbox::live_agent::command` already attaches the exact
+/// live field hint.
+fn recover_live_argument_error(
+    result: Result<CallToolResponse, ErrorData>,
+    name: &str,
+    known: bool,
+) -> Result<CallToolResponse, ErrorData> {
+    let guidance = || {
+        format!(
+            "Call tool_help with name '{name}' for exact fields and examples, then correct the arguments."
+        )
+    };
+    match result {
+        Err(error) if known && error.code == rmcp::model::ErrorCode::INVALID_PARAMS => {
+            Ok(CallToolResult::error(vec![ContentBlock::text(format!(
+                "Invalid arguments for {name}: {}. {}",
+                error.message,
+                guidance()
+            ))])
+            .into())
+        }
+        Ok(CallToolResponse::Complete(mut result))
+            if known
+                && result.is_error == Some(true)
+                && result
+                    .content
+                    .iter()
+                    .filter_map(|content| content.as_text())
+                    .any(|content| content.text.starts_with("Invalid arguments")) =>
+        {
+            result.content.push(ContentBlock::text(guidance()));
+            Ok(result.into())
+        }
+        other => other,
     }
 }
 
@@ -620,7 +658,30 @@ mod tests {
         let saved_path = saved_ctx["window"]["project_path"].as_str().unwrap();
         assert!(std::path::Path::new(saved_path).is_file());
 
-        // 6. tool_help works locally for live_transport too
+        // 6. Invalid live arguments never ask for saved-file `project` field
+        let bad_read = client
+            .call_tool(
+                CallToolRequestParams::new("read_notes").with_arguments(
+                    serde_json::json!({ "clip": 1 })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_read.is_error, Some(true));
+        let bad_text: String = bad_read
+            .content
+            .iter()
+            .filter_map(|c| c.as_text())
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!bad_text.contains("arguments.project"), "{bad_text}");
+        assert!(bad_text.contains("tool_help"), "{bad_text}");
+
+        // 7. tool_help works locally for live_transport too
         let help_res = client
             .call_tool(
                 CallToolRequestParams::new("tool_help").with_arguments(
