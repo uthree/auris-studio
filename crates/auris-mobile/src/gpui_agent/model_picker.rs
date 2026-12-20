@@ -82,7 +82,9 @@ impl Picker {
         };
         let result = match receiver.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Model discovery stopped".into()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(Key::AgentDiscoveryStopped.get(ui_language()).into())
+            }
             Ok(result) => result.and_then(|line| model_search::parse_model_list(&line)),
         };
         self.pending = None;

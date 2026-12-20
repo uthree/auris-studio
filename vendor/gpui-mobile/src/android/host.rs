@@ -422,6 +422,7 @@ pub fn motion_event(action: u32, action_index: usize, pointers: &[Pointer]) -> b
 pub fn key(key_code: i32, action: i32, meta_state: i32) {
     let unicode_char = super::jni::unicode_char_for_key_event(key_code, action, meta_state);
     post(Command::Key(AndroidKeyEvent {
+        is_held: false,
         key_code,
         action,
         meta_state,

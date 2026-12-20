@@ -1060,7 +1060,7 @@ impl PianoRoll {
             self.show_voice_notice(title, Key::MobileZipMissing.get(lang).into(), cx);
             return;
         };
-        self.document_transfer = Some(Key::MobileZipReading.get(lang));
+        self.document_transfer = Some(Key::MobileZipReading);
         cx.notify();
         cx.spawn(async move |view, cx| {
             let text = cx
@@ -1105,7 +1105,7 @@ impl PianoRoll {
                 let receiver = crate::gpui_project_picker::request_dictionary(staging.path())?;
                 Some((staging, receiver))
             };
-            view.document_transfer = Some(Key::JapaneseDictionaryHeading.get(ui_language()));
+            view.document_transfer = Some(Key::JapaneseDictionaryHeading);
             let executor = cx.background_executor().clone();
             cx.spawn(async move |view, cx| {
                 let result = async {
@@ -1644,7 +1644,7 @@ impl PianoRoll {
             return;
         }
         self.singer.menu = Menu::Hidden;
-        self.document_transfer = Some(Key::SingerCoreRemoving.get(ui_language()));
+        self.document_transfer = Some(Key::SingerCoreRemoving);
         cx.notify();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -1702,7 +1702,7 @@ impl PianoRoll {
             .to_owned();
         let staging = tempfile::tempdir()?;
         let receiver = crate::gpui_project_picker::request_voice(staging.path())?;
-        self.document_transfer = Some(Key::SingerImportingFolder.get(ui_language()));
+        self.document_transfer = Some(Key::SingerImportingFolder);
         self.message = None;
         cx.notify();
         let executor = cx.background_executor().clone();

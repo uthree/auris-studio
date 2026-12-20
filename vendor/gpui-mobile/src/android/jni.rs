@@ -615,6 +615,7 @@ fn process_input_events(app: &AndroidApp) {
                             }
 
                             let key_event = crate::android::AndroidKeyEvent {
+                                is_held: key_event.repeat_count() > 0,
                                 key_code: key_code as i32,
                                 action,
                                 meta_state: meta_state as i32,

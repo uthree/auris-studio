@@ -1,11 +1,17 @@
 param(
     [Parameter(Mandatory)][ValidateSet('arm64-v8a', 'x86_64')][string] $Abi,
+    [switch] $Release,
+    [string] $BundletoolJar,
     [string] $VoicevoxCoreRoot,
     [string] $DictionaryRoot
 )
 
 $ErrorActionPreference = 'Stop'
 if (!$env:ANDROID_NDK_HOME) { throw 'Set ANDROID_NDK_HOME to the Android NDK directory.' }
+if ($BundletoolJar) {
+    if (!$Release) { throw 'Bundle generation requires -Release.' }
+    $BundletoolJar = (Resolve-Path -LiteralPath $BundletoolJar).Path
+}
 $target = if ($Abi -eq 'arm64-v8a') { 'aarch64-linux-android' } else { 'x86_64-linux-android' }
 $bin = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/windows-x86_64/bin'
 $key = $target.Replace('-', '_')
@@ -36,13 +42,16 @@ try {
     if (!$DictionaryRoot) {
         Write-Warning 'No NAIST dictionary. Kanji reading and Japanese accent analysis are unavailable. Run tools/fetch-dictionary.ps1 to include it.'
     }
-    cargo build --locked -p auris-mobile --features gpui-experiment --target $target
+    $profile = if ($Release) { 'release' } else { 'dev' }
+    $folder = if ($Release) { 'release' } else { 'debug' }
+    $suffix = if ($Release) { '-release-unsigned' } else { '' }
+    cargo build --locked -p auris-mobile --features gpui-experiment --target $target --profile $profile
     if ($LASTEXITCODE) { throw "Cargo failed for $target." }
     $base = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
-    $library = Join-Path $base "$target/debug/libauris_mobile.so"
-    & "$PSScriptRoot/package-android.ps1" -Gpui -Abi $Abi -NativeLibrary $library -DictionaryRoot $DictionaryRoot -VoicevoxCoreRoot $VoicevoxCoreRoot
-    # A valid signature alone does not prove that the app can load its worker or notices.
-    $apk = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "target/mobile-probe/apk/AurisGpui-$Abi.apk").Path)
+    $library = Join-Path $base "$target/$folder/libauris_mobile.so"
+    & "$PSScriptRoot/package-android.ps1" -Gpui -Release:$Release -Abi $Abi -NativeLibrary $library -DictionaryRoot $DictionaryRoot -VoicevoxCoreRoot $VoicevoxCoreRoot
+    # Building the native library alone does not prove that the app can load its worker or notices.
+    $apk = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "target/mobile-probe/apk/AurisGpui-$Abi$suffix.apk").Path)
     try {
         $expected = @('classes.dex', "lib/$Abi/libauris_mobile.so", "lib/$Abi/libauris_drum_probe.so",
             'resources.arsc', 'assets/auris-notices.json', 'assets/ogg-vorbis.txt')
@@ -63,6 +72,9 @@ try {
         if ($apk.Entries.FullName -match '(?i)[.]clap(?:/|$)') { throw 'Unexpected packaged CLAP plugin.' }
     } finally {
         $apk.Dispose()
+    }
+    if ($BundletoolJar) {
+        & "$PSScriptRoot/build-android-bundle.ps1" -Abi $Abi -BundletoolJar $BundletoolJar
     }
 } finally {
     foreach ($name in $previous.Keys) {

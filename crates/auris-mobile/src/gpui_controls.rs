@@ -1,4 +1,7 @@
 use crate::gpui_roll::ui_language;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/drum_map_label.rs"]
+mod drum_map_label;
 #[path = "../../auris-gpui/src/track_sound.rs"]
 mod track_sound;
 use auris_i18n::{Key, messages};
@@ -97,7 +100,13 @@ impl Panel {
             || (next == Self::Performance && self.performance_detail())
     }
 
-    pub(super) const ALL: [Self; 4] = [Self::Roll, Self::Tracks, Self::Sound, Self::Parameters];
+    pub(super) const ALL: [Self; 5] = [
+        Self::Roll,
+        Self::Tracks,
+        Self::Sound,
+        Self::Parameters,
+        Self::Mixer,
+    ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -313,6 +322,11 @@ impl PianoRoll {
         self.arrangement.tuning_open = false;
         self.grid.cancel_paste();
         if self.panel != panel {
+            #[cfg(target_os = "android")]
+            if self.panel == Panel::Recording {
+                self.release_take_keys();
+            }
+            self.soundfonts.removing = None;
             if matches!(
                 self.panel,
                 Panel::Roll | Panel::Arrangement | Panel::Harmony
@@ -322,7 +336,10 @@ impl PianoRoll {
             }
             #[cfg(target_os = "android")]
             {
+                self.arrangement.input_picker = None;
                 self.pins = Default::default();
+                self.midi.learning = None;
+                self.drum_analysis.picker = None;
             }
             self.ignore_menu = None;
             if self.panel == Panel::History
@@ -338,7 +355,9 @@ impl PianoRoll {
                 }
                 self.watch_signal_flow(panel == Panel::SignalFlow);
                 self.leave_graph_mixer_subpanel(panel);
-                if self.panel == Panel::Arrangement {
+                if matches!(self.panel, Panel::Arrangement | Panel::Tracks)
+                    || (matches!(self.panel, Panel::Roll | Panel::Mixer) && self.split_arrangement)
+                {
                     self.spectrograms.cancel_render();
                 }
                 if self.panel == Panel::TrackColor {
@@ -355,6 +374,10 @@ impl PianoRoll {
             }
             self.arrangement.automation.cancel_drag();
             self.lane_page = None;
+            #[cfg(target_os = "android")]
+            {
+                self.expanded_lane = None;
+            }
             self.envelope_drag = None;
             // Detail lists have their own scroll state. Return to the edited row.
             if !self.panel.keeps_inspector_position(panel) {
@@ -483,10 +506,6 @@ impl PianoRoll {
             return content.into_any_element();
         };
         #[cfg(target_os = "android")]
-        let add_bus = Some(super::routing::add_bus_button(cx));
-        #[cfg(not(target_os = "android"))]
-        let add_bus: Option<Stateful<Div>> = None;
-        #[cfg(target_os = "android")]
         let content = content.when(self.panel == Panel::Sound, |content| {
             content.children(self.singer.active_job(editor, cx))
         });
@@ -495,60 +514,7 @@ impl PianoRoll {
             Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),
             Panel::Layer => content.child(Self::layer_controls(self.layer_drag, editor, cx)),
             Panel::Tracks => content
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(6.))
-                        .children(
-                            [
-                                (
-                                    "add-track",
-                                    auris_i18n::Key::MobileTrack.get(ui_language()),
-                                    false,
-                                ),
-                                (
-                                    "add-drums",
-                                    auris_i18n::Key::MobileDrums.get(ui_language()),
-                                    true,
-                                ),
-                            ]
-                            .map(|(id, label, drum)| {
-                                button(id, label).on_click(cx.listener(move |view, _, _, cx| {
-                                    let add = |editor: &mut Editor| {
-                                        let count = editor.project().tracks.len() + 1;
-                                        let name = if drum {
-                                            auris_i18n::messages::new_drum_track_name(
-                                                ui_language(),
-                                                count,
-                                            )
-                                        } else {
-                                            auris_i18n::messages::new_track_name(
-                                                ui_language(),
-                                                count,
-                                            )
-                                        };
-                                        editor.add_named_track(drum, &name)
-                                    };
-                                    #[cfg(target_os = "android")]
-                                    view.edit_drum_source(add, cx);
-                                    #[cfg(not(target_os = "android"))]
-                                    view.edit(add, cx);
-                                }))
-                            }),
-                        )
-                        .children(add_bus)
-                        .child(
-                            button("open-mixer", auris_i18n::Key::Mixer.get(ui_language()))
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.master_mixer = false;
-                                    view.show_panel(Panel::Mixer, cx);
-                                })),
-                        )
-                        .children(drum_panel_button(editor, cx))
-                        .children(singer_track_button(cx))
-                        .children(midi_panel_button(cx)),
-                )
+                .child(track_toolbar(editor, true, cx))
                 .children(editor.track_rows().enumerate().map(|(index, track)| {
                     let row =
                         div()
@@ -559,6 +525,7 @@ impl PianoRoll {
                             .child(track_header(
                                 editor,
                                 &track,
+                                None,
                                 index,
                                 cx,
                                 #[cfg(target_os = "android")]
@@ -794,7 +761,14 @@ impl PianoRoll {
                 cx,
             )),
             #[cfg(target_os = "android")]
-            Panel::DrumLanes => content.child(drum_controls(editor, self.lane_page, cx)),
+            Panel::DrumLanes => content.child(drum_controls(
+                editor,
+                self.lane_page,
+                self.expanded_lane,
+                self.midi.learning.is_some(),
+                self.drum_analysis.picker.as_ref(),
+                cx,
+            )),
             #[cfg(target_os = "android")]
             Panel::Recording => {
                 content
@@ -876,9 +850,83 @@ impl PianoRoll {
     }
 }
 
-fn track_header(
+pub(super) fn track_toolbar(editor: &Editor, list: bool, cx: &Context<PianoRoll>) -> Div {
+    #[cfg(target_os = "android")]
+    let add_bus = Some(super::routing::add_bus_button(cx));
+    #[cfg(not(target_os = "android"))]
+    let add_bus: Option<Stateful<Div>> = None;
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button(
+                "track-layout",
+                if list {
+                    Key::HistoryTimeline
+                } else {
+                    Key::MobileTrackList
+                }
+                .get(ui_language()),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                #[cfg(target_os = "android")]
+                {
+                    view.arrangement.input_picker = None;
+                }
+                view.arrangement.track_list = !list;
+                cx.notify();
+            })),
+        )
+        .children(
+            [
+                (
+                    "add-track",
+                    auris_i18n::Key::MobileTrack.get(ui_language()),
+                    false,
+                ),
+                (
+                    "add-drums",
+                    auris_i18n::Key::MobileDrums.get(ui_language()),
+                    true,
+                ),
+            ]
+            .map(|(id, label, drum)| {
+                button(id, label).on_click(cx.listener(move |view, _, _, cx| {
+                    let add = |editor: &mut Editor| {
+                        let count = editor.project().tracks.len() + 1;
+                        let name = if drum {
+                            auris_i18n::messages::new_drum_track_name(ui_language(), count)
+                        } else {
+                            auris_i18n::messages::new_track_name(ui_language(), count)
+                        };
+                        editor.add_named_track(drum, &name)
+                    };
+                    #[cfg(target_os = "android")]
+                    view.edit_drum_source(add, cx);
+                    #[cfg(not(target_os = "android"))]
+                    view.edit(add, cx);
+                }))
+            }),
+        )
+        .children(add_bus)
+        .child(
+            button("open-mixer", auris_i18n::Key::Mixer.get(ui_language())).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.master_mixer = false;
+                    view.show_panel(Panel::Mixer, cx);
+                },
+            )),
+        )
+        .children(drum_panel_button(editor, cx))
+        .children(singer_track_button(cx))
+        .children(midi_panel_button(cx))
+}
+
+pub(super) fn track_header(
     editor: &Editor,
     track: &crate::editor::TrackRow<'_>,
+    timeline_stacked: Option<bool>,
     index: usize,
     cx: &Context<PianoRoll>,
     #[cfg(target_os = "android")] badge: Option<Div>,
@@ -888,6 +936,7 @@ fn track_header(
     let lang = ui_language();
     #[cfg(not(target_os = "android"))]
     let badge: Option<Div> = None;
+    let compact = timeline_stacked.unwrap_or(false);
     let sound = track_sound::label(
         session,
         id,
@@ -921,9 +970,9 @@ fn track_header(
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(4.))
         .rounded(px(8.))
-        .px(px(6.))
+        .px(px(4.))
         .py(px(4.))
         .bg(rgb(if selected { 0x214849 } else { 0x292e39 }))
         .child(
@@ -935,62 +984,78 @@ fn track_header(
         )
         .child(
             div()
-                .id(("track", index))
+                .flex()
                 .flex_1()
                 .min_w_0()
-                .flex()
-                .flex_col()
-                .justify_center()
-                .min_h(px(48.))
+                .items_center()
+                .gap(px(4.))
+                .when(compact, |row| row.flex_col().items_start())
                 .child(
                     div()
-                        .truncate()
-                        .child(format!("{}   {}", index + 1, track.name)),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .truncate()
-                        .text_color(rgb(if sound.is_unset() { 0xffbf66 } else { 0xb7c5d8 }))
-                        .child(sound.tooltip(lang)),
-                )
-                .children(badge)
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit(|editor| editor.select(index as i32), cx)
-                })),
-        )
-        .children(
-            [
-                (Key::MuteInitial, mixer.mute, "track-mute"),
-                (Key::SoloInitial, mixer.solo, "track-solo"),
-            ]
-            .into_iter()
-            .map(|(key, active, control)| {
-                button((control, index), key.get(lang))
-                    .w(px(44.))
-                    .h(px(44.))
-                    .justify_center()
-                    .when(active, |b| {
-                        b.bg(rgb(if key == Key::MuteInitial {
-                            0x923e49
-                        } else {
-                            0x886415
-                        }))
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit(
-                            |editor| {
-                                editor.select(index as i32)?;
-                                if key == Key::MuteInitial {
-                                    editor.set_mute(!active)
-                                } else {
-                                    editor.set_solo(!active)
-                                }
-                            },
-                            cx,
+                        .id(("track", index))
+                        .when(compact, |title| title.w_full())
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .justify_center()
+                        .min_h(px(48.))
+                        .child(
+                            div()
+                                .truncate()
+                                .child(format!("{}   {}", index + 1, track.name)),
                         )
-                    }))
-            }),
+                        .child(
+                            div()
+                                .text_sm()
+                                .truncate()
+                                .text_color(rgb(if sound.is_unset() { 0xffbf66 } else { 0xb7c5d8 }))
+                                .child(if timeline_stacked.is_some() {
+                                    sound.text(lang)
+                                } else {
+                                    sound.tooltip(lang)
+                                }),
+                        )
+                        .children(badge)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.edit(|editor| editor.select(index as i32), cx)
+                        })),
+                )
+                .child(
+                    div().flex().flex_shrink_0().gap(px(4.)).children(
+                        [
+                            (Key::MuteInitial, mixer.mute, "track-mute"),
+                            (Key::SoloInitial, mixer.solo, "track-solo"),
+                        ]
+                        .into_iter()
+                        .map(|(key, active, control)| {
+                            button((control, index), key.get(lang))
+                                .w(px(44.))
+                                .h(px(44.))
+                                .justify_center()
+                                .when(active, |b| {
+                                    b.bg(rgb(if key == Key::MuteInitial {
+                                        0x923e49
+                                    } else {
+                                        0x886415
+                                    }))
+                                })
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.edit(
+                                        |editor| {
+                                            editor.select(index as i32)?;
+                                            if key == Key::MuteInitial {
+                                                editor.set_mute(!active)
+                                            } else {
+                                                editor.set_solo(!active)
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                }))
+                        }),
+                    ),
+                ),
         )
 }
 
@@ -1067,6 +1132,28 @@ fn track_clips(editor: &Editor, playhead: Option<Ticks>, cx: &Context<PianoRoll>
     )
 }
 
+impl PianoRoll {
+    pub(super) fn apply_clip_join(
+        &mut self,
+        id: auris_session::prelude::ClipId,
+        cx: &mut Context<Self>,
+    ) {
+        let mut joined = None;
+        self.edit(
+            |editor| {
+                joined = editor.join_selected(id)?;
+                Ok(())
+            },
+            cx,
+        );
+        if let Some(count) = joined {
+            #[cfg(target_os = "android")]
+            self.grid.reset_score();
+            self.message = Some(messages::joined_clips(ui_language(), count).into());
+        }
+    }
+}
+
 pub(super) fn clip_actions(
     editor: &Editor,
     clip: ClipRow<'_>,
@@ -1095,19 +1182,7 @@ pub(super) fn clip_actions(
         );
         let apply = if selected.len() > 1 {
             apply.on_click(cx.listener(move |view, _, _, cx| {
-                let mut joined = None;
-                view.edit(
-                    |editor| {
-                        joined = editor.join_selected(id)?;
-                        Ok(())
-                    },
-                    cx,
-                );
-                if let Some(count) = joined {
-                    #[cfg(target_os = "android")]
-                    view.grid.reset_score();
-                    view.message = Some(messages::joined_clips(ui_language(), count).into());
-                }
+                view.apply_clip_join(id, cx);
             }))
         } else {
             apply.opacity(0.5)
@@ -1522,11 +1597,29 @@ pub(super) fn history_controls(cx: &Context<PianoRoll>) -> Div {
     history_controls_with(cx, |label| button(label, label))
 }
 
+#[cfg(target_os = "android")]
+impl PianoRoll {
+    pub(crate) fn agent_history_controls(&self, cx: &Context<Self>) -> Div {
+        let available = self.editor.as_ref().map_or([false; 2], |editor| {
+            [editor.session().can_undo(), editor.session().can_redo()]
+        });
+        history_buttons(cx, available, |label| button(label, label))
+    }
+}
+
 pub(super) fn history_controls_with(
     cx: &Context<PianoRoll>,
     make_button: impl Fn(&'static str) -> Stateful<Div>,
 ) -> Div {
-    div().flex().gap(px(6.)).children(
+    history_buttons(cx, [true; 2], make_button)
+}
+
+fn history_buttons(
+    cx: &Context<PianoRoll>,
+    available: [bool; 2],
+    make_button: impl Fn(&'static str) -> Stateful<Div>,
+) -> Div {
+    div().flex().flex_wrap().gap(px(6.)).children(
         [
             (
                 auris_i18n::Key::CmdUndo.get(ui_language()),
@@ -1534,8 +1627,14 @@ pub(super) fn history_controls_with(
             ),
             (auris_i18n::Key::CmdRedo.get(ui_language()), Editor::redo),
         ]
-        .map(|(label, action)| {
-            make_button(label).on_click(cx.listener(move |view, _, _, cx| {
+        .into_iter()
+        .zip(available)
+        .map(|((label, action), enabled)| {
+            let control = make_button(label);
+            if !enabled {
+                return control.opacity(0.45);
+            }
+            control.on_click(cx.listener(move |view, _, _, cx| {
                 view.edit(
                     |editor| {
                         action(editor);
@@ -1569,6 +1668,9 @@ fn drum_panel_button(_: &Editor, _: &Context<PianoRoll>) -> Option<AnyElement> {
 fn drum_controls(
     editor: &Editor,
     page: Option<(auris_session::prelude::TrackId, usize)>,
+    expanded: Option<(auris_session::prelude::TrackId, u64)>,
+    learning: bool,
+    picker: Option<&auris_session::DrumMapBook>,
     cx: &Context<PianoRoll>,
 ) -> Div {
     if !editor.is_drum() {
@@ -1578,8 +1680,71 @@ fn drum_controls(
     }
     let track = editor.track();
     let rows = editor.rows();
+    let lang = ui_language();
+    if let Some(book) = picker {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                button("map-back", Key::Cancel.get(lang)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.drum_analysis.picker = None;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                button("map-gm", Key::DrumEditorGmTemplate.get(lang)).on_click(cx.listener(
+                    move |view, _, _, cx| {
+                        view.apply_lane_map(
+                            track,
+                            auris_session::prelude::DrumMap::general_midi(),
+                            cx,
+                        );
+                    },
+                )),
+            )
+            .children(book.entries().iter().enumerate().map(|(index, entry)| {
+                let label = drum_map_label::label(entry, editor.session(), lang);
+                button(("saved-map", index), label).on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(entry) = view
+                        .drum_analysis
+                        .picker
+                        .as_ref()
+                        .and_then(|book| book.entries().get(index))
+                    {
+                        view.apply_lane_map(track, entry.map.clone(), cx);
+                    }
+                }))
+            }));
+    }
+    if learning {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(Key::MobileLearnWaiting.get(lang))
+            .child(
+                button("cancel-learn", Key::Cancel.get(lang)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        view.midi.learning = None;
+                        view.message = None;
+                        cx.notify();
+                    },
+                )),
+            );
+    }
+    let count = rows.len();
+    let lanes = editor.session().drum_lanes(track).unwrap_or_default();
     let next_note = (0..=127).find(|note| !rows.iter().any(|row| row.pitch == *note));
-    let (page, pages) = super::drum_page(track, page, rows.len(), 6);
+    // Undo and redo can move the expanded lane back across a page boundary.
+    let page = expanded
+        .filter(|(owner, _)| *owner == track)
+        .and_then(|(_, id)| Editor::lane_index(&rows, id))
+        .map(|index| (track, index / 6))
+        .or(page);
+    let (page, pages) = super::drum_page(track, page, count, 6);
     div()
         .flex()
         .flex_col()
@@ -1589,56 +1754,208 @@ fn drum_controls(
                 .flex()
                 .flex_wrap()
                 .gap(px(6.))
+                .child(
+                    button("learn-lane", Key::DrumEditorMidiLearn.get(lang)).on_click(
+                        cx.listener(move |view, _, _, cx| view.begin_lane_learn(track, None, cx)),
+                    ),
+                )
+                .child(
+                    button("choose-map", Key::DrumEditorChooseSaved.get(lang))
+                        .on_click(cx.listener(|view, _, _, cx| view.choose_lane_map(cx))),
+                )
                 .children(next_note.map(|note| {
-                    button("add-lane", auris_i18n::Key::MobileLane.get(ui_language())).on_click(
-                        cx.listener(move |view, _, _, cx| {
-                            view.request_editor_text(
-                                "MIDI note (0-127)",
-                                &note.to_string(),
-                                move |editor, value| editor.add_drum_lane(track, value),
+                    button("add-lane", Key::DrumEditorAddLane.get(lang)).on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.await_text(
+                                crate::gpui_text_input::request_midi_note(
+                                    Key::DrumMidiNote.get(lang),
+                                    note,
+                                ),
+                                move |view, value, cx| {
+                                    let mut added = None;
+                                    view.edit(
+                                        |editor| {
+                                            let lane =
+                                                editor.add_drum_lane(track, lane_pitch(value)?)?;
+                                            added = Some((track, lane));
+                                            Ok(())
+                                        },
+                                        cx,
+                                    );
+                                    if added.is_some() {
+                                        view.expanded_lane = added;
+                                    }
+                                },
                                 cx,
                             );
-                        }),
-                    )
+                        },
+                    ))
                 }))
                 .child(history_controls(cx)),
         )
         .children((pages > 1).then(|| super::drum_page_controls(track, page, pages, cx)))
-        .children(rows.into_iter().skip(page * 6).take(6).filter_map(|row| {
-            let (id, name) = row.lane?;
-            let pitch = row.pitch;
-            Some(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .flex_shrink_0()
-                    .child(div().flex_1().child(format!("{} ({pitch})", row.label)))
-                    .child(
-                        button(
-                            ("rename-lane", usize::from(pitch)),
-                            auris_i18n::Key::Rename.get(ui_language()),
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.request_editor_text(
-                                "Drum lane name",
-                                &name,
-                                move |editor, value| editor.rename_drum_lane(track, id, value),
-                                cx,
-                            );
-                        })),
+        .children(
+            rows.into_iter()
+                .enumerate()
+                .skip(page * 6)
+                .take(6)
+                .filter_map(|(index, row)| {
+                    let (id, name) = row.lane?;
+                    let pitch = row.pitch;
+                    let open = expanded == Some((track, id));
+                    let key = usize::from(pitch);
+                    let toggle = super::disclosure_button(
+                        ("lane", key),
+                        format!("{} ({pitch})", row.label),
+                        open,
                     )
-                    .child(
-                        button(
-                            ("remove-lane", usize::from(pitch)),
-                            auris_i18n::Key::MenuRemove.get(ui_language()),
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.remove_drum_lane(track, id), cx);
-                        })),
-                    ),
-            )
-        }))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.lane_page = Some((track, page));
+                        view.expanded_lane = (!open).then_some((track, id));
+                        cx.notify();
+                    }));
+                    let header = div().flex().flex_wrap().gap(px(6.)).child(toggle).child(
+                        button(("rename-lane", key), Key::Rename.get(lang)).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                view.request_editor_text(
+                                    Key::DrumLaneName.get(lang),
+                                    &name,
+                                    move |editor, value| editor.rename_drum_lane(track, id, value),
+                                    cx,
+                                );
+                            },
+                        )),
+                    );
+                    let mut row = div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(6.))
+                        .child(header);
+                    if open {
+                        let lane = lanes.iter().find(|lane| lane.id == id)?;
+                        let mut actions = div().flex().flex_wrap().gap(px(6.)).child(
+                            button(("lane-roll", key), Key::MenuEditInPianoRoll.get(lang))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.show_panel(Panel::Roll, cx);
+                                    view.event_list.open = false;
+                                    if let Ok(editor) = &mut view.editor {
+                                        editor.drum_mode = crate::editor::DrumRowsMode::Map;
+                                    }
+                                    view.lane_page = Some((track, view.grid.drum_zoom.page(index)));
+                                    cx.notify();
+                                })),
+                        );
+                        actions = actions.child(
+                            button(("learn-note", key), Key::DrumEditorMidiLearn.get(lang))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.begin_lane_learn(track, Some(id), cx)
+                                })),
+                        );
+                        for (action, title, move_hits) in [
+                            ("lane-note", Key::DrumLaneMidi, false),
+                            ("lane-hits", Key::DrumLaneMidiMove, true),
+                        ] {
+                            actions =
+                                actions.child(button((action, key), title.get(lang)).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.await_text(
+                                            crate::gpui_text_input::request_midi_note(
+                                                title.get(lang),
+                                                pitch,
+                                            ),
+                                            move |view, value, cx| {
+                                                view.edit(
+                                                    |editor| {
+                                                        editor.remap_lane(
+                                                            track,
+                                                            id,
+                                                            lane_pitch(value)?,
+                                                            move_hits,
+                                                        )
+                                                    },
+                                                    cx,
+                                                )
+                                            },
+                                            cx,
+                                        );
+                                    }),
+                                ));
+                        }
+                        for (action, title, offset) in [
+                            ("lane-up", Key::MenuMoveUp, -1),
+                            ("lane-down", Key::MenuMoveDown, 1),
+                        ] {
+                            let Some(to) =
+                                index.checked_add_signed(offset).filter(|to| *to < count)
+                            else {
+                                continue;
+                            };
+                            actions =
+                                actions.child(button((action, key), title.get(lang)).on_click(
+                                    cx.listener(move |view, _, _, cx| {
+                                        view.edit(
+                                            |editor| editor.move_lane(track, id, offset as i32),
+                                            cx,
+                                        );
+                                        if view.message.is_none() {
+                                            view.lane_page = Some((track, to / 6));
+                                        }
+                                    }),
+                                ));
+                        }
+                        let roles = div().flex().flex_wrap().gap(px(6.)).children(
+                            auris_session::prelude::DrumRole::ALL
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, role)| {
+                                    let enabled = lane.roles.contains(&role);
+                                    let label = super::part_recipe::role_key(role).get(lang);
+                                    button(
+                                        ("lane-role", i),
+                                        if enabled {
+                                            format!("✓ {label}")
+                                        } else {
+                                            label.to_owned()
+                                        },
+                                    )
+                                    .on_click(cx.listener(
+                                        move |view, _, _, cx| {
+                                            view.edit(
+                                                |editor| {
+                                                    editor
+                                                        .assign_lane_role(track, id, role, !enabled)
+                                                },
+                                                cx,
+                                            )
+                                        },
+                                    ))
+                                }),
+                        );
+                        row = row
+                            .child(actions)
+                            .child(Key::DrumLaneRoles.get(lang))
+                            .child(roles)
+                            .child(
+                                button(("remove-lane", key), Key::DrumLaneRemove.get(lang))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.edit(|editor| editor.remove_drum_lane(track, id), cx);
+                                        view.expanded_lane = None;
+                                    })),
+                            );
+                    }
+                    Some(row)
+                }),
+        )
+}
+
+#[cfg(target_os = "android")]
+fn lane_pitch(text: &str) -> crate::editor::Result<u8> {
+    text.trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|n| *n <= 127)
+        .ok_or_else(|| Key::HintMidiNote.get(ui_language()).into())
 }
 
 pub(super) fn parameter_row(

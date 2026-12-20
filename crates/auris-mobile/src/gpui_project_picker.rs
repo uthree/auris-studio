@@ -27,7 +27,10 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishProjectFolder
 ) {
     env.with_env(|env| -> jni::errors::Result<()> {
         let directory = PathBuf::from(directory.try_to_string(env)?);
-        let error = error.try_to_string(env)?;
+        let error = crate::document_result::picker_error(
+            error.try_to_string(env)?,
+            crate::gpui_roll::ui_language(),
+        );
         let mut pending = PENDING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -94,7 +97,9 @@ fn request_folder(directory: &Path, mode: i32) -> Result<mpsc::Receiver<Transfer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_some() {
-            return Err("A project folder picker is already open".into());
+            return Err(auris_i18n::Key::MobilePickerBusy
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         *pending = Some((directory.to_path_buf(), sender));
     }

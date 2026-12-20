@@ -331,14 +331,14 @@ public final class SketchActivity extends NativeActivity {
         try {
             Uri uri = Uri.parse(source);
             if (!"content".equals(uri.getScheme())) {
-                throw new IOException("Choose a project from an Android document provider");
+                throw new PickerFailure("DocumentUri");
             }
             String type = getContentResolver().getType(uri);
             String extensions = "application/zip".equals(type) ? "zip,auris" : "auris,zip";
             copyDocumentImport(uri, new DocumentRequest(directory, extensions, -1));
             return "";
         } catch (IOException | RuntimeException error) {
-            return transferError("Could not open the project", error);
+            return "View:" + pickerDetail(error);
         }
     }
 
@@ -347,7 +347,7 @@ public final class SketchActivity extends NativeActivity {
             ProjectArchive.pack(Paths.get(folder), Paths.get(destination));
             return "";
         } catch (IOException | RuntimeException error) {
-            return transferError("Could not package the project", error);
+            return "Pack:" + pickerDetail(error);
         }
     }
 
@@ -356,7 +356,7 @@ public final class SketchActivity extends NativeActivity {
             ProjectArchive.unpack(Paths.get(archive), Paths.get(folder));
             return "";
         } catch (IOException | RuntimeException error) {
-            return transferError("Could not open the archive", error);
+            return "Unpack:" + pickerDetail(error);
         }
     }
 
@@ -372,13 +372,8 @@ public final class SketchActivity extends NativeActivity {
             startActivity(Intent.createChooser(share, null));
             return "";
         } catch (IOException | RuntimeException error) {
-            return transferError("Could not open Android sharing", error);
+            return "Share:" + pickerDetail(error);
         }
-    }
-
-    private static String transferError(String message, Exception error) {
-        String detail = error.getMessage();
-        return detail == null ? message : message + ": " + detail;
     }
 
     // Respect the system touch feedback preference and ignore a queued tap after pause.
@@ -525,6 +520,7 @@ public final class SketchActivity extends NativeActivity {
         final String largerExtensions;
         final long largerLimit;
         int maxFiles = 1;
+        String suggestedName;
 
         DocumentRequest(String location, String extensions, long limit) {
             this(location, extensions, limit, "", 0);
@@ -558,7 +554,9 @@ public final class SketchActivity extends NativeActivity {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.setType(mimeType);
         intent.putExtra(Intent.EXTRA_TITLE, suggestedName);
-        requestDocument(intent, new DocumentRequest(path, null, -1));
+        DocumentRequest request = new DocumentRequest(path, null, -1);
+        request.suggestedName = suggestedName;
+        requestDocument(intent, request);
     }
 
     private void requestDocument(Intent intent, DocumentRequest request) {
@@ -568,7 +566,7 @@ public final class SketchActivity extends NativeActivity {
                 return;
             }
             if (documentRequest != null || projectDirectory != null) {
-                finishDocumentPick(request.location, "", "A file picker is already open");
+                finishDocumentPick(request.location, "", "Busy");
                 return;
             }
             intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -577,7 +575,7 @@ public final class SketchActivity extends NativeActivity {
                 startActivityForResult(intent, PICK_DOCUMENT);
             } catch (RuntimeException error) {
                 documentRequest = null;
-                finishDocumentPick(request.location, "", "Android could not open the file picker");
+                finishDocumentPick(request.location, "", "OpenFile");
             }
         });
     }
@@ -607,24 +605,34 @@ public final class SketchActivity extends NativeActivity {
         new Thread(() -> transferDocument(uri, pending), "Auris file transfer").start();
     }
 
+    // Keep provider messages opaque, even when they start with a validation code.
+    private static final class PickerFailure extends IOException {
+        PickerFailure(String code) { super(code); }
+    }
+
+    private static String pickerDetail(Exception error) {
+        if (error instanceof PickerFailure || error instanceof ProjectArchive.Failure) return error.getMessage();
+        return error.getMessage() == null ? "" : "Provider:" + error.getMessage();
+    }
+
     private void transferSamples(ClipData files, DocumentRequest request) {
         try {
             if (files.getItemCount() > request.maxFiles) {
-                throw new IOException("Choose at most " + request.maxFiles + " samples");
+                throw new PickerFailure("SampleLimit:" + request.maxFiles);
             }
             // Keep duplicate display names and the selection order without changing root notes.
             Path batch = Files.createDirectory(Paths.get(request.location, "samples"));
             for (int i = 0; i < files.getItemCount(); i++) {
                 Uri uri = files.getItemAt(i).getUri();
                 if (uri == null) {
-                    throw new IOException("Missing sample URI");
+                    throw new PickerFailure("SampleUri");
                 }
                 Path folder = Files.createDirectory(batch.resolve(Integer.toString(i)));
                 copyDocumentImport(uri, new DocumentRequest(folder.toString(), request.extensions, request.limit));
             }
             finishDocumentPick(request.location, "samples", "");
         } catch (IOException | RuntimeException error) {
-            finishDocumentPick(request.location, "", "Could not import samples: " + error.getMessage());
+            finishDocumentPick(request.location, "", "Samples:" + pickerDetail(error));
         }
     }
 
@@ -636,11 +644,12 @@ public final class SketchActivity extends NativeActivity {
                 Path file = Paths.get(request.location);
                 try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
                     if (output == null) {
-                        throw new IOException("The destination could not be opened");
+                        throw new PickerFailure("Destination");
                     }
                     Files.copy(file, output);
                 }
-                name = file.getFileName().toString();
+                // The temporary file can be named score.mid regardless of the song title.
+                name = request.suggestedName;
                 try {
                     String actual = documentName(uri);
                     if (actual != null && !actual.trim().isEmpty()) {
@@ -654,19 +663,18 @@ public final class SketchActivity extends NativeActivity {
             }
             finishDocumentPick(request.location, name, "");
         } catch (IOException | RuntimeException error) {
-            String detail = error.getMessage();
+            String detail = pickerDetail(error);
             if (exporting) {
                 try {
                     if (!DocumentsContract.isDocumentUri(this, uri)
                         || !DocumentsContract.deleteDocument(getContentResolver(), uri)) {
-                        detail += ". Android could not remove the incomplete MIDI file";
+                        detail = "Incomplete:" + detail;
                     }
                 } catch (IOException | RuntimeException ignored) {
-                    detail += ". Android could not remove the incomplete MIDI file";
+                    detail = "Incomplete:" + detail;
                 }
             }
-            finishDocumentPick(request.location, "", "Could not " + (exporting ? "export file" : "import file")
-                + ": " + detail);
+            finishDocumentPick(request.location, "", (exporting ? "ExportFile:" : "ImportFile:") + detail);
         }
     }
 
@@ -681,7 +689,7 @@ public final class SketchActivity extends NativeActivity {
             }
         }
         if (!ShareFiles.validFileName(name)) {
-            throw new IOException("Android returned an invalid file name");
+            throw new PickerFailure("FileName");
         }
         String lower = name.toLowerCase(Locale.ROOT);
         boolean supported = false;
@@ -706,13 +714,13 @@ public final class SketchActivity extends NativeActivity {
             if (!request.largerExtensions.isEmpty()) {
                 allowed += ", " + request.largerExtensions.replace(",", ", ");
             }
-            throw new IOException(extensions[0].equals("sf2") ? "Choose a SoundFont (.sf2) file"
-                : "Choose a file of one of these types: " + allowed);
+            throw new PickerFailure(extensions[0].equals("sf2") ? "SoundFont"
+                : "Types:" + allowed);
         }
         Path destination = Paths.get(request.location, name);
         try (InputStream input = getContentResolver().openInputStream(uri)) {
             if (input == null) {
-                throw new IOException("The selected file could not be opened");
+                throw new PickerFailure("Source");
             }
             try (OutputStream output = Files.newOutputStream(destination,
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
@@ -721,8 +729,7 @@ public final class SketchActivity extends NativeActivity {
                 for (int count; (count = input.read(buffer)) != -1;) {
                     copied += count;
                     if (limit >= 0 && copied > limit) {
-                        throw new IOException("The selected file exceeds "
-                            + (limit / (1024 * 1024)) + " MiB");
+                        throw new PickerFailure("Size:" + (limit / (1024 * 1024)));
                     }
                     output.write(buffer, 0, count);
                 }
@@ -738,7 +745,7 @@ public final class SketchActivity extends NativeActivity {
                 return;
             }
             if (projectDirectory != null || documentRequest != null) {
-                finishProjectFolder(directory, false, "A file picker is already open");
+                finishProjectFolder(directory, false, "Busy");
                 return;
             }
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -752,7 +759,7 @@ public final class SketchActivity extends NativeActivity {
                 startActivityForResult(intent, PICK_PROJECT_FOLDER);
             } catch (RuntimeException error) {
                 projectDirectory = null;
-                finishProjectFolder(directory, false, "Android could not open the folder picker");
+                finishProjectFolder(directory, false, "OpenFolder");
             }
         });
     }
@@ -787,7 +794,7 @@ public final class SketchActivity extends NativeActivity {
                 created = DocumentsContract.createDocument(getContentResolver(), parent,
                     Document.MIME_TYPE_DIR, folder.getFileName().toString());
                 if (created == null) {
-                    throw new IOException("Android could not create the export folder");
+                    throw new PickerFailure("CreateFolder");
                 }
                 copyProjectToTree(folder, created);
             } else {
@@ -802,11 +809,11 @@ public final class SketchActivity extends NativeActivity {
                 if (mode == IMPORT_VOICE) {
                     String name = documentName(DocumentsContract.buildDocumentUriUsingTree(tree, root));
                     if (!ShareFiles.validFileName(name)) {
-                        throw new IOException("The voice folder has an invalid name");
+                        throw new PickerFailure("VoiceName");
                     }
                     folder = Files.createDirectory(folder.resolve(name));
                 } else if (documents != 1) {
-                    throw new IOException("Choose the folder containing one .auris file");
+                    throw new PickerFailure("ProjectFolder");
                 }
                 Set<String> parents = new HashSet<>();
                 parents.add(root);
@@ -814,29 +821,29 @@ public final class SketchActivity extends NativeActivity {
             }
             finishProjectFolder(directory, true, "");
         } catch (IOException | RuntimeException error) {
-            String detail = error.getMessage();
+            String detail = pickerDetail(error);
             if (created != null) {
                 try {
                     if (!DocumentsContract.deleteDocument(getContentResolver(), created)) {
-                        detail += ". Android could not remove the incomplete copy";
+                        detail = "Incomplete:" + detail;
                     }
                 } catch (IOException | RuntimeException ignored) {
-                    detail += ". Android could not remove the incomplete copy";
+                    detail = "Incomplete:" + detail;
                 }
             }
             String operation;
             if (mode == IMPORT_DICTIONARY) {
-                operation = "import naist-jdic";
+                operation = "Dictionary";
             } else if (mode == EXPORT_AUDIO_FOLDER) {
-                operation = "export audio files";
+                operation = "Audio";
             } else if (mode == EXPORT_PROJECT) {
-                operation = "export project";
+                operation = "ExportProject";
             } else if (mode == IMPORT_VOICE) {
-                operation = "import voice";
+                operation = "Voice";
             } else {
-                operation = "import project";
+                operation = "ImportProject";
             }
-            finishProjectFolder(directory, false, "Could not " + operation + ": " + detail);
+            finishProjectFolder(directory, false, operation + ":" + detail);
         }
     }
 
@@ -859,13 +866,13 @@ public final class SketchActivity extends NativeActivity {
                 Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE
             }, null, null, null)) {
             if (cursor == null) {
-                throw new IOException("The chosen folder is unavailable");
+                throw new PickerFailure("Unavailable");
             }
             while (cursor.moveToNext()) {
                 String id = cursor.getString(0);
                 String name = cursor.getString(1);
                 if (id == null || !ShareFiles.validFileName(name)) {
-                    throw new IOException("The folder contains an invalid file name");
+                    throw new PickerFailure("ChildName");
                 }
                 files.add(new ProjectChild(id, name, Document.MIME_TYPE_DIR.equals(cursor.getString(2))));
             }
@@ -888,12 +895,12 @@ public final class SketchActivity extends NativeActivity {
                  OutputStream output = Files.newOutputStream(folder.resolve(child.name),
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 if (input == null) {
-                    throw new IOException("Cannot read " + child.name);
+                    throw new PickerFailure("Read:" + child.name);
                 }
                 for (int count; (count = input.read(buffer)) != -1;) {
                     remaining -= count;
                     if (remaining < 0) {
-                        throw new IOException("Dictionary exceeds 256 MiB");
+                        throw new PickerFailure("DictionarySize");
                     }
                     output.write(buffer, 0, count);
                 }
@@ -907,7 +914,7 @@ public final class SketchActivity extends NativeActivity {
             Path target = folder.resolve(child.name);
             if (child.directory) {
                 if (!parents.add(child.id) || parents.size() > 128) {
-                    throw new IOException("The project folder is nested too deeply or contains a cycle");
+                    throw new PickerFailure("Depth");
                 }
                 Files.createDirectory(target);
                 copyProjectFromTree(tree, target, projectChildren(tree, child.id), parents);
@@ -916,7 +923,7 @@ public final class SketchActivity extends NativeActivity {
                 Uri source = DocumentsContract.buildDocumentUriUsingTree(tree, child.id);
                 try (InputStream input = getContentResolver().openInputStream(source)) {
                     if (input == null) {
-                        throw new IOException("Could not read " + child.name);
+                        throw new PickerFailure("Read:" + child.name);
                     }
                     Files.copy(input, target);
                 }
@@ -945,14 +952,14 @@ public final class SketchActivity extends NativeActivity {
                 String mime = directory ? Document.MIME_TYPE_DIR : mimeType(name);
                 Uri target = DocumentsContract.createDocument(getContentResolver(), parent, mime, name);
                 if (target == null || !name.equals(documentName(target))) {
-                    throw new IOException("Android could not preserve the name " + name);
+                    throw new PickerFailure("Rename:" + name);
                 }
                 if (directory) {
                     copyProjectToTree(file, target);
                 } else {
                     try (OutputStream output = getContentResolver().openOutputStream(target, "w")) {
                         if (output == null) {
-                            throw new IOException("Could not write " + name);
+                            throw new PickerFailure("Write:" + name);
                         }
                         Files.copy(file, output);
                     }
@@ -969,7 +976,7 @@ public final class SketchActivity extends NativeActivity {
                 return cursor.getString(0);
             }
         }
-        throw new IOException("Android could not read the exported file name");
+        throw new PickerFailure("ExportName");
     }
 
     /** Starts ChatGPT account operations and returns the current nonblocking session snapshot. */
@@ -1038,6 +1045,13 @@ public final class SketchActivity extends NativeActivity {
         });
     }
 
+    // Preserve line-based sizing on editable fields, including compact IME layouts.
+    private void minimumTouchTarget(TextView view) {
+        int size = Math.round(48 * getResources().getDisplayMetrics().density);
+        view.setMinimumWidth(Math.max(size, view.getMinimumWidth()));
+        view.setMinimumHeight(Math.max(size, view.getMinimumHeight()));
+    }
+
     public void focusComposer(String hint, String current, String action, String commands,
                               boolean search, String suggest, String confirm) {
         runOnUiThread(() -> {
@@ -1066,6 +1080,7 @@ public final class SketchActivity extends NativeActivity {
                     | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
             input.setVerticalScrollBarEnabled(!search);
             input.setTextSize(16);
+            minimumTouchTarget(input);
             input.setHint(hint);
             input.setTextColor(0xffe0e8f5);
             input.setHintTextColor(0xffa8b5c9);
@@ -1082,7 +1097,7 @@ public final class SketchActivity extends NativeActivity {
             send.setBackground(background);
             send.setSingleLine(true);
             send.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            send.setMinHeight(Math.round(48 * density));
+            minimumTouchTarget(send);
             row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, -2));
             android.widget.LinearLayout panel = new android.widget.LinearLayout(this) {
                 @Override protected void onMeasure(int widthSpec, int heightSpec) {
@@ -1144,18 +1159,21 @@ public final class SketchActivity extends NativeActivity {
                     if (index < options.getChildCount()) {
                         return (android.widget.TextView)options.getChildAt(index);
                     }
-                    android.widget.TextView option = new android.widget.TextView(input.getContext());
+                    Button option = new Button(input.getContext(), null, android.R.attr.borderlessButtonStyle);
+                    option.setAllCaps(false);
+                    option.setSingleLine(false);
+                    option.setFocusable(true);
 
                     option.setTextColor(0xffe0e8f5);
                     option.setTextSize(14);
                     option.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                    option.setMinHeight(Math.round(48 * density));
                     option.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.8));
                     option.setPadding(pad, pad, pad, pad);
                     android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
                     pill.setColor(0xff252e40);
                     pill.setCornerRadius(14 * density);
                     option.setBackground(pill);
+                    minimumTouchTarget(option);
                     option.setOnClickListener(v -> {
                         input.setText((String)v.getTag());
                         input.setSelection(input.length());
@@ -1202,11 +1220,12 @@ public final class SketchActivity extends NativeActivity {
                 assist.setMaxLines(3);
                 assist.setEllipsize(android.text.TextUtils.TruncateAt.END);
                 assist.setTextColor(0xffe0e8f5);
-                assist.setMinHeight(Math.round(44 * density));
+                assist.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
                 android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
                 pill.setCornerRadius(22 * density);
                 pill.setColor(0xff354760);
                 assist.setBackground(pill);
+                minimumTouchTarget(assist);
                 assist.setPadding(pad, pad, pad, pad);
                 panel.addView(assist, 0, new android.widget.LinearLayout.LayoutParams(-1, -2));
                 class Brief implements android.text.TextWatcher {
@@ -1221,6 +1240,7 @@ public final class SketchActivity extends NativeActivity {
                         if (request != 0) requestBriefSuggestion(request, "");
                         request = 0;
                         suffix = null;
+                        assist.setContentDescription(null);
                         assist.setText(suggest);
                     }
                     public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -1245,6 +1265,7 @@ public final class SketchActivity extends NativeActivity {
                             input.setSelection(input.length());
                         } else {
                             request = ++nextBriefRequest;
+                            assist.setContentDescription(getString(android.R.string.cancel));
                             assist.setText("...  \u00d7");
                             requestBriefSuggestion(request, input.getText().toString());
                         }
@@ -1254,6 +1275,7 @@ public final class SketchActivity extends NativeActivity {
                         request = 0;
                         if (!atEnd()) { reset(); return; }
                         suffix = value.isEmpty() ? null : value;
+                        assist.setContentDescription(null);
                         assist.setText(suffix == null ? "\u21bb " + suggest : "+ " + suffix);
                         bar.update();
                     }
@@ -1332,6 +1354,8 @@ public final class SketchActivity extends NativeActivity {
         cancel.setText(android.R.string.cancel);
         Button accept = new Button(this, null, android.R.attr.borderlessButtonStyle);
         accept.setText(android.R.string.ok);
+        minimumTouchTarget(cancel);
+        minimumTouchTarget(accept);
         actions.addView(cancel);
         actions.addView(accept);
         LinearLayout panel = new LinearLayout(this) {
@@ -1450,6 +1474,15 @@ public final class SketchActivity extends NativeActivity {
 
     public void requestTextInput(String title, String current, boolean multiline, boolean secret,
                                  boolean lyric, boolean hasNext) {
+        showTextInput(title, current, multiline, secret, lyric, hasNext, null);
+    }
+
+    public void requestMidiNote(String title, String current, String hint) {
+        showTextInput(title, current, false, false, false, false, hint);
+    }
+
+    private void showTextInput(String title, String current, boolean multiline, boolean secret,
+                               boolean lyric, boolean hasNext, String midiHint) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
@@ -1458,6 +1491,7 @@ public final class SketchActivity extends NativeActivity {
             if (advancingLyric != null && textDialog != null) {
                 if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
                     textDialog.setTitle(title);
+                    advancingLyric.setHint(title);
                     bindLyric(textDialog, advancingLyric, current, hasNext);
                     return;
                 }
@@ -1467,6 +1501,7 @@ public final class SketchActivity extends NativeActivity {
                 previous.dismiss();
             }
             EditText input = new EditText(this);
+            minimumTouchTarget(input);
             int variant = multiline
                 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
                 : InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
@@ -1474,7 +1509,13 @@ public final class SketchActivity extends NativeActivity {
                 variant |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
                 input.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
             }
-            input.setInputType(InputType.TYPE_CLASS_TEXT | variant);
+            input.setInputType(midiHint != null ? InputType.TYPE_CLASS_NUMBER
+                                                : InputType.TYPE_CLASS_TEXT | variant);
+            if (midiHint != null) {
+                input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                input.setSelectAllOnFocus(true);
+            }
             if (lyric) {
                 input.setSingleLine(true);
                 input.setSelectAllOnFocus(true);
@@ -1490,6 +1531,7 @@ public final class SketchActivity extends NativeActivity {
                 content.addView(input);
                 // Keep a validation explanation in the scrollable message area.
                 int detail = title.indexOf('\n');
+                input.setHint(detail < 0 ? title : title.substring(0, detail));
                 textDialog = new AlertDialog.Builder(this)
                     .setTitle(detail < 0 ? title : title.substring(0, detail))
                     .setMessage(detail < 0 ? null : title.substring(detail + 1))
@@ -1516,6 +1558,33 @@ public final class SketchActivity extends NativeActivity {
             textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             textDialog.show();
             if (lyric) bindLyric(textDialog, input, current, hasNext);
+            if (midiHint != null) {
+                AlertDialog target = textDialog;
+                android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);
+                ok.setOnClickListener(v -> {
+                    if (target != textDialog) return;
+                    int note;
+                    try {
+                        note = Integer.parseInt(input.getText().toString());
+                    } catch (NumberFormatException invalid) {
+                        note = -1;
+                    }
+                    if (note < 0 || note > 127) {
+                        input.setError(midiHint);
+                        input.selectAll();
+                        return;
+                    }
+                    textDialog = null;
+                    finishTextInput(true, Integer.toString(note));
+                    target.dismiss();
+                });
+                input.setOnEditorActionListener((v, id, event) -> {
+                    if (id != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+                    ok.performClick();
+                    return true;
+                });
+                input.selectAll();
+            }
         });
     }
 

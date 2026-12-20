@@ -121,7 +121,8 @@ extern "system" fn Java_org_auris_studio_StudioActivity_edit<'caller>(
                 snapshot["instruments"] = serde_json::json!(editor.instruments());
             }
             if action == "effects" {
-                snapshot["choices"] = serde_json::json!(editor.effects());
+                snapshot["choices"] =
+                    serde_json::json!(editor.effects(auris_i18n::Language::English));
             }
             if let Err(error) = result {
                 snapshot["error"] = serde_json::Value::String(error.to_string());

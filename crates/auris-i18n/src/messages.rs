@@ -406,6 +406,15 @@ messages! {
 
 }
 
+/// One bar is spelled out separately because English will not have "1 bars". Japanese counts both
+/// the same way and says so twice, which is cheaper than a language that pluralised the wrong one.
+pub fn count_in_label(language: Language, bars: u32) -> String {
+    match bars {
+        1 => count_in_one_bar(language),
+        bars => count_in_bars(language, bars),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,6 +424,10 @@ mod tests {
         for language in Language::ALL {
             assert!(saved(language, "song.auris").contains("song.auris"));
             assert!(imported(language, "drums.wav").contains("drums.wav"));
+            let midi = midi_exported(language, "renamed.mid", 42);
+            assert!(midi.contains("renamed.mid") && midi.contains("42"));
+            let clap = mobile_clap_imported(language, "synth.so", 3);
+            assert!(clap.contains("synth.so") && clap.contains('3'));
             assert!(note_count(language, 7).contains('7'));
             assert!(exported(language, "a.wav", "00:12.000", -1.25).contains("-1.2"));
             assert!(failed(language, "save", "disk full").contains("disk full"));

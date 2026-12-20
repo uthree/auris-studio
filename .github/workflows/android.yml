@@ -44,6 +44,10 @@ jobs:
         with:
           key: android-${{ matrix.abi }}
           save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Test project ZIPs and the OAuth callback on the host JVM
+        if: matrix.abi == 'x86_64'
+        shell: pwsh
+        run: ./tools/mobile-probe/test-android-java.ps1
       - name: Test the mobile editor on the host
         if: matrix.abi == 'x86_64'
         run: cargo test --locked -p auris-mobile --lib

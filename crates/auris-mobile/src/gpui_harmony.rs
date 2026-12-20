@@ -267,6 +267,7 @@ pub(super) fn harmony_lanes(
     (from, to): (Ticks, Ticks),
     key_width: Pixels,
     listen: bool,
+    show_keys: bool,
     cx: &Context<PianoRoll>,
 ) -> Div {
     let harmony = editor.harmony();
@@ -370,12 +371,12 @@ pub(super) fn harmony_lanes(
         .flex_col()
         .flex_shrink_0()
         .gap(px(3.))
-        .child(
+        .children(show_keys.then(|| {
             div()
                 .flex()
                 .child(label(t(TextKey::CmdShowKeyLane)))
-                .child(key_lane),
-        )
+                .child(key_lane)
+        }))
         .child(
             div()
                 .flex()

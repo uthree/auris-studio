@@ -1979,6 +1979,20 @@ impl AurisApp {
             ),
         };
 
+        let heading = div()
+            .flex_shrink_0()
+            .text_sm()
+            .text_color(theme.text)
+            .child(title);
+        let (heading, body) = if matches!(&prompt.body, PromptBody::Ask(Question::Recovery(_))) {
+            (
+                None,
+                super::recovery_ui::content(heading, body).into_any_element(),
+            )
+        } else {
+            (Some(heading), body)
+        };
+
         Some(
             div()
                 .absolute()
@@ -2029,13 +2043,7 @@ impl AurisApp {
                             this.cancel_prompt();
                             cx.notify();
                         }))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .text_sm()
-                                .text_color(theme.text)
-                                .child(title),
-                        )
+                        .children(heading)
                         // A long diagnostic scrolls inside the sheet; the answers
                         // stay reachable even when the window is shorter than the text.
                         .child(
@@ -2223,6 +2231,7 @@ impl AurisApp {
         let deny_focus = self.modal_focus.prompt_deny().clone();
         let confirm_focus = self.modal_focus.prompt_confirm().clone();
         div()
+            .debug_selector(|| "prompt-actions".into())
             .flex()
             .flex_shrink_0()
             .justify_end()
@@ -3367,6 +3376,27 @@ mod window_tests {
             remaining.snapshot.document().exists(),
             "recovering one snapshot leaves the remaining queue for the next launch"
         );
+    }
+
+    #[gpui::test]
+    fn long_recovery_heading_scrolls_above_the_actions(cx: &mut TestAppContext) {
+        let (app, cx) = open(cx);
+        let fixture = recovery_fixture("Long title");
+        offer_recovery(&app, cx, [fixture.snapshot.clone()]);
+        app.update(cx, |this, cx| {
+            this.prompt.as_mut().unwrap().title = "長い曲名を復旧しますか？ ".repeat(100).into();
+            cx.notify();
+        });
+        let viewport = gpui::size(gpui::px(520.), gpui::px(240.));
+        crate::harness::resize(&app, cx, viewport);
+        paint(&app, cx);
+        let body = cx.debug_bounds("prompt-body").unwrap();
+        let actions = cx.debug_bounds("prompt-actions").unwrap();
+        assert!(body.top() >= gpui::px(0.) && body.size.height > gpui::px(0.));
+        assert!(body.bottom() <= actions.top());
+        assert!(actions.bottom() <= viewport.height && actions.size.height > gpui::px(0.));
+        cx.simulate_keystrokes("escape");
+        assert!(fixture.snapshot.document().exists());
     }
 
     #[gpui::test]

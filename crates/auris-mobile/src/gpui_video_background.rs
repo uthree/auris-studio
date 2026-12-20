@@ -2,7 +2,6 @@ use super::{
     BackgroundImage, Context, Key, Path, PathBuf, PianoRoll, Result, fs, gpui_document_picker,
     picked_file, write_style,
 };
-use crate::gpui_roll::ui_language;
 
 struct ImportedBackground {
     folder: tempfile::TempDir,
@@ -47,7 +46,7 @@ impl PianoRoll {
         let directory = self.project_library()?.video_background_directory();
         let staging = tempfile::tempdir()?;
         let reply = gpui_document_picker::pick_import(staging.path(), FORMATS, None)?;
-        self.document_transfer = Some(Key::VideoChooseImage.get(ui_language()));
+        self.document_transfer = Some(Key::VideoChooseImage);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result = match picked_file(&executor, reply).await {

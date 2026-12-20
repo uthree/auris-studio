@@ -16,12 +16,44 @@ fn plan_error(error: &str) -> Option<Key> {
     })
 }
 
+// The OpenAI-compatible client appends an untrusted response body. Match
+// the status line only and keep the original diagnostic in the transcript.
+fn provider_status(error: &str) -> Option<Key> {
+    let (status, _) = error
+        .strip_prefix("ProviderResponseError: status ")?
+        .split_once(": ")?;
+    Some(match status {
+        "401 Unauthorized" => Key::AgentHttpUnauthorized,
+        "403 Forbidden" => Key::AgentHttpForbidden,
+        "429 Too Many Requests" => Key::AgentHttpLimit,
+        _ => return None,
+    })
+}
+
 /// Localize stable worker diagnostics at display time, including restored candidates.
 pub(crate) fn agent_error_text(error: &str, language: Language, workshop: bool) -> String {
     if workshop && let Some(key) = plan_error(error) {
         return key.get(language).to_owned();
     }
-    if let Some(key) = messages::agent_interruption(error) {
+    // Match complete local diagnostics only. Leave quoted provider text intact.
+    let local = match error {
+        "Open the project's conversations first" => Some(Key::AgentConversationOpen),
+        "A conversation operation is already in progress" => Some(Key::AgentConversationInProgress),
+        "Conversation storage stopped" => Some(Key::AgentConversationStorageStopped),
+        "That choice is closed" => Some(Key::AgentChoiceClosed),
+        "That choice requires a different selection method" => Some(Key::AgentChoiceMethod),
+        "Choose a valid answer first" => Some(Key::AgentChoiceValid),
+        "That choice cannot be toggled" => Some(Key::AgentChoiceToggle),
+        "Restore the conversation before sending messages" => Some(Key::AgentRestoreToSend),
+        "Restore the conversation before summarizing it" => Some(Key::AgentRestoreToSummarize),
+        "That queued reference cannot be removed" => Some(Key::AgentQueuedReferenceLocked),
+        "That queued reference no longer exists" => Some(Key::AgentQueuedReferenceGone),
+        "The queue is empty" => Some(Key::AgentQueueIsEmpty),
+        "Model discovery stopped" => Some(Key::AgentDiscoveryStopped),
+        "The operation is forbidden by the current policy." => Some(Key::AgentPolicyForbidden),
+        _ => messages::agent_interruption(error).or_else(|| provider_status(error)),
+    };
+    if let Some(key) = local {
         return key.get(language).to_owned();
     }
     let limit = auris_agent::tool_calls::limit_from_error(error)
@@ -212,6 +244,7 @@ pub(crate) fn notification_failure(
             plan_error(text)
                 .filter(|_| workshop)
                 .or_else(|| messages::agent_interruption(text))
+                .or_else(|| provider_status(text))
                 .or_else(|| chatgpt_diagnostic(text).map(|(key, _)| key))
         })
         .unwrap_or(Key::MobileGenerationFailureDetails)
@@ -325,6 +358,60 @@ mod tests {
             assert!(
                 multiple.contains('3') && !multiple.contains("secret") && !multiple.contains('{')
             );
+        }
+    }
+
+    #[test]
+    fn provider_http_errors_use_only_the_status_in_chat_and_notifications() {
+        for (status, key) in [
+            ("401 Unauthorized", Key::AgentHttpUnauthorized),
+            ("403 Forbidden", Key::AgentHttpForbidden),
+            ("429 Too Many Requests", Key::AgentHttpLimit),
+        ] {
+            let error = format!("ProviderResponseError: status {status}: private response");
+            for lang in [Language::Japanese, Language::English] {
+                for workshop in [false, true] {
+                    assert_eq!(agent_error_text(&error, lang, workshop), key.get(lang));
+                    assert_eq!(
+                        notification_failure(1, Some(&error), lang, workshop),
+                        key.get(lang)
+                    );
+                    let quote = format!("Other error: {error}");
+                    assert_eq!(agent_error_text(&quote, lang, workshop), quote);
+                }
+            }
+        }
+        assert!(
+            provider_status("ProviderResponseError: status 500 Error: 429 Too Many Requests")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn conversation_errors_follow_the_display_language() {
+        for key in [
+            Key::AgentConversationOpen,
+            Key::AgentConversationInProgress,
+            Key::AgentConversationStorageStopped,
+            Key::AgentChoiceClosed,
+            Key::AgentChoiceMethod,
+            Key::AgentChoiceValid,
+            Key::AgentChoiceToggle,
+            Key::AgentRestoreToSend,
+            Key::AgentRestoreToSummarize,
+            Key::AgentQueuedReferenceLocked,
+            Key::AgentQueuedReferenceGone,
+            Key::AgentQueueIsEmpty,
+            Key::AgentDiscoveryStopped,
+            Key::AgentPolicyForbidden,
+        ] {
+            let raw = key.get(Language::English);
+            let translated = agent_error_text(raw, Language::Japanese, false);
+            assert_eq!(translated, key.get(Language::Japanese));
+            assert_ne!(translated, raw);
+            assert_eq!(agent_error_text(raw, Language::English, false), raw);
+            let quoted = format!("Provider said {raw}");
+            assert_eq!(agent_error_text(&quoted, Language::Japanese, false), quoted);
         }
     }
 

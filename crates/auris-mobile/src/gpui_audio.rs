@@ -184,7 +184,9 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         if self.audio.focus_lost() {
             self.suspend_interrupted_output()?;
-            return Err("Audio focus changed. Start again to resume.".into());
+            return Err(auris_i18n::Key::MobileFocusChanged
+                .get(ui_language())
+                .into());
         }
         let editor = self
             .editor
@@ -456,7 +458,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             {
                 editor.recording_session().cancel_input_calibration();
-                if editor.session().calibrating_midi() {
+                if editor.session().calibrating_midi() || editor.session().calibrating_typing() {
                     editor.recording_session().cancel_typing_calibration();
                 }
             }
@@ -504,10 +506,11 @@ impl PianoRoll {
                 Ok(()) => self.message.take().unwrap_or_default(),
                 Err(error) => error.to_string().into(),
             };
+            let reason = auris_i18n::Key::MobileFocusLost.get(ui_language());
             self.message = Some(if detail.is_empty() {
-                "Audio stopped because another app took focus.".into()
+                reason.into()
             } else {
-                format!("Audio stopped because another app took focus. {detail}").into()
+                format!("{reason} {detail}").into()
             });
             cx.notify();
             return false;
@@ -516,7 +519,7 @@ impl PianoRoll {
             return false;
         };
         #[cfg(target_os = "android")]
-        if (editor.session().calibrating_input()
+        if ((editor.session().calibrating_input() || editor.session().calibrating_typing())
             && (self.panel != Panel::Recording || self.project_browser.open))
             || (editor.session().calibrating_midi()
                 && (self.panel != Panel::Midi
@@ -547,24 +550,33 @@ impl PianoRoll {
             }
         };
         #[cfg(target_os = "android")]
-        if let Some(result) = editor
+        let keyboard_result = editor
             .recording_session()
-            .take_input_calibration()
-            .map(|r| r.map(|_| ()))
-            .or_else(|| {
-                editor
-                    .recording_session()
-                    .take_midi_calibration()
-                    .map(|r| r.map(|_| ()))
-            })
-        {
+            .take_typing_calibration()
+            .or_else(|| editor.recording_session().take_midi_calibration());
+        #[cfg(target_os = "android")]
+        if let Some(result) = keyboard_result.map(|r| r.map(|_| ())).or_else(|| {
+            editor
+                .recording_session()
+                .take_input_calibration()
+                .map(|r| r.map(|_| ()))
+        }) {
             self.playhead = Some(position);
             self.audio.set_playing(false);
             self.count_in_beats = 0;
             self.message = result.err().map(|error| super::failure_text(&error).into());
+            if self.message.is_none()
+                && let Some(library) = &mut self.projects
+                && let Err(error) =
+                    library.save_audio_preferences(editor.session().audio_preferences())
+            {
+                self.message = Some(super::failure_text(error.as_ref()).into());
+            }
             cx.notify();
         }
-        let mut repaint = self.panel == Panel::Mixer;
+        // Input monitoring and live MIDI can change peaks with a stationary playhead.
+        let mut repaint = self.panel == Panel::Mixer
+            || (self.panel == Panel::Tracks && !self.arrangement.track_list);
         #[cfg(target_os = "android")]
         {
             repaint |= self.panel == Panel::SignalFlow && !self.project_browser.open;
@@ -575,7 +587,11 @@ impl PianoRoll {
                 repaint |= self.panel == Panel::Recording;
                 if !status.running {
                     editor.stop_record_monitors();
-                    self.message = Some("The monitor input disconnected.".into());
+                    self.message = Some(
+                        auris_i18n::Key::MobileMonitorDisconnected
+                            .get(ui_language())
+                            .into(),
+                    );
                     repaint = true;
                 } else if status.rebuffers > self.recording.monitor_gaps {
                     self.message = Some(
@@ -603,7 +619,13 @@ impl PianoRoll {
                         self.detach_poll();
                         self.stop_audio(cx);
                         let report = self.message.take().unwrap_or_default();
-                        self.message = Some(format!("Input disconnected. {report}").into());
+                        self.message = Some(
+                            format!(
+                                "{} {report}",
+                                auris_i18n::Key::TakeDeviceLost.get(ui_language())
+                            )
+                            .into(),
+                        );
                         cx.notify();
                         return false;
                     }

@@ -67,7 +67,7 @@ use serde_json::{Value, json};
 use crate::{
     editor::{Editor, agent_analysis},
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
-    gpui_roll::{PianoRoll, button, sfx_designer_ui::category_label},
+    gpui_roll::{PianoRoll, button, sfx_designer_ui},
     gpui_text_input::{request_secret, request_text},
 };
 
@@ -80,6 +80,7 @@ mod model_picker;
 mod model_search;
 #[path = "../../auris-gpui/src/ui/reasoning_options.rs"]
 mod reasoning_options;
+use crate::agent_arguments;
 use agent_approval::Approval as Answer;
 #[path = "../../auris-gpui/src/ui/agent_vocal_progress.rs"]
 mod agent_vocal_progress;
@@ -165,6 +166,22 @@ impl Approval {
                 id: event["id"].as_u64()?,
                 label,
                 summary,
+                command,
+                document: editor.session().agent_document(),
+                details: false,
+            });
+        }
+        if tool == agent_modes::AUDIO_EXPORT {
+            let command = event["args"].clone();
+            return Some(Self {
+                operation: agent_modes::audio_export_permission(&command)?,
+                workspace_allowed: true,
+                needs_confirmation: true,
+                id: event["id"].as_u64()?,
+                label: "copying original audio to the project workspace",
+                summary: auris_i18n::Key::MobileAgentAudioExportConfirm
+                    .get(ui_language())
+                    .replace("{attachment}", command["attachment"].as_str()?),
                 command,
                 document: editor.session().agent_document(),
                 details: false,
@@ -563,36 +580,10 @@ impl Approval {
                     format!("{} · {fields} {text}", title.get(ui_language())),
                 )
             }
-            Command::EditHarmony {
-                start_bar,
-                bars,
-                key,
-                chords,
-                section,
-                clear_chords,
-                clear_key,
-                clear_section,
-            } => {
-                let changes = [
-                    ("key", key.as_deref(), *clear_key),
-                    ("chords", chords.as_deref(), *clear_chords),
-                    ("section", section.as_deref(), *clear_section),
-                ]
-                .into_iter()
-                .filter_map(|(kind, value, clear)| {
-                    if clear {
-                        Some(format!("clear {kind}"))
-                    } else {
-                        value.map(|value| format!("{kind} {}", approval_value(value)))
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-                (
-                    "editing harmony and form",
-                    format!("Change {}: {changes}.", bar_range(*start_bar, *bars)),
-                )
-            }
+            Command::EditHarmony { .. } => (
+                "editing harmony and form",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::Workspace { .. }
             | Command::ImportAudio { .. }
             | Command::ImportMidi { .. }
@@ -720,17 +711,9 @@ impl Approval {
                     Key::MenuArrangement.get(ui_language())
                 ),
             ),
-            Command::Accompaniment {
-                protected_clips,
-                foreground_clips,
-                ..
-            } => (
+            Command::Accompaniment { .. } => (
                 "arranging accompaniment",
-                format!(
-                    "{} · protected {protected_clips:?} · foreground {foreground_clips:?} · {}",
-                    Key::MenuAccompany.get(ui_language()),
-                    crate::agent_arguments::accompaniment(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::GeneratePhrase {
                 track,
@@ -749,27 +732,14 @@ impl Approval {
                         .unwrap_or_else(|| Key::MobileAutoSeed.get(ui_language()).into())
                 ),
             ),
-            Command::EditRecipe {
-                clips,
-                drum_voice,
-                operation,
-            } => {
-                let action = if operation.is_read_only() {
+            Command::EditRecipe { operation, .. } => (
+                if operation.is_read_only() {
                     "reading a recipe"
                 } else {
                     "rewriting generated clips"
-                };
-                (
-                    action,
-                    format!(
-                        "{clips:?} · {}{}",
-                        drum_voice
-                            .as_ref()
-                            .map_or_else(String::new, |voice| format!("{voice} · ")),
-                        crate::agent_arguments::arrangement(&command["operation"])?
-                    ),
-                )
-            }
+                },
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::SetDrumAssignment {
                 track,
                 role,
@@ -798,78 +768,39 @@ impl Approval {
             }
             Command::Automation { .. } => (
                 "parameter automation",
-                format!(
-                    "{} · {} · {}",
-                    Key::HistoryAutomation.get(ui_language()),
-                    crate::agent_arguments::arrangement(&command["target"])?,
-                    crate::agent_arguments::arrangement(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::EditTimeline { .. } => (
                 "timeline operation",
-                format!(
-                    "{} · {}",
-                    Key::MobileTiming.get(ui_language()),
-                    crate::agent_arguments::arrangement(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::EditClip { clip, .. } => (
+            Command::EditClip { .. } => (
                 "editing a clip",
-                format!(
-                    "{} · #{clip} · {}",
-                    Key::MenuArrangement.get(ui_language()),
-                    crate::agent_arguments::arrangement(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::EditClipCurve { clip, .. } => (
+            Command::EditClipCurve { .. } => (
                 "clip curve operation",
-                format!(
-                    "{} · #{clip} · {} · {}",
-                    Key::MobileLanes.get(ui_language()),
-                    crate::agent_arguments::arrangement(&command["curve"])?,
-                    crate::agent_arguments::arrangement(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::EditGlissando { clip, .. } => (
+            Command::EditGlissando { .. } => (
                 "glissando operation",
-                format!(
-                    "{} · #{clip} · {}",
-                    Key::MenuGlissando.get(ui_language()),
-                    crate::agent_arguments::arrangement(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::MixerGraph { .. } => (
                 "mixer operation",
-                format!(
-                    "{} · {}",
-                    Key::Mixer.get(ui_language()),
-                    crate::agent_arguments::mixer(&command["operation"])?
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::SetLoop { .. } => (
                 "setting the playback loop",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::DesignSfx { track, design } => {
-                let name = track_name(*track);
+            Command::DesignSfx { design, .. } => (
                 match design {
-                    SfxDesign::Generate { category, seed } => (
-                        "generating a sound effect",
-                        format!(
-                            "Replace {name}'s patch with {} (seed {seed}).",
-                            category_label(category)
-                                .map_or(category.as_str(), |key| key.get(ui_language()))
-                        ),
-                    ),
-                    SfxDesign::Mutate { seed, amount } => (
-                        "varying a sound effect",
-                        format!(
-                            "Vary {name}'s current patch by up to {:.0}% of each control's range (seed {seed}).",
-                            amount.unwrap_or(0.1).clamp(0.0, 1.0) * 100.0
-                        ),
-                    ),
-                }
-            }
+                    SfxDesign::Generate { .. } => "generating a sound effect",
+                    SfxDesign::Mutate { .. } => "varying a sound effect",
+                },
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             _ => return None,
         };
         Some(Self {
@@ -962,6 +893,7 @@ pub(super) struct AgentPanel {
     choosing_effort: bool,
     showing_help: bool,
     showing_rules: bool,
+    configured_rules_only: bool,
     expanded_tool_limit: Option<Key>,
     path: Option<PathBuf>,
     voice_shelf: Option<PathBuf>,
@@ -1148,6 +1080,7 @@ impl AgentPanel {
             choosing_effort: false,
             showing_help: false,
             showing_rules: false,
+            configured_rules_only: false,
             expanded_tool_limit: None,
             path,
             voice_shelf,
@@ -1209,7 +1142,7 @@ impl AgentPanel {
             || self.history.pending()
             || self.history.dirty
         {
-            return Err("Finish saving the agent conversation before switching projects.".into());
+            return Err(Key::AgentConversationSwitchWait.get(ui_language()).into());
         }
         Ok(())
     }
@@ -1288,6 +1221,7 @@ impl AgentPanel {
                 "/help" => self.showing_help = true,
                 "/permissions" => {
                     self.expanded_tool_limit = None;
+                    self.configured_rules_only = false;
                     self.showing_rules = true;
                 }
                 "/mode" if arg.is_empty() => {}
@@ -1303,8 +1237,12 @@ impl AgentPanel {
                 }
                 "/allow" | "/deny" | "/default" => {
                     let allow = (name != "/default").then_some(name == "/allow");
+                    if arg == agent_modes::AUDIO_EXPORT && allow == Some(true) {
+                        return Err(Key::MobileAgentAudioOnce.get(ui_language()).to_owned());
+                    }
                     settings.policy.set_rule(arg, allow)?;
                     self.save_connection(settings)?;
+                    self.configured_rules_only = false;
                     self.showing_rules = true;
                 }
                 "/compact" => {
@@ -1389,7 +1327,7 @@ impl AgentPanel {
                 Key::MobileModelSearch.get(ui_language()),
                 self.models
                     .as_ref()
-                    .ok_or("Model list closed")?
+                    .ok_or(auris_i18n::Key::MobileAgentModelListClosed.get(ui_language()))?
                     .query
                     .as_str(),
             ),
@@ -1433,7 +1371,7 @@ impl AgentPanel {
                 self.history
                     .queued()
                     .get(index)
-                    .ok_or("That message is no longer queued")?
+                    .ok_or(auris_i18n::Key::MobileAgentQueueMissing.get(ui_language()))?
                     .text
                     .as_str(),
             ),
@@ -1634,7 +1572,7 @@ impl AgentPanel {
             .path
             .as_deref()
             .and_then(std::path::Path::parent)
-            .ok_or("Workshop storage unavailable")?;
+            .ok_or(auris_i18n::Key::MobileAgentWorkshopStorage.get(ui_language()))?;
         Ok(auris_session::workshop::Store::new(root.to_owned()))
     }
     pub(crate) fn workshop_commands(&self) -> String {
@@ -1836,21 +1774,10 @@ impl AgentPanel {
         if let Some(active) = &self.history.active {
             self.auditions.bind(editor, &active.info.id);
         }
-        let withheld_tools = auris_toolbox::live_agent::definitions()
-            .into_iter()
-            .map(|tool| tool.name)
-            .chain([
-                auris_toolbox::internet_search::NAME.into(),
-                auris_toolbox::web_page::NAME.into(),
-            ])
-            .filter(|name| {
-                !agent_modes::available(
-                    name,
-                    self.settings.provider == Provider::Relay,
-                    editor.session().japanese_dictionary().is_some(),
-                )
-            })
-            .collect();
+        let withheld_tools = agent_modes::withheld_tools(
+            self.settings.provider == Provider::Relay,
+            editor.session().japanese_dictionary().is_some(),
+        );
         validate_brief(&prepared.prompt)?;
         let (mut say, read_only) = phase_turn::assignment(&prepared.prompt);
         let policy = phase_turn::turn_policy(&self.settings.policy, read_only);
@@ -1937,6 +1864,9 @@ impl AgentPanel {
                     "The project or permission policy changed. Request fresh approval.",
                 );
             }
+            if answer == Answer::Always && pending.operation.name == agent_modes::AUDIO_EXPORT {
+                return Err(Key::MobileAgentAudioOnce.get(ui_language()).to_owned());
+            }
             if answer == Answer::Always && agent_modes::remote_audio(&pending.command) {
                 return Err(Key::AgentAudioOnce.get(ui_language()).to_owned());
             }
@@ -1944,8 +1874,12 @@ impl AgentPanel {
                 let saved = self
                     .path
                     .as_deref()
-                    .ok_or_else(|| "Agent settings are unavailable".to_owned())
-                    .and_then(|path| self.settings.grant(&pending.operation, path));
+                    .ok_or_else(|| {
+                        auris_i18n::Key::MobileAgentGrantUnavailable
+                            .get(ui_language())
+                            .to_owned()
+                    })
+                    .and_then(|path| self.settings.grant(&pending.operation, ui_language(), path));
                 if let Err(error) = saved {
                     self.status = Some(error);
                     return Ok(());
@@ -1994,7 +1928,15 @@ impl AgentPanel {
     }
 
     fn allow(&mut self, editor: &Editor, approval: Approval) -> Result<(), String> {
-        self.send(json!({"event":"permission_result", "id":approval.id, "ok":true}))?;
+        let mut reply = json!({"event":"permission_result", "id":approval.id, "ok":true});
+        if approval.operation.name == agent_modes::AUDIO_EXPORT {
+            let root = editor.session().workspace_folder();
+            let Some(path) = root.to_str() else {
+                return self.reject(editor, &json!(approval.id), "Workspace unavailable");
+            };
+            reply["audio_workspace"] = json!(path);
+        }
+        self.send(reply)?;
         let _ = editor
             .session()
             .record_permission_outcome(approval.id, "allowed");
@@ -2269,7 +2211,7 @@ impl AgentPanel {
             .review_request
             .clone()
             .filter(|s| !s.trim().is_empty())
-            .ok_or("This turn requires manual confirmation.")?;
+            .ok_or(Key::AgentManualTurn.get(ui_language()))?;
         let operation = approval.operation.name.clone();
         match self.settings.provider {
             Provider::Ollama => auris_agent::approval_review::start(
@@ -2566,10 +2508,7 @@ impl AgentPanel {
             "error" | "ended" => {
                 self.fail_turn(
                     editor,
-                    event["message"]
-                        .as_str()
-                        .unwrap_or("The agent disconnected")
-                        .to_owned(),
+                    crate::agent_reply::failure_reason(event["message"].as_str()).to_owned(),
                 );
             }
             "notice" => {
@@ -3409,11 +3348,27 @@ impl PianoRoll {
                         );
                 }
             }
-            for (index, rule) in agent_approval::rules(&settings.policy).enumerate() {
+            let configured = self.agent.configured_rules_only;
+            let (toggle, rules) = agent_approval::rule_list(
+                &settings.policy,
+                agent_modes::visible_rule,
+                Some(agent_modes::AUDIO_EXPORT),
+                configured,
+            );
+            rows = rows.child(
+                button("agent-rule-filter", toggle.get(ui_language()))
+                    .flex_shrink_0()
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.agent.configured_rules_only = !configured;
+                        cx.notify();
+                    })),
+            );
+            if rules.is_empty() {
+                rows = rows.child(Key::AgentRulesEmpty.get(ui_language()));
+            }
+            for (index, rule) in rules {
                 let operation = rule.operation;
-                if !agent_modes::visible_rule(operation) {
-                    continue;
-                }
                 let next = rule.next;
                 let color = if rule.deny {
                     0x74383b
@@ -3552,6 +3507,7 @@ impl PianoRoll {
                                     view.agent.choosing_provider = false;
                                     view.agent.choosing_effort = false;
                                     view.agent.expanded_tool_limit = None;
+                                    view.agent.configured_rules_only = false;
                                     view.agent.showing_rules = true;
                                     cx.notify();
                                 }
@@ -3902,6 +3858,7 @@ impl PianoRoll {
                 .when(
                     approval.details
                         && self.agent.path.is_some()
+                        && approval.operation.name != agent_modes::AUDIO_EXPORT
                         && !agent_modes::trace_start(&approval.operation)
                         && !agent_modes::remote_audio(&approval.command),
                     |card| card.child(div().flex().child(respond(Answer::Always))),
@@ -4131,19 +4088,7 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(
-                        button("agent-undo", auris_i18n::Key::CmdUndo.get(ui_language())).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.edit(
-                                    |editor| {
-                                        editor.undo();
-                                        Ok(())
-                                    },
-                                    cx,
-                                );
-                            }),
-                        ),
-                    )
+                    .child(self.agent_history_controls(cx))
                     .when(
                         self.agent.can_compose()
                             && self.agent.can_attach_music()

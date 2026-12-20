@@ -1,3 +1,4 @@
+use auris_i18n::{Key, messages};
 use auris_session::prelude::{PresetRef, SoundFontId};
 
 use crate::{
@@ -8,11 +9,13 @@ use crate::{
 use super::{
     Panel, PianoRoll, button,
     soundfont_picker::{PERCUSSION_BANK, by_bank},
+    ui_language,
 };
 
 #[derive(Default)]
 pub(super) struct SoundFontBrowser {
     font: Option<SoundFontId>,
+    pub(super) removing: Option<auris_session::prelude::SoundFontRef>,
     bank: Option<i32>,
     #[cfg(target_os = "android")]
     importing: bool,
@@ -33,15 +36,78 @@ impl SoundFontBrowser {
         #[cfg(target_os = "android")] host: &PianoRoll,
         cx: &Context<PianoRoll>,
     ) -> Stateful<Div> {
+        let lang = ui_language();
+        if let Some(font) = self.removing.as_ref()
+            && editor.soundfonts().any(|current| current == font)
+            && editor.session().soundfont_is_removable(font.id)
+        {
+            let users = editor.session().soundfont_users(font.id).len();
+            let body = if users == 0 {
+                Key::RemoveSoundFontBody.get(lang).to_owned()
+            } else {
+                messages::remove_soundfont_body_in_use(lang, users)
+            };
+            let target = font.clone();
+            return content
+                .child(messages::remove_soundfont_title(lang, &font.name))
+                .child(body)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .child(
+                            button("cancel-font-removal", Key::Cancel.get(lang)).on_click(
+                                cx.listener(|view, _, _, cx| {
+                                    view.soundfonts.removing = None;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button(
+                                "confirm-font-removal",
+                                Key::RemoveSoundFontConfirm.get(lang),
+                            )
+                            .bg(rgb(0x893344))
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if view.soundfonts.removing.take().as_ref() == Some(&target)
+                                        && let Ok(editor) = &mut view.editor
+                                        && editor.soundfonts().any(|current| current == &target)
+                                        && editor.session().soundfont_users(target.id).len()
+                                            == users
+                                    {
+                                        let message = match editor.remove_soundfont(target.id) {
+                                            Ok(0) => {
+                                                view.soundfonts.font = None;
+                                                view.soundfonts.bank = None;
+                                                messages::soundfont_removed(lang, &target.name)
+                                            }
+                                            Ok(kept) => messages::soundfont_removed_kept(
+                                                lang,
+                                                &target.name,
+                                                kept,
+                                            ),
+                                            Err(error) => error.to_string(),
+                                        };
+                                        view.message = Some(message.into());
+                                    }
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+        }
         let actions = div().flex().flex_wrap().gap(px(6.)).child(
-            button("soundfonts-back", "Instruments")
+            button("soundfonts-back", Key::BrowserInstruments.get(lang))
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Sound, cx))),
         );
         #[cfg(target_os = "android")]
         let actions = actions.child(if self.importing {
-            button("import-soundfont", "Importing…").opacity(0.65)
+            button("import-soundfont", Key::MobileImportingSoundFont.get(lang)).opacity(0.65)
         } else {
-            button("import-soundfont", "Import SoundFont")
+            button("import-soundfont", Key::CmdImportSoundFont.get(lang))
                 .on_click(cx.listener(|view, _, _, cx| view.import_soundfont(cx)))
         });
 
@@ -53,7 +119,7 @@ impl SoundFontBrowser {
                     .soundfonts()
                     .next()
                     .is_none()
-                    .then_some("No SoundFonts imported"),
+                    .then_some(Key::BrowserNoSoundFonts.get(lang)),
             )
             .children(editor.soundfonts().map(|font| {
                 let id = font.id;
@@ -72,6 +138,17 @@ impl SoundFontBrowser {
                     .flex_shrink_0()
                     .child(header);
                 if open {
+                    if editor.session().soundfont_is_removable(id) {
+                        let target = font.clone();
+                        group = group.child(
+                            button("remove-soundfont", Key::RemoveSoundFont.get(lang)).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.soundfonts.removing = Some(target.clone());
+                                    cx.notify();
+                                }),
+                            ),
+                        );
+                    }
                     let banks = by_bank(editor.soundfont_presets(id));
                     let active_bank = self.bank;
                     let open_bank = active_bank.or_else(|| (banks.len() == 1).then(|| banks[0].0));
@@ -84,14 +161,14 @@ impl SoundFontBrowser {
                             .children(
                                 banks
                                     .is_empty()
-                                    .then_some("SoundFont unavailable or has no presets"),
+                                    .then_some(Key::MobileNoFontPresets.get(lang)),
                             )
                             .children(banks.into_iter().map(|(bank, presets)| {
                                 let open = open_bank == Some(bank);
                                 let label = if bank == PERCUSSION_BANK {
-                                    "Percussion".to_owned()
+                                    Key::BrowserPercussionBank.get(lang).to_owned()
                                 } else {
-                                    format!("Bank {bank}")
+                                    format!("{} {bank}", Key::BrowserBank.get(lang))
                                 };
                                 div()
                                     .flex()

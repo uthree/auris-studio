@@ -2,7 +2,7 @@ use auris_i18n::Key;
 
 use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 
-use super::{PianoRoll, button, ui_language};
+use super::{Panel, PianoRoll, button, ui_language};
 
 fn entry(id: &'static str, title: Key, description: Key, background: u32) -> Stateful<Div> {
     let lang = ui_language();
@@ -25,6 +25,55 @@ fn entry(id: &'static str, title: Key, description: Key, background: u32) -> Sta
 }
 
 impl PianoRoll {
+    pub(super) fn editor_start_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        (self.projects.is_some()
+            && !self.is_recording()
+            && !self.workshop.open
+            && self.document_transfer.is_none())
+        .then(|| {
+            button("editor-start", Key::BackToStart.get(ui_language()))
+                .flex_none()
+                .on_click(cx.listener(|view, _, _, cx| view.show_editor_start(cx)))
+        })
+    }
+
+    fn show_editor_start(&mut self, cx: &mut Context<Self>) {
+        // Keep the editor and its undo stack alive. Actual project changes still
+        // go through prepare_project_switch, including its recovery checks.
+        if self.is_recording() || self.workshop.open || self.document_transfer.is_some() {
+            return;
+        }
+        if let Err(error) = self
+            .agent
+            .can_leave_project()
+            .and_then(|_| self.suspend_audio().map_err(|e| e.to_string()))
+        {
+            self.message = Some(error.into());
+            cx.notify();
+            return;
+        }
+        self.release_audition();
+        self.close_agent_file_preview();
+        if self.panel == Panel::History
+            && let Ok(editor) = &mut self.editor
+        {
+            editor.end_version_audition();
+        }
+        self.watch_signal_flow(false);
+        self.grid.cancel_paste();
+        self.message = None;
+        self.startup_from_editor = true;
+        self.startup_open = true;
+        cx.notify();
+    }
+
+    pub(super) fn resume_editor(&mut self, cx: &mut Context<Self>) {
+        self.startup_open = false;
+        self.startup_from_editor = false;
+        self.watch_signal_flow(self.panel == Panel::SignalFlow);
+        cx.notify();
+    }
+
     pub(super) fn render_startup(&self, cx: &Context<Self>) -> Div {
         let lang = ui_language();
         let resume = self.editor.as_ref().ok().map(|editor| {
@@ -41,8 +90,7 @@ impl PianoRoll {
                         .flex_none()
                         .h(px(44.))
                         .on_click(cx.listener(|view, _, _, cx| {
-                            view.startup_open = false;
-                            cx.notify();
+                            view.resume_editor(cx);
                         })),
                 )
                 .children(name.map(|name| div().min_w_0().truncate().child(name.into_owned())))

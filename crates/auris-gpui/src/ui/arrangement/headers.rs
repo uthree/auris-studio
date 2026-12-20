@@ -36,22 +36,7 @@ const STACKED_TRACK_HEADER_FROM: f32 = 96.0;
 
 /// How a track's arm button is latched.
 ///
-/// Three answers rather than two, because the button has two jobs: it says this track was armed
-/// by hand, and it says a take would land here anyway. Those parted company when the selection
-/// became a target of its own — an audio track that is merely selected has to look like somewhere
-/// Record would go, without claiming to have been chosen.
-///
-/// Several tracks can be `On` at once, and only one can ever be `Ready`: arming is a list and a
-/// selection standing in for one is not.
-///
-/// A free function because it is a rule, and a rule inside a view is a rule with no test.
-fn arm_latch(armed: bool, target: bool) -> Latch {
-    match (armed, target) {
-        (true, _) => Latch::On,
-        (false, true) => Latch::Ready,
-        (false, false) => Latch::Off,
-    }
-}
+use crate::ui::track_latch::arm_latch;
 
 impl AurisApp {
     /// The left column: one header per track, plus the spacer opposite the ruler.

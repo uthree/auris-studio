@@ -18,6 +18,7 @@ pub(super) struct Controls {
     /// wrote and cannot stand for the person at the keyboard.
     pub(super) typed_requests: Vec<String>,
     pub(super) rules_open: bool,
+    configured_rules_only: bool,
     pub(super) compacting: bool,
     pub(super) mode_menu: bool,
     pub(super) effort_menu: bool,
@@ -137,6 +138,7 @@ impl AurisApp {
         // The rules sit above the conversation rather than inside its scroller, so opening them
         // shows them wherever the conversation has been scrolled to.
         self.agent_chat.controls.rules_open = open;
+        self.agent_chat.controls.configured_rules_only = false;
     }
 
     fn save_agent_policy_with<E>(
@@ -602,13 +604,38 @@ impl AurisApp {
             .p_2()
             .text_xs()
             .child(self.t(Key::AgentPermissionHelp));
-        for super::super::agent_approval::RuleRow {
-            operation,
-            state,
-            next,
-            allow,
-            deny,
-        } in super::super::agent_approval::rules(&self.settings.agent.policy)
+        let configured = self.agent_chat.controls.configured_rules_only;
+        let (toggle, rules) = super::super::agent_approval::rule_list(
+            &self.settings.agent.policy,
+            |_| true,
+            None,
+            configured,
+        );
+        content = content.child(button_enabled(
+            "agent-rule-filter",
+            self.t(toggle),
+            ButtonStyle::Normal,
+            ButtonState::available(configured, true),
+            theme.accent,
+            theme,
+            cx.listener(move |this, _, _, cx| {
+                this.agent_chat.controls.configured_rules_only = !configured;
+                cx.notify();
+            }),
+        ));
+        if rules.is_empty() {
+            content = content.child(self.t(Key::AgentRulesEmpty));
+        }
+        for (
+            _,
+            super::super::agent_approval::RuleRow {
+                operation,
+                state,
+                next,
+                allow,
+                deny,
+            },
+        ) in rules
         {
             content = content.child(super::super::agent_approval::rule_row(operation).child(
                 button_enabled(
@@ -1010,6 +1037,48 @@ mod tests {
 
     fn command(track: u64) -> serde_json::Value {
         serde_json::json!({"action":"remove_track","track":track})
+    }
+
+    #[gpui::test]
+    fn permission_filter_only_changes_the_visible_rules(cx: &mut gpui::TestAppContext) {
+        let (app, cx) = crate::harness::open(cx);
+        app.update(cx, |this, _| {
+            this.panels.show(crate::dock::Panel::Agent);
+            this.agent_chat.models_loaded = true;
+            this.agent_chat.models_error = Some("offline fixture".into());
+            this.settings.agent.policy = PolicyForTest::default();
+            this.settings
+                .agent
+                .policy
+                .set_rule("edit_project.*", Some(false))
+                .unwrap();
+            this.set_agent_rules_open(true);
+        });
+        crate::harness::paint(&app, cx);
+        // GPUI retains debug bounds for previously painted selectors. Verify
+        // the remaining row moves into first place and back on the next click.
+        let row_offset = |cx: &mut gpui::VisualTestContext| {
+            cx.debug_bounds("agent-rule-edit_project.*")
+                .unwrap()
+                .origin
+                .y
+                - cx.debug_bounds("agent-rule-filter").unwrap().bottom()
+        };
+        let unfiltered_offset = row_offset(cx);
+        for filtered in [true, false] {
+            crate::harness::click("agent-rule-filter", cx);
+            crate::harness::paint(&app, cx);
+            app.read_with(cx, |this, _| {
+                assert_eq!(this.agent_chat.controls.configured_rules_only, filtered);
+                assert_eq!(this.settings.agent.policy.deny, ["edit_project.*"]);
+                assert!(this.settings.agent.policy.allow.is_empty());
+            });
+            if filtered {
+                assert!(row_offset(cx) < unfiltered_offset);
+            } else {
+                assert_eq!(row_offset(cx), unfiltered_offset);
+            }
+        }
     }
 
     #[gpui::test]

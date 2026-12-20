@@ -65,6 +65,35 @@ pub(crate) struct RuleRow {
     pub(crate) deny: bool,
 }
 
+/// Filter saved overrides without changing which permissions the worker enforces.
+/// A one-time operation never advertises a stored grant as automatic approval.
+pub(crate) fn rule_list(
+    policy: &auris_session::agent_policy::Policy,
+    visible: impl Fn(&str) -> bool,
+    once: Option<&str>,
+    configured_only: bool,
+) -> (Key, Vec<(usize, RuleRow)>) {
+    let toggle = if configured_only {
+        Key::AgentRulesShowAll
+    } else {
+        Key::AgentRulesShowConfigured
+    };
+    let rows = rules(policy)
+        .enumerate()
+        .filter(|(_, row)| visible(row.operation))
+        .map(|(index, mut row)| {
+            if once == Some(row.operation) && !row.deny {
+                row.state = Key::AgentRuleAskEveryTime;
+                row.allow = false;
+                row.next = Some(false);
+            }
+            (index, row)
+        })
+        .filter(|(_, row)| !configured_only || row.allow || row.deny)
+        .collect();
+    (toggle, rows)
+}
+
 /// Broad rules can be denied or reset. Only individual operations offer one-tap grants.
 pub(crate) fn rules(
     policy: &auris_session::agent_policy::Policy,
@@ -149,6 +178,11 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
             _ => None,
         };
     }
+    // Android requires consent for a fresh workspace file. Its dedicated
+    // description covers retention, and the copy never replaces song data.
+    if operation.name == "export_audio_attachment" {
+        return None;
+    }
     let replaces = match operation.name.as_str() {
         "edit_project.source_material" => matches!(kind, Some("restore" | "place")),
         "edit_project.edit_sample_map" => command["remove"]
@@ -170,15 +204,10 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "edit_project.edit_clips" => command["operations"]
             .as_array()
             .is_some_and(|ops| ops.iter().any(|op| op["operation"]["kind"] == "join")),
-        "edit_project.set_harmony" => command["sections"].as_array().is_some_and(|items| {
-            items.iter().any(|entry| {
-                entry.as_object().is_some_and(|fields| {
-                    fields
-                        .iter()
-                        .any(|(key, value)| key.starts_with("clear_") && value == true)
-                })
-            })
-        }),
+        "edit_project.edit_harmony" => clears_harmony(command),
+        "edit_project.set_harmony" => command["sections"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(clears_harmony)),
         _ => false,
     };
     match operation.name.as_str() {
@@ -577,6 +606,36 @@ fn added_track(item: &serde_json::Value, language: auris_i18n::Language) -> Opti
     ))
 }
 
+const HARMONY_FIELDS: [(&str, &str, Key); 3] = [
+    ("section", "clear_section", Key::HistorySections),
+    ("key", "clear_key", Key::HistoryKey),
+    ("chords", "clear_chords", Key::WorkshopChords),
+];
+
+fn clears_harmony(item: &serde_json::Value) -> bool {
+    HARMONY_FIELDS
+        .iter()
+        .any(|&(_, clear, _)| item[clear] == true)
+}
+
+// Preserve the supplied chart, including bar boundaries in array form.
+fn harmony_details(item: &serde_json::Value, language: auris_i18n::Language) -> Option<String> {
+    let mut text = approval_bars(
+        item["start_bar"].as_u64()?,
+        item["bars"].as_u64()?,
+        language,
+    )?;
+    for (field, clear, label) in HARMONY_FIELDS {
+        let label = label.get(language);
+        if item[clear] == true {
+            text.push_str(&format!(" · {} {label}", Key::MenuClear.get(language)));
+        } else if !item[field].is_null() {
+            text.push_str(&format!(" · {label} {}", item[field]));
+        }
+    }
+    Some(text)
+}
+
 /// Summarize every target in the same order as the atomic session command.
 fn batch_details(
     session: &auris_session::Session,
@@ -606,7 +665,12 @@ fn batch_details(
     }
     let mut lines = Vec::new();
     if let Some(key) = command["key"].as_str() {
-        lines.push(vocal_excerpt(key));
+        lines.push(format!(
+            "{} · {} {}",
+            approval_bars(1, 1, language)?,
+            t(Key::HistoryKey),
+            vocal_excerpt(key)
+        ));
     }
     for (index, item) in entries.iter().enumerate() {
         let line = match field {
@@ -680,21 +744,7 @@ fn batch_details(
                 }
                 text
             }
-            "sections" => {
-                let mut text = span(item)?;
-                for (field, label) in [
-                    ("section", Key::HistorySections),
-                    ("key", Key::HistoryKey),
-                    ("chords", Key::WorkshopChords),
-                ] {
-                    if item[format!("clear_{field}")] == true {
-                        text.push_str(&format!(" · {} {}", t(Key::MenuClear), t(label)));
-                    } else if !item[field].is_null() {
-                        text.push_str(&format!(" · {} {}", t(label), item[field]));
-                    }
-                }
-                text
-            }
+            "sections" => harmony_details(item, language)?,
             _ => return None,
         };
         lines.push(format!("{}. {line}", index + 1));
@@ -969,6 +1019,41 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "automation" | "edit_timeline" | "edit_clip" | "edit_clip_curve" | "edit_glissando"
+        | "mixer_graph" | "edit_recipe" | "accompaniment" => {
+            super::agent_arguments::details(command, language)
+        }
+        "design_sfx" => {
+            use auris_session::SfxDesign;
+            let id = auris_session::prelude::TrackId(command["track"].as_u64()?);
+            let track = session.project().track(id)?;
+            let (detail, seed) = match serde_json::from_value(command["design"].clone()).ok()? {
+                SfxDesign::Generate { category, seed } => {
+                    let label = super::sfx_designer_ui::category_label(&category)
+                        .map_or_else(|| vocal_excerpt(&category), |key| t(key).to_owned());
+                    (format!("{} · {label}", t(Key::AgentSfxReplace)), seed)
+                }
+                SfxDesign::Mutate { seed, amount } => {
+                    let percent = amount.unwrap_or(0.1).clamp(0.0, 1.0) as f64 * 100.0;
+                    let amount = format!("{percent:.4}");
+                    (
+                        t(Key::AgentSfxVary).replace(
+                            "{amount}",
+                            amount.trim_end_matches('0').trim_end_matches('.'),
+                        ),
+                        seed,
+                    )
+                }
+            };
+            Some(format!(
+                "{} #{} · {}\n{detail}\n{} · {seed}",
+                t(Key::Track),
+                id.0,
+                vocal_excerpt(&track.name),
+                t(Key::PartSeed)
+            ))
+        }
+        "edit_harmony" => harmony_details(command, language),
         "add_track" => added_track(command, language),
         action @ ("remove_track" | "rename_track" | "add_clip") => {
             let id = auris_session::prelude::TrackId(command["track"].as_u64()?);
@@ -1776,11 +1861,39 @@ pub(crate) fn vocal_details(
     if let Ok(state) = session.singer_take_state(id) {
         lines.push(t(singer_labels::take_key(state)).to_owned());
     }
-    if action == "set_singer_voice" {
+    // Rendering an approval must not open the connection file or expose its URL.
+    let changing = action == "set_singer_voice";
+    let current = session.singer_voice_info(id).ok().flatten();
+    let voice_label = if changing {
+        Key::AgentApprovalCurrentVoice
+    } else {
+        Key::SingerVoiceLabel
+    };
+    if let Some(info) = &current {
+        lines.push(format!(
+            "{} · {} ({})",
+            t(voice_label),
+            info.name,
+            t(singer_labels::backend_key(info.backend))
+        ));
         lines.push(format!(
             "{} · {}",
-            t(Key::SingerVoiceLabel),
-            command["voice"].as_str()?
+            t(Key::SingerSpeakerLabel),
+            info.speaker
+                .as_deref()
+                .unwrap_or_else(|| t(Key::SingerDefaultSpeaker))
+        ));
+    } else if changing {
+        lines.push(format!("{} · {}", t(voice_label), t(Key::ValueNotSet)));
+    } else {
+        lines.push(t(Key::SingerNoVoice).to_owned());
+    }
+    let backend = if changing {
+        let voice = command["voice"].as_str()?;
+        lines.push(format!(
+            "{} · {}",
+            t(Key::AgentApprovalRequestedVoice),
+            voice
         ));
         lines.push(format!(
             "{} · {}",
@@ -1789,25 +1902,14 @@ pub(crate) fn vocal_details(
                 .as_str()
                 .unwrap_or_else(|| t(Key::SingerDefaultSpeaker))
         ));
+        auris_session::BackendKind::from_path(std::path::Path::new(voice))
     } else {
-        match session.singer_voice_info(id) {
-            Ok(Some(info)) => {
-                lines.push(format!(
-                    "{} · {} ({})",
-                    t(Key::SingerVoiceLabel),
-                    info.name,
-                    t(singer_labels::backend_key(info.backend))
-                ));
-                lines.push(format!(
-                    "{} · {}",
-                    t(Key::SingerSpeakerLabel),
-                    info.speaker
-                        .as_deref()
-                        .unwrap_or_else(|| t(Key::SingerDefaultSpeaker))
-                ));
-            }
-            _ => lines.push(t(Key::SingerNoVoice).to_owned()),
-        }
+        current.map(|info| info.backend)
+    };
+    if backend == Some(auris_session::BackendKind::Voicevox) {
+        lines.push(t(Key::AgentApprovalVoicevoxAccess).to_owned());
+    }
+    if !changing {
         let seed = command["seed"]
             .as_u64()
             .or_else(|| singer.take.as_ref().map(|take| take.seed))
@@ -1880,6 +1982,38 @@ pub(crate) fn approval_description(id: u64, text: String) -> gpui::Stateful<Div>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configured_rules_keep_stable_ids_and_respect_one_time_operations() {
+        let mut policy = auris_session::agent_policy::Policy::default();
+        let audio = "export_audio_attachment";
+        policy.set_rule("*", Some(false)).unwrap();
+        policy.set_rule(audio, Some(true)).unwrap();
+        let (_, all) = rule_list(&policy, |_| true, Some(audio), false);
+        let (index, row) = all.iter().find(|(_, row)| row.operation == audio).unwrap();
+        assert!(!row.allow && !row.deny);
+        assert_eq!(row.next, Some(false));
+        let (_, configured) = rule_list(&policy, |_| true, Some(audio), true);
+        assert_eq!(configured.len(), 1);
+        assert_eq!(configured[0].1.operation, "*");
+        let (_, desktop) = rule_list(&policy, |_| true, None, true);
+        assert!(
+            desktop
+                .iter()
+                .any(|(_, row)| row.operation == audio && row.allow)
+        );
+        policy.set_rule(audio, row.next).unwrap();
+        let (_, filtered) = rule_list(&policy, |op| op != "*", Some(audio), true);
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].0, *index);
+        assert!(filtered[0].1.deny);
+        policy.set_rule(audio, filtered[0].1.next).unwrap();
+        assert!(
+            rule_list(&policy, |op| op != "*", Some(audio), true)
+                .1
+                .is_empty()
+        );
+    }
 
     #[test]
     fn approval_shows_actual_changes_from_the_serialized_command() {
@@ -2022,6 +2156,65 @@ mod tests {
     }
 
     #[test]
+    fn harmony_cards_share_ranges_and_warn_about_each_kind_of_removal() {
+        use auris_i18n::Language::{English, Japanese};
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let cmd = json!({"action":"edit_harmony","start_bar":3,"bars":4,"key":"D major","chords":["I","IV V"],"section":"Verse"});
+        let text = edit_details(&session, &cmd, Japanese).unwrap();
+        for value in [
+            "3–6小節",
+            "キー",
+            "D major",
+            "コード",
+            "IV V",
+            "セクション",
+            "Verse",
+        ] {
+            assert!(text.contains(value), "{text}");
+        }
+        let song = json!({"action":"set_harmony","key":"F major","sections":[{"start_bar":3,"bars":4,"key":"D major"}]});
+        let card = edit_details(&session, &song, Japanese).unwrap();
+        assert!(
+            card.starts_with("1小節 · キー \"F major\"\n1. 3–6小節 · キー \"D major\""),
+            "{card}"
+        );
+        assert!(!clears_harmony(&cmd));
+        for (field, clear, key) in HARMONY_FIELDS {
+            let mut item = json!({"start_bar":7,"bars":1});
+            item[clear] = json!(true);
+            let batch = json!({"action":"set_harmony","sections":[item]});
+            item["action"] = json!("edit_harmony");
+            for command in [&item, &batch] {
+                let op = Operation::parse("edit_project", &json!({"command":command})).unwrap();
+                assert_eq!(
+                    approval_summary(&op, command),
+                    Some(Key::AgentApprovalReplaces),
+                    "{field}"
+                );
+            }
+            for lang in [English, Japanese] {
+                let single = edit_details(&session, &item, lang).unwrap();
+                assert!(
+                    single.contains(key.get(lang)) && single.contains(Key::MenuClear.get(lang))
+                );
+                assert_eq!(
+                    edit_details(&session, &batch, lang).unwrap(),
+                    format!("1. {single}")
+                );
+            }
+        }
+        assert!(
+            edit_details(
+                &session,
+                &json!({"action":"edit_harmony","start_bar":1,"bars":0}),
+                English
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn track_cards_show_stable_targets_pickups_and_detached_layers() {
         use auris_i18n::Language::{English, Japanese};
         let mut session =
@@ -2092,6 +2285,41 @@ mod tests {
                     line.contains(&format!("#{}", 91 + i)) && line.contains(fragment),
                     "{line}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn sfx_approval_distinguishes_replacement_and_variation() {
+        let mut session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let id = session.add_default_instrument_track("FX").unwrap();
+        for lang in [
+            auris_i18n::Language::English,
+            auris_i18n::Language::Japanese,
+        ] {
+            let card = |design| {
+                edit_details(
+                    &session,
+                    &json!({"action":"design_sfx","track":id.0,"design":design}),
+                    lang,
+                )
+                .unwrap()
+            };
+            let replace = card(json!({"kind":"generate","category":"laser","seed":314}));
+            for label in [
+                "FX",
+                "314",
+                Key::PartSeed.get(lang),
+                Key::SfxLaser.get(lang),
+                Key::AgentSfxReplace.get(lang),
+            ] {
+                assert!(replace.contains(label), "{replace}");
+            }
+            for (amount, expected) in [(None, "10%"), (Some(0.025), "2.5%"), (Some(2.0), "100%")] {
+                let vary = card(json!({"kind":"mutate","seed":42,"amount":amount}));
+                assert!(vary.contains(expected) && vary.contains("42"), "{vary}");
+                assert!(!vary.contains(Key::AgentSfxReplace.get(lang)));
             }
         }
     }
@@ -2538,7 +2766,20 @@ mod tests {
         assert!(active.contains(t(Key::VoiceBackendVoicevox)));
         assert!(active.contains(t(Key::SingerTakeAbsent)));
         assert!(requested.contains(t(Key::SingerTakeAbsent)));
-        assert!(!active.contains("127.0.0.1"));
+        for card in [&requested, &active] {
+            assert!(card.contains(t(Key::AgentApprovalVoicevoxAccess)));
+            assert!(!card.contains("127.0.0.1") && !card.contains("http://"));
+        }
+        let (before, after) = requested
+            .split_once(t(Key::AgentApprovalRequestedVoice))
+            .unwrap();
+        assert!(before.contains(t(Key::AgentApprovalCurrentVoice)) && before.contains("Soft"));
+        assert!(after.contains("Strong"));
+        let local = json!({"action":"set_singer_voice","track":track.0,"voice":folder.path().join("dsconfig.yaml")});
+        let switch = vocal_details(&session, &local, t).unwrap();
+        assert!(switch.contains(t(Key::SingerDefaultSpeaker)));
+        assert!(!switch.contains(t(Key::AgentApprovalVoicevoxAccess)));
+        assert!(!absent.contains(t(Key::AgentApprovalVoicevoxAccess)));
         assert!(active.contains("Lead") && active.contains("Soft") && active.ends_with("· 17"));
         assert_eq!(session.revision(), revision);
         for (command, key) in [
@@ -2600,6 +2841,16 @@ mod tests {
                 Some(Key::AgentApprovalReplaces)
             );
         }
+    }
+
+    #[test]
+    fn audio_copy_does_not_warn_about_replacing_song_data() {
+        let args = json!({"attachment":"audio:test"});
+        let mut op = Operation::parse("export_audio_attachment", &args).unwrap();
+        assert_eq!(approval_summary(&op, &args), None);
+        op.mutating = true;
+        op.confirm = true;
+        assert_eq!(approval_summary(&op, &args), None);
     }
 
     #[test]

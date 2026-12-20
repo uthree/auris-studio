@@ -78,7 +78,11 @@ impl PianoRoll {
             .as_ref()
             .map_err(|_| crate::gpui_roll::open_project_first())?
             .session();
-        let draft = self.agent.midi.as_ref().ok_or("Missing MIDI reference")?;
+        let draft = self
+            .agent
+            .midi
+            .as_ref()
+            .ok_or(Key::MobileMidiReferenceMissing.get(ui_language()))?;
         let part = &draft.score.tracks[draft.track];
         let focus = OutputFocus::acquire()?;
         let mut options = SessionOptions::headless().with_sample_rate(source.sample_rate());
@@ -104,7 +108,7 @@ impl PianoRoll {
         session.set_audio_preferences(source.audio_preferences().clone())?;
         session.set_audio_suspended(false)?;
         if !session.audio_status().running {
-            return Err("Audio output is unavailable".into());
+            return Err(Key::NoAudioOutput.get(ui_language()).into());
         }
         session.apply_midi_preferences(&self.midi.preferences);
         session.set_voice_input(voice);
@@ -170,7 +174,6 @@ impl PianoRoll {
     }
     pub(super) fn render_reference_take(&self, take: &Take, cx: &Context<Self>) -> Div {
         let lang = ui_language();
-        let typing = take.session.typing_keyboard();
         let beat = take.session.playhead().0 as f64 / Ticks::QUARTER.0 as f64 + 1.;
         let count = take.session.count_in_beats_left();
         let label = if take.session.following_voice() {
@@ -178,46 +181,7 @@ impl PianoRoll {
         } else {
             Key::AgentMidiRecord
         };
-        let mut keys = div().flex().flex_wrap().gap(px(6.));
-        for (index, &(key, role)) in LAYOUT.iter().enumerate() {
-            let (text, active) = match role {
-                TypingRole::Note(step) => {
-                    let pitch = typing.root() + step;
-                    (
-                        midi_name(pitch),
-                        typing.sounding().any(|p| i32::from(p) == pitch),
-                    )
-                }
-                TypingRole::OctaveDown => ("−12".into(), false),
-                TypingRole::OctaveUp => ("+12".into(), false),
-                _ => continue,
-            };
-            // Claim the raw drag on contact. A synthesized tap arrives only at
-            // release and would record a down/up pair within the same frame.
-            use super::pointer_input::{Pointer, pointer_input_with_kind};
-            let surface = button(("record-key", index), text)
-                .relative()
-                .bg(rgb(if active { 0x26635f } else { 0x354760 }))
-                .min_h(px(60.));
-            keys = keys.child(pointer_input_with_kind(
-                surface,
-                cx,
-                move |view, _, phase, _, _, cx| {
-                    if let Some(t) = &mut view.reference_take {
-                        match phase {
-                            Pointer::Start => {
-                                t.session.typing_press(t.track, key);
-                            }
-                            Pointer::End | Pointer::Cancel => {
-                                t.session.typing_release(key);
-                            }
-                            Pointer::Move => return,
-                        }
-                        cx.notify();
-                    }
-                },
-            ));
-        }
+        let keys = take_keys(&take.session, true, cx);
         div()
             .flex()
             .flex_col()
@@ -247,4 +211,61 @@ impl PianoRoll {
                     .child(keys),
             )
     }
+}
+
+/// Use the same pitch layout and raw touch timing for project and reference takes.
+pub(super) fn take_keys(session: &Session, reference: bool, cx: &Context<PianoRoll>) -> Div {
+    let typing = session.typing_keyboard();
+    let mut keys = div().flex().flex_wrap().gap(px(6.));
+    for (index, &(key, role)) in LAYOUT.iter().enumerate() {
+        let (text, active) = match role {
+            TypingRole::Note(step) => {
+                let pitch = typing.root() + step;
+                (
+                    midi_name(pitch),
+                    typing.sounding().any(|p| i32::from(p) == pitch),
+                )
+            }
+            TypingRole::OctaveDown => ("−12".into(), false),
+            TypingRole::OctaveUp => ("+12".into(), false),
+            _ => continue,
+        };
+        // Claim the raw drag on contact. A synthesized tap arrives only at
+        // release and would record a down/up pair within the same frame.
+        use super::pointer_input::{Pointer, pointer_input_with_kind};
+        let surface = button(("record-key", index), text)
+            .relative()
+            .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+            .min_h(px(60.));
+        keys = keys.child(pointer_input_with_kind(
+            surface,
+            cx,
+            move |view, _, phase, _, _, cx| {
+                let target = if reference {
+                    view.reference_take
+                        .as_mut()
+                        .map(|take| (&mut take.session, take.track))
+                } else {
+                    view.editor.as_mut().ok().and_then(|editor| {
+                        let session = editor.recording_session();
+                        let track = session.note_take_track()?;
+                        Some((session, track))
+                    })
+                };
+                if let Some((session, track)) = target {
+                    match phase {
+                        Pointer::Start => {
+                            session.typing_press(track, key);
+                        }
+                        Pointer::End | Pointer::Cancel => {
+                            session.typing_release(key);
+                        }
+                        Pointer::Move => return,
+                    }
+                    cx.notify();
+                }
+            },
+        ));
+    }
+    keys
 }

@@ -1,7 +1,7 @@
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::{
-    DeliveryShaping, ExportNormalize, ExportPreferences, RenderJob, intro_loop_possible,
+    ExportNormalize, ExportPreferences, RenderJob, intro_loop_possible,
     prelude::{AudioExportFormat, AudioExportSettings, OfflineOptions, SilentTrack},
     settings::{read_config_text, write_config_bytes},
 };
@@ -185,25 +185,20 @@ impl PianoRoll {
             .target
             .options(&job, request.settings)
             .ok_or_else(|| Key::NoCycleToExportTouch.get(ui_language()))?;
-        let settings = request
-            .settings
-            .audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
-        let shaping = request.settings.shaping();
         if matches!(
             request.target,
             AudioExportTarget::Stems | AudioExportTarget::Sections
         ) {
+            let settings = request
+                .settings
+                .audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
             return self.start_audio_folder_export(title, job, settings, options, request, cx);
         }
         let format = request.settings.format;
-        let intro_loop = request.intro_loop
-            && format.carries_loop_points()
+        let intro_loop = request.target.offers_intro_loop(format)
+            && request.intro_loop
             && intro_loop_possible(job.project());
-        let name = if intro_loop {
-            format!("{title} (intro-loop).{}", format.extension())
-        } else {
-            request.target.file_name(&title, format)
-        };
+        let name = request.target.file_name(&title, format, intro_loop);
         let mime_type = match format {
             AudioExportFormat::Wav => "audio/wav",
             AudioExportFormat::Flac => "audio/flac",
@@ -219,23 +214,14 @@ impl PianoRoll {
             move |output| {
                 worker
                     .render(|progress| {
-                        if intro_loop || shaping != DeliveryShaping::default() {
-                            job.render_delivery(
-                                output, &settings, &options, &shaping, intro_loop, progress,
-                            )
-                            .map(|file| {
-                                super::export_report::ExportReport::Audio {
-                                    seconds: file.seconds,
-                                    peak_db: file.shaping.peak_db,
-                                }
-                            })
-                        } else {
-                            job.render_to_audio(output, &settings, &options, progress)
-                                .map(|summary| super::export_report::ExportReport::Audio {
-                                    seconds: summary.seconds,
-                                    peak_db: summary.peak_db,
-                                })
-                        }
+                        audio_export_ui::render_audio_file(
+                            &mut job,
+                            output,
+                            request.settings,
+                            &options,
+                            intro_loop,
+                            progress,
+                        )
                     })
                     .map(super::project_share::FileReport::Media)
             },
@@ -271,7 +257,7 @@ impl PianoRoll {
         let progress = ExportProgress::new(request.target.command());
         let worker = progress.clone();
         let executor = cx.background_executor().clone();
-        self.document_transfer = Some(picker.get(ui_language()));
+        self.document_transfer = Some(picker);
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
                 let render_folder = folder.clone();
@@ -491,9 +477,8 @@ impl PianoRoll {
         if request.target == AudioExportTarget::Stems {
             return options;
         }
-        let offers_loop = request.target == AudioExportTarget::Mix;
-        let loop_allowed =
-            offers_loop && settings.format.carries_loop_points() && intro_loop_possible(project);
+        let offers_loop = request.target.offers_intro_loop(settings.format);
+        let loop_allowed = offers_loop && intro_loop_possible(project);
         let loops = loop_allowed && request.intro_loop;
         let intro_loop = button("export-intro-loop", Key::ExportIntroLoop.get(ui_language()))
             .when(loops, |button| button.bg(rgb(0x26635f)));
@@ -604,9 +589,6 @@ fn export_choice(
                 request
                     .settings
                     .normalize_for_project_rate(editor.project().sample_rate);
-                if !request.settings.format.carries_loop_points() {
-                    request.intro_loop = false;
-                }
                 cx.notify();
             }
         }))

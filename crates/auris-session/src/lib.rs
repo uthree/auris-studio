@@ -50,7 +50,9 @@ pub mod audio_metrics;
 pub mod choices;
 pub mod mix_balance;
 pub mod modulation;
-pub use audio_attachment::{AudioAttachmentCopy, copy_audio_attachment, prepare_audio_attachment};
+pub use audio_attachment::{
+    AudioAttachmentCopy, copy_audio_attachment, copy_audio_attachment_in, prepare_audio_attachment,
+};
 pub mod audio_input;
 pub mod conversation_attachments;
 pub mod conversations;
@@ -214,6 +216,7 @@ pub use session::{prepare_looping_output_preview, prepare_output_preview};
 pub mod workshop;
 pub use delivery::{
     DeliveredFile, DeliveryShaping, Normalize, SectionCut, ShapingReport, intro_loop_possible,
+    section_files,
 };
 pub use session::cue::{CueKind, CueReport, CueRequest};
 pub use session::sfx_design::{SfxDesign, sfx_categories};

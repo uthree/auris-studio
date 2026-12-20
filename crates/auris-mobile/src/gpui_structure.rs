@@ -43,6 +43,10 @@ impl StructureLane {
         self.visibility.unwrap_or(!sections.points().is_empty())
     }
 
+    pub(super) fn pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
     pub(super) fn cancel_interaction(&mut self) {
         self.press = None;
         self.menu = None;

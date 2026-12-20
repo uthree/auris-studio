@@ -3,6 +3,7 @@ param(
     [ValidateSet('x86_64', 'arm64-v8a')][string] $Abi = 'x86_64',
     [switch] $Studio,
     [switch] $Gpui,
+    [switch] $Release,
     [string] $VoicevoxCoreRoot,
     [string] $DictionaryRoot,
     [string[]] $Vst3Plugin = @(),
@@ -53,7 +54,9 @@ if ($Gpui) {
         $appName += 'Vst3'
     }
 }
-$stage = Join-Path $output "$appName-$Abi"
+if ($Release -and !$Gpui) { throw 'Release packaging requires -Gpui.' }
+$suffix = if ($Release) { '-release-unsigned' } else { '' }
+$stage = Join-Path $output "$appName-$Abi$suffix"
 $classes = Join-Path $stage 'classes'
 $dex = Join-Path $stage 'dex'
 $lib = Join-Path $stage "lib/$Abi"
@@ -76,8 +79,9 @@ Invoke-Checked "$env:JAVA_HOME/bin/javac.exe" (
     @('--release', '11', '-encoding', 'UTF-8', '-classpath', $androidJar, '-d', $classes) + $javaSources
 )
 $javaClasses = Get-ChildItem -LiteralPath "$classes/$packagePath" -Filter $classFilter
+$dexMode = if ($Release) { '--release' } else { '--debug' }
 Invoke-Checked "$buildTools/d8.bat" (
-    @('--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
+    @($dexMode, '--min-api', '29', '--lib', $androidJar, '--output', $dex) + $javaClasses.FullName
 )
 
 $library = Join-Path $lib $libraryName
@@ -136,7 +140,7 @@ if ($Abi -eq 'arm64-v8a') {
 
 $unsigned = Join-Path $stage 'base.apk'
 $aligned = Join-Path $stage 'aligned.apk'
-$apk = Join-Path $output "$appName-$Abi.apk"
+$apk = Join-Path $output "$appName-$Abi$suffix.apk"
 $key = Join-Path $output 'debug.jks'
 $assets = Join-Path $stage 'assets'
 New-Item -ItemType Directory -Force $assets | Out-Null
@@ -224,8 +228,9 @@ if ($Gpui) {
     $resourceArgs = @('--version-code', "$code", '--version-name', $versionName,
         "$stage/resources.zip", "$stage/icon.zip")
 }
+if (!$Release) { $resourceArgs += @('--debug-mode') }
 Invoke-Checked "$buildTools/aapt2.exe" (@(
-    'link', '-I', $androidJar, '--debug-mode',
+    'link', '-I', $androidJar,
     '-A', $assets,
     '--manifest', "$source/AndroidManifest.xml", '-o', $unsigned
 ) + $resourceArgs)
@@ -237,6 +242,13 @@ Invoke-Checked "$env:JAVA_HOME/bin/jar.exe" (
     @('--update', '--file', $unsigned) + $archiveMembers
 )
 Invoke-Checked "$buildTools/zipalign.exe" @('-f', '-P', '16', '4', $unsigned, $aligned)
+if ($Release) {
+    # Keep signing credentials outside the build process.
+    Invoke-Checked "$buildTools/zipalign.exe" @('-c', '-P', '16', '4', $aligned)
+    Copy-Item -LiteralPath $aligned -Destination $apk -Force
+    (Resolve-Path -LiteralPath $apk).Path
+    return
+}
 if (!(Test-Path -LiteralPath $key)) {
     Invoke-Checked "$env:JAVA_HOME/bin/keytool.exe" @(
         '-genkeypair', '-keystore', $key, '-storepass', 'android', '-keypass', 'android',

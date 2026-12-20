@@ -27,6 +27,16 @@ pub fn copy_audio_attachment(
     path: &Path,
     control: &AnalysisControl,
 ) -> Result<AudioAttachmentCopy, SessionError> {
+    copy_audio_attachment_in(path, control, None)
+}
+
+/// Make the same temporary analysis copy in a host-selected workspace.
+/// The directory must be a real directory, never a model-supplied path.
+pub fn copy_audio_attachment_in(
+    path: &Path,
+    control: &AnalysisControl,
+    workspace: Option<&Path>,
+) -> Result<AudioAttachmentCopy, SessionError> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Write};
     let failure = |message: &str| SessionError::MusicAnalysis(message.into());
@@ -47,11 +57,25 @@ pub fn copy_audio_attachment(
         ));
     }
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("wav");
-    let mut file = tempfile::Builder::new()
-        .prefix("auris-analysis-")
-        .suffix(&format!(".{extension}"))
-        .tempfile()
-        .map_err(|e| failure(&e.to_string()))?;
+    let suffix = format!(".{extension}");
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("auris-analysis-").suffix(&suffix);
+    let mut file = match workspace {
+        Some(root) => {
+            if !root.is_absolute()
+                || std::fs::create_dir_all(root).is_err()
+                || !root.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            {
+                return Err(failure("Invalid audio analysis workspace or file type"));
+            }
+            builder
+                .tempfile_in(root)
+                .map_err(|_| std::io::Error::other("Cannot create workspace audio copy"))
+        }
+        None => builder.tempfile(),
+    }
+    .map_err(|e| failure(&e.to_string()))?;
     let mut hash = Sha256::new();
     let mut bytes = 0;
     let mut buffer = [0; 64 * 1024];

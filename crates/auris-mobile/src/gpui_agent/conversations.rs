@@ -4,6 +4,7 @@ use crate::gpui_roll::ui_language;
 use std::{collections::HashSet, path::PathBuf, sync::mpsc};
 
 use auris_agent::HistorySnapshot;
+use auris_i18n::Key;
 use auris_session::{
     choices::ChoiceCard,
     conversations::{
@@ -28,9 +29,9 @@ impl Location {
         let folder = editor
             .session()
             .project_folder()
-            .ok_or("No project folder is available")?;
+            .ok_or(Key::MobileNoProjectFolder.get(ui_language()))?;
         if editor.needs_save_as() {
-            let root = private_dir.ok_or("Private project storage is unavailable")?;
+            let root = private_dir.ok_or(Key::MobileStorageUnavailable.get(ui_language()))?;
             Ok(Self::Recovery {
                 workspace: folder.to_owned(),
                 root: root.join("AgentRecovery"),
@@ -186,7 +187,7 @@ impl History {
         let store = self
             .store
             .clone()
-            .ok_or("Open the project's conversations first")?;
+            .ok_or(Key::AgentConversationOpen.get(ui_language()))?;
         let (sender, receiver) = mpsc::channel();
         // Reading another transcript can run alongside snapshots of the live conversation.
         std::thread::Builder::new()
@@ -207,9 +208,11 @@ impl History {
             Ok(Ok(conversation)) => Some(Preview::Ready(Box::new(conversation))),
             Ok(Err(error)) => Some(Preview::Failed(error)),
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Preview::Failed("Conversation storage stopped".into()))
-            }
+            Err(mpsc::TryRecvError::Disconnected) => Some(Preview::Failed(
+                Key::AgentConversationStorageStopped
+                    .get(ui_language())
+                    .into(),
+            )),
         };
     }
 
@@ -237,7 +240,7 @@ impl History {
 
     pub(super) fn request(&mut self, operation: Operation) -> Result<(), String> {
         if self.pending() {
-            return Err("A conversation operation is already in progress".into());
+            return Err(Key::AgentConversationInProgress.get(ui_language()).into());
         }
         let store = self.store.clone();
         let active = self.active.clone();
@@ -257,7 +260,9 @@ impl History {
         let result = match self.pending.as_ref()?.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Conversation storage stopped".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(Key::AgentConversationStorageStopped
+                .get(ui_language())
+                .into()),
         };
         self.pending = None;
         Some(result.map(|reply| {
@@ -301,14 +306,15 @@ fn open_choice(
     active: &mut Conversation,
     message: u64,
 ) -> Result<(&ChoiceCard, &mut Vec<usize>, &mut bool), String> {
-    let index = open_choice_index(active, message).ok_or("That choice is closed")?;
+    let index =
+        open_choice_index(active, message).ok_or(Key::AgentChoiceClosed.get(ui_language()))?;
     let ConversationContent::Choices {
         card,
         picked,
         answered,
     } = &mut active.transcript.messages[index].content
     else {
-        return Err("That choice is closed".into());
+        return Err(Key::AgentChoiceClosed.get(ui_language()).into());
     };
     Ok((card, picked, answered))
 }
@@ -362,9 +368,11 @@ fn enqueue(
             let next = match option {
                 Some(index) if !card.multiple => vec![index],
                 None if card.multiple => picked.clone(),
-                _ => return Err("That choice requires a different selection method".into()),
+                _ => return Err(Key::AgentChoiceMethod.get(ui_language()).into()),
             };
-            let text = card.answer(&next).ok_or("Choose a valid answer first")?;
+            let text = card
+                .answer(&next)
+                .ok_or(Key::AgentChoiceValid.get(ui_language()))?;
             let selection_context =
                 serde_json::json!({"choice_question": card.question}).to_string();
             *picked = next;
@@ -434,10 +442,9 @@ fn run(
         update = HistoryUpdate::Opened;
         (store, active)
     } else {
-        let store = store.ok_or("Open the project's conversations first")?;
-        let mut active = active.ok_or(
-            auris_i18n::Key::MobileChooseConversation.get(crate::gpui_roll::ui_language()),
-        )?;
+        let store = store.ok_or(Key::AgentConversationOpen.get(ui_language()))?;
+        let mut active =
+            active.ok_or(Key::MobileChooseConversation.get(crate::gpui_roll::ui_language()))?;
         let id = active.info.id.clone();
         let active = match operation {
             Operation::Initialize(_) | Operation::Workshop(_) => unreachable!(),
@@ -483,14 +490,14 @@ fn run(
             Operation::ToggleChoice { message, option } => {
                 let (card, picked, _) = open_choice(&mut active, message)?;
                 if !card.toggle_pick(picked, option) {
-                    return Err("That choice cannot be toggled".into());
+                    return Err(Key::AgentChoiceToggle.get(ui_language()).into());
                 }
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
             Operation::Enqueue(submission) => {
                 if store.load(&id)?.info.archived {
-                    return Err("Restore the conversation before sending messages".into());
+                    return Err(Key::AgentRestoreToSend.get(ui_language()).into());
                 }
                 update = enqueue(&mut active, submission, &store, &mut newly_authorized)?;
                 store.save(&id, &active.transcript)?
@@ -500,9 +507,9 @@ fn run(
                     .transcript
                     .queued
                     .get_mut(index)
-                    .ok_or("That message is no longer queued")?;
+                    .ok_or(Key::MobileAgentQueueMissing.get(ui_language()))?;
                 if !crate::queued_selection::detach(&item.text, &mut item.attachments, slot) {
-                    return Err("That queued reference cannot be removed".into());
+                    return Err(Key::AgentQueuedReferenceLocked.get(ui_language()).into());
                 }
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
@@ -513,7 +520,7 @@ fn run(
                     .queued
                     .get_mut(index)
                     .and_then(|item| item.attachments.get_mut(slot))
-                    .ok_or("That queued reference no longer exists")?;
+                    .ok_or(Key::AgentQueuedReferenceGone.get(ui_language()))?;
                 let captured = store.capture_attachments(&id, std::slice::from_ref(&file.path))?;
                 *path = captured[0].clone();
                 newly_authorized = captured;
@@ -525,7 +532,7 @@ fn run(
                     .transcript
                     .queued
                     .get_mut(index)
-                    .ok_or("That message is no longer queued")?;
+                    .ok_or(Key::MobileAgentQueueMissing.get(ui_language()))?;
                 crate::queued_selection::attach(item, selection);
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
@@ -535,21 +542,19 @@ fn run(
                     .transcript
                     .queued
                     .get_mut(index)
-                    .ok_or("That message is no longer queued")?;
+                    .ok_or(Key::MobileAgentQueueMissing.get(ui_language()))?;
                 crate::queued_selection::edit(item, text);
                 update = HistoryUpdate::KeepScroll;
                 store.save(&id, &active.transcript)?
             }
             Operation::RemoveQueued(index) | Operation::PrioritizeQueued(index) => {
                 if index >= active.transcript.queued.len() {
-                    return Err("That message is no longer queued".into());
+                    return Err(Key::MobileAgentQueueMissing.get(ui_language()).into());
                 }
                 let item = active.transcript.queued.remove(index);
                 update = if matches!(operation, Operation::PrioritizeQueued(_)) {
                     if !can_send_attachments(&store, &id, &item, authorized) {
-                        return Err(auris_i18n::Key::AgentQueueReattach
-                            .get(ui_language())
-                            .into());
+                        return Err(Key::AgentQueueReattach.get(ui_language()).into());
                     }
                     active.transcript.queued.insert(0, item);
                     HistoryUpdate::Prioritized
@@ -560,7 +565,7 @@ fn run(
             }
             Operation::Compact => {
                 if store.load(&id)?.info.archived {
-                    return Err("Restore the conversation before summarizing it".into());
+                    return Err(Key::AgentRestoreToSummarize.get(ui_language()).into());
                 }
                 let memory = auris_agent::load_history_background(store.memory_path(&id)?, false)
                     .recv()
@@ -570,17 +575,15 @@ fn run(
             }
             Operation::DispatchQueued => {
                 if store.load(&id)?.info.archived {
-                    return Err("Restore the conversation before sending messages".into());
+                    return Err(Key::AgentRestoreToSend.get(ui_language()).into());
                 }
                 let first = active
                     .transcript
                     .queued
                     .first()
-                    .ok_or("The queue is empty")?;
+                    .ok_or(Key::AgentQueueIsEmpty.get(ui_language()))?;
                 if !can_send_attachments(&store, &id, first, authorized) {
-                    return Err(auris_i18n::Key::AgentQueueReattach
-                        .get(ui_language())
-                        .into());
+                    return Err(Key::AgentQueueReattach.get(ui_language()).into());
                 }
                 let memory = auris_agent::load_history_background(store.memory_path(&id)?, false)
                     .recv()
@@ -604,9 +607,15 @@ fn run(
                                 ConversationContent::User { text, .. } => Some(text.clone()),
                                 _ => None,
                             });
-                    append(&mut active, ConversationContent::Status {
-                        text: "This turn was interrupted. Check the current project before continuing.".into(),
-                    }, String::new());
+                    append(
+                        &mut active,
+                        ConversationContent::Status {
+                            text: Key::AgentConversationInterrupted
+                                .get(auris_i18n::Language::English)
+                                .into(),
+                        },
+                        String::new(),
+                    );
                 }
                 append(
                     &mut active,

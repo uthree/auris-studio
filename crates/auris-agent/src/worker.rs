@@ -2200,6 +2200,83 @@ mod tests {
     }
 
     #[test]
+    fn relay_failure_after_edit_keeps_one_undoable_change() {
+        for status in [Some(401), Some(429), None] {
+            let root = tempfile::tempdir().unwrap();
+            let history = root.path().join("memory.json");
+            let snapshot = load_history_background(history.clone(), false)
+                .recv_timeout(HANG_GUARD)
+                .unwrap()
+                .unwrap();
+            let tool = completion(
+                &serde_json::json!({"role":"assistant","tool_calls":[{
+                    "id":"single","type":"function","function":{
+                        "name":"add_track","arguments":r#"{"name":"Drums","kind":"drum"}"#
+                    }
+                }]})
+                .to_string(),
+                "tool_calls",
+            );
+            use crate::tests::MockEnd;
+            let end = status.map_or(MockEnd::Disconnect, MockEnd::Http);
+            let (url, requests) = crate::tests::mock_server_with_terminal_error(vec![tool], end);
+            let worker = Worker::spawn_relay_conversation(prefs(url), snapshot, None).unwrap();
+            let mut session =
+                auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+            session.begin_agent_request("Add one drum track");
+            worker.send(r#"{"say":"Add one drum track"}"#).unwrap();
+            let mut approvals = 0;
+            let mut edits = 0;
+            let failure = loop {
+                let event = worker.events.recv_timeout(HANG_GUARD).unwrap();
+                match event["event"].as_str().unwrap_or_default() {
+                    "permission" => {
+                        approvals += 1;
+                        assert_eq!(approvals, 1);
+                        worker.send(&serde_json::json!({"event":"permission_result","id":event["id"],"ok":true}).to_string()).unwrap();
+                    }
+                    "edit" => {
+                        edits += 1;
+                        assert_eq!((approvals, edits), (1, 1));
+                        let command = serde_json::from_value(event["command"].clone()).unwrap();
+                        let text = session.agent_command(command).unwrap();
+                        worker
+                            .send(
+                                &serde_json::json!({"event":"edit_result","ok":true,"text":text})
+                                    .to_string(),
+                            )
+                            .unwrap();
+                    }
+                    "error" => break event,
+                    "answer" | "ended" => panic!("expected relay failure {status:?}, got {event}"),
+                    _ => {}
+                }
+            };
+            session.end_agent_request();
+            drop(worker);
+            assert_eq!((approvals, edits), (1, 1), "{status:?}");
+            assert_eq!(requests.lock().unwrap().len(), 2, "{status:?} {failure}");
+            assert_eq!(session.project().tracks.len(), 1);
+            assert_eq!(session.project().tracks[0].name, "Drums");
+            assert!(session.undo().is_some());
+            assert!(session.project().tracks.is_empty());
+            let restored = load_history_background(history, false)
+                .recv_timeout(HANG_GUARD)
+                .unwrap()
+                .unwrap();
+            let turns = restored.turns();
+            assert_eq!(turns.len(), 1);
+            assert_eq!(turns[0].0, "Add one drum track");
+            assert!(turns[0].1.starts_with("Turn interrupted:"));
+            assert!(
+                turns[0]
+                    .1
+                    .contains("Inspect the project before continuing.")
+            );
+        }
+    }
+
+    #[test]
     fn invalid_track_kind_gets_actionable_feedback_and_recovers_through_rig() {
         let response = |kind: serde_json::Value| {
             completion(

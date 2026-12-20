@@ -313,7 +313,7 @@ impl PianoRoll {
                 edge,
                 editor.session().mixer_edge_peak(edge),
                 ui_language(),
-                |effect| editor.insert_name(effect),
+                |effect| editor.insert_name(effect, crate::gpui_roll::ui_language()),
             )
         });
         let graph = flow.graph.clone();

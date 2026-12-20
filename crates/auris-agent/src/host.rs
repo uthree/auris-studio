@@ -27,25 +27,10 @@ impl ToolHost {
 
     /// [`Self::catalog`], with `listen` when the model can hear what it returns.
     pub(crate) fn catalog_for(hearing: bool) -> Vec<toolbox::live_agent::Definition> {
-        let mut catalog = toolbox::live_agent::definitions();
+        let mut catalog = toolbox::live_agent::worker_catalog();
         if !hearing {
             catalog.retain(|tool| tool.name != LISTEN);
         }
-        catalog.push(toolbox::live_agent::Definition {
-            name: toolbox::conversation_recall::NAME.into(),
-            description: toolbox::conversation_recall::DESCRIPTION.into(),
-            parameters: toolbox::parameter_schema::<toolbox::conversation_recall::Args>(),
-        });
-        catalog.push(toolbox::live_agent::Definition {
-            name: toolbox::internet_search::NAME.into(),
-            description: toolbox::internet_search::DESCRIPTION.into(),
-            parameters: toolbox::parameter_schema::<toolbox::internet_search::Args>(),
-        });
-        catalog.push(toolbox::live_agent::Definition {
-            name: toolbox::web_page::NAME.into(),
-            description: toolbox::web_page::DESCRIPTION.into(),
-            parameters: toolbox::parameter_schema::<toolbox::web_page::Args>(),
-        });
         catalog
     }
 
@@ -267,16 +252,27 @@ impl ToolHost {
             let args: toolbox::live_agent::audio_attachment::Args =
                 serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
             let source = self.bridge.audio_reference(&args.attachment)?;
-            permissions::authorize(
+            let permission = permissions::authorize_with_reply(
                 Some(&self.bridge),
                 name,
                 &json!({"attachment":args.attachment}).to_string(),
             )
             .await?;
+            let workspace = permission["audio_workspace"]
+                .as_str()
+                .map(std::path::PathBuf::from);
+            let relative = workspace.is_some();
+            if cfg!(target_os = "android") && !relative {
+                return Err("Audio reference export requires a workspace approval".into());
+            }
             let control = self.bridge.analysis_control();
             let copy = tokio::task::spawn_blocking(move || {
-                auris_session::copy_audio_attachment(source.path(), &control)
-                    .map_err(|e| e.to_string())
+                auris_session::copy_audio_attachment_in(
+                    source.path(),
+                    &control,
+                    workspace.as_deref(),
+                )
+                .map_err(|e| e.to_string())
             })
             .await
             .map_err(|e| e.to_string())??;
@@ -284,9 +280,18 @@ impl ToolHost {
                 return Err("Audio reference export cancelled".into());
             }
             let copy = self.bridge.retain_audio_export(&args.attachment, copy)?;
-            let metadata = json!({"attachment_id":args.attachment,"audio_path":copy.path(),
+            let audio_path = if relative {
+                std::path::Path::new(copy.path().file_name().ok_or("Missing analysis filename")?)
+            } else {
+                copy.path()
+            };
+            let metadata = json!({"attachment_id":args.attachment,"audio_path":audio_path,
                 "sha256":copy.sha256,"bytes":copy.bytes,"representation":"exact original audio bytes; no resampling or channel conversion",
-                "lifetime":"Until the next export of this attachment, its expiry, or conversation shutdown. Copy it to your analysis workspace if longer retention is needed.",
+                "lifetime":if relative {
+                    "Temporary workspace-relative file. Re-export, expiry and conversation shutdown remove it. Copies made by saving or archiving may persist."
+                } else {
+                    "Until the next export of this attachment, its expiry, or conversation shutdown. Copy it to your analysis workspace if longer retention is needed."
+                },
                 "status":"Local file access only; not proof of listening or transcription."});
             return Ok(json!({"event":"edit_result","ok":true,"text":metadata.to_string()}));
         }
@@ -727,6 +732,45 @@ mod tests {
             assert_eq!(result.is_ok(), allowed);
             assert!(events.try_recv().is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_audio_export_returns_only_a_relative_name() {
+        let (bridge, commands, events) = crate::worker::test_bridge();
+        let root = tempfile::tempdir().unwrap();
+        let source = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+        std::fs::write(source.path(), b"original audio bytes").unwrap();
+        let id = bridge
+            .retain_audio(std::sync::Arc::new(source), 20)
+            .unwrap();
+        let host = ToolHost::new(bridge.clone());
+        assert!(
+            host.call(
+                "export_audio_attachment",
+                json!({"attachment":id,"audio_workspace":"elsewhere"})
+            )
+            .await
+            .is_err()
+        );
+        let call = host.call("export_audio_attachment", json!({"attachment":id}));
+        let owner = async {
+            let event = next_event(&events).await;
+            assert_eq!(event["event"], "permission");
+            commands.send(json!({"event":"permission_result","id":event["id"],"ok":true,"audio_workspace":root.path()}).to_string()).unwrap();
+        };
+        let (reply, ()) = tokio::join!(call, owner);
+        let metadata: Value =
+            serde_json::from_str(reply.unwrap()["text"].as_str().unwrap()).unwrap();
+        let name = metadata["audio_path"].as_str().unwrap();
+        assert!(name.starts_with("auris-analysis-") && name.ends_with(".wav"));
+        assert_eq!(std::path::Path::new(name).components().count(), 1);
+        assert_eq!(
+            std::fs::read(root.path().join(name)).unwrap(),
+            b"original audio bytes"
+        );
+        drop(host);
+        drop(bridge);
+        assert!(!root.path().join(name).exists());
     }
 
     #[tokio::test]

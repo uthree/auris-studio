@@ -112,6 +112,82 @@ private and preserve it across clean builds if you need to update an
 installed debug build. Do not use this key for distribution. The default
 build excludes CLAP plugins and VOICEVOX voice models.
 
+### Optional unsigned release build
+
+Use the same environment and ABI as above. This selects the Cargo release
+profile and D8 release mode. The packager omits the Android debug flag,
+strips only the staged native libraries, checks ZIP alignment and stops
+before signing. It uses a separate staging directory and leaves the debug
+APK and its key alone.
+
+```powershell
+./tools/mobile-probe/build-gpui-android.ps1 -Abi $abi -Release
+if ($LASTEXITCODE) { throw 'Android release build failed.' }
+$unsigned = (Resolve-Path "target/mobile-probe/apk/AurisGpui-$abi-release-unsigned.apk").Path
+$tools = "$env:ANDROID_HOME/build-tools/35.0.0"
+& "$tools/zipalign.exe" -c -P 16 4 $unsigned
+if ($LASTEXITCODE) { throw 'APK alignment failed.' }
+& "$tools/aapt.exe" dump badging $unsigned | Select-String 'package:|native-code:|application-debuggable'
+```
+
+Check the package name, version and ABI. There should be no
+`application-debuggable` line. This APK cannot be installed until signed.
+Keep the signing keystore outside the checkout and back it up securely.
+Set `AURIS_KEYSTORE` to its path and `AURIS_KEY_ALIAS` to the signing alias
+in the signing environment. Let apksigner prompt for passwords.
+
+```powershell
+$signed = $unsigned.Replace('-unsigned.apk', '-signed.apk')
+& "$tools/apksigner.bat" sign --ks $env:AURIS_KEYSTORE --ks-key-alias $env:AURIS_KEY_ALIAS --out $signed $unsigned
+if ($LASTEXITCODE) { throw 'Signing failed.' }
+& "$tools/apksigner.bat" verify --verbose --print-certs $signed
+if ($LASTEXITCODE) { throw 'Signature verification failed.' }
+```
+
+Compare the certificate fingerprint with the intended signing identity.
+An installation signed with another key, including the local debug key,
+cannot be upgraded in place with this APK. Use a separate test device
+or emulator to preserve existing projects. This workflow produces a
+single-ABI APK.
+
+### Optional Android App Bundle
+
+Download the standalone JAR from the [Google bundletool releases](https://github.com/google/bundletool/releases).
+The example uses version 1.18.3. Keep the JAR outside the checkout.
+
+```powershell
+$bundletool = "$HOME/Downloads/bundletool-all-1.18.3.jar"
+if ((Get-FileHash -Algorithm SHA256 $bundletool).Hash -ne 'a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29') {
+    throw 'Unexpected bundletool JAR.'
+}
+./tools/mobile-probe/build-gpui-android.ps1 -Abi $abi -Release -BundletoolJar $bundletool
+if ($LASTEXITCODE) { throw 'Bundle build failed.' }
+$aab = (Resolve-Path "target/mobile-probe/apk/AurisGpui-$abi-release-unsigned.aab").Path
+```
+
+This also produces the unsigned APK. The bundle contains only the selected
+ABI. Native libraries remain extractable so the drum probe can run from
+the installed library directory. The script runs `bundletool validate`
+before publishing the local output. To repeat just the conversion after
+a successful release build, run
+`./tools/mobile-probe/build-android-bundle.ps1 -Abi $abi -BundletoolJar $bundletool`.
+
+For a local split APK test, use the existing debug key from the same checkout.
+Use a fresh output path for each APK set.
+
+```powershell
+$set = Join-Path $env:TEMP ("auris-" + [guid]::NewGuid() + ".apks")
+& "$env:JAVA_HOME/bin/java.exe" -jar $bundletool build-apks "--bundle=$aab" "--output=$set" `
+    "--aapt2=$tools/aapt2.exe" --ks=target/mobile-probe/apk/debug.jks `
+    --ks-key-alias=aurisprobe --ks-pass=pass:android --key-pass=pass:android
+if ($LASTEXITCODE) { throw 'Split APK generation failed.' }
+```
+
+The AAB itself stays unsigned. Keep these test APKs local. For distribution,
+sign a separate AAB with the upload key using JDK `jarsigner`. The
+`apksigner` example above applies only to APKs. Bundle validation does
+not establish store eligibility or verify the target device at runtime.
+
 ## 4. Install and check a device
 
 Enable USB debugging for a physical device, connect it and approve the
@@ -169,4 +245,13 @@ connected device. These tests do not exercise Android audio or GPU drivers.
 ```powershell
 cargo test --locked -p auris-mobile --lib
 cargo test --locked -p auris-mobile --features gpui-desktop-probe --example gpui_desktop_probe
+```
+
+Run the Java checks from the repository root with the same SDK and JDK
+settings. The archive test uses temporary ZIPs to exercise Japanese filenames,
+invalid paths, malformed input and damaged files. The login test uses an IPv4
+loopback socket on the host. It needs no OpenAI account or Android device.
+
+```powershell
+./tools/mobile-probe/test-android-java.ps1
 ```

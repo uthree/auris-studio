@@ -406,7 +406,12 @@ impl PianoRoll {
             }))
     }
 
-    pub(super) fn project_spectrum_lane(&self, range: Range, key_width: Pixels) -> Option<Div> {
+    pub(super) fn project_spectrum_lane(
+        &self,
+        range: Range,
+        key_width: Pixels,
+        window: &Window,
+    ) -> Option<Div> {
         if !self.spectrograms.project {
             return None;
         }
@@ -420,38 +425,63 @@ impl PianoRoll {
             )),
             _ => None,
         };
-        Some(
+        let title = Key::MenuProjectSpectrogram.get(ui_language());
+        let title_size = window.rem_size() * 0.75;
+        let scale_size = window.rem_size() * 0.625;
+        let above = super::ruler_labels::spectrum_header_above(
+            f32::from(key_width),
+            f32::from(super::canvas_text::measure_label(window, title, title_size)),
+            scale.as_ref().map_or(0., |s| {
+                f32::from(super::canvas_text::measure_label(
+                    window,
+                    s.clone(),
+                    scale_size,
+                ))
+            }),
+        );
+        let header = || {
             div()
-                .flex()
-                .h(px(110.))
-                .flex_shrink_0()
-                .child(
-                    div()
-                        .w(key_width)
-                        .pr(px(4.))
-                        .flex_shrink_0()
-                        .text_size(px(12.))
-                        .child(Key::MenuProjectSpectrogram.get(ui_language()))
-                        .children(scale.map(|label| div().text_size(px(10.)).child(label))),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .overflow_hidden()
-                        .bg(rgb(0x232936))
-                        .child(
-                            canvas(
-                                |_, _, _| {},
-                                move |area, (), window, _| spectrum.paint(window, area, range),
+                .pr(px(4.))
+                .text_size(title_size)
+                .child(div().child(title))
+                .children(scale.map(|label| div().text_size(scale_size).child(label)))
+        };
+        let mut gutter = div().w(key_width).flex_shrink_0();
+        let mut lane = div().flex().flex_col().flex_shrink_0();
+        if above {
+            lane = lane.child(header().flex().flex_wrap().gap_x(px(8.)));
+        } else {
+            gutter = gutter.child(header());
+        }
+        Some(
+            lane.child(
+                div()
+                    .flex()
+                    .h(px(110.))
+                    .flex_shrink_0()
+                    .child(gutter)
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .overflow_hidden()
+                            .bg(rgb(0x232936))
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |area, (), window, _| spectrum.paint(window, area, range),
+                                )
+                                .absolute()
+                                .size_full(),
                             )
-                            .absolute()
-                            .size_full(),
-                        )
-                        .children(
-                            status.map(|label| div().p(px(4.)).text_size(px(11.)).child(label)),
-                        ),
-                ),
+                            .children(status.map(|label| {
+                                div()
+                                    .p(px(4.))
+                                    .text_size(crate::gpui::rems(11. / 16.))
+                                    .child(label)
+                            })),
+                    ),
+            ),
         )
     }
 }

@@ -277,6 +277,11 @@ pub(crate) fn take_parts(
 }
 
 impl Session {
+    /// Track receiving the active note take, independent of later selection changes.
+    pub fn note_take_track(&self) -> Option<TrackId> {
+        self.note_take.as_ref().map(NoteTake::track)
+    }
+
     /// `true` while what is played on the typing keyboard is being written down.
     pub fn recording_notes(&self) -> bool {
         self.note_take.is_some()

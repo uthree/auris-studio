@@ -1226,7 +1226,7 @@ impl ExportDialog {
     /// Whether the dialog shows the intro-and-loop choice: on a mix, in a format that carries
     /// loop points.
     pub(crate) fn offers_intro_loop(&self) -> bool {
-        self.target == AudioExportTarget::Mix && self.settings.format.carries_loop_points()
+        self.target.offers_intro_loop(self.settings.format)
     }
 
     /// Whether the export will be written as an intro and loop.
@@ -4329,18 +4329,7 @@ pub(crate) fn audio_line(
     suspended: bool,
     language: Language,
 ) -> String {
-    let engine = if status.running {
-        messages::audio_status(
-            language,
-            &status.device,
-            status.sample_rate,
-            status.channels,
-        )
-    } else if suspended {
-        Key::AudioWaitsForPlay.get(language).to_string()
-    } else {
-        Key::NoAudioOutput.get(language).to_string()
-    };
+    let engine = crate::ui::recording_ui::output_line(status, suspended, language);
     let gpu = match &status.gpu {
         Some(adapter) => messages::gpu_in_use(language, adapter),
         None => messages::gpu_unavailable(language),

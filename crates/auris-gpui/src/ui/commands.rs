@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use auris_i18n::{Key, messages};
 use auris_session::prelude::*;
 use auris_session::session::{MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT};
-use auris_session::{DeliveryShaping, RecoverySnapshot, SingerTakeState};
+use auris_session::{RecoverySnapshot, SingerTakeState};
 
 use crate::ui::missing_assets::{missing_status, notice_lines, wants_notice};
 use crate::ui::silent_export::PendingExport;
@@ -4017,22 +4017,12 @@ impl AurisApp {
             self.set_failed_status(self.t(Key::NoCycleToExport));
             return;
         };
-        // What the file will be labelled, which `render_to_audio` corrects if the render turns out
-        // to run at another rate.
-        let settings =
-            export.audio_settings(options.sample_rate.unwrap_or(job.project().sample_rate));
-        // An intro and loop is never trimmed: trimming would move the loop and cut the end it
-        // wraps from.
-        let shaping = DeliveryShaping {
-            trim_silence: export.trim_silence && !intro_loop,
-            ..export.shaping()
-        };
         // Which command failed, when one does — and a different suggested name, so a cycle
         // bounced next to a full export does not offer to overwrite it.
         let command = target.command();
         self.choosing_export = true;
         let name = self.session.document_title();
-        let suggested = target.file_name(&name, export.format);
+        let suggested = target.file_name(&name, export.format, intro_loop);
         let extension = export.format.extension();
         let language = self.language();
         let filter = match export.format {
@@ -4081,27 +4071,14 @@ impl AurisApp {
                     guard
                         .check_file(&render_path)
                         .and_then(|()| {
-                            // A shaped file is rendered whole, shaped, then written; a plain one
-                            // streams straight to disk.
-                            if shaping == DeliveryShaping::default() && !intro_loop {
-                                job.render_to_audio(
-                                    &render_path,
-                                    &settings,
-                                    &options,
-                                    &mut progress,
-                                )
-                                .map(|summary| (summary.seconds, summary.peak_db))
-                            } else {
-                                job.render_delivery(
-                                    &render_path,
-                                    &settings,
-                                    &options,
-                                    &shaping,
-                                    intro_loop,
-                                    &mut progress,
-                                )
-                                .map(|file| (file.seconds, file.shaping.peak_db))
-                            }
+                            super::audio_export_ui::render_audio_file(
+                                &mut job,
+                                &render_path,
+                                export,
+                                &options,
+                                intro_loop,
+                                &mut progress,
+                            )
                         })
                         // Stringified here so nothing that is not `Send` has to cross back, but the
                         // one distinction that matters is kept: a cancellation is not a failure.
@@ -4117,9 +4094,8 @@ impl AurisApp {
             let _ = this.update(cx, |this, cx| {
                 let language = this.language();
                 let message = match rendered {
-                    Ok((seconds, peak_db)) => {
-                        let text = super::export_report::ExportReport::Audio { seconds, peak_db }
-                            .saved(language, &path.display().to_string());
+                    Ok(report) => {
+                        let text = report.saved(language, &path.display().to_string());
                         this.set_status(text.clone());
                         Ok(text)
                     }

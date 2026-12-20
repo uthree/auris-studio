@@ -266,13 +266,17 @@ fn insert_row(
                 .child(
                     tap_control(
                         ("open-insert", slot.0),
-                        card_button("open", editor.insert_name(effect), scale)
-                            .w_full()
-                            .min_w_0()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.effect_in_editor = Some((identity.0, slot));
-                                view.open_signal_flow_strip(identity, Panel::EffectParameters, cx);
-                            })),
+                        card_button(
+                            "open",
+                            editor.insert_name(effect, crate::gpui_roll::ui_language()),
+                            scale,
+                        )
+                        .w_full()
+                        .min_w_0()
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.effect_in_editor = Some((identity.0, slot));
+                            view.open_signal_flow_strip(identity, Panel::EffectParameters, cx);
+                        })),
                     )
                     .flex_1()
                     .min_w_0(),

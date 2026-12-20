@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use auris_i18n::{Key, messages};
 use auris_session::{MidiImportResult, Session, prelude::Ticks};
 
 use crate::{
@@ -46,13 +47,11 @@ impl ImportMedia {
         }
     }
 
-    fn status(self) -> &'static str {
+    fn status(self) -> auris_i18n::Key {
         match self {
-            Self::Audio => auris_i18n::Key::MobileImportingAudio.get(ui_language()),
-            Self::Pads { .. } | Self::Sample { .. } => {
-                auris_i18n::Key::MobileLoadingSample.get(ui_language())
-            }
-            Self::Midi => auris_i18n::Key::MobileImportingMidi.get(ui_language()),
+            Self::Audio => auris_i18n::Key::MobileImportingAudio,
+            Self::Pads { .. } | Self::Sample { .. } => auris_i18n::Key::MobileLoadingSample,
+            Self::Midi => auris_i18n::Key::MobileImportingMidi,
         }
     }
 }
@@ -78,7 +77,7 @@ impl PianoRoll {
     fn start_clap_import(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let staging = self.project_library()?.stage_clap_import()?;
         let reply = gpui_document_picker::pick_import(staging.path(), &["clap", "so"], None)?;
-        self.document_transfer = Some(auris_i18n::Key::MobileImportingClap.get(ui_language()));
+        self.document_transfer = Some(auris_i18n::Key::MobileImportingClap);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
@@ -91,7 +90,7 @@ impl PianoRoll {
                         let library = view
                             .projects
                             .as_mut()
-                            .ok_or("Project storage is unavailable")?;
+                            .ok_or(Key::MobileStorageUnavailable.get(ui_language()))?;
                         let editor = view
                             .editor
                             .as_mut()
@@ -99,7 +98,11 @@ impl PianoRoll {
                         library.import_clap(staging, source, editor)
                     })
                     .map_err(|error| error.to_string())??;
-                Ok(Some(format!("Imported {name} ({count})")))
+                Ok(Some(messages::mobile_clap_imported(
+                    ui_language(),
+                    &name,
+                    count,
+                )))
             }
             .await;
             let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
@@ -182,15 +185,26 @@ impl PianoRoll {
                                 || editor.session().revision() != revision
                                 || editor.track() != track
                             {
-                                return Err(
-                                    "The project changed while loading the recording".into()
-                                );
+                                return Err(Key::BackgroundCommandChanged
+                                    .get(ui_language())
+                                    .into());
                             }
                             let count = decoded.len();
-                            let label = if count == 1 {
-                                display_name(&decoded[0].0).into_owned()
-                            } else {
-                                format!("{count} samples")
+                            let language = ui_language();
+                            let notice = match (kind, decoded.as_slice()) {
+                                (_, []) => {
+                                    return Err(Key::MobileMissingAudio.get(language).into());
+                                }
+                                (ImportMedia::Sample { .. }, [(file, _)]) => {
+                                    messages::sample_loaded(language, display_name(file).as_ref())
+                                }
+                                (ImportMedia::Sample { .. }, _) => {
+                                    messages::samples_loaded(language, count)
+                                }
+                                (_, [(file, _)]) => {
+                                    messages::imported(language, display_name(file).as_ref())
+                                }
+                                _ => messages::imported_files(language, count),
                             };
                             match kind {
                                 ImportMedia::Sample { replace } => {
@@ -202,16 +216,18 @@ impl PianoRoll {
                                 _ => unreachable!(),
                             }
                             view.show_panel(Panel::Parameters, cx);
-                            return Ok(format!("Loaded {label}"));
+                            return Ok(notice);
                         }
-                        let (_, audio) = decoded.pop().ok_or("Missing audio file")?;
+                        let (_, audio) = decoded
+                            .pop()
+                            .ok_or(Key::MobileMissingAudio.get(ui_language()))?;
                         editor.place_imported_audio(&path, audio, at)?;
                         let bar = editor.signatures().bar_of(at);
                         view.show_panel(Panel::Arrangement, cx);
                         view.arrangement.reveal_bar(bar);
-                        Ok::<_, Box<dyn std::error::Error>>(format!(
-                            "Imported {}",
-                            display_name(&path)
+                        Ok::<_, Box<dyn std::error::Error>>(messages::imported(
+                            ui_language(),
+                            display_name(&path).as_ref(),
                         ))
                     })
                     .map_err(|error| error.to_string())??
@@ -227,7 +243,7 @@ impl PianoRoll {
                                 .map_err(|error| error.to_string())
                         })
                         .await?
-                        .ok_or("MIDI import was cancelled")?;
+                        .ok_or(Key::BackgroundCommandCancelled.get(ui_language()))?;
                     view.update(cx, |view, cx| {
                         view.open_imported_midi(session, parsed, &path, cx)
                     })
@@ -256,9 +272,10 @@ impl PianoRoll {
             .install_midi_import(session, parsed, path)?;
         self.replace_project(Ok(editor));
         self.close_projects(cx);
-        Ok(format!(
-            "Imported {} MIDI notes on {} tracks",
-            report.notes, report.tracks
+        Ok(messages::midi_imported(
+            ui_language(),
+            report.tracks,
+            report.notes,
         ))
     }
 
@@ -273,7 +290,7 @@ impl PianoRoll {
             |name| format!("{}.mid", name.to_string_lossy()),
         );
         let job = editor.prepare_midi_export(&staging.path().join("score.mid"));
-        self.document_transfer = Some("Exporting MIDI…");
+        self.document_transfer = Some(Key::MobileExportingMidi);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
@@ -283,7 +300,7 @@ impl PianoRoll {
                             .map_err(|error| error.to_string())
                     })
                     .await?
-                    .ok_or("MIDI export was cancelled")?;
+                    .ok_or(Key::ExportCancelled.get(ui_language()))?;
                 let report = view
                     .update(cx, |view, _| {
                         view.editor
@@ -294,7 +311,13 @@ impl PianoRoll {
                     .map_err(|error| error.to_string())??;
                 let reply = gpui_document_picker::export_file(&report.path, &name, "audio/midi")?;
                 let written = picked_file(&executor, reply).await?;
-                Ok(written.map(|_| format!("Exported {} MIDI notes", report.notes)))
+                Ok(written.map(|destination| {
+                    messages::midi_exported(
+                        ui_language(),
+                        display_name(&destination).as_ref(),
+                        report.notes,
+                    )
+                }))
             }
             .await;
             let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));

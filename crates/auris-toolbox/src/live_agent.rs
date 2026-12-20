@@ -66,7 +66,11 @@ pub mod audio_attachment {
     /// Stable live tool name.
     pub const NAME: &str = "export_audio_attachment";
     /// Guidance shared by all live transports.
-    pub const DESCRIPTION: &str = "Get a separate local analysis copy of an attached original audio file. Supply attachment_id, never a source path. Returns an absolute audio_path, original byte SHA-256 and size without resampling or changing channels. Use local analysis code/tools when the model cannot hear audio. No project edit, automatic model download or audio upload. One current copy per attachment; re-export replaces the previous path, and conversation expiry removes it. Do not modify the returned copy or claim listening from file delivery alone. Use import_transcription for externally prepared note JSON.";
+    pub const DESCRIPTION: &str = if cfg!(target_os = "android") {
+        "Request a temporary, byte-exact analysis copy of an attached audio file in the current project workspace. Supply its attachment_id, never a path. Requires user confirmation each time. Returns a workspace-relative audio_path, byte count and SHA-256. Use workspace tools to inspect it. Re-export, expiry or conversation shutdown removes the temporary copy. It may travel with saved project copies. This does not prove listening or transcription."
+    } else {
+        "Get a separate local analysis copy of an attached original audio file. Supply attachment_id, never a source path. Returns an absolute audio_path, original byte SHA-256 and size without resampling or changing channels. Use local analysis code/tools when the model cannot hear audio. No project edit, automatic model download or audio upload. One current copy per attachment; re-export replaces the previous path, and conversation expiry removes it. Do not modify the returned copy or claim listening from file delivery alone. Use import_transcription for externally prepared note JSON."
+    };
     /// An existing conversation-local source identity.
     #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -230,6 +234,28 @@ pub fn definitions() -> Vec<Definition> {
         parameters: super::parameter_schema::<production_record::Args>(),
     });
     tools
+}
+
+/// Full live catalog including the conversation and network tools served
+/// by the worker. Apply provider and frontend restrictions before offering it.
+pub fn worker_catalog() -> Vec<Definition> {
+    let mut catalog = definitions();
+    catalog.push(Definition {
+        name: super::conversation_recall::NAME.into(),
+        description: super::conversation_recall::DESCRIPTION.into(),
+        parameters: super::parameter_schema::<super::conversation_recall::Args>(),
+    });
+    catalog.push(Definition {
+        name: super::internet_search::NAME.into(),
+        description: super::internet_search::DESCRIPTION.into(),
+        parameters: super::parameter_schema::<super::internet_search::Args>(),
+    });
+    catalog.push(Definition {
+        name: super::web_page::NAME.into(),
+        description: super::web_page::DESCRIPTION.into(),
+        parameters: super::parameter_schema::<super::web_page::Args>(),
+    });
+    catalog
 }
 
 /// Translate a flat tool into a validated canonical command. `None` identifies a reference tool.

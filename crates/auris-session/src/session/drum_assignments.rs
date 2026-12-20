@@ -214,6 +214,29 @@ impl Session {
         Ok(true)
     }
 
+    /// Learn a played note without moving recorded hits. With no target, select
+    /// the existing assignment or append a lane for an unassigned pitch.
+    pub fn learn_drum_lane(
+        &mut self,
+        track: TrackId,
+        lane: Option<u64>,
+        pitch: u8,
+    ) -> Result<u64, SessionError> {
+        if let Some(id) = lane {
+            self.set_drum_lane_note(track, id, pitch, false)?;
+            return Ok(id);
+        }
+        if let Some(existing) = self
+            .drum_lanes(track)
+            .unwrap_or_default()
+            .into_iter()
+            .find(|l| l.note == pitch)
+        {
+            return Ok(existing.id);
+        }
+        self.add_drum_lane(track, pitch, "")
+    }
+
     /// Appends a named manual lane and returns its stable identity.
     pub fn add_drum_lane(
         &mut self,
@@ -823,6 +846,29 @@ mod tests {
         assert_eq!(loaded.drum_assignments(track), Some(manual));
         assert_eq!(loaded.track_preset(track), Some(preset));
         assert!(loaded.midi_clip(clip).unwrap().notes.is_empty());
+    }
+
+    #[test]
+    fn learning_reuses_lanes_and_leaves_recorded_hits_on_the_original_pitch() {
+        let mut s = session();
+        let track = s.add_default_drum_track("Kit").unwrap();
+        let clip = s.add_midi_clip(track, "Beat", Ticks::ZERO, BAR).unwrap();
+        s.add_note(clip, auris_core::Note::new(90, Ticks::ZERO, Ticks::QUARTER))
+            .unwrap();
+        let lane = s.learn_drum_lane(track, None, 90).unwrap();
+        let rev = s.revision();
+        assert_eq!(s.learn_drum_lane(track, None, 90).unwrap(), lane);
+        assert_eq!(s.revision(), rev);
+        s.learn_drum_lane(track, None, 91).unwrap();
+        assert!(s.learn_drum_lane(track, Some(lane), 91).is_err());
+        assert_eq!(s.learn_drum_lane(track, Some(lane), 92).unwrap(), lane);
+        assert_eq!(s.midi_clip(clip).unwrap().notes[0].pitch, 90);
+        assert!(
+            s.drum_lanes(track)
+                .unwrap()
+                .iter()
+                .any(|l| l.id == lane && l.note == 92)
+        );
     }
 
     #[test]

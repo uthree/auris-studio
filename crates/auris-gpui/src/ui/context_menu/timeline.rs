@@ -7,7 +7,9 @@
 //! position is the same decision as the row that opened it, and the aiming itself is free
 //! functions at the foot of the file so it can be checked without a window.
 
-use auris_i18n::{Key, Language, messages};
+#[cfg(test)]
+use auris_i18n::Language;
+use auris_i18n::{Key, messages};
 use auris_session::prelude::*;
 
 use gpui::{Pixels, Point};
@@ -443,14 +445,7 @@ struct HarmonyTarget {
 
 /// How a count-in of `bars` is written on a menu row.
 ///
-/// One bar is spelled out separately because English will not have "1 bars". Japanese counts both
-/// the same way and says so twice, which is cheaper than a language that pluralised the wrong one.
-pub(crate) fn count_in_label(language: Language, bars: u32) -> String {
-    match bars {
-        1 => messages::count_in_one_bar(language),
-        bars => messages::count_in_bars(language, bars),
-    }
-}
+pub(crate) use auris_i18n::messages::count_in_label;
 
 /// What a right-click at `tick` aims the harmony menu at, `placed` being that position rounded.
 ///

@@ -47,30 +47,7 @@ pub enum ButtonStyle {
     Ghost,
 }
 
-/// How far a latched [`button`] is latched.
-///
-/// Two states are enough for mute, solo and loop — a thing is on or it is not. The arm button
-/// needs a third, because where a take would land is not the same question as which track somebody
-/// armed: an audio track that is merely selected is where Record would go, and it has to look
-/// different both from the track that was chosen by hand and from a track that is neither.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Latch {
-    /// Not latched; the button's ordinary appearance for its style.
-    Off,
-    /// Outlined rather than filled: this is what would happen, but nobody said so.
-    Ready,
-    /// Filled with the latch colour: this was chosen.
-    On,
-}
-
-impl From<bool> for Latch {
-    fn from(active: bool) -> Self {
-        match active {
-            true => Latch::On,
-            false => Latch::Off,
-        }
-    }
-}
+pub use super::track_latch::Latch;
 
 /// Whether a shared button is actionable, including its latched appearance when available.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

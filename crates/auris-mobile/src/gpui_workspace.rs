@@ -53,7 +53,7 @@ impl PianoRoll {
         } else {
             None
         };
-        self.document_transfer = Some(Key::MobileWorkspace.get(ui_language()));
+        self.document_transfer = Some(Key::MobileWorkspace);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result: Result<Option<String>> = async {
@@ -119,7 +119,7 @@ impl PianoRoll {
             },
             cx,
         )?;
-        self.document_transfer = Some(Key::MobileWorkspace.get(ui_language()));
+        self.document_transfer = Some(Key::MobileWorkspace);
         Ok(())
     }
 

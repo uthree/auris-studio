@@ -165,7 +165,7 @@ impl PianoRoll {
         let shelf = form.shelf.clone();
         form.saving = true;
         self.message = None;
-        self.document_transfer = Some(Key::VoiceSetupRegisteringVoice.get(ui_language()));
+        self.document_transfer = Some(Key::VoiceSetupRegisteringVoice);
         cx.notify();
         cx.spawn(async move |view, cx| {
             let files = Arc::clone(&staging);

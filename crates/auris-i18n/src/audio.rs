@@ -728,6 +728,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Unison", "ユニゾン"),
     ("Vibrato", "ビブラート"),
     ("Vibrato Rate", "ビブラート速度"),
+    ("Volume", "音量"),
     ("Mod Depth", "モジュレーション深さ"),
     ("PWM Depth", "PWM の深さ"),
     ("PWM Rate", "PWM の速度"),
@@ -1103,6 +1104,14 @@ mod tests {
             "C weird",
             "a scale nobody told this table about is shown as it came"
         );
+    }
+
+    #[test]
+    fn mixer_parameters_match_the_japanese_console_and_keep_full_english_names() {
+        let lang = Language::Japanese;
+        assert_eq!(parameter("Volume", lang), crate::Key::Volume.get(lang));
+        assert_eq!(parameter("Pan", lang), crate::Key::Pan.get(lang));
+        assert_eq!(parameter("Volume", Language::English), "Volume");
     }
 
     #[test]

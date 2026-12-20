@@ -11,13 +11,18 @@ use tempfile::{Builder, NamedTempFile, TempDir};
 
 use crate::editor::{Editor, Result};
 
+/// One decision per track in the immutable SaveJob, even for shared banks.
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+pub(crate) fn all_voice_terms_checked(checks: &[bool], entries: usize) -> bool {
+    entries != 0 && checks.len() == entries && checks.iter().all(|checked| *checked)
+}
+
 const LEGACY: &str = "Sketch";
 const PROJECTS: &str = "Projects";
 const TRASH: &str = "DeletedProjects";
 const ACTIVE: &str = "ActiveProject";
 const RECENT: &str = "RecentProjects.json";
 
-#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 fn is_clap_library(path: &Path) -> bool {
     path.extension()
         .and_then(|suffix| suffix.to_str())
@@ -82,6 +87,14 @@ impl ProjectLibrary {
         root: &std::path::Path,
         mut options: SessionOptions,
     ) -> SessionOptions {
+        // Resolve each time a candidate starts, including imports since the workshop opened.
+        options.bundled_clap_files = Self::imported_clap_files(root).unwrap_or_else(|error| {
+            #[cfg(target_os = "android")]
+            log::warn!("could not list the imported CLAP libraries: {error}");
+            #[cfg(not(target_os = "android"))]
+            eprintln!("could not list the imported CLAP libraries: {error}");
+            Vec::new()
+        });
         options.japanese_dictionary = crate::dictionary::selected(&root.join("UserDictionaries"));
         options
             .with_soundfont_library(root.join("soundfonts.json"))
@@ -90,13 +103,36 @@ impl ProjectLibrary {
             .with_voice_timbres(root.join("voice_timbres.json"))
     }
 
+    // Audio setup belongs to this installation, outside project archives.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn save_audio_preferences(
+        &mut self,
+        audio: &auris_session::AudioPreferences,
+    ) -> Result<()> {
+        let mut file = NamedTempFile::new_in(&self.root)?;
+        serde_json::to_writer(file.as_file_mut(), audio)?;
+        file.persist(self.root.join("AudioPreferences.json"))?;
+        self.options.audio_preferences = audio.clone();
+        Ok(())
+    }
+
     pub(super) fn new(root: PathBuf, options: SessionOptions) -> Self {
         #[cfg(target_os = "android")]
         auris_session::voice_setup::set_voicevox_core_directory(root.join("VoicevoxCore"));
+        let mut options = options;
+        if let Ok(data) = fs::read(root.join("AudioPreferences.json"))
+            && let Ok(audio) = serde_json::from_slice(&data)
+        {
+            options.audio_preferences = audio;
+        } else if let Ok(data) = fs::read(root.join("KeyboardLatency.json"))
+            && let Ok((typing, midi)) = serde_json::from_slice(&data)
+        {
+            options.audio_preferences.typing_calibration = typing;
+            options.audio_preferences.midi_calibration = midi;
+        }
         Self { root, options }
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn imported_clap_files(root: &Path) -> Result<Vec<PathBuf>> {
         let entries = match fs::read_dir(root.join("ClapPlugins")) {
             Ok(entries) => entries,
@@ -697,6 +733,16 @@ fn project_name(name: &str) -> Result<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn voice_terms_require_every_entry_in_the_copy() {
+        use super::all_voice_terms_checked as ready;
+        assert!(!ready(&[], 0));
+        assert!(!ready(&[false, true], 2));
+        assert!(!ready(&[true], 2));
+        assert!(!ready(&[true, true], 1));
+        assert!(ready(&[true, true], 2));
+    }
+
     use super::*;
 
     #[test]
@@ -860,6 +906,101 @@ mod tests {
         assert_eq!(fs::read(&saved).unwrap(), saved_bytes);
         cleanup.run().unwrap();
         assert!(!snapshot.document().exists());
+    }
+
+    #[test]
+    fn workshop_sees_committed_imports_without_a_restart() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let resolve = || ProjectLibrary::library_options(root, SessionOptions::headless());
+        let folder = root.join("ClapPlugins/one");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("instrument.so");
+        fs::write(&file, []).unwrap();
+        fs::write(folder.join("notes.txt"), []).unwrap();
+        assert!(resolve().bundled_clap_files.is_empty());
+        fs::write(folder.join("Installed"), []).unwrap();
+        assert_eq!(resolve().bundled_clap_files, [file]);
+    }
+
+    #[test]
+    fn audio_setup_migrates_keyboard_offsets_and_matches_the_input_and_buffer() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        fs::write(
+            root.path().join("KeyboardLatency.json"),
+            br#"[{"offset_ms":7.0,"spread_ms":1.0},null]"#,
+        )
+        .unwrap();
+        let mut library = open();
+        let mut audio = library.options.audio_preferences.clone();
+        assert_eq!(audio.typing_calibration.unwrap().offset_ms, 7.);
+        audio.typing_calibration = None;
+        audio.block_frames = 256;
+        audio.input_device = Some("USB".into());
+        audio.set_input_calibration(auris_session::InputCalibration {
+            host: None,
+            output: None,
+            input: audio.input_device.clone(),
+            block_frames: 256,
+            offset_ms: 9.,
+            spread_ms: 1.,
+        });
+        library.save_audio_preferences(&audio).unwrap();
+        let mut restored = open().options.audio_preferences;
+        assert_eq!(restored, audio);
+        restored.block_frames = 512;
+        assert!(restored.input_calibration().is_none());
+        restored.block_frames = 256;
+        restored.input_device = None;
+        assert!(restored.input_calibration().is_none());
+        restored.input_device = Some("USB".into());
+        assert_eq!(restored.input_calibration().unwrap().offset_ms, 9.);
+        restored.clear_input_calibration();
+        library.save_audio_preferences(&restored).unwrap();
+        assert!(
+            open()
+                .options
+                .audio_preferences
+                .input_calibration()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn keyboard_offsets_survive_project_changes_and_reset_independently() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        let mut library = open();
+        let mut audio = auris_session::AudioPreferences {
+            typing_calibration: Some(auris_session::TypingCalibration {
+                offset_ms: -8.,
+                spread_ms: 2.,
+            }),
+            midi_calibration: Some(auris_session::TypingCalibration {
+                offset_ms: 21.,
+                spread_ms: 3.,
+            }),
+            ..Default::default()
+        };
+        library.save_audio_preferences(&audio).unwrap();
+        let song = library.create("Latency").unwrap();
+        assert_eq!(
+            song.session().audio_preferences().typing_calibration,
+            audio.typing_calibration
+        );
+        assert_eq!(
+            open().options.audio_preferences.midi_calibration,
+            audio.midi_calibration
+        );
+        audio.typing_calibration = None;
+        library.save_audio_preferences(&audio).unwrap();
+        let reopened = open();
+        assert_eq!(reopened.options.audio_preferences.typing_calibration, None);
+        assert_eq!(
+            reopened.options.audio_preferences.midi_calibration,
+            audio.midi_calibration
+        );
     }
 
     #[test]

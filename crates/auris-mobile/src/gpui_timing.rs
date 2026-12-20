@@ -1,3 +1,4 @@
+use auris_i18n::Key;
 use auris_session::prelude::Ticks;
 
 use crate::{
@@ -20,27 +21,39 @@ enum TimingKind {
 }
 
 pub(super) fn timing_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
+    let lang = super::ui_language();
     let signatures = editor.signatures();
     let actions = div()
         .flex()
         .flex_wrap()
         .gap(px(6.))
         .child(
-            button("timing-back", "Arrangement")
+            button("timing-back", Key::MenuArrangement.get(lang))
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Arrangement, cx))),
         )
         .child(history_controls(cx));
-    let tempo_title = div().flex().items_center().justify_between().child("Tempo");
-    let meter_title = div().flex().items_center().justify_between().child("Meter");
+    let tempo_title = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(Key::Tempo.get(lang));
+    let meter_title = div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(Key::SetSignatureTitle.get(lang));
     #[cfg(target_os = "android")]
     let tempo_title = tempo_title.child(
-        button("add-tempo", "+ Tempo")
+        button("add-tempo", format!("+ {}", Key::Tempo.get(lang)))
             .on_click(cx.listener(|view, _, _, cx| view.add_timing_point(TimingKind::Tempo, cx))),
     );
     #[cfg(target_os = "android")]
     let meter_title = meter_title.child(
-        button("add-meter", "+ Meter")
-            .on_click(cx.listener(|view, _, _, cx| view.add_timing_point(TimingKind::Meter, cx))),
+        button(
+            "add-meter",
+            format!("+ {}", Key::SetSignatureTitle.get(lang)),
+        )
+        .on_click(cx.listener(|view, _, _, cx| view.add_timing_point(TimingKind::Meter, cx))),
     );
     div()
         .flex()
@@ -68,18 +81,27 @@ pub(super) fn timing_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
                     timing_row(format_position(at, signatures))
                         .child(value)
                         .child(
-                            button(("tempo-ramp", index), if ramp { "Glide" } else { "Hold" })
-                                .bg(rgb(if ramp { 0x26635f } else { 0x354760 }))
-                                .on_click(cx.listener(move |view, _, _, cx| {
+                            button(
+                                ("tempo-ramp", index),
+                                if ramp {
+                                    Key::MobileTempoGlide.get(super::ui_language())
+                                } else {
+                                    Key::MobileTempoHold.get(super::ui_language())
+                                },
+                            )
+                            .bg(rgb(if ramp { 0x26635f } else { 0x354760 }))
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
                                     view.edit(|editor| editor.set_tempo_ramp(at, !ramp), cx);
-                                })),
+                                },
+                            )),
                         )
                         .children((at != Ticks::ZERO).then(|| {
-                            button(("remove-tempo", index), "Remove").on_click(cx.listener(
-                                move |view, _, _, cx| {
+                            button(("remove-tempo", index), Key::MenuRemove.get(lang)).on_click(
+                                cx.listener(move |view, _, _, cx| {
                                     view.edit(|editor| editor.remove_tempo_point(at), cx)
-                                },
-                            ))
+                                }),
+                            )
                         }))
                 }),
         )
@@ -102,11 +124,11 @@ pub(super) fn timing_controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
                     timing_row(signatures.bar_of(at).to_string())
                         .child(value)
                         .children((at != Ticks::ZERO).then(|| {
-                            button(("remove-meter", index), "Remove").on_click(cx.listener(
-                                move |view, _, _, cx| {
+                            button(("remove-meter", index), Key::MenuRemove.get(lang)).on_click(
+                                cx.listener(move |view, _, _, cx| {
                                     view.edit(|editor| editor.remove_signature_point(at), cx)
-                                },
-                            ))
+                                }),
+                            )
                         }))
                 }),
         )
@@ -126,8 +148,8 @@ fn timing_row(position: String) -> Div {
 impl PianoRoll {
     fn add_timing_point(&mut self, kind: TimingKind, cx: &mut Context<Self>) {
         let title = match kind {
-            TimingKind::Tempo => "Tempo position (bar.beat)",
-            TimingKind::Meter => "Meter position (bar)",
+            TimingKind::Tempo => Key::MobileTempoPosition.get(super::ui_language()),
+            TimingKind::Meter => Key::MobileMeterPosition.get(super::ui_language()),
         };
         let first_bar = self.arrangement.first_bar().max(2).to_string();
         self.request_text(
@@ -138,7 +160,7 @@ impl PianoRoll {
                     return;
                 };
                 let Some(at) = parse_position(text, editor.signatures()) else {
-                    view.message = Some("Enter a valid bar or bar.beat position".into());
+                    view.message = Some(Key::MobileTimingInvalid.get(super::ui_language()).into());
                     cx.notify();
                     return;
                 };
@@ -146,7 +168,8 @@ impl PianoRoll {
                     TimingKind::Tempo => editor.tempo_map().bpm_at(at).to_string(),
                     TimingKind::Meter => {
                         if at != editor.signatures().bar_floor(at) {
-                            view.message = Some("Choose the start of a bar for a new meter".into());
+                            view.message =
+                                Some(Key::MobileMeterBarStart.get(super::ui_language()).into());
                             cx.notify();
                             return;
                         }
@@ -168,8 +191,8 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         let title = match kind {
-            TimingKind::Tempo => "Tempo (BPM)",
-            TimingKind::Meter => "Time signature (beats/note value)",
+            TimingKind::Tempo => Key::MobileTempoBpm.get(super::ui_language()),
+            TimingKind::Meter => Key::MobileMeterValue.get(super::ui_language()),
         };
         self.request_editor_text(
             title,

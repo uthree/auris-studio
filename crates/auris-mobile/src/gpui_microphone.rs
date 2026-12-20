@@ -27,7 +27,9 @@ pub(super) fn request() -> Result<mpsc::Receiver<bool>, String> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_some() {
-            return Err("A microphone permission request is open".into());
+            return Err(auris_i18n::Key::MobileWaitingMicrophone
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         *pending = Some(sender);
     }

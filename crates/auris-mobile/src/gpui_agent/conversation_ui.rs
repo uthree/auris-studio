@@ -681,6 +681,17 @@ impl PianoRoll {
                 crate::agent_errors::agent_error_text(text, ui_language(), false),
                 None,
             ),
+            ConversationContent::Status { text }
+                if text == Key::AgentConversationInterrupted.get(auris_i18n::Language::English) =>
+            {
+                (
+                    None,
+                    Key::AgentConversationInterrupted
+                        .get(ui_language())
+                        .to_owned(),
+                    None,
+                )
+            }
             ConversationContent::Status { text } => (None, text.clone(), None),
             ConversationContent::Reasoning { text } => (
                 None,

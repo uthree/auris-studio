@@ -157,6 +157,7 @@ pub mod host;
 pub mod jni;
 pub mod keyboard;
 mod pinch;
+pub use pinch::pinch_span;
 pub mod platform;
 pub mod platform_view;
 mod text_input;
@@ -225,6 +226,8 @@ pub struct AndroidKeyEvent {
     pub meta_state: i32,
     /// Unicode character produced (0 if none).
     pub unicode_char: u32,
+    /// Whether Android repeated a held key.
+    pub is_held: bool,
 }
 
 /// A single touch point from `AInputEvent`.

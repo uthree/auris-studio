@@ -18,6 +18,7 @@ use super::{
 const POLL: Duration = Duration::from_millis(100);
 
 pub(super) struct MidiState {
+    pub(super) learning: Option<(TrackId, Option<u64>, u64)>,
     path: Option<PathBuf>,
     pub(super) preferences: MidiPreferences,
     pub(super) foreground: bool,
@@ -42,6 +43,7 @@ impl MidiState {
             .octave
             .clamp(-MIDI_OCTAVE_LIMIT, MIDI_OCTAVE_LIMIT);
         Self {
+            learning: None,
             path,
             preferences,
             foreground: false,
@@ -99,6 +101,7 @@ impl PianoRoll {
                 }));
             }
         } else {
+            self.midi.learning = None;
             self.midi.poll.take();
             if let Ok(editor) = &mut self.editor {
                 editor.set_midi_listening(false);
@@ -115,7 +118,29 @@ impl PianoRoll {
         }
     }
 
+    pub(super) fn begin_lane_learn(
+        &mut self,
+        track: TrackId,
+        lane: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.midi.preferences.enabled || self.midi.connected.is_empty() {
+            self.show_panel(super::Panel::Midi, cx);
+            self.message = Some(Key::MobileLearnNeedsMidi.get(ui_language()).into());
+            return;
+        }
+        if self.is_recording() {
+            self.message = Some(Key::MobileLearnStopRecording.get(ui_language()).into());
+        } else if let Ok(editor) = &mut self.editor {
+            let _ = editor.recording_session().take_midi_struck();
+            self.midi.learning = Some((track, lane, editor.session().revision()));
+            self.message = None;
+        }
+        cx.notify();
+    }
+
     fn refresh_midi(&mut self, cx: &mut Context<Self>) {
+        let recording = self.is_recording();
         let Ok(editor) = &mut self.editor else {
             self.midi.available.clear();
             self.midi.connected.clear();
@@ -148,6 +173,38 @@ impl PianoRoll {
         self.midi.connected = connected;
         self.midi.sounding = sounding;
         let error = editor.take_midi_error();
+        // Drain even while idle, so short taps survive a poll but never a new learn request.
+        let struck = editor.recording_session().take_midi_struck();
+        if let Some((track, lane, revision)) = self.midi.learning {
+            if self.panel != super::Panel::DrumLanes
+                || recording
+                || error.is_some()
+                || self.midi.connected.is_empty()
+                || editor.track() != track
+                || editor.session().revision() != revision
+                || editor.session().midi_target() != Some(track)
+            {
+                self.midi.learning = None;
+                cx.notify();
+            } else if let Some(&pitch) = struck.last() {
+                match editor
+                    .recording_session()
+                    .learn_drum_lane(track, lane, pitch)
+                {
+                    Ok(id) => {
+                        self.expanded_lane = Some((track, id));
+                        self.midi.learning = None;
+                        self.message = self
+                            .drum_analysis
+                            .remember(editor, track)
+                            .err()
+                            .map(|error| super::failure_text(&error).into());
+                    }
+                    Err(error) => self.message = Some(super::failure_text(&error).into()),
+                }
+                cx.notify();
+            }
+        }
         if let Some(error) = error.as_ref() {
             self.message = Some(
                 Key::MidiInputFailed
@@ -302,12 +359,12 @@ pub(super) fn midi_controls(
         )
         .children(
             ((needs_resume || midi.audio_failed) && !midi.connected.is_empty()).then(|| {
-                button("resume-midi-audio", "Resume MIDI audio").on_click(cx.listener(
-                    |view, _, _, cx| {
+                button("resume-midi-audio", Key::MobileResumeMidiAudio.get(lang)).on_click(
+                    cx.listener(|view, _, _, cx| {
                         view.message = None;
                         view.open_midi_output(cx);
-                    },
-                ))
+                    }),
+                )
             }),
         )
         .children(keyboards.into_iter().enumerate().map(|(index, name)| {
@@ -349,10 +406,7 @@ pub(super) fn midi_controls(
                     d.child(
                         button("reset-midi-latency", Key::ResetInputLatency.get(lang)).on_click(
                             cx.listener(|v, _, _, cx| {
-                                if let Ok(editor) = &mut v.editor {
-                                    editor.recording_session().clear_midi_calibration();
-                                }
-                                cx.notify();
+                                v.reset_keyboard_latency(false, cx);
                             }),
                         ),
                     )

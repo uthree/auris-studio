@@ -2,6 +2,16 @@
 
 use gpui::{Modifiers, PinchEvent, Pixels, PlatformInput, Point, TouchEvent, TouchPhase};
 
+thread_local! {
+    static SPAN: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0., 0.)) };
+}
+
+/// Absolute horizontal and vertical contact separation in logical pixels
+/// during synchronous Android pinch dispatch.
+pub fn pinch_span() -> (f32, f32) {
+    SPAN.with(|span| span.get())
+}
+
 #[derive(Default)]
 pub(super) struct AndroidPinch {
     contacts: Vec<TouchEvent>,
@@ -76,6 +86,7 @@ fn distance(a: Point<Pixels>, b: Point<Pixels>) -> f32 {
 }
 
 fn pinch_event(a: Point<Pixels>, b: Point<Pixels>, phase: TouchPhase, delta: f32) -> PinchEvent {
+    SPAN.with(|span| span.set((f32::from(a.x - b.x).abs(), f32::from(a.y - b.y).abs())));
     PinchEvent {
         position: a + (b - a) * 0.5,
         delta,

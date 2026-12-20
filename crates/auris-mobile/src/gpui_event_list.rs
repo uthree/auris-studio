@@ -40,6 +40,9 @@ impl PianoRoll {
                 view.event_list.open = !view.event_list.open;
                 view.event_list.followed = None;
                 if view.event_list.open {
+                    if view.split_arrangement {
+                        view.spectrograms.cancel_render();
+                    }
                     view.prepare_event_list(true);
                 }
                 cx.notify();

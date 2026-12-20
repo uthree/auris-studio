@@ -3,6 +3,13 @@ use auris_session::conversations::{
     ConversationContent as Content, ConversationMessage as Message,
 };
 
+/// Keep worker diagnostics intact for replay and let the shared UI translate the fallback.
+pub(crate) fn failure_reason(message: Option<&str>) -> &str {
+    message
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or("The agent disconnected")
+}
+
 #[derive(Default)]
 pub(crate) struct Reply {
     pub(crate) current: Option<u64>,
@@ -68,6 +75,19 @@ impl Reply {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blank_failures_use_the_same_diagnostic_as_a_closed_channel() {
+        for message in [None, Some(""), Some(" \n\t")] {
+            let diagnostic = super::failure_reason(message);
+            assert!(matches!(
+                auris_i18n::messages::agent_interruption(diagnostic),
+                Some(auris_i18n::Key::AgentWorkerDisconnected)
+            ));
+        }
+        let detail = "  Invalid input\noperation.entry.key is required  ";
+        assert_eq!(super::failure_reason(Some(detail)), detail);
+    }
+
     use super::*;
     #[test]
     fn stream_keeps_partial_text_across_snapshots_and_separates_tool_rows() {

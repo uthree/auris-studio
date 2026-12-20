@@ -63,6 +63,28 @@ impl Source {
         }
     }
 
+    fn original_path(&self) -> Result<&std::path::Path, String> {
+        // Recheck ownership when saving, even if preview succeeded earlier.
+        match self {
+            Self::Draft(file) => Ok(&file.path),
+            Self::Workshop { store, path }
+                if !store
+                    .owned_attachments(std::slice::from_ref(path))
+                    .is_empty() =>
+            {
+                Ok(path)
+            }
+            Self::Archive {
+                store,
+                conversation,
+                path,
+            } if store.owns_attachment(conversation, path) => Ok(path),
+            _ => Err(Key::AgentAttachmentUnavailable
+                .get(ui_language())
+                .replace("{path}", &self.title())),
+        }
+    }
+
     fn load(self, rate: f64) -> Result<Content, String> {
         let path = match &self {
             Self::Audition(clip) => {
@@ -95,30 +117,8 @@ impl Source {
                     .get(ui_language())
                     .replace("{path}", "preview.wav")
             })?,
-            Self::Draft(file) => &file.path,
-            Self::Workshop { path, .. } | Self::Archive { path, .. } => path,
+            _ => self.original_path()?,
         };
-        // Untrusted saved metadata may name arbitrary files, including paths on another computer.
-        if let Self::Workshop { store, path } = &self
-            && store
-                .owned_attachments(std::slice::from_ref(path))
-                .is_empty()
-        {
-            return Err(Key::AgentAttachmentUnavailable
-                .get(ui_language())
-                .replace("{path}", &file_name(path)));
-        }
-        if let Self::Archive {
-            store,
-            conversation,
-            path,
-        } = &self
-            && !store.owns_attachment(conversation, path)
-        {
-            return Err(Key::AgentAttachmentUnavailable
-                .get(ui_language())
-                .replace("{path}", &file_name(path)));
-        }
         Ok(match load_attachment_preview(path, rate)? {
             AttachmentPreview::Text(text) => Content::Text(text),
             AttachmentPreview::Picture(pixels) => {
@@ -133,6 +133,8 @@ impl Source {
 pub(super) struct PreviewPane {
     serial: u64,
     title: String,
+    original: Option<Source>,
+    save_result: Option<String>,
     content: Option<Result<Content, String>>,
     audio: OutputPreviewOptions,
     muted: bool,
@@ -259,6 +261,12 @@ impl PianoRoll {
         self.agent.file_preview = Some(PreviewPane {
             serial,
             title: source.title(),
+            save_result: None,
+            original: matches!(
+                &source,
+                Source::Draft(_) | Source::Workshop { .. } | Source::Archive { .. }
+            )
+            .then(|| source.clone()),
             content: None,
             audio: OutputPreviewOptions::default(),
             muted: false,
@@ -279,6 +287,17 @@ impl PianoRoll {
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn show_reference_save_result(&mut self, serial: u64, notice: Option<String>) {
+        if let Some(pane) = self
+            .agent
+            .file_preview
+            .as_mut()
+            .filter(|pane| pane.serial == serial)
+        {
+            pane.save_result = notice;
+        }
     }
 
     pub(crate) fn close_agent_file_preview(&mut self) {
@@ -375,6 +394,7 @@ impl PianoRoll {
                         .id(("agent-file-preview-content", pane.serial as usize))
                         .overflow_y_scroll()
                         .max_h(px(200.))
+                        .children(pane.save_result.clone())
                         .child(body),
                 ),
         )
@@ -409,6 +429,33 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
+                    .children(pane.original.as_ref().map(|_| {
+                        button(
+                            "agent-save-original-audio",
+                            Key::MobileSaveOriginalAudio.get(ui_language()),
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let Some(source) = view
+                                .agent
+                                .file_preview
+                                .as_ref()
+                                .filter(|current| current.serial == serial)
+                                .and_then(|current| current.original.clone())
+                            else {
+                                return;
+                            };
+                            view.save_original_reference(
+                                serial,
+                                source.title(),
+                                move |target| {
+                                    let path = source.original_path()?;
+                                    crate::workspace_files::stage_reference(path, target)
+                                        .map_err(|error| error.to_string())
+                                },
+                                cx,
+                            );
+                        }))
+                    }))
                     .child(
                         button(
                             "agent-file-preview-play",

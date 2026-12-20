@@ -265,7 +265,7 @@ impl PianoRoll {
             Key::VoiceSetupTestingSynthesis
         };
         form.pending = Some(key);
-        self.document_transfer = Some(key.get(ui_language()));
+        self.document_transfer = Some(key);
         let staging = Arc::clone(&form.staging);
         let shelf = form.shelf.clone();
         let setup = form.setup.clone();

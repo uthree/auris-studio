@@ -208,7 +208,9 @@ pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> 
             .and_then(|v| v.z())
             .map_err(|e| e.to_string())?;
         if !copied {
-            return Err("Could not copy text to the clipboard".into());
+            return Err(auris_i18n::Key::MobileCopyTextFailed
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         Ok(())
     })
@@ -340,7 +342,9 @@ fn android_main(app: android_activity::AndroidApp) {
             // would otherwise reject along with links supplied by the document itself.
             let root = app
                 .internal_data_path()
-                .ok_or("App storage is unavailable")?
+                .ok_or(
+                    auris_i18n::Key::MobileStorageUnavailable.get(crate::gpui_roll::ui_language()),
+                )?
                 .canonicalize()?;
             let cache = path_provider::cache_directory()?;
             std::fs::create_dir_all(&cache)?;
@@ -369,11 +373,6 @@ fn android_main(app: android_activity::AndroidApp) {
             options.autosave = true;
             options.autosave_interval = Duration::from_secs(3);
             options.recovery_directory = Some(root.join("Recovery"));
-            options.bundled_clap_files =
-                ProjectLibrary::imported_clap_files(&root).unwrap_or_else(|error| {
-                    log::warn!("could not list the imported CLAP libraries: {error}");
-                    Vec::new()
-                });
             match native_library_directory() {
                 Ok(directory) => {
                     auris_session::configure_probe_worker(directory.join("libauris_drum_probe.so"));

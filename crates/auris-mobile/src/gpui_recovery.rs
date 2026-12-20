@@ -280,7 +280,7 @@ impl PianoRoll {
             let executor = cx.background_executor().clone();
             let cancelled = Arc::new(AtomicBool::new(false));
             view.recovery.reading = Some(Arc::clone(&cancelled));
-            view.document_transfer = Some(Key::Recover.get(ui_language()));
+            view.document_transfer = Some(Key::Recover);
             cx.spawn(async move |view, cx| {
                 let source = snapshot.clone();
                 let stop = Arc::clone(&cancelled);
@@ -343,7 +343,7 @@ impl PianoRoll {
             return;
         };
         let executor = cx.background_executor().clone();
-        self.document_transfer = Some(Key::DiscardRecovery.get(ui_language()));
+        self.document_transfer = Some(Key::DiscardRecovery);
         self.message = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
@@ -420,7 +420,6 @@ impl PianoRoll {
                 .rounded_lg()
                 .bg(rgb(0x222733))
                 .p(px(14.))
-                .child(div().flex_none().text_lg().child(title))
                 .child(
                     div()
                         .id("recovery-message")
@@ -429,8 +428,15 @@ impl PianoRoll {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(body)
-                        .children(self.message.clone()),
+                        .child(recovery_ui::content(
+                            div().text_lg().child(title),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.))
+                                .child(body)
+                                .children(self.message.clone()),
+                        )),
                 )
                 .child(
                     div()

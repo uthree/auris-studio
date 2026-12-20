@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "android")]
 use crate::gpui_roll::ui_language;
-use auris_i18n::Key;
+use auris_i18n::{Key, Language};
 #[cfg(target_os = "android")]
 use gpui_mobile::android::jni as mobile_jni;
 #[cfg(target_os = "android")]
@@ -91,13 +91,14 @@ impl Connection {
     pub(super) fn grant(
         &mut self,
         operation: &auris_session::agent_policy::Operation,
+        language: Language,
         path: &std::path::Path,
     ) -> Result<(), String> {
         if matches!(
             self.policy.decide(operation),
             auris_session::agent_policy::Decision::Deny(_)
         ) {
-            return Err("The operation is forbidden by the current policy.".into());
+            return Err(Key::AgentPolicyForbidden.get(language).into());
         }
         let mut next = self.clone();
         next.policy.set_rule(&operation.name, Some(true))?;
@@ -636,7 +637,9 @@ mod tests {
         assert!(visible_rule("edit_project.*"));
         assert!(!visible_rule("cli_command"));
         assert!(!visible_rule("script_tools"));
-        Connection::default().grant(&op, &path).unwrap();
+        Connection::default()
+            .grant(&op, Language::English, &path)
+            .unwrap();
         let mut settings = reload();
         assert_eq!(decision(&settings.policy, &op, true), Decision::Allow);
         settings.policy.set_rule(&op.name, Some(false)).unwrap();
@@ -664,7 +667,11 @@ mod tests {
         .unwrap();
         assert!(
             settings
-                .grant(&sing, &dir.path().join("missing/agent.json"))
+                .grant(
+                    &sing,
+                    Language::English,
+                    &dir.path().join("missing/agent.json")
+                )
                 .is_err()
         );
         assert!(settings.policy.allow.is_empty());
@@ -672,10 +679,15 @@ mod tests {
             .policy
             .set_rule("edit_project.*", Some(false))
             .unwrap();
-        assert!(settings.grant(&sing, &path).is_err());
+        assert_eq!(
+            settings
+                .grant(&sing, Language::Japanese, &path)
+                .unwrap_err(),
+            Key::AgentPolicyForbidden.get(Language::Japanese)
+        );
         assert!(!path.exists());
         settings.policy.set_rule("edit_project.*", None).unwrap();
-        settings.grant(&sing, &path).unwrap();
+        settings.grant(&sing, Language::English, &path).unwrap();
         let saved: Connection = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(saved.policy.allow, ["edit_project.sing"]);
         assert!(saved == settings);

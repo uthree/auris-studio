@@ -1,3 +1,9 @@
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/drum_rows.rs"]
+mod drum_rows;
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(super) use drum_rows::DrumRowsMode;
+
 use std::{
     error::Error,
     path::{Path, PathBuf},
@@ -223,6 +229,8 @@ struct ClipDraft {
 }
 
 pub(super) struct Editor {
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) drum_mode: DrumRowsMode,
     session: Session,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
@@ -356,6 +364,8 @@ impl Editor {
             session,
             selected,
             selected_clip: None,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            drum_mode: DrumRowsMode::Map,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             clip_draft: None,
             document,
@@ -666,6 +676,9 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn octave_rows(&self, octave: i8) -> Vec<Row> {
+        if self.is_drum() {
+            return self.drum_roll_rows();
+        }
         let start = ((octave.clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end()) + 1) * 12) as u8;
         self.rows_for(start..=(start + 11).min(127))
     }
@@ -688,6 +701,39 @@ impl Editor {
                     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
                     lane: None,
                 }
+            })
+            .collect()
+    }
+
+    // The lane manager edits the authored map only. The roll also exposes
+    // unmapped hits, including those in neighbouring clips on this track.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn drum_roll_rows(&self) -> Vec<Row> {
+        let track = self.track();
+        let map = self.session.drum_assignments(track).unwrap_or_default();
+        let pitches = self
+            .session
+            .project()
+            .track(track)
+            .and_then(|t| t.kind.as_instrument())
+            .into_iter()
+            .flat_map(|instrument| &instrument.clips)
+            .flat_map(|clip| clip.notes.iter().map(|n| n.pitch));
+        drum_rows::rows_for(&map, pitches, self.drum_mode)
+            .into_iter()
+            .map(|row| Row {
+                pitch: row.pitch,
+                #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+                lane: row.lane.map(|id| (id, row.name.clone())),
+                label: if !row.name.is_empty() {
+                    row.name
+                } else if let Some(role) = row.roles.first() {
+                    role_name(*role).to_owned()
+                } else {
+                    midi_name(i32::from(row.pitch))
+                },
+                period_start: false,
+                dark: false,
             })
             .collect()
     }
@@ -716,15 +762,90 @@ impl Editor {
     }
 
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
-    pub(super) fn add_drum_lane(&mut self, track: TrackId, note: &str) -> Result<()> {
-        let note = note
-            .trim()
-            .parse::<u8>()
-            .map_err(|_| "Enter a MIDI note from 0 to 127")?;
-        if note > 127 {
-            return Err("Enter a MIDI note from 0 to 127".into());
+    pub(super) fn edit_drum_source(
+        &mut self,
+        path: Option<&Path>,
+        edit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let old_track = self.track();
+        let before = self.session.drum_map_source(old_track);
+        edit(self)?;
+        let track = self.track();
+        let Some(source) = self.session.drum_map_source(track) else {
+            return Ok(());
+        };
+        if track != old_track || before.as_ref() != Some(&source) {
+            let map = path
+                .and_then(|path| {
+                    auris_session::DrumMapBook::load_at(path)
+                        .map_for(&source)
+                        .map(|saved| saved.map.clone())
+                })
+                .or_else(|| self.session.suggested_drum_map(track));
+            if let Some(map) = map {
+                self.session.set_drum_source_map(track, map)?;
+            }
         }
-        self.session.add_drum_lane(track, note, "")?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn remember_drum_map(
+        &self,
+        track: TrackId,
+        path: &Path,
+    ) -> std::result::Result<(), auris_session::SessionError> {
+        let session = self.session();
+        if let (Some(entry), Some(source), Some(map)) = (
+            session.project().track(track),
+            session.drum_map_source(track),
+            session.drum_assignments(track),
+        ) {
+            auris_session::DrumMapBook::keep_saved_at(path, &entry.name, source, map)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn add_drum_lane(&mut self, track: TrackId, note: u8) -> Result<u64> {
+        Ok(self.session.add_drum_lane(track, note, "")?)
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn lane_index(rows: &[Row], lane: u64) -> Option<usize> {
+        rows.iter()
+            .position(|row| row.lane.as_ref().is_some_and(|(id, _)| *id == lane))
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn remap_lane(
+        &mut self,
+        track: TrackId,
+        lane: u64,
+        note: u8,
+        move_hits: bool,
+    ) -> Result<()> {
+        self.session
+            .set_drum_lane_note(track, lane, note, move_hits)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn move_lane(&mut self, track: TrackId, lane: u64, offset: i32) -> Result<()> {
+        self.session.move_drum_lane(track, lane, offset)?;
+        Ok(())
+    }
+
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn assign_lane_role(
+        &mut self,
+        track: TrackId,
+        lane: u64,
+        role: DrumRole,
+        enabled: bool,
+    ) -> Result<()> {
+        self.session
+            .set_drum_lane_role(track, lane, role, enabled)?;
         Ok(())
     }
 
@@ -902,7 +1023,7 @@ impl Editor {
                 self.session.cut_notes(clip, &indices())?;
             }
             NoteCommand::Pitch(shift) if self.is_drum() => {
-                let pitches: Vec<_> = self.drum_rows().iter().map(|row| row.pitch).collect();
+                let pitches: Vec<_> = self.drum_roll_rows().iter().map(|row| row.pitch).collect();
                 self.session
                     .move_drum_notes_by_row(clip, &origins(), &pitches, -shift)?;
             }
@@ -1072,7 +1193,7 @@ impl Editor {
     }
 
     /// One stroke is one undo step, including when a later hit fails validation.
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn add_drum_hits(
         &mut self,
         clip: ClipId,
@@ -1082,7 +1203,7 @@ impl Editor {
         if self.roll_clip() != Some(clip) || !self.is_drum() {
             return Err("Select a drum clip".into());
         }
-        let rows = self.drum_rows();
+        let rows = self.drum_roll_rows();
         let length = self.length();
         let existing: std::collections::BTreeSet<_> =
             self.roll_notes().map(|n| (n.pitch, n.start)).collect();
@@ -1164,7 +1285,7 @@ impl Editor {
         )?)
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn roll_clip(&self) -> Option<ClipId> {
         self.clip().map(|clip| clip.id)
     }
@@ -1353,7 +1474,8 @@ impl Editor {
         duration: Ticks,
         pitch: u8,
     ) -> Result<bool> {
-        if pitch > 127 || (self.is_drum() && !self.drum_rows().iter().any(|row| row.pitch == pitch))
+        if pitch > 127
+            || (self.is_drum() && !self.drum_roll_rows().iter().any(|row| row.pitch == pitch))
         {
             return Err("Note lies outside the piano roll".into());
         }
@@ -2649,7 +2771,7 @@ impl Editor {
         let inserts: Vec<_> = strip
             .effects
             .iter()
-            .map(|effect| (effect.id, self.insert_name(effect)))
+            .map(|effect| (effect.id, self.insert_name(effect, language)))
             .collect();
         let mut choices: Vec<_> = [ParamTarget::TrackGain(track), ParamTarget::TrackPan(track)]
             .into_iter()
@@ -2686,7 +2808,7 @@ impl Editor {
                     },
                     format!(
                         "{} · {}",
-                        auris_i18n::audio::plugin_name(&name, language),
+                        name,
                         auris_i18n::audio::parameter(&param.name, language)
                     ),
                 )
@@ -2818,6 +2940,14 @@ impl Editor {
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn selected_preset_name(&self) -> Option<String> {
         self.session.track_preset_name(self.track())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn remove_soundfont(
+        &mut self,
+        font: auris_session::prelude::SoundFontId,
+    ) -> Result<usize> {
+        Ok(self.session.remove_soundfont(font)?)
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -3120,11 +3250,16 @@ impl Editor {
     }
 
     /// The built-in and packaged effects a track may add, as id and name.
-    pub(super) fn effects(&self) -> Vec<(String, String)> {
+    pub(super) fn effects(&self, language: auris_i18n::Language) -> Vec<(String, String)> {
         self.session
             .registry()
             .effects()
-            .map(|descriptor| (descriptor.id.to_string(), descriptor.name.to_string()))
+            .map(|descriptor| {
+                (
+                    descriptor.id.to_string(),
+                    auris_i18n::audio::plugin_name(&descriptor.name, language).to_owned(),
+                )
+            })
             .chain(
                 self.session
                     .bundled_clap_plugins()
@@ -3213,7 +3348,11 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn insert_name(&self, effect: &EffectSlot) -> String {
+    pub(super) fn insert_name(
+        &self,
+        effect: &EffectSlot,
+        language: auris_i18n::Language,
+    ) -> String {
         if let Some(name) = self.session.hosted_name(effect.id) {
             return name.to_owned();
         }
@@ -3222,7 +3361,7 @@ impl Editor {
             .descriptor(&effect.effect_id)
             .map_or_else(
                 || effect.effect_id.to_string(),
-                |entry| entry.name.to_string(),
+                |entry| auris_i18n::audio::plugin_name(&entry.name, language).to_owned(),
             )
     }
 
@@ -3231,8 +3370,9 @@ impl Editor {
         &mut self,
         owner: Option<TrackId>,
         slot: EffectSlotId,
+        language: auris_i18n::Language,
     ) -> Result<(String, Vec<(ParamDescriptor, f32)>)> {
-        let name = self.insert_name(self.insert(owner, slot)?);
+        let name = self.insert_name(self.insert(owner, slot)?, language);
         let descriptors = self.session.effect_descriptors(slot);
         let parameters = self.parameter_values(&descriptors, |param| ParamTarget::Effect {
             track: owner,
@@ -3678,6 +3818,39 @@ impl Editor {
         self.session.take_midi_error()
     }
 
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn can_record_notes(&self) -> bool {
+        !self.session.is_recording()
+            && self.session.armed_tracks().is_empty()
+            && self
+                .session
+                .project()
+                .track(self.track())
+                .is_some_and(|track| track.kind.holds_notes())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn start_keyboard_recording(&mut self, cue: Option<Ticks>) -> Result<()> {
+        if !self.can_record_notes() {
+            return Err(auris_i18n::Key::MusicalTypingNeedsInstrument
+                .get(crate::gpui_roll::ui_language())
+                .into());
+        }
+        self.begin_take(cue, false)?;
+        self.session.set_musical_typing(true);
+        Ok(())
+    }
+
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn start_voice_recording(&mut self, cue: Option<Ticks>) -> Result<()> {
+        if !self.can_record_notes() {
+            return Err(auris_i18n::Key::VoiceInputNote
+                .get(crate::gpui_roll::ui_language())
+                .into());
+        }
+        self.begin_take(cue, true)
+    }
+
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn can_record_midi(&self) -> bool {
         self.session.midi_input_enabled()
@@ -3697,7 +3870,7 @@ impl Editor {
         if !self.can_record_midi() {
             return Err("Connect a MIDI keyboard and select an instrument or drum track".into());
         }
-        self.begin_take(cue)
+        self.begin_take(cue, false)
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
@@ -3774,21 +3947,36 @@ impl Editor {
         if targets.iter().any(|arm| arm.input.end() > channels) {
             return Err("An armed track uses channels unavailable on this input".into());
         }
-        self.begin_take(cue)
+        self.begin_take(cue, false)
+    }
+
+    // Android asks for microphone access per take. The session latches the
+    // voice follower at startup, so restore the preference even on failure.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    fn start_session_take(
+        &mut self,
+        cue: Option<Ticks>,
+        voice: bool,
+    ) -> std::result::Result<(), auris_session::SessionError> {
+        let selected = Some(self.track());
+        let previous = self.session.voice_input();
+        self.session.set_voice_input(voice);
+        let started = match cue {
+            Some(cue) => self.session.start_recording_from(selected, cue),
+            None => self.session.start_recording(selected),
+        };
+        self.session.set_voice_input(previous);
+        started
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    fn begin_take(&mut self, cue: Option<Ticks>) -> Result<()> {
-        let selected = Some(self.track());
+    fn begin_take(&mut self, cue: Option<Ticks>, voice: bool) -> Result<()> {
         let was_suspended = self.session.audio_suspended();
         if let Some(cue) = cue {
             self.session.seek(cue);
         }
         self.start_audio()?;
-        let started = match cue {
-            Some(cue) => self.session.start_recording_from(selected, cue),
-            None => self.session.start_recording(selected),
-        };
+        let started = self.start_session_take(cue, voice);
         if let Err(error) = started {
             if was_suspended {
                 self.stop()?;
@@ -3803,14 +3991,20 @@ impl Editor {
         if !self.session.is_recording() {
             return Ok(None);
         }
+        if self.session.musical_typing() {
+            self.session.set_musical_typing(false);
+        }
         let report = self.session.stop_recording()?;
         self.save_recording(report).map(Some)
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn poll_recording(&mut self) -> Result<Option<auris_session::RecordingReport>> {
-        self.session
-            .finish_punch()
+        let report = self.session.finish_punch();
+        if self.session.musical_typing() && !self.session.recording_notes() {
+            self.session.set_musical_typing(false);
+        }
+        report
             .map(|report| self.save_recording(report?))
             .transpose()
     }
@@ -4001,7 +4195,11 @@ impl Editor {
         self.session.set_audio_suspended(false)?;
         if !self.session.audio_status().running {
             self.session.set_audio_suspended(true)?;
-            return Err("Audio output is unavailable".into());
+            #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            let message = auris_i18n::Key::NoAudioOutput.get(crate::gpui_roll::ui_language());
+            #[cfg(not(any(feature = "gpui-experiment", feature = "gpui-desktop-probe")))]
+            let message = "Audio output is unavailable";
+            return Err(message.into());
         }
         Ok(())
     }
@@ -4047,7 +4245,9 @@ impl Editor {
         self.remember_meter_clips();
         self.session.poll();
         if self.session.take_output_changed() {
-            return Err("Audio output was interrupted".into());
+            return Err(auris_i18n::Key::MobileOutputInterrupted
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         Ok((self.playhead(), self.session.count_in_beats_left()))
     }
@@ -4927,6 +5127,159 @@ mod tests {
     }
 
     #[test]
+    fn learned_lane_maps_round_trip_between_projects_without_copying_hits() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("maps.json");
+        let mut a = Editor::open(&temp.path().join("a"), SessionOptions::headless()).unwrap();
+        a.add_track(true).unwrap();
+        let track = a.track();
+        let lane = a.session.learn_drum_lane(track, None, 90).unwrap();
+        a.rename_drum_lane(track, lane, "Clap").unwrap();
+        a.assign_lane_role(track, lane, DrumRole::Snare, true)
+            .unwrap();
+        a.toggle(0, 90).unwrap();
+        a.remember_drum_map(track, &path).unwrap();
+        let mut b = Editor::open(&temp.path().join("b"), SessionOptions::headless()).unwrap();
+        b.add_track(true).unwrap();
+        let other = b.track();
+        let source = b.session.drum_map_source(other).unwrap();
+        let book = auris_session::DrumMapBook::load_at(&path);
+        let saved = book.map_for(&source).unwrap();
+        let previous = b.session.drum_assignments(other);
+        b.session.set_drum_map(other, saved.map.clone()).unwrap();
+        assert_eq!(
+            b.session.drum_assignments(other),
+            a.session.drum_assignments(track)
+        );
+        assert!(b.notes().next().is_none());
+        b.undo();
+        assert_eq!(b.session.drum_assignments(other), previous);
+
+        // Exercise the same automatic recall path used by the track picker.
+        b.edit_drum_source(Some(&path), |e| e.add_track(true))
+            .unwrap();
+        let added = b.track();
+        assert_ne!(added, other);
+        assert_eq!(b.session.drum_assignments(added), Some(saved.map.clone()));
+        b.undo();
+        assert!(b.session.project().track(added).is_none());
+        b.redo();
+        assert_eq!(b.session.drum_assignments(added), Some(saved.map.clone()));
+        // An edit that leaves the source unchanged cannot overwrite project overrides.
+        assert_eq!(b.track(), added);
+        b.edit_drum_source(Some(&path), |e| e.rename_drum_lane(added, lane, "Local"))
+            .unwrap();
+        assert!(
+            b.session
+                .drum_lanes(added)
+                .unwrap()
+                .iter()
+                .any(|l| l.id == lane && l.name == "Local")
+        );
+    }
+
+    #[test]
+    fn drum_roll_modes_keep_unmapped_hits_visible_across_clips() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut e = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        e.add_track(true).unwrap();
+        let track = e.track();
+        e.drum_mode = DrumRowsMode::Used;
+        assert!(e.octave_rows(4).is_empty());
+        e.drum_mode = DrumRowsMode::All;
+        let pitches = |e: &Editor| {
+            e.octave_rows(4)
+                .into_iter()
+                .map(|row| row.pitch)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(pitches(&e), (0..=127).collect::<Vec<u8>>());
+        e.toggle_roll_note(Ticks::ZERO, Ticks(120), 127).unwrap();
+        e.add_clip(track, BAR * 8, BAR * 9).unwrap();
+        e.add_drum_hits(
+            e.roll_clip().unwrap(),
+            &std::collections::BTreeSet::from([(0, Ticks::ZERO)]),
+            Ticks(120),
+        )
+        .unwrap();
+        e.drum_mode = DrumRowsMode::Used;
+        assert_eq!(pitches(&e), [0, 127]);
+        e.drum_mode = DrumRowsMode::Map;
+        assert!(pitches(&e).ends_with(&[0, 127]));
+        assert!(!e.rows().iter().any(|row| row.pitch == 127));
+        e.undo();
+        assert_eq!(pitches(&e).last(), Some(&127));
+    }
+
+    #[test]
+    fn expanded_drum_lane_follows_edits_across_list_and_roll_pages() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let track = editor.track();
+        editor
+            .session
+            .set_drum_map(track, auris_session::prelude::DrumMap::general_midi())
+            .unwrap();
+        editor.add_drum_lane(track, 90).unwrap();
+        let lane = editor.add_drum_lane(track, 91).unwrap();
+        let pages = |e: &Editor| Editor::lane_index(&e.rows(), lane).map(|i| (i / 6, i / 12));
+        assert_eq!(pages(&editor), Some((8, 4)));
+        editor.move_lane(track, lane, -1).unwrap();
+        assert_eq!(pages(&editor), Some((7, 3)));
+        editor.undo();
+        assert_eq!(pages(&editor), Some((8, 4)));
+        editor.undo();
+        assert_eq!(pages(&editor), None);
+        editor.redo();
+        assert_eq!(pages(&editor), Some((8, 4)));
+    }
+
+    #[test]
+    fn lane_controls_preserve_identity_and_undo_hit_and_role_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let track = editor.track();
+        editor
+            .session
+            .set_drum_map(track, auris_session::prelude::DrumMap::general_midi())
+            .unwrap();
+        editor.add_drum_lane(track, 90).unwrap();
+        let lane = editor.rows().last().unwrap().lane.as_ref().unwrap().0;
+        editor.toggle(0, 90).unwrap();
+        assert!(editor.remap_lane(track, lane, 36, true).is_err());
+        editor.remap_lane(track, lane, 91, false).unwrap();
+        assert!(editor.notes().any(|note| note == (0, 90)));
+        editor.undo();
+        editor.remap_lane(track, lane, 91, true).unwrap();
+        assert!(editor.notes().any(|note| note == (0, 91)));
+        editor.undo();
+        assert!(editor.notes().any(|note| note == (0, 90)));
+        editor.move_lane(track, lane, -1).unwrap();
+        assert_eq!(editor.rows().iter().rev().nth(1).unwrap().pitch, 90);
+        let kick = |editor: &Editor| {
+            editor
+                .session
+                .drum_lanes(track)
+                .unwrap()
+                .into_iter()
+                .filter(|l| l.roles.contains(&DrumRole::Kick))
+                .map(|l| l.id)
+                .collect::<Vec<_>>()
+        };
+        let old = kick(&editor);
+        editor
+            .assign_lane_role(track, lane, DrumRole::Kick, true)
+            .unwrap();
+        assert_eq!(kick(&editor), [lane]);
+        editor.undo();
+        assert_eq!(kick(&editor), old);
+        editor.undo();
+        assert_eq!(editor.rows().last().unwrap().pitch, 90);
+    }
+
+    #[test]
     fn drum_lanes_beyond_a_dozen_accept_hits_and_preserve_them_on_removal() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -4938,9 +5291,9 @@ mod tests {
             .set_drum_map(track, DrumMap::general_midi())
             .unwrap();
         assert_eq!(editor.rows().len(), 47);
-        assert!(editor.add_drum_lane(track, "128").is_err());
+        assert!(editor.add_drum_lane(track, 128).is_err());
         let pitch = 90;
-        editor.add_drum_lane(track, "90").unwrap();
+        editor.add_drum_lane(track, 90).unwrap();
         let tail = editor.rows().into_iter().last().unwrap();
         assert_eq!(tail.pitch, pitch);
         let (lane, _) = tail.lane.unwrap();
@@ -6298,6 +6651,108 @@ mod tests {
         drop(staging);
         let mut reopened = Editor::open(root.path(), SessionOptions::headless()).unwrap();
         assert_eq!(inspect(&mut reopened)["sample_map"], map);
+    }
+
+    #[test]
+    fn keyboard_recording_keeps_the_original_track_and_releases_held_notes() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let track = editor.track();
+        let other = editor.session.add_audio_track("Audio");
+        assert_eq!(editor.session.note_take_track(), None);
+        editor.start_session_take(Some(Ticks::ZERO), false).unwrap();
+        editor.session.set_musical_typing(true);
+        editor.selected = other;
+        let target = editor.session.note_take_track().unwrap();
+        assert_eq!(target, track);
+        assert!(editor.session.typing_press(target, "a"));
+        assert_eq!(editor.session.typing_keyboard().sounding().count(), 1);
+        editor.session.set_musical_typing(false);
+        assert_eq!(editor.session.typing_keyboard().sounding().count(), 0);
+        let report = editor.session.stop_recording().unwrap();
+        assert_eq!(report.takes[0].track, track);
+        let clip = report.takes[0].clip.expect("the key press created a clip");
+        let clips = editor
+            .session
+            .project()
+            .track(track)
+            .unwrap()
+            .kind
+            .note_clips()
+            .unwrap();
+        assert_eq!(
+            clips.iter().find(|row| row.id == clip).unwrap().notes.len(),
+            1
+        );
+        assert_eq!(editor.session.note_take_track(), None);
+        assert!(!editor.session.following_voice());
+    }
+
+    #[test]
+    fn humming_needs_a_note_track_and_does_not_leak_into_the_next_take() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        assert!(editor.can_record_notes());
+        editor.add_singer_track("Singer").unwrap();
+        assert!(editor.can_record_notes());
+        let audio = editor.session.add_audio_track("Audio");
+        editor
+            .session
+            .arm_track(audio, Some(auris_session::prelude::InputChannels::mono(0)))
+            .unwrap();
+        assert!(!editor.can_record_notes());
+        editor.session.disarm_track(audio);
+        editor.selected = audio;
+        assert!(!editor.can_record_notes());
+        editor.select(0).unwrap();
+        assert!(editor.can_record_notes());
+        assert!(editor.start_session_take(Some(Ticks::ZERO), true).is_err());
+        assert!(!editor.session.voice_input());
+        assert!(!editor.session.is_recording());
+        editor.start_session_take(None, false).unwrap();
+        assert!(!editor.session.following_voice());
+        assert!(editor.session.recording_notes());
+        assert!(!editor.can_record_notes());
+        editor.session.stop_recording().unwrap();
+    }
+
+    #[test]
+    fn removing_soundfont_keeps_playing_tracks_and_files_but_unregisters_the_font() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("Tiny.sf2");
+        std::fs::write(&source, super::test_soundfont::bytes()).unwrap();
+        let library = root.path().join("library.json");
+        let options = || SessionOptions::headless().with_soundfont_library(library.clone());
+        let song = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(song.path(), options()).unwrap();
+        let font = editor.session.import_soundfont(&source).unwrap();
+        let preset = auris_session::prelude::PresetRef {
+            font,
+            bank: 0,
+            patch: 0,
+        };
+        editor.set_soundfont_preset(preset).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        assert!(
+            Editor::open(other.path(), options())
+                .unwrap()
+                .session()
+                .soundfonts()
+                .next()
+                .is_some()
+        );
+        assert_eq!(editor.remove_soundfont(font).unwrap(), 1);
+        assert_eq!(editor.selected_preset(), Some(preset));
+        assert!(editor.session.soundfont_is_loaded(font));
+        assert!(source.exists());
+        assert!(
+            Editor::open(other.path(), options())
+                .unwrap()
+                .session()
+                .soundfonts()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -8019,12 +8474,27 @@ mod tests {
         editor.export_wave(&output).unwrap();
         let original = peak(&output);
 
-        assert!(editor.effects().iter().any(|(id, _)| id == "auris.fx.gain"));
+        use auris_i18n::Language;
+        assert!(
+            editor
+                .effects(Language::Japanese)
+                .iter()
+                .any(|(id, name)| id == "auris.fx.gain" && name == "ゲイン & パン")
+        );
         editor.add_insert(None, "auris.fx.gain").unwrap();
         editor.add_insert(None, "auris.fx.distortion").unwrap();
         let gain = editor.strip(None).unwrap().effects[0].id;
         let distortion = editor.strip(None).unwrap().effects[1].id;
-        let (name, parameters) = editor.insert_parameters(None, gain).unwrap();
+        assert_eq!(
+            editor
+                .insert_parameters(None, gain, Language::Japanese)
+                .unwrap()
+                .0,
+            "ゲイン & パン"
+        );
+        let (name, parameters) = editor
+            .insert_parameters(None, gain, Language::English)
+            .unwrap();
         assert_eq!(name, "Gain & Pan");
         let param = parameters
             .iter()

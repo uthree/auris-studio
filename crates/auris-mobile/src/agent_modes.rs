@@ -44,6 +44,7 @@ pub(crate) fn reference(name: &str) -> bool {
 }
 
 pub(crate) const TOOLS: &[&str] = &[
+    AUDIO_EXPORT,
     auris_toolbox::internet_search::NAME,
     auris_toolbox::web_page::NAME,
     "inspect_project",
@@ -143,9 +144,28 @@ pub(crate) fn visible_rule(operation: &str) -> bool {
 }
 
 pub(crate) fn available(name: &str, relay: bool, dictionary: bool) -> bool {
-    (TOOLS.contains(&name) || reference(name))
+    // The worker handles recall inside the active conversation, without
+    // a document operation or an editable project permission rule.
+    (TOOLS.contains(&name) || reference(name) || name == auris_toolbox::conversation_recall::NAME)
         && (name != "listen" || relay)
         && (name != "lyric_accent" || dictionary)
+}
+
+/// Cache only stable names, never the provider, policy or installed dictionary.
+/// Rebuilding every tool schema on the UI thread for each message is expensive.
+pub(crate) fn withheld_tools(relay: bool, dictionary: bool) -> Vec<String> {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES
+        .get_or_init(|| {
+            auris_toolbox::live_agent::worker_catalog()
+                .into_iter()
+                .map(|tool| tool.name)
+                .collect()
+        })
+        .iter()
+        .filter(|name| !available(name, relay, dictionary))
+        .cloned()
+        .collect()
 }
 
 pub(crate) const WORKSPACE_ONLY: &str = "Use workspace-relative paths on Android. List files with workspace. Absolute paths, URLs and parent directories are unavailable.";
@@ -215,6 +235,21 @@ pub(crate) fn page_permission(args: &serde_json::Value) -> Option<(Operation, St
     }
     url.set_fragment(None);
     Some((Operation::parse(NAME, args).ok()?, url.into()))
+}
+
+pub(crate) const AUDIO_EXPORT: &str = auris_toolbox::live_agent::audio_attachment::NAME;
+
+pub(crate) fn audio_export_permission(args: &serde_json::Value) -> Option<Operation> {
+    let request: auris_toolbox::live_agent::audio_attachment::Args =
+        serde_json::from_value(args.clone()).ok()?;
+    if request.attachment.trim().is_empty() {
+        return None;
+    }
+    let mut operation = Operation::parse(AUDIO_EXPORT, args).ok()?;
+    // Android writes inside the document workspace, so read-only modes must refuse.
+    operation.mutating = true;
+    operation.confirm = true;
+    Some(operation)
 }
 
 pub(crate) fn trace_start(operation: &Operation) -> bool {
@@ -303,7 +338,8 @@ pub(crate) fn command_decision(
 pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) -> Decision {
     // Search queries and page visits are separate disclosures. A broad device
     // grant cannot opt out of inspecting either destination.
-    if trace_start(operation)
+    if operation.name == AUDIO_EXPORT
+        || trace_start(operation)
         || (matches!(
             operation.name.as_str(),
             auris_toolbox::internet_search::NAME | auris_toolbox::web_page::NAME
@@ -863,20 +899,73 @@ mod tests {
     }
 
     #[test]
+    fn audio_export_always_needs_one_time_workspace_consent() {
+        let args = json!({"attachment":"audio:123"});
+        assert!(audio_export_permission(&json!({"attachment":"x","path":"elsewhere"})).is_none());
+        let op = audio_export_permission(&args).unwrap();
+        assert!(!grants_edit(&op) && visible_rule(&op.name));
+        for mode in [
+            Mode::ReadOnly,
+            Mode::Plan,
+            Mode::Edit,
+            Mode::Bypass,
+            Mode::AutoReview,
+        ] {
+            let mut policy = Policy {
+                mode,
+                ..Default::default()
+            };
+            policy.set_rule(AUDIO_EXPORT, Some(true)).unwrap();
+            let result = command_decision(&policy, &op, false, &args);
+            if matches!(mode, Mode::ReadOnly | Mode::Plan) {
+                assert!(matches!(result, Decision::Deny(_)));
+            } else {
+                assert_eq!(result, Decision::Ask);
+            }
+            policy.set_rule(AUDIO_EXPORT, Some(false)).unwrap();
+            assert!(matches!(decision(&policy, &op, false), Decision::Deny(_)));
+        }
+    }
+
+    #[test]
+    fn worker_catalog_gaps_are_explicit_and_rechecked_between_turns() {
+        use auris_toolbox::{conversation_recall, live_agent, script_tools};
+        let catalog = live_agent::worker_catalog();
+        for name in TOOLS.iter().chain(REFERENCES) {
+            assert!(
+                catalog.iter().any(|tool| tool.name == *name),
+                "stale Android tool: {name}"
+            );
+        }
+        assert!(!visible_rule(conversation_recall::NAME));
+        assert!(!available("future_unknown_tool", true, true));
+        for (relay, dictionary) in [
+            (false, false),
+            (true, false),
+            (true, true),
+            (false, true),
+            (false, false),
+        ] {
+            let mut expected = vec![script_tools::NAME.to_owned()];
+            if !relay {
+                expected.push("listen".into());
+            }
+            if !dictionary {
+                expected.push("lyric_accent".into());
+            }
+            expected.sort();
+            let mut actual = withheld_tools(relay, dictionary);
+            actual.sort();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn android_references_obey_policy_and_the_actual_catalog() {
         use auris_toolbox::{live_agent, runtime};
-        let mut catalog = live_agent::definitions();
-        catalog.push(live_agent::Definition {
-            name: auris_toolbox::internet_search::NAME.into(),
-            description: auris_toolbox::internet_search::DESCRIPTION.into(),
-            parameters: auris_toolbox::parameter_schema::<auris_toolbox::internet_search::Args>(),
-        });
-        catalog.push(live_agent::Definition {
-            name: auris_toolbox::web_page::NAME.into(),
-            description: auris_toolbox::web_page::DESCRIPTION.into(),
-            parameters: auris_toolbox::parameter_schema::<auris_toolbox::web_page::Args>(),
-        });
-        catalog.retain(|tool| available(&tool.name, false, false));
+        let withheld = withheld_tools(false, false);
+        let mut catalog = live_agent::worker_catalog();
+        catalog.retain(|tool| !withheld.contains(&tool.name));
         let call =
             |name: &str, args| runtime::call_live_reference_in(name, args, &catalog).unwrap();
         for &name in REFERENCES {
@@ -897,6 +986,7 @@ mod tests {
         let result = call("capabilities", json!({})).unwrap();
         let view: serde_json::Value = serde_json::from_str(&result).unwrap();
         let names = view["tools"].as_array().unwrap();
+        assert!(names.contains(&json!(auris_toolbox::conversation_recall::NAME)));
         assert!(names.contains(&json!("search_internet")));
         assert!(names.contains(&json!("read_web_page")));
         for name in ["listen", "lyric_accent", "script_tools"] {

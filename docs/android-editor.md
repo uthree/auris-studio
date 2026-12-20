@@ -67,6 +67,22 @@ for checking session and audio behavior.
 
 ## GPUI Mobile experiment
 
+In a wide landscape window, choose **Split with arrangement** on the Roll
+or Mixer tab. Select a clip on the left to edit its notes in Roll or adjust
+its track in Mixer. Selecting a track or clip switches Mixer from the master
+output to that track. Switch between Roll and Mixer to keep the arrangement
+visible while changing the controls on the right.
+Both panes share the song, selection and undo history. Opening the event
+list temporarily replaces the arrangement. Close the list or tap the split
+button to bring it back. Narrow windows show the selected panel alone and restore
+the split when space allows.
+
+Choose **Back to start** in the editor toolbar to show the project chooser
+without closing the current song. **Resume editing** or the Android Back
+gesture returns to the same editor and undo history. On a fresh launch,
+Back still leaves the app. Finish recording or a file transfer and close
+the Workshop before returning to the chooser.
+
 The **Auris GPUI** APK keeps its projects in private storage. An existing
 sketch remains available as **Sketch**. Open **Projects** to create a new
 project, open an existing one, rename it, or use **Save As** to save a
@@ -160,6 +176,40 @@ measure and shifts the following material. A paste or duplicate into a
 different meter scales the copied note and curve timings to fit.
 **Insert** adds a silent measure and **Delete** closes the gap.
 
+With a hardware keyboard, use these desktop shortcuts while the piano roll
+has focus. For note edits, switch to the source score and finish any drag first.
+
+| Keys | Action |
+| --- | --- |
+| Space | Start or stop playback |
+| Ctrl+S | Save the project, choosing a name on the first save |
+| Ctrl+Z / Ctrl+Shift+Z | Undo / redo |
+| Ctrl+A | Select every note in the active clip, including notes outside the view |
+| Ctrl+C / Ctrl+X | Copy / cut the selected notes |
+| Ctrl+V | Start paste placement, then tap the destination in the grid |
+| Esc | Cancel pending paste placement |
+| Alt+Left / Alt+Right | Move notes one piano roll grid step |
+| Alt+Up / Alt+Down | Transpose by one semitone |
+| Alt+Shift+Up / Alt+Shift+Down | Transpose by one octave |
+| Q | Quantize note starts to the project grid |
+| Ctrl+D | Duplicate the selection and select the copies |
+| Delete / Backspace | Remove the selected notes |
+
+In **Arrangement**, the same selection, copy, cut, paste, duplicate and
+delete keys act on clips. Ctrl+A selects clips across all tracks and Esc
+cancels a pending group selection. Ctrl+V uses the position shown on the
+clip paste button. Space, save, undo and redo also work here.
+
+Use Alt+Left or Alt+Right to move clips by one project grid step. Alt+X
+splits clips at the playhead and L toggles clip looping. With one clip
+active, Ctrl+J opens a selection with its neighbor. Check the selection,
+then press Ctrl+J again to join or Esc to cancel. If multiple clips are
+already selected, Ctrl+J attempts to join that selection directly.
+
+When the arrangement and piano roll are side by side, tap the pane you
+want to edit first. The teal outline marks the keyboard target. Check it
+before deleting a selection, especially after switching between panes.
+
 Open **Arrangement** from the piano roll to see each track's MIDI clips
 on the timeline. Choose **Draw Clip**, then drag over an empty part of a
 lane to set its start and end. Tap an empty part while drawing to add
@@ -237,9 +287,23 @@ Use **Move up** or **Move down** to reorder the selected track. On Android,
 eight track palette slots shared with desktop. The selected slot is shown
 in the picker and the track's clips inherit it. Use **Undo** or **Redo** to
 review the change. **Lanes** on a drum track opens the
-lane list, where you can add a MIDI note from 0 to 127, rename its lane, or
-remove the assignment. Removing a lane leaves its recorded hits in the
-clip. The drum roll and lane list provide page controls for larger kits.
+lane list, where you can add a MIDI note from 0 to 127 or rename a lane.
+With MIDI listening enabled, choose **MIDI Learn** above the list and strike
+a pad to find its lane or add it. Inside an expanded lane, **MIDI Learn**
+changes that lane without moving hits. Cancel or leave the panel to stop waiting.
+Lane changes and MIDI Learn update the device library for identifiable
+drum sources. **Saved Map** applies a stored layout or the GM template
+without copying notes. Undo restores the previous layout. The drum sampler
+has no shared source identity and keeps its assignments in the project.
+In the drum roll, **Map** lists assigned lanes followed by unmapped hits.
+**Used** includes pitches from all clips on the track. **All 128** lets
+you enter any MIDI note without adding a permanent lane.
+New lanes open on their own page. Tap a lane name to expand its controls.
+Choose **Edit in Piano Roll** to show the page containing that lane. **MIDI Note** changes the assignment
+and leaves existing hits on their original pitch. **MIDI Note + Move Hits**
+also moves those hits. Use the move buttons to reorder lanes. Selecting a
+generation role transfers it from its previous lane. Tap a checked role to
+clear it. Removing a lane leaves its recorded hits in the clip. The drum roll and lane list provide page controls for larger kits.
 Undo and Redo on these screens cover the edits. **Sound** switches
 the selected track's built-in instrument. **Parameters** uses Auris's
 parameter descriptors to show switches, choices, and value bars. Tap a
@@ -275,6 +339,52 @@ desktop. Choose a provider and a model, then enter a message in the composer.
 For Ollama, enter a server URL reachable from the device. The OpenAI-compatible
 relay has a separate endpoint and credential. The current permission policy
 applies to project inspection, note reads and edits across providers.
+
+### Copy credits for section exports
+
+Choose section export and the output format, then select **Copy draft credits by file**
+in the export review. Desktop and Android use the same filenames, including suffixes
+for repeated labels. The list omits files without recorded credits or review flags.
+A voice change after synthesis does not change the attribution of an existing take.
+A take can include leading silence, and effects can extend beyond a clip. Listen to
+each file and check its source terms before publishing.
+
+### Save an original audio attachment
+
+Open an audio attachment in the agent composer, conversation history or
+AI Workshop. In the player, choose **Save original audio…** and pick a
+destination in Android's file picker. This copies the original bytes,
+including the original channels, sample rate and metadata. Preview volume,
+mute and playback position do not change the saved file. Cancel the picker
+to leave without saving.
+
+This local action does not send audio to a provider or give a model a file
+path. Generated auditions and analysis previews have no original attachment
+to save. The desktop Python and Node.js script runner is not bundled on Android.
+
+Open the agent settings and select **Show configured rules only** to review
+explicit grants and denials. The filter does not change the active policy.
+For `export_audio_attachment`, choose **Deny** to block requests or **Ask every
+time** to restore one-time approval. Android rejects a persistent grant for
+this operation even when entered with `/allow`.
+
+An agent can separately request `export_audio_attachment` for an existing
+attachment ID. Android asks each time, even with automatic approval enabled.
+Read-only and plan modes refuse the copy. The app chooses a temporary name
+inside the current project workspace and returns a relative path, byte count
+and SHA-256 digest. This step does not upload the recording or transcribe it.
+
+Re-exporting the same attachment, expiry or conversation shutdown removes the
+temporary file. Save As and folder copies can retain it.
+
+### Review the workspace before sharing a ZIP
+
+Android excludes the workspace by default from both ZIP export and ZIP sharing.
+If the workspace contains files, tap **Workspace · Excluded** to switch to **Workspace · Included** and send its contents
+at export time, including any temporary copies and notes. The choice applies to
+one ZIP only. Review the files first, especially after a crash. Audio imported
+into the song and saved singer takes are still collected as project assets.
+Voice banks and VOICEVOX connections have separate controls.
 
 ### Generation notifications
 
@@ -462,6 +572,13 @@ instruments and **Add Effect** lists its effects, with the same controls as
 other hosted plugins. Import leaves the current instrument and effects in
 place, and makes a previously unavailable matching plugin usable. Two
 libraries with the same CLAP ID cannot be installed together.
+
+An import belongs to the app. New and reopened projects can use it, and each
+new AI Workshop candidate picks up the installed libraries when it starts.
+Ask for an instrument by its plugin name. The agent can search by name or
+filter by the `clap` source and assign the returned sound to a track.
+Effects stay in the effects list. Importing a plugin does not change an
+existing arrangement or force the composer to choose it.
 
 Project files keep their saved CLAP references and state. Android can resolve
 an existing desktop reference through the CLAP ID of an imported library.

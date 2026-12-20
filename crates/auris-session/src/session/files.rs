@@ -221,6 +221,7 @@ pub struct SaveJob {
     voice_banks: Vec<VoiceAssetCopy>,
     /// The folder the document lived in, whose workspace Save As carries to the new one.
     workspace_from: Option<PathBuf>,
+    include_workspace: bool,
     /// Who the version this save keeps is credited to.
     pub(super) author: crate::versions::Author,
 }
@@ -465,6 +466,23 @@ impl SaveJob {
     /// Track, voice and file for each project-local VOICEVOX connection in this copy.
     pub fn voice_connection_entries(&self) -> Vec<(String, String, AssetPath)> {
         self.voice_entries(&self.voices)
+    }
+
+    /// Whether the source workspace has entries to review before sharing.
+    /// Check on a worker. This is a hint only, not authorization to include future files.
+    pub fn has_workspace_entries(&self) -> bool {
+        self.workspace_from.as_ref().is_some_and(|folder| {
+            let root = folder.join(auris_io::WORKSPACE_DIR);
+            root.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                && std::fs::read_dir(root).is_ok_and(|mut entries| entries.next().is_some())
+        })
+    }
+
+    /// Omit the workspace tree from a new shared copy. Assets referenced by the
+    /// song still follow normal collection rules, even if imported from the workspace.
+    pub fn without_workspace(mut self) -> Self {
+        self.include_workspace = false;
+        self
     }
 
     /// Keep relative voice references without copying connection files into a shared folder.
@@ -747,6 +765,7 @@ impl SaveJob {
             }
         }
         if self.collect_assets
+            && self.include_workspace
             && let Some(from) = &self.workspace_from
         {
             let (completed, failed) = super::workspace::carry_workspace(from, &folder, cancelled)?;
@@ -1420,6 +1439,7 @@ impl Session {
             voices,
             voice_banks,
             workspace_from: self.project_folder().map(Path::to_path_buf),
+            include_workspace: true,
             author: self.version_author(),
         })
     }
@@ -1456,6 +1476,7 @@ impl Session {
             voices: Vec::new(),
             voice_banks: Vec::new(),
             workspace_from: None,
+            include_workspace: true,
             author: self.version_author(),
         })
     }
@@ -3868,6 +3889,66 @@ mod tests {
             r#"{"format_version":1,"name":"Test singer","styles":[{"name":"Ritsu","query_style_id":6000,"decode_style_id":3009}]}"#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn shared_copy_excludes_workspace_even_if_analysis_starts_after_review() {
+        let scratch = Scratch::new("share-workspace");
+        let mut live = session();
+        live.save_as(&scratch.join("First.auris")).unwrap();
+        live.import_audio(&scratch.tone("used.wav"), Ticks::ZERO)
+            .unwrap();
+        let job = live.begin_save_as(&scratch.join("Share.auris")).unwrap();
+        assert!(!job.has_workspace_entries());
+        let job = job.without_workspace();
+        let root = live.workspace_folder();
+        let temporary = crate::copy_audio_attachment_in(
+            &scratch.tone("private.wav"),
+            &crate::AnalysisControl::default(),
+            Some(&root),
+        )
+        .unwrap();
+        std::fs::write(root.join("notes.txt"), "private notes").unwrap();
+        let full = live.begin_save_as(&scratch.join("Full.auris")).unwrap();
+        assert!(full.has_workspace_entries());
+        let cancel = AtomicBool::new(false);
+        let saved = job
+            .without_voice_connections()
+            .write_copy_without_voice_banks(&cancel)
+            .unwrap()
+            .unwrap();
+        assert!(saved.uncollected.is_empty());
+        assert!(
+            !saved
+                .document
+                .parent()
+                .unwrap()
+                .join(auris_io::WORKSPACE_DIR)
+                .exists()
+        );
+        let mut reopened = session();
+        assert!(reopened.open(&saved.document).unwrap().is_empty());
+        assert_eq!(reopened.project().audio_sources.len(), 1);
+        let saved = full.write_copy(&cancel).unwrap().unwrap();
+        let copied = saved
+            .document
+            .parent()
+            .unwrap()
+            .join(auris_io::WORKSPACE_DIR);
+        assert_eq!(
+            std::fs::read_to_string(copied.join("notes.txt")).unwrap(),
+            "private notes"
+        );
+        let exported = copied.join(temporary.path().file_name().unwrap());
+        assert_eq!(
+            std::fs::read(&exported).unwrap(),
+            std::fs::read(temporary.path()).unwrap()
+        );
+        let original = temporary.path().to_owned();
+        drop(temporary);
+        assert!(!original.exists());
+        assert!(exported.exists());
+        assert!(root.join("notes.txt").exists());
     }
 
     #[test]
