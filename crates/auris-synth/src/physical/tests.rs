@@ -4987,3 +4987,41 @@ fn a_grands_live_polyphonic_playing_stays_smooth_and_allocation_free() {
     });
     assert_eq!(allocs, 0, "live polyphonic piano process allocated");
 }
+
+#[test]
+fn key_noise_controls_keybed_and_case_knock_independently_of_pedal_noise() {
+    let render = |key_noise: f32, pedal_noise: f32, events: &[NoteEvent]| {
+        let mut piano = whole(Model::Piano);
+        piano.set_param("sympathetic", 0.0);
+        piano.set_param("key_noise", key_noise);
+        piano.set_param("pedal_noise", pedal_noise);
+        piano.render(14_400, events)
+    };
+    let strike = [on(60, 0.65)];
+    let silent_key = render(0.0, 0.5, &strike);
+    let default_key = render(0.5, 0.5, &strike);
+    let loud_key = render(1.0, 0.5, &strike);
+
+    let added_rms = |a: &[f32], b: &[f32]| {
+        let diff: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
+        rms(&diff[..4_800])
+    };
+    let e_def = added_rms(&default_key, &silent_key);
+    let e_max = added_rms(&loud_key, &silent_key);
+    assert!(
+        e_def > 1.0e-3,
+        "default key_noise should add audible keybed/case knock: added rms={e_def}"
+    );
+    assert!(
+        (e_max / e_def - 4.0).abs() < 0.25,
+        "raising key_noise from 0.5 to 1.0 should scale knock by ~4x (+12 dB): max={e_max}, def={e_def}"
+    );
+
+    // Turning key_noise off must not mute pedal_noise.
+    let pedal_only = [controller(0, 64, 1.0)];
+    let with_pedal = render(0.0, 0.5, &pedal_only);
+    assert!(
+        peak(&with_pedal) > 1.0e-4,
+        "pedal_noise must still sound when key_noise is zero"
+    );
+}
