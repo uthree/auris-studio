@@ -813,6 +813,22 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                             actions::PreviousProjectTab,
                             "view.previous_tab",
                         ),
+                        MenuRow::Separator,
+                        command(
+                            t(Key::CmdOpenInCodexDesktop),
+                            actions::OpenInCodexDesktop,
+                            "window.open_codex_desktop",
+                        ),
+                        command(
+                            t(Key::CmdOpenInClaudeDesktop),
+                            actions::OpenInClaudeDesktop,
+                            "window.open_claude_desktop",
+                        ),
+                        command(
+                            t(Key::CmdOpenInAntigravityDesktop),
+                            actions::OpenInAntigravityDesktop,
+                            "window.open_antigravity_desktop",
+                        ),
                     ]),
             )
             .collect(),

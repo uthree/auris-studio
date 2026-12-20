@@ -632,10 +632,44 @@ pub struct AgentPreferences {
     pub url: String,
     /// Environment variable holding the API key. Empty means no key.
     pub api_key_env: String,
+    /// Preferred external coding agent desktop app launched from Auris Studio.
+    #[serde(default)]
+    pub external_agent: ExternalAgentApp,
     /// Live tools left out of the catalog a worker offers its model, by tool name. Never saved:
     /// a caller that runs a narrower agent, such as a workshop composer, sets it on its own copy.
     #[serde(skip)]
     pub withheld_tools: Vec<String>,
+}
+
+/// Preferred external desktop coding agent opened from Auris Studio for live MCP collaboration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExternalAgentApp {
+    /// OpenAI Codex Desktop app (`codex app <workspace>`).
+    #[default]
+    CodexDesktop,
+    /// Anthropic Claude Desktop app (`claude://code/new` / `claude://claude.ai/new`).
+    ClaudeDesktop,
+    /// Google Antigravity Desktop app (`antigravity://open?prompt=...`).
+    AntigravityDesktop,
+}
+
+impl ExternalAgentApp {
+    /// All supported external desktop apps in priority order.
+    pub const ALL: [Self; 3] = [
+        Self::CodexDesktop,
+        Self::ClaudeDesktop,
+        Self::AntigravityDesktop,
+    ];
+
+    /// Display name (product names stay in English across locales).
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::CodexDesktop => "Codex Desktop",
+            Self::ClaudeDesktop => "Claude Desktop",
+            Self::AntigravityDesktop => "Antigravity Desktop",
+        }
+    }
 }
 
 /// A configured API connection, independent of the currently selected model's runtime.

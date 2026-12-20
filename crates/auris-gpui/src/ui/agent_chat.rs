@@ -1447,6 +1447,7 @@ pub(crate) struct AgentChat {
     pub(crate) claude_path: String,
     pub(crate) opencode_path: String,
     pub(crate) antigravity_path: String,
+    pub(crate) external_agent: auris_session::ExternalAgentApp,
     system_prompt: String,
     /// What the provider last answered the model question with.
     pub(crate) models: Vec<ModelOption>,
@@ -1584,6 +1585,7 @@ impl Default for AgentChat {
             claude_path: String::new(),
             opencode_path: String::new(),
             antigravity_path: String::new(),
+            external_agent: auris_session::ExternalAgentApp::default(),
             system_prompt: String::new(),
             models: Vec::new(),
             fetching_models: false,
@@ -1752,6 +1754,7 @@ impl AgentChat {
         self.claude_path = prefs.claude_path.clone();
         self.opencode_path = prefs.opencode_path.clone();
         self.antigravity_path = prefs.antigravity_path.clone();
+        self.external_agent = prefs.external_agent;
         self.system_prompt.clone_from(&prefs.system_prompt);
         self.chosen_model = prefs.model.trim().to_string();
         self.url_field = TextField::new(prefs.url.clone());
@@ -1827,6 +1830,7 @@ impl AgentChat {
             model: self.chosen_model.trim().to_string(),
             url: self.url_field.content().trim().to_string(),
             api_key_env: self.key_env_field.content().trim().to_string(),
+            external_agent: self.external_agent,
             withheld_tools: Vec::new(),
         }
     }

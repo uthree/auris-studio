@@ -681,6 +681,12 @@ impl AurisApp {
                         |this, _: &actions::OpenLogFolder, _, cx| this.open_log_folder(cx),
                     ))
                     .on_action(Self::window_listener(cx, Self::on_toggle_agent))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_codex_desktop))
+                    .on_action(Self::window_listener(cx, Self::on_open_in_claude_desktop))
+                    .on_action(Self::window_listener(
+                        cx,
+                        Self::on_open_in_antigravity_desktop,
+                    ))
                     .on_action(Self::window_listener(cx, Self::on_toggle_history))
                     .on_action(Self::window_listener(cx, Self::on_toggle_structure_lane))
                     .on_action(Self::window_listener(cx, Self::on_toggle_key_lane))
@@ -4000,6 +4006,33 @@ impl AurisApp {
     ) {
         self.toggle_panel(Panel::Agent);
         cx.notify();
+    }
+
+    fn on_open_in_codex_desktop(
+        &mut self,
+        _: &actions::OpenInCodexDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::CodexDesktop, cx);
+    }
+
+    fn on_open_in_claude_desktop(
+        &mut self,
+        _: &actions::OpenInClaudeDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::ClaudeDesktop, cx);
+    }
+
+    fn on_open_in_antigravity_desktop(
+        &mut self,
+        _: &actions::OpenInAntigravityDesktop,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityDesktop, cx);
     }
 
     fn on_toggle_history(

@@ -52,6 +52,20 @@ When multiple project tabs are open, pass the optional `window` field (tab ID fr
 `live_windows`, project path, or title) on any live tool to address a specific tab; omit it to
 target the active tab.
 
+## Opening an external coding agent from Auris Studio
+
+From **Window** (or the Command Palette), Auris Studio can launch a new thread in an external
+desktop agent already targeting the current project tab:
+
+- **Open in Codex Desktop** — registers `auris-live` in `~/.codex/config.toml` if missing,
+  launches `codex app <project-folder>`, and copies a starter handoff prompt containing the
+  active `window` tab ID to the clipboard.
+- **Open in Claude Desktop** — registers `auris-live` in `claude_desktop_config.json` if missing,
+  copies the starter prompt, and opens `claude://code/new?q=...&folder=...` (or
+  `claude://claude.ai/new?q=...` for an unsaved project).
+- **Open in Antigravity Desktop** — registers `auris-live` in `~/.gemini/antigravity/mcp_config.json`
+  if missing, copies the starter prompt, and opens `antigravity://open?prompt=...`.
+
 ## Safety
 
 - Loopback-only (`127.0.0.1`) with constant-time bearer token validation; non-JSON browser requests

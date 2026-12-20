@@ -1,0 +1,702 @@
+//! Launch an external desktop coding agent (Codex Desktop, Claude Desktop, or Antigravity
+//! Desktop) in a new thread bound to the currently open Auris Studio project tab over
+//! `auris-mcp --live`.
+
+use std::path::{Path, PathBuf};
+
+use auris_i18n::{Key, Language};
+use auris_session::ExternalAgentApp;
+use gpui::{ClipboardItem, Context};
+
+use crate::app::AurisApp;
+
+/// Snapshot of the open Auris Studio tab handed off to an external coding agent.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ExternalAgentContext {
+    /// Live bridge tab ID (`tab-<entity_id>`) used as the `window` argument in MCP calls.
+    pub(crate) window_id: String,
+    /// Human-readable project/tab title.
+    pub(crate) title: String,
+    /// Saved `.auris` file path on disk, if the project has been saved.
+    pub(crate) project_path: Option<PathBuf>,
+    /// Workspace directory to open in the external agent (the project folder when saved, or a
+    /// persistent `live-workspace` folder under Auris's config dir when unsaved).
+    pub(crate) workspace_dir: PathBuf,
+    /// User's current UI language so the starter prompt matches their language.
+    pub(crate) language: Language,
+    /// Currently selected track name, if any.
+    pub(crate) selected_track_name: Option<String>,
+    /// Current playhead position in 1-based song bars.
+    pub(crate) playhead_bar: f64,
+    /// Total tracks in the open project.
+    pub(crate) track_count: usize,
+}
+
+/// Outcome of ensuring `auris-live` (`auris-mcp --live`) is configured in the target app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpRegistration {
+    /// The app already had an `auris-live` (or `auris-mcp --live`) MCP entry.
+    AlreadyConfigured,
+    /// Added a new `auris-live` MCP entry pointing at `auris-mcp --live`.
+    Registered,
+}
+
+/// Pure, testable launch plan produced for one external desktop agent app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchPlan {
+    /// Open a custom URI scheme (`claude://...` or `antigravity://...`).
+    OpenUrl {
+        /// Deep-link URL to hand to the OS.
+        url: String,
+        /// Handoff prompt copied to clipboard as a backup.
+        clipboard_prompt: String,
+    },
+    /// Spawn a local launcher command (for example `codex app <workspace_dir>`).
+    SpawnCommand {
+        /// Executable path or command name.
+        program: PathBuf,
+        /// Command-line arguments.
+        args: Vec<String>,
+        /// Handoff prompt copied to clipboard so the user can paste into the new thread.
+        clipboard_prompt: String,
+    },
+}
+
+/// Builds the starter handoff prompt telling the external agent which open Auris Studio tab to
+/// inspect and edit via `auris-live`.
+pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
+    let location = ctx
+        .project_path
+        .as_ref()
+        .map(|path| path.display().to_string());
+    match ctx.language {
+        Language::Japanese => {
+            let mut lines = vec![format!(
+                "Auris Studio で開いているプロジェクト「{}」（タブ ID: {}）を auris-live MCP（auris-mcp --live）経由で一緒に編集してください。",
+                ctx.title, ctx.window_id
+            )];
+            if let Some(path) = location {
+                lines.push(format!("プロジェクトパス: {path}"));
+            } else {
+                lines.push("状態: 未保存プロジェクト".into());
+            }
+            let mut detail = format!(
+                "トラック数: {} / 再生位置: {:.2} 小節目",
+                ctx.track_count, ctx.playhead_bar
+            );
+            if let Some(track) = &ctx.selected_track_name {
+                detail.push_str(&format!(" / 選択中トラック: {track}"));
+            }
+            lines.push(detail);
+            lines.push(format!(
+                "まず live_context と inspect_project に window: \"{}\" を渡して現在の状態を確認してください。",
+                ctx.window_id
+            ));
+            lines.join("\n")
+        }
+        Language::English => {
+            let mut lines = vec![format!(
+                "Collaborate with me on the currently open Auris Studio project \"{}\" (tab ID: {}) using the auris-live MCP server (`auris-mcp --live`).",
+                ctx.title, ctx.window_id
+            )];
+            if let Some(path) = location {
+                lines.push(format!("Project path: {path}"));
+            } else {
+                lines.push("Status: unsaved project".into());
+            }
+            let mut detail = format!(
+                "Tracks: {} | Playhead: bar {:.2}",
+                ctx.track_count, ctx.playhead_bar
+            );
+            if let Some(track) = &ctx.selected_track_name {
+                detail.push_str(&format!(" | Selected track: {track}"));
+            }
+            lines.push(detail);
+            lines.push(format!(
+                "Start by calling live_context and inspect_project with window: \"{}\" to inspect the current arrangement.",
+                ctx.window_id
+            ));
+            lines.join("\n")
+        }
+    }
+}
+
+/// Builds the launch plan for `app` targeting `ctx`.
+pub(crate) fn build_launch_plan(
+    app: ExternalAgentApp,
+    ctx: &ExternalAgentContext,
+    configured_codex_path: &str,
+) -> Result<LaunchPlan, String> {
+    let prompt = handoff_prompt(ctx);
+    match app {
+        ExternalAgentApp::CodexDesktop => {
+            let program = find_codex_launcher(configured_codex_path)?;
+            let dir = ctx.workspace_dir.to_string_lossy().into_owned();
+            Ok(LaunchPlan::SpawnCommand {
+                program,
+                args: vec!["app".into(), dir],
+                clipboard_prompt: prompt,
+            })
+        }
+        ExternalAgentApp::ClaudeDesktop => {
+            let url = if ctx.project_path.is_some() {
+                format!(
+                    "claude://code/new?q={}&folder={}",
+                    encode_query_component(&prompt),
+                    encode_query_component(&ctx.workspace_dir.to_string_lossy())
+                )
+            } else {
+                format!(
+                    "claude://claude.ai/new?q={}",
+                    encode_query_component(&prompt)
+                )
+            };
+            Ok(LaunchPlan::OpenUrl {
+                url,
+                clipboard_prompt: prompt,
+            })
+        }
+        ExternalAgentApp::AntigravityDesktop => {
+            let url = format!(
+                "antigravity://open?prompt={}",
+                encode_query_component(&prompt)
+            );
+            Ok(LaunchPlan::OpenUrl {
+                url,
+                clipboard_prompt: prompt,
+            })
+        }
+    }
+}
+
+/// Locates the `auris-mcp` binary to register in external desktop app MCP configs.
+pub(crate) fn find_mcp_binary() -> String {
+    let bin_name = if cfg!(windows) {
+        "auris-mcp.exe"
+    } else {
+        "auris-mcp"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if sibling.is_file() {
+            return sibling.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    "auris-mcp".into()
+}
+
+/// Default MCP configuration file path for each supported external desktop app.
+pub(crate) fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> {
+    let home = user_home_dir()?;
+    match app {
+        ExternalAgentApp::CodexDesktop => Some(home.join(".codex").join("config.toml")),
+        ExternalAgentApp::ClaudeDesktop => {
+            if cfg!(target_os = "macos") {
+                Some(
+                    home.join("Library")
+                        .join("Application Support")
+                        .join("Claude")
+                        .join("claude_desktop_config.json"),
+                )
+            } else if cfg!(windows) {
+                std::env::var_os("APPDATA")
+                    .map(PathBuf::from)
+                    .map(|dir| dir.join("Claude").join("claude_desktop_config.json"))
+            } else {
+                Some(
+                    home.join(".config")
+                        .join("Claude")
+                        .join("claude_desktop_config.json"),
+                )
+            }
+        }
+        ExternalAgentApp::AntigravityDesktop => Some(
+            home.join(".gemini")
+                .join("antigravity")
+                .join("mcp_config.json"),
+        ),
+    }
+}
+
+/// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s standard MCP config file
+/// without clobbering any existing user entries.
+pub(crate) fn ensure_mcp_registered(app: ExternalAgentApp) -> Result<McpRegistration, String> {
+    let Some(path) = default_mcp_config_path(app) else {
+        return Err("Could not determine home/config directory for MCP registration".into());
+    };
+    let mcp_bin = find_mcp_binary();
+    ensure_mcp_registered_at(app, &path, &mcp_bin)
+}
+
+/// Testable core of [`ensure_mcp_registered`] operating on an explicit config file path.
+pub(crate) fn ensure_mcp_registered_at(
+    app: ExternalAgentApp,
+    path: &Path,
+    mcp_bin: &str,
+) -> Result<McpRegistration, String> {
+    match app {
+        ExternalAgentApp::CodexDesktop => upsert_codex_toml_mcp(path, mcp_bin),
+        ExternalAgentApp::ClaudeDesktop | ExternalAgentApp::AntigravityDesktop => {
+            upsert_json_mcp_servers(path, mcp_bin)
+        }
+    }
+}
+
+fn upsert_codex_toml_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let already = existing.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed == "[mcp_servers.auris-live]"
+            || trimmed == "[mcp_servers.\"auris-live\"]"
+            || trimmed == "[mcp_servers.auris_live]"
+    });
+    if already {
+        return Ok(McpRegistration::AlreadyConfigured);
+    }
+    let escaped_cmd = toml_basic_string(mcp_bin);
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    if !updated.is_empty() {
+        updated.push('\n');
+    }
+    updated.push_str(&format!(
+        "[mcp_servers.auris-live]\ncommand = \"{escaped_cmd}\"\nargs = [\"--live\"]\n"
+    ));
+    write_atomic(path, updated.as_bytes())?;
+    Ok(McpRegistration::Registered)
+}
+
+fn upsert_json_mcp_servers(path: &Path, mcp_bin: &str) -> Result<McpRegistration, String> {
+    let mut root: serde_json::Value = match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({}),
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("Invalid JSON in {}: {error}", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let Some(obj) = root.as_object_mut() else {
+        return Err(format!("{} must contain a JSON object", path.display()));
+    };
+    let servers = obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(servers_obj) = servers.as_object_mut() else {
+        return Err(format!(
+            "mcpServers in {} must be a JSON object",
+            path.display()
+        ));
+    };
+    if servers_obj.contains_key("auris-live") || servers_obj.contains_key("auris_live") {
+        return Ok(McpRegistration::AlreadyConfigured);
+    }
+    servers_obj.insert(
+        "auris-live".into(),
+        serde_json::json!({
+            "command": mcp_bin,
+            "args": ["--live"]
+        }),
+    );
+    let bytes = serde_json::to_vec_pretty(&root).map_err(|error| error.to_string())?;
+    write_atomic(path, &bytes)?;
+    Ok(McpRegistration::Registered)
+}
+
+fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
+    let configured = configured.trim();
+    if !configured.is_empty() {
+        let path = PathBuf::from(configured);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "Configured Codex path '{}' does not exist",
+            path.display()
+        ));
+    }
+    let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    if cfg!(windows)
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        let candidate = PathBuf::from(local)
+            .join("Programs")
+            .join("OpenAI")
+            .join("Codex")
+            .join("bin")
+            .join("codex.exe");
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    if cfg!(target_os = "macos") {
+        for candidate in [
+            PathBuf::from("/opt/homebrew/bin/codex"),
+            PathBuf::from("/usr/local/bin/codex"),
+        ] {
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err("Could not find `codex` CLI to launch Codex Desktop. Install Codex Desktop or set the Codex path in Settings → Agent.".into())
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+fn toml_basic_string(raw: &str) -> String {
+    raw.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn encode_query_component(input: &str) -> String {
+    url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, bytes)
+        .map_err(|error| format!("Could not write {}: {error}", tmp.display()))?;
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(error) if path.exists() => {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path).map_err(|_| {
+                let _ = std::fs::remove_file(&tmp);
+                format!("Could not replace {}: {error}", path.display())
+            })
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&tmp);
+            Err(format!("Could not write {}: {error}", path.display()))
+        }
+    }
+}
+
+impl AurisApp {
+    /// Captures the live-bridge context snapshot of this open tab for handing off to an external
+    /// desktop coding agent.
+    pub(crate) fn external_agent_context(&self, cx: &Context<Self>) -> ExternalAgentContext {
+        let project_path = self.session.path().map(Path::to_path_buf);
+        let workspace_dir = project_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| auris_session::config_dir().join("live-workspace"));
+        let project = self.session.project();
+        let playhead = self.playhead_ticks();
+        let playhead_bar = crate::live_bridge::tick_to_bar(&project.signatures, playhead);
+        let selected_track_name = self.selected_track.and_then(|id| {
+            project
+                .tracks
+                .iter()
+                .find(|track| track.id == id)
+                .map(|track| track.name.clone())
+        });
+        ExternalAgentContext {
+            window_id: crate::live_bridge::window_id_string(cx.entity_id()),
+            title: self.window_title(),
+            project_path,
+            workspace_dir,
+            language: self.language(),
+            selected_track_name,
+            playhead_bar,
+            track_count: project.tracks.len(),
+        }
+    }
+
+    /// Opens the requested external desktop coding agent in a new thread bound to this open Auris
+    /// Studio tab over `auris-mcp --live`.
+    pub(crate) fn open_in_external_agent(&mut self, app: ExternalAgentApp, cx: &mut Context<Self>) {
+        let ctx = self.external_agent_context(cx);
+        if let Err(error) = std::fs::create_dir_all(&ctx.workspace_dir) {
+            log::warn!(
+                "Could not prepare live workspace directory {}: {error}",
+                ctx.workspace_dir.display()
+            );
+        }
+
+        let mcp_status = match ensure_mcp_registered(app) {
+            Ok(status) => Some(status),
+            Err(error) => {
+                log::warn!(
+                    "Could not auto-register auris-live MCP for {}: {error}",
+                    app.display_name()
+                );
+                None
+            }
+        };
+
+        let plan = match build_launch_plan(app, &ctx, &self.settings.agent.codex_path) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.set_failed_status(
+                    self.t(Key::ExternalAgentOpenFailed)
+                        .replace("{app}", app.display_name())
+                        .replace("{error}", &error),
+                );
+                cx.notify();
+                return;
+            }
+        };
+
+        let launch_result: Result<(), String> = match plan {
+            LaunchPlan::OpenUrl {
+                url,
+                clipboard_prompt,
+            } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt));
+                cx.open_url(&url);
+                Ok(())
+            }
+            LaunchPlan::SpawnCommand {
+                program,
+                args,
+                clipboard_prompt,
+            } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt));
+                std::process::Command::new(&program)
+                    .args(&args)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|error| format!("{} ({error})", program.display()))
+            }
+        };
+
+        match launch_result {
+            Ok(()) => {
+                let key = if mcp_status == Some(McpRegistration::Registered) {
+                    Key::ExternalAgentOpenedMcpAdded
+                } else {
+                    Key::ExternalAgentOpened
+                };
+                self.set_status(self.t(key).replace("{app}", app.display_name()));
+            }
+            Err(error) => {
+                self.set_failed_status(
+                    self.t(Key::ExternalAgentOpenFailed)
+                        .replace("{app}", app.display_name())
+                        .replace("{error}", &error),
+                );
+            }
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_ctx(saved: bool, language: Language) -> ExternalAgentContext {
+        ExternalAgentContext {
+            window_id: "tab-42".into(),
+            title: "Midnight Express".into(),
+            project_path: saved.then(|| PathBuf::from("/songs/Midnight/Midnight.auris")),
+            workspace_dir: PathBuf::from("/songs/Midnight"),
+            language,
+            selected_track_name: Some("Lead Synth".into()),
+            playhead_bar: 5.0,
+            track_count: 4,
+        }
+    }
+
+    #[test]
+    fn handoff_prompt_names_window_id_and_matches_language() {
+        let ja = handoff_prompt(&sample_ctx(true, Language::Japanese));
+        assert!(ja.contains("tab-42"));
+        assert!(ja.contains("auris-live"));
+        assert!(ja.contains("Midnight Express"));
+        assert!(ja.contains("Lead Synth"));
+
+        let en = handoff_prompt(&sample_ctx(false, Language::English));
+        assert!(en.contains("tab-42"));
+        assert!(en.contains("unsaved project"));
+        assert!(en.contains("inspect_project"));
+    }
+
+    #[test]
+    fn launch_plans_build_expected_deep_links_for_claude_and_antigravity() {
+        let saved = sample_ctx(true, Language::English);
+        let claude_saved = build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, "").unwrap();
+        let LaunchPlan::OpenUrl { url, .. } = claude_saved else {
+            panic!("expected OpenUrl for Claude Desktop");
+        };
+        assert!(url.starts_with("claude://code/new?q="));
+        assert!(url.contains("&folder="));
+        assert!(url.contains("tab-42"));
+
+        let unsaved = sample_ctx(false, Language::English);
+        let claude_unsaved =
+            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &unsaved, "").unwrap();
+        let LaunchPlan::OpenUrl { url, .. } = claude_unsaved else {
+            panic!("expected OpenUrl for Claude Desktop");
+        };
+        assert!(url.starts_with("claude://claude.ai/new?q="));
+        assert!(!url.contains("&folder="));
+
+        let agy = build_launch_plan(ExternalAgentApp::AntigravityDesktop, &saved, "").unwrap();
+        let LaunchPlan::OpenUrl { url, .. } = agy else {
+            panic!("expected OpenUrl for Antigravity Desktop");
+        };
+        assert!(url.starts_with("antigravity://open?prompt="));
+        assert!(url.contains("tab-42"));
+    }
+
+    #[test]
+    fn launch_plan_for_codex_desktop_uses_configured_binary_and_workspace_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_codex = dir.path().join("codex.exe");
+        std::fs::write(&fake_codex, b"").unwrap();
+        let ctx = sample_ctx(true, Language::Japanese);
+        let plan = build_launch_plan(
+            ExternalAgentApp::CodexDesktop,
+            &ctx,
+            &fake_codex.to_string_lossy(),
+        )
+        .unwrap();
+        let LaunchPlan::SpawnCommand {
+            program,
+            args,
+            clipboard_prompt,
+        } = plan
+        else {
+            panic!("expected SpawnCommand for Codex Desktop");
+        };
+        assert_eq!(program, fake_codex);
+        assert_eq!(args, vec!["app", "/songs/Midnight"]);
+        assert!(clipboard_prompt.contains("tab-42"));
+    }
+
+    #[test]
+    fn mcp_registration_preserves_existing_codex_claude_and_antigravity_configs() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Codex TOML: preserves existing keys and does not duplicate on second call.
+        let codex_cfg = dir.path().join("config.toml");
+        std::fs::write(&codex_cfg, "model = \"gpt-6.3-astra\"\n").unwrap();
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::CodexDesktop,
+                &codex_cfg,
+                r"C:\bin\auris-mcp.exe"
+            )
+            .unwrap(),
+            McpRegistration::Registered
+        );
+        let text = std::fs::read_to_string(&codex_cfg).unwrap();
+        assert!(text.contains("model = \"gpt-6.3-astra\""));
+        assert!(text.contains("[mcp_servers.auris-live]"));
+        assert!(text.contains(r#"command = "C:\\bin\\auris-mcp.exe""#));
+        assert!(text.contains(r#"args = ["--live"]"#));
+        assert_eq!(
+            ensure_mcp_registered_at(
+                ExternalAgentApp::CodexDesktop,
+                &codex_cfg,
+                r"C:\bin\auris-mcp.exe"
+            )
+            .unwrap(),
+            McpRegistration::AlreadyConfigured
+        );
+
+        // Claude / Antigravity JSON: preserves existing servers and upserts auris-live cleanly.
+        for app in [
+            ExternalAgentApp::ClaudeDesktop,
+            ExternalAgentApp::AntigravityDesktop,
+        ] {
+            let json_cfg = dir.path().join(format!("{}.json", app.display_name()));
+            std::fs::write(
+                &json_cfg,
+                r#"{"mcpServers":{"other":{"command":"other-mcp","args":[]}}}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                ensure_mcp_registered_at(app, &json_cfg, "/usr/local/bin/auris-mcp").unwrap(),
+                McpRegistration::Registered
+            );
+            let parsed: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&json_cfg).unwrap()).unwrap();
+            assert_eq!(parsed["mcpServers"]["other"]["command"], "other-mcp");
+            assert_eq!(
+                parsed["mcpServers"]["auris-live"]["command"],
+                "/usr/local/bin/auris-mcp"
+            );
+            assert_eq!(
+                parsed["mcpServers"]["auris-live"]["args"],
+                serde_json::json!(["--live"])
+            );
+            assert_eq!(
+                ensure_mcp_registered_at(app, &json_cfg, "/usr/local/bin/auris-mcp").unwrap(),
+                McpRegistration::AlreadyConfigured
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn external_agent_context_matches_live_bridge_window_id(cx: &mut gpui::TestAppContext) {
+        let (app, cx_win) = crate::harness::open(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint_file = dir.path().join("live-bridge-ext.json");
+        let _endpoint = cx_win
+            .update(|_, cx| crate::live_bridge::install_at(endpoint_file.clone(), cx).unwrap());
+
+        let ext_ctx = app.update(cx, |view, cx| view.external_agent_context(cx));
+        let client = auris_agent::live_bridge::BridgeClient::with_endpoint_file(endpoint_file);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _ = tx.send(client.call(auris_agent::live_bridge::BridgeRequest::ListWindows));
+        });
+        let listed = loop {
+            cx.update(crate::live_bridge::poll);
+            if let Ok(result) = rx.try_recv() {
+                break result.unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        handle.join().unwrap();
+        let auris_agent::live_bridge::BridgePayload::Windows { windows } = listed else {
+            panic!("expected Windows payload");
+        };
+        assert_eq!(windows.len(), 1);
+        assert_eq!(ext_ctx.window_id, windows[0].window_id);
+        assert_eq!(ext_ctx.track_count, windows[0].track_count);
+
+        cx.update(crate::live_bridge::shutdown);
+    }
+}

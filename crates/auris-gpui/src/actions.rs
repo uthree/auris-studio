@@ -220,6 +220,12 @@ actions!(
         ToggleLog,
         /// Show or hide the agent conversation.
         ToggleAgent,
+        /// Open Codex Desktop in a new thread bound to this open Auris Studio project.
+        OpenInCodexDesktop,
+        /// Open Claude Desktop in a new thread bound to this open Auris Studio project.
+        OpenInClaudeDesktop,
+        /// Open Antigravity Desktop in a new thread bound to this open Auris Studio project.
+        OpenInAntigravityDesktop,
         /// Show or hide the song's history.
         ToggleHistory,
         /// Show or hide the strip of section names above the arrangement.
@@ -599,6 +605,9 @@ bindable! {
         // the conversation is typed into, a panel whose key is a letter would be a panel that
         // reopens itself while somebody writes about it.
         "view.agent",           GroupView,      CmdShowAgent,          "secondary-alt-a" => ToggleAgent;
+        "window.open_codex_desktop",       MenuWindow, CmdOpenInCodexDesktop,       "" => OpenInCodexDesktop;
+        "window.open_claude_desktop",      MenuWindow, CmdOpenInClaudeDesktop,      "" => OpenInClaudeDesktop;
+        "window.open_antigravity_desktop", MenuWindow, CmdOpenInAntigravityDesktop, "" => OpenInAntigravityDesktop;
         // Z for the arrow Undo turns on: this is where the edits it walked back from, and every
         // version before them, are found again.
         "view.history",         GroupView,      CmdShowHistory,        "secondary-alt-z" => ToggleHistory;

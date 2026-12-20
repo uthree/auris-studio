@@ -16,6 +16,7 @@ mod app;
 mod appearance;
 mod cargo_install;
 mod dock;
+mod external_agent;
 mod gestures;
 // The window itself, driven from `cargo test`. Test-only: it exists to be compiled with
 // gpui's test platform, which is a dev-dependency and so is not in the shipped binary.

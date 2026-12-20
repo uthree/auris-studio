@@ -343,7 +343,7 @@ fn handle_connection(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sen
     let _ = write_json_line(&mut stream, &response);
 }
 
-fn window_id_string(id: EntityId) -> String {
+pub(crate) fn window_id_string(id: EntityId) -> String {
     format!("tab-{}", id.as_u64())
 }
 
@@ -1338,7 +1338,7 @@ fn spawn_job_thread(job: AgentJob) -> Result<JobHandle, String> {
     Ok((cancel, receiver))
 }
 
-fn tick_to_bar(signatures: &SignatureMap, tick: Ticks) -> f64 {
+pub(crate) fn tick_to_bar(signatures: &SignatureMap, tick: Ticks) -> f64 {
     let tick = tick.max_zero();
     let bar = signatures.bar_of(tick);
     let floor = signatures.bar_floor(tick);
