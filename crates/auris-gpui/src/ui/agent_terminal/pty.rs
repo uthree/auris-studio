@@ -69,12 +69,11 @@ impl Default for TerminalPalette {
 }
 
 /// Bridges `alacritty_terminal` events back to the PTY (for DSR / OSC color replies) and signals
-/// the GPUI view whenever screen cells or the title change.
+/// the GPUI view whenever screen cells change.
 #[derive(Clone)]
 pub(crate) struct TerminalEventProxy {
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     palette: Arc<Mutex<TerminalPalette>>,
-    title: Arc<Mutex<Option<String>>>,
     generation: Arc<AtomicU64>,
 }
 
@@ -103,18 +102,6 @@ impl EventListener for TerminalEventProxy {
                 };
                 self.write_reply(&formatter(rgb));
             }
-            Event::Title(title) => {
-                if let Ok(mut guard) = self.title.lock() {
-                    *guard = Some(title);
-                }
-                self.generation.fetch_add(1, Ordering::Release);
-            }
-            Event::ResetTitle => {
-                if let Ok(mut guard) = self.title.lock() {
-                    *guard = None;
-                }
-                self.generation.fetch_add(1, Ordering::Release);
-            }
             Event::Wakeup | Event::CursorBlinkingChange => {
                 self.generation.fetch_add(1, Ordering::Release);
             }
@@ -130,7 +117,6 @@ pub(crate) struct PtySession {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     child: Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>,
     palette: Arc<Mutex<TerminalPalette>>,
-    title: Arc<Mutex<Option<String>>>,
     generation: Arc<AtomicU64>,
     exited: Arc<AtomicBool>,
     exit_note: Arc<Mutex<Option<String>>>,
@@ -204,7 +190,6 @@ impl PtySession {
         let writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> =
             Arc::new(Mutex::new(Some(raw_writer)));
         let palette_cell = Arc::new(Mutex::new(palette));
-        let title = Arc::new(Mutex::new(None));
         let generation = Arc::new(AtomicU64::new(1));
         let exited = Arc::new(AtomicBool::new(false));
         let exit_note = Arc::new(Mutex::new(None));
@@ -212,7 +197,6 @@ impl PtySession {
         let proxy = TerminalEventProxy {
             writer: Arc::clone(&writer),
             palette: Arc::clone(&palette_cell),
-            title: Arc::clone(&title),
             generation: Arc::clone(&generation),
         };
         let config = TermConfig {
@@ -243,7 +227,6 @@ impl PtySession {
             master: Mutex::new(Some(pair.master)),
             child: Mutex::new(Some(child)),
             palette: palette_cell,
-            title,
             generation,
             exited,
             exit_note,
@@ -269,12 +252,10 @@ impl PtySession {
         let writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> =
             Arc::new(Mutex::new(Some(Box::new(VecSink(sink)))));
         let palette_cell = Arc::new(Mutex::new(TerminalPalette::default()));
-        let title = Arc::new(Mutex::new(None));
         let generation = Arc::new(AtomicU64::new(1));
         let proxy = TerminalEventProxy {
             writer: Arc::clone(&writer),
             palette: Arc::clone(&palette_cell),
-            title: Arc::clone(&title),
             generation: Arc::clone(&generation),
         };
         let term = Arc::new(Mutex::new(Term::new(
@@ -288,7 +269,6 @@ impl PtySession {
             master: Mutex::new(None),
             child: Mutex::new(None),
             palette: palette_cell,
-            title,
             generation,
             exited: Arc::new(AtomicBool::new(false)),
             exit_note: Arc::new(Mutex::new(None)),
@@ -385,11 +365,6 @@ impl PtySession {
     pub(crate) fn exit_note(&self) -> Option<String> {
         let _ = self.is_exited();
         self.exit_note.lock().ok().and_then(|g| g.clone())
-    }
-
-    /// Current terminal window title set via OSC 0/2, if any.
-    pub(crate) fn title(&self) -> Option<String> {
-        self.title.lock().ok().and_then(|g| g.clone())
     }
 
     /// Executes `f` with read access to the underlying `Term`.

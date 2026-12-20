@@ -50,28 +50,20 @@ pub(crate) const EMBEDDED_CLI_AGENTS: [ExternalAgentApp; 4] = [
     ExternalAgentApp::OpenCodeCli,
 ];
 
-/// One live terminal tab inside the Agent panel.
-pub(crate) struct TerminalTab {
-    /// Stable monotonic ID for GPUI element IDs.
-    pub(crate) id: u64,
-    /// Which CLI coding agent was launched in this tab.
+/// One active embedded CLI terminal session inside the Agent panel.
+pub(crate) struct TerminalSession {
+    /// Which CLI coding agent was launched in this session.
     pub(crate) cli: ExternalAgentApp,
-    /// Human-readable short label shown in the tab strip.
-    pub(crate) label: String,
-    /// GPUI entity rendering this tab's PTY grid.
+    /// GPUI entity rendering this session's PTY grid.
     pub(crate) view: Entity<TerminalView>,
 }
 
 /// Desktop-only state for the embedded CLI terminal hosted inside `Panel::Agent`.
 pub(crate) struct AgentTerminalState {
-    /// Currently chosen CLI agent to spawn when starting a new tab.
+    /// Currently chosen CLI agent to spawn when starting or switching the session.
     pub(crate) selected_cli: ExternalAgentApp,
-    /// Open terminal session tabs.
-    pub(crate) tabs: Vec<TerminalTab>,
-    /// Active tab index in `tabs`.
-    pub(crate) active: Option<usize>,
-    /// Next unique tab ID.
-    pub(crate) next_id: u64,
+    /// Active embedded CLI terminal session, if one has been started.
+    pub(crate) session: Option<TerminalSession>,
     /// Whether the active `TerminalView` currently holds keyboard focus (synced each frame in
     /// `reconcile_focus` so `keys_are_claimed()` disables DAW shortcuts while typing).
     pub(crate) focused: bool,
@@ -87,9 +79,7 @@ impl Default for AgentTerminalState {
     fn default() -> Self {
         Self {
             selected_cli: ExternalAgentApp::AntigravityCli,
-            tabs: Vec::new(),
-            active: None,
-            next_id: 1,
+            session: None,
             focused: false,
             last_error: None,
             drop_bounds: Rc::new(Cell::new(None)),
@@ -99,23 +89,23 @@ impl Default for AgentTerminalState {
 }
 
 impl AgentTerminalState {
-    /// Returns the currently selected terminal tab, if any.
-    pub(crate) fn active_tab(&self) -> Option<&TerminalTab> {
-        self.active.and_then(|idx| self.tabs.get(idx))
+    /// Returns the active embedded CLI terminal session, if any.
+    pub(crate) fn active_session(&self) -> Option<&TerminalSession> {
+        self.session.as_ref()
     }
 
-    /// Returns whether at least one embedded CLI terminal tab is currently running.
+    /// Returns whether the embedded CLI terminal session is currently running.
     pub(crate) fn has_running_tab(&self, cx: &gpui::App) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| !tab.view.read(cx).session().is_exited())
+        self.session
+            .as_ref()
+            .is_some_and(|session| !session.view.read(cx).session().is_exited())
     }
 
     /// Returns whether the active terminal view (or any embedded workshop candidate terminal /
     /// workshop source-chat input) holds keyboard focus in `window`.
     pub(crate) fn is_active_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.active_tab()
-            .is_some_and(|tab| tab.view.read(cx).is_focused(window))
+        self.active_session()
+            .is_some_and(|session| session.view.read(cx).is_focused(window))
             || self.workshop.is_candidate_terminal_focused(window, cx)
             || self.workshop.is_chat_input_focused(window)
     }
@@ -131,22 +121,6 @@ impl AgentTerminalState {
         self.focused = had_focus;
         false
     }
-}
-
-/// Filters out blank or raw executable-path titles that Windows ConPTY emits by default so
-/// tabs keep their concise agent labels until the CLI sets a real session title.
-fn is_meaningful_tab_title(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    !(lower.ends_with(".exe")
-        || lower.ends_with(".cmd")
-        || lower.ends_with(".bat")
-        || lower.starts_with("c:\\")
-        || lower.starts_with("d:\\")
-        || trimmed.starts_with('/'))
 }
 
 /// Short button label for each embedded CLI agent.
@@ -206,10 +180,10 @@ impl AurisApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Keep every open terminal view synchronized with the active Auris theme.
+        // Keep the active terminal view synchronized with the active Auris theme.
         let theme_snapshot = self.theme.clone();
-        for tab in &self.agent_terminal.tabs {
-            tab.view.update(cx, |view, _| {
+        if let Some(session) = &self.agent_terminal.session {
+            session.view.update(cx, |view, _| {
                 view.sync_theme(&theme_snapshot);
             });
         }
@@ -227,7 +201,10 @@ impl AurisApp {
             .map(|cli| (cli, is_cli_available(cli, paths)))
             .collect();
         let selected_cli = self.agent_terminal.selected_cli;
-        let has_active_tab = self.agent_terminal.active_tab().is_some();
+        let active_session = self
+            .agent_terminal
+            .active_session()
+            .map(|session| (session.cli, session.view.read(cx).session().is_exited()));
         let can_undo = self.session.can_undo();
         let last_error = self.agent_terminal.last_error.clone();
         let drop_bounds_slot = Rc::clone(&self.agent_terminal.drop_bounds);
@@ -235,14 +212,13 @@ impl AurisApp {
         let toolbar = self.render_terminal_toolbar(
             &cli_states,
             selected_cli,
-            has_active_tab,
+            active_session,
             can_undo,
             is_ja,
             cx,
         );
-        let tab_strip = self.render_terminal_tabs(is_ja, cx);
-        let main_area = if let Some(tab) = self.agent_terminal.active_tab() {
-            let view = tab.view.clone();
+        let main_area = if let Some(session) = self.agent_terminal.active_session() {
+            let view = session.view.clone();
             let exited_note = view.read(cx).session().exit_note();
             let mut container = div()
                 .id("agent-terminal-host")
@@ -266,7 +242,7 @@ impl AurisApp {
             if let Some(note) = exited_note {
                 let localized_note = localize_exit_note(&note, is_ja);
                 let restart_label = if is_ja { "再起動" } else { "Restart" };
-                let cli_to_restart = tab.cli;
+                let cli_to_restart = session.cli;
                 container = container.child(
                     div()
                         .w_full()
@@ -313,9 +289,6 @@ impl AurisApp {
             .bg(self.theme.surface)
             .overflow_hidden()
             .child(toolbar)
-            .when(!self.agent_terminal.tabs.is_empty(), |el| {
-                el.child(tab_strip)
-            })
             .child(main_area)
             .into_any_element()
     }
@@ -404,7 +377,7 @@ impl AurisApp {
         &self,
         cli_states: &[(ExternalAgentApp, bool)],
         selected_cli: ExternalAgentApp,
-        has_active_tab: bool,
+        active_session: Option<(ExternalAgentApp, bool)>,
         can_undo: bool,
         is_ja: bool,
         cx: &mut Context<Self>,
@@ -414,7 +387,6 @@ impl AurisApp {
             .iter()
             .find(|(cli, _)| *cli == selected_cli)
             .is_some_and(|(_, ok)| *ok);
-        let new_label = if is_ja { "起動" } else { "Start" };
         let send_ctx_label = if is_ja {
             "選択を送信"
         } else {
@@ -448,20 +420,76 @@ impl AurisApp {
                     })),
             );
 
+        let (launch_label, launch_icon, launch_primary, launch_tip) = match active_session {
+            None => (
+                if is_ja { "起動" } else { "Start" },
+                IconName::Plus,
+                true,
+                if is_ja {
+                    "選択した CLI をこのパネル内で起動"
+                } else {
+                    "Start the selected CLI inside this panel"
+                },
+            ),
+            Some((running_cli, _)) if running_cli != selected_cli => (
+                if is_ja { "切替" } else { "Switch" },
+                IconName::Refresh,
+                true,
+                if is_ja {
+                    "現在のセッションを閉じて選択した CLI に切り替え"
+                } else {
+                    "Replace the running session with the selected CLI"
+                },
+            ),
+            Some(_) => (
+                if is_ja { "再起動" } else { "Restart" },
+                IconName::Refresh,
+                false,
+                if is_ja {
+                    "現在の CLI セッションを新しく起動し直す"
+                } else {
+                    "Restart the embedded CLI session"
+                },
+            ),
+        };
+
+        let mut launch_btn = Button::new("agent-terminal-new", launch_label)
+            .size(ControlSize::Small)
+            .icon(launch_icon)
+            .tooltip(launch_tip)
+            .disabled(!selected_available)
+            .on_click(cx.listener(|this, _, window, cx| {
+                let cli = this.agent_terminal.selected_cli;
+                this.agent_terminal_launch(cli, window, cx);
+            }));
+        launch_btn = if launch_primary {
+            launch_btn.primary()
+        } else {
+            launch_btn.ghost()
+        };
         let start_btn = div()
             .flex_shrink_0()
             .debug_selector(|| "agent-terminal-new".to_owned())
-            .child(
-                Button::new("agent-terminal-new", new_label)
-                    .primary()
-                    .size(ControlSize::Small)
-                    .icon(IconName::Plus)
-                    .disabled(!selected_available)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let cli = this.agent_terminal.selected_cli;
-                        this.agent_terminal_launch(cli, window, cx);
-                    })),
-            );
+            .child(launch_btn);
+
+        let close_btn = active_session.map(|_| {
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| "agent-terminal-close".to_owned())
+                .child(
+                    Button::icon_only("agent-terminal-close", IconName::Close)
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .tooltip(if is_ja {
+                            "現在のセッションを閉じてランチャーへ戻る"
+                        } else {
+                            "Close the active CLI session"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.agent_terminal_close_session(window, cx);
+                        })),
+                )
+        });
 
         let workshop_btn = (!in_workshop).then(|| {
             div()
@@ -501,11 +529,21 @@ impl AurisApp {
             .gap(px(4.0))
             .child(cli_picker)
             .child(start_btn)
+            .children(close_btn)
             .child(div().flex_1().min_w(px(4.0)))
             .children(workshop_btn)
             .child(popout_btn);
 
-        let active_row = has_active_tab.then(|| {
+        let active_row = active_session.map(|(running_cli, exited)| {
+            let status_text = if exited {
+                if is_ja {
+                    format!("{} · 終了", cli_short_label(running_cli))
+                } else {
+                    format!("{} · ended", cli_short_label(running_cli))
+                }
+            } else {
+                format!("{} · auris-live", cli_short_label(running_cli))
+            };
             div()
                 .w_full()
                 .min_w_0()
@@ -550,12 +588,16 @@ impl AurisApp {
                         .bg(theme.surface_raised)
                         .border_1()
                         .border_color(theme.border_subtle)
-                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent))
+                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(if exited {
+                            theme.text_faint
+                        } else {
+                            theme.accent
+                        }))
                         .child(
                             div()
                                 .text_size(px(10.5))
                                 .text_color(theme.text_faint)
-                                .child("auris-live"),
+                                .child(status_text),
                         ),
                 )
         });
@@ -575,160 +617,6 @@ impl AurisApp {
             .gap(px(4.0))
             .child(header_row)
             .children(active_row)
-    }
-
-    fn render_terminal_tabs(
-        &self,
-        is_ja: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let active_idx = self.agent_terminal.active;
-        let mut strip = div()
-            .id("agent-terminal-tabs")
-            .w_full()
-            .flex_shrink_0()
-            .px(px(6.0))
-            .py(px(4.0))
-            .bg(theme.surface_raised)
-            .border_b_1()
-            .border_color(theme.border_subtle)
-            .overflow_x_scroll()
-            .flex()
-            .items_center()
-            .gap(px(4.0));
-
-        for (idx, tab) in self.agent_terminal.tabs.iter().enumerate() {
-            let is_active = active_idx == Some(idx);
-            let tab_id = tab.id;
-            let title = tab
-                .view
-                .read(cx)
-                .session()
-                .title()
-                .filter(|t| is_meaningful_tab_title(t))
-                .unwrap_or_else(|| tab.label.clone());
-            let exited = tab.view.read(cx).session().is_exited();
-            let display_title = if exited {
-                if is_ja {
-                    format!("{title}（終了）")
-                } else {
-                    format!("{title} (ended)")
-                }
-            } else {
-                title
-            };
-            let label_width = estimate_tab_label_width(&display_title);
-
-            strip = strip.child(
-                div()
-                    .id(SharedString::from(format!("agent-term-tab-{tab_id}")))
-                    .flex_shrink_0()
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(5.0))
-                    .bg(if is_active {
-                        theme.surface_sunken
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .border_1()
-                    .border_color(if is_active {
-                        theme.border
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .cursor_pointer()
-                    .hover(|s| {
-                        if is_active {
-                            s
-                        } else {
-                            s.bg(theme.surface_hover)
-                        }
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            if let Some(pos) =
-                                this.agent_terminal.tabs.iter().position(|t| t.id == tab_id)
-                            {
-                                this.agent_terminal.active = Some(pos);
-                                if let Some(active) = this.agent_terminal.active_tab() {
-                                    active.view.read(cx).focus(window);
-                                }
-                                cx.notify();
-                            }
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .w(px(6.0))
-                            .h(px(6.0))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(if exited {
-                                theme.text_faint
-                            } else if is_active {
-                                theme.accent
-                            } else {
-                                theme.accent.opacity(0.6)
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(label_width)
-                            .h(px(16.0))
-                            .text_size(px(11.0))
-                            .text_color(if is_active {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(crate::ui::picker_label::bounded_picker_label(display_title)),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("agent-term-close-{tab_id}")))
-                            .flex_shrink_0()
-                            .px(px(3.0))
-                            .rounded(px(3.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.text_faint)
-                            .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.agent_terminal_close_tab(tab_id, window, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .child("×"),
-                    ),
-            );
-        }
-
-        strip = strip.child(
-            div().flex_shrink_0().child(
-                Button::icon_only("agent-term-quick-add", IconName::Plus)
-                    .ghost()
-                    .size(ControlSize::Small)
-                    .tooltip(if is_ja {
-                        "新しいターミナルタブを開く"
-                    } else {
-                        "Open another CLI tab"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let cli = this.agent_terminal.selected_cli;
-                        this.agent_terminal_launch(cli, window, cx);
-                    })),
-            ),
-        );
-
-        strip
     }
 
     fn render_terminal_empty_launcher(
@@ -998,8 +886,7 @@ impl AurisApp {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
-            .child(card)
+            .child(card.my_auto())
             .into_any_element()
     }
 
@@ -1072,6 +959,7 @@ impl AurisApp {
         ) {
             Ok(plan) => plan,
             Err(error) => {
+                self.set_status(&error);
                 self.agent_terminal.last_error = Some(error);
                 cx.notify();
                 return;
@@ -1086,8 +974,9 @@ impl AurisApp {
             ..
         } = plan
         else {
-            self.agent_terminal.last_error =
-                Some(format!("{} is not a CLI agent", cli.display_name()));
+            let error = format!("{} is not a CLI agent", cli.display_name());
+            self.set_status(&error);
+            self.agent_terminal.last_error = Some(error);
             cx.notify();
             return;
         };
@@ -1103,6 +992,7 @@ impl AurisApp {
         ) {
             Ok(session) => Arc::new(session),
             Err(error) => {
+                self.set_status(&error);
                 self.agent_terminal.last_error = Some(error);
                 cx.notify();
                 return;
@@ -1111,43 +1001,22 @@ impl AurisApp {
 
         let theme = self.theme.clone();
         let view = cx.new(|cx| TerminalView::new(session, &theme, cx));
-        let id = self.agent_terminal.next_id;
-        self.agent_terminal.next_id += 1;
-        let label = format!("{} #{id}", cli_short_label(cli));
-        self.agent_terminal.tabs.push(TerminalTab {
-            id,
+        self.agent_terminal.selected_cli = cli;
+        self.agent_terminal.session = Some(TerminalSession {
             cli,
-            label,
             view: view.clone(),
         });
-        let idx = self.agent_terminal.tabs.len() - 1;
-        self.agent_terminal.active = Some(idx);
         view.read(cx).focus(window);
         self.agent_terminal.focused = true;
         cx.notify();
     }
 
-    fn agent_terminal_close_tab(
-        &mut self,
-        tab_id: u64,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(pos) = self.agent_terminal.tabs.iter().position(|t| t.id == tab_id) else {
+    fn agent_terminal_close_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_terminal.session.take().is_none() {
             return;
-        };
-        self.agent_terminal.tabs.remove(pos);
-        if self.agent_terminal.tabs.is_empty() {
-            self.agent_terminal.active = None;
-            self.agent_terminal.focused = false;
-            window.focus(self.panes.handle(crate::app::Pane::Arrangement));
-        } else {
-            let next = pos.min(self.agent_terminal.tabs.len() - 1);
-            self.agent_terminal.active = Some(next);
-            if let Some(tab) = self.agent_terminal.active_tab() {
-                tab.view.read(cx).focus(window);
-            }
         }
+        self.agent_terminal.focused = false;
+        window.focus(self.panes.handle(crate::app::Pane::Arrangement));
         cx.notify();
     }
 
@@ -1157,7 +1026,7 @@ impl AurisApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.agent_terminal.active_tab() else {
+        let Some(session) = self.agent_terminal.active_session() else {
             return;
         };
         let ctx = self.external_agent_context(cx);
@@ -1189,19 +1058,19 @@ impl AurisApp {
                 format!("{}] ", parts.join(", "))
             }
         };
-        let view = tab.view.clone();
+        let view = session.view.clone();
         view.read(cx).paste_text(&snippet);
         view.read(cx).focus(window);
         cx.notify();
     }
 
-    /// Pastes a prompt or reference snippet into the active embedded CLI terminal tab if one is
-    /// running, or copies it to the clipboard and opens the Agent panel so the user can launch a
-    /// CLI session and paste it.
+    /// Pastes a prompt or reference snippet into the active embedded CLI terminal session if one
+    /// is running, or copies it to the clipboard and opens the Agent panel so the user can launch
+    /// a CLI session and paste it.
     pub(crate) fn agent_terminal_send_prompt(&mut self, text: &str, cx: &mut Context<Self>) {
         self.show_panel(crate::dock::Panel::Agent);
-        if let Some(tab) = self.agent_terminal.active_tab() {
-            let view = tab.view.clone();
+        if let Some(session) = self.agent_terminal.active_session() {
+            let view = session.view.clone();
             view.read(cx).paste_text(text);
         } else {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
@@ -1225,7 +1094,7 @@ impl AurisApp {
         if paths.is_empty() {
             return false;
         }
-        let Some(tab) = self.agent_terminal.active_tab() else {
+        let Some(session) = self.agent_terminal.active_session() else {
             return false;
         };
         let joined = paths
@@ -1233,7 +1102,7 @@ impl AurisApp {
             .map(|p| format_dropped_path(p))
             .collect::<Vec<_>>()
             .join(" ");
-        let view = tab.view.clone();
+        let view = session.view.clone();
         view.read(cx).paste_text(&format!("{joined} "));
         view.read(cx).focus(window);
         cx.notify();
@@ -1257,37 +1126,22 @@ fn localize_exit_note(note: &str, is_ja: bool) -> String {
     }
 }
 
-/// Computes a bounded width for one tab's `bounded_picker_label` so short tab labels stay compact
-/// while long UTF-8/Japanese titles ellipsize cleanly without widening the strip.
-fn estimate_tab_label_width(title: &str) -> Pixels {
-    let units: f32 = title
-        .chars()
-        .map(|ch| if ch.is_ascii() { 6.6 } else { 11.4 })
-        .sum();
-    px((units + 8.0).clamp(48.0, 148.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
 
     #[test]
-    fn exit_note_and_tab_label_width_behave_cleanly() {
+    fn exit_note_localizes_cleanly() {
         assert_eq!(
             localize_exit_note("Session ended", true),
             "セッションが終了しました"
         );
         assert_eq!(localize_exit_note("Session ended", false), "Session ended");
-        assert!(estimate_tab_label_width("Codex #1") < px(100.0));
-        assert_eq!(
-            estimate_tab_label_width("非常に長い日本語のセッションタイトルが続く場合"),
-            px(148.0)
-        );
     }
 
     #[gpui::test]
-    fn terminal_tab_claims_keys_and_receives_context_and_dropped_paths(
+    fn terminal_session_claims_keys_receives_context_and_closes_cleanly(
         cx: &mut gpui::TestAppContext,
     ) {
         let (app, cx) = crate::harness::open(cx);
@@ -1298,13 +1152,10 @@ mod tests {
             this.panels.show(crate::dock::Panel::Agent);
             let theme = this.theme.clone();
             let view = cx.new(|cx| TerminalView::new(session, &theme, cx));
-            this.agent_terminal.tabs.push(TerminalTab {
-                id: 1,
+            this.agent_terminal.session = Some(TerminalSession {
                 cli: ExternalAgentApp::AntigravityCli,
-                label: "Antigravity #1".into(),
                 view,
             });
-            this.agent_terminal.active = Some(0);
             cx.notify();
         });
         crate::harness::paint(&app, cx);
@@ -1312,7 +1163,8 @@ mod tests {
         // Focus the terminal and verify DAW shortcuts are suppressed while typing.
         cx.update(|window, cx| {
             app.update(cx, |this, cx| {
-                let view = this.agent_terminal.active_tab().unwrap().view.clone();
+                assert!(this.agent_terminal.has_running_tab(cx));
+                let view = this.agent_terminal.active_session().unwrap().view.clone();
                 view.read(cx).focus(window);
                 this.reconcile_focus(window, cx);
                 assert!(this.agent_terminal.focused);
@@ -1326,6 +1178,12 @@ mod tests {
                     window,
                     cx
                 ));
+
+                // Closing the session returns cleanly to the empty launcher and releases focus.
+                this.agent_terminal_close_session(window, cx);
+                assert!(this.agent_terminal.active_session().is_none());
+                assert!(!this.agent_terminal.has_running_tab(cx));
+                assert!(!this.agent_terminal.focused);
             });
         });
 
