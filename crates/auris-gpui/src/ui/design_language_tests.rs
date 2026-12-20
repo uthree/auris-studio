@@ -37,6 +37,7 @@ mod tests {
         assert!(start.bottom() <= panel.bottom());
         for selector in [
             "agent-cli-picker",
+            "agent-effort-picker",
             "agent-terminal-new",
             "agent-terminal-workshop",
             "agent-terminal-popout",

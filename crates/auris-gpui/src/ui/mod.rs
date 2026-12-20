@@ -8,7 +8,7 @@
 //! `crates/auris-mobile` includes them directly via `#[path = "../../auris-gpui/src/ui/..."]`
 //! (e.g. `agent_approval`, `agent_chat/model_search`, `agent_messages`, `agent_selection`,
 //! `agent_stream`, `agent_tool_events`, `agent_transcript`, `agent_usage`,
-//! `agent_vocal_progress`, `attachment_feedback`, `reasoning_options`, `workshop_ui`).
+//! `agent_vocal_progress`, `attachment_feedback`, `workshop_ui`).
 
 mod about;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop only uses the settings-window helpers.
@@ -18,6 +18,9 @@ pub(crate) mod agent_limits;
 #[allow(dead_code)]
 pub(crate) mod agent_messages;
 pub(crate) mod agent_terminal;
+// Shared with `crates/auris-mobile` via `#[path]`; desktop uses translated effort labels for CLI pickers.
+#[allow(dead_code)]
+pub(crate) mod reasoning_options;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop uses model discovery/formatting in AI Workshop.
 pub mod analyser;
 pub mod arrangement;

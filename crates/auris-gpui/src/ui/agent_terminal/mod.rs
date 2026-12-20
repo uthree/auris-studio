@@ -18,14 +18,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use atelier::{Button, ControlSize, IconName};
-use auris_i18n::Language;
-use auris_session::ExternalAgentApp;
+use auris_i18n::{Key, Language};
 use auris_session::external_mcp::{
     default_antigravity_cli_settings_path, ensure_mcp_registered,
     ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
     resolve_codex_server_name, resolve_opencode_server_name,
     write_antigravity_live_session_settings,
 };
+use auris_session::{ExternalAgentApp, ReasoningEffort};
 use gpui::{
     AnyElement, Bounds, Context, Entity, IntoElement, MouseButton, Pixels, Point, SharedString,
     Window, canvas, div, prelude::*, px,
@@ -36,11 +36,12 @@ use self::pty::{PtySession, TerminalPalette};
 use self::view::TerminalView;
 use crate::app::AurisApp;
 use crate::external_agent::{
-    ConfiguredCliPaths, LaunchPlan, build_launch_plan, find_antigravity_cli, find_claude_cli,
-    find_codex_launcher, find_opencode_cli,
+    ConfiguredCliPaths, LaunchPlan, build_launch_plan, cli_effort_choices, effective_cli_effort,
+    find_antigravity_cli, find_claude_cli, find_codex_launcher, find_opencode_cli,
 };
 use crate::settings_window::SettingsTab;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
+use crate::ui::reasoning_options;
 
 /// Supported CLI coding agents that can run inside the embedded Agent terminal.
 pub(crate) const EMBEDDED_CLI_AGENTS: [ExternalAgentApp; 4] = [
@@ -293,6 +294,62 @@ impl AurisApp {
             .into_any_element()
     }
 
+    /// Updates the composer CLI reasoning effort and persists it to application settings.
+    pub(crate) fn choose_composer_effort(
+        &mut self,
+        effort: ReasoningEffort,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.agent.effort = effort;
+        if let Err(error) = self.save_settings() {
+            let message = crate::i18n::error_text(&error, self.language());
+            self.agent_terminal.workshop.model_error = Some(message.clone());
+            self.set_failed_status(message);
+        }
+        cx.notify();
+    }
+
+    /// Returns the compact button label for the composer effort dropdown given `cli`.
+    pub(crate) fn composer_effort_button_label(
+        &self,
+        cli: ExternalAgentApp,
+        is_ja: bool,
+    ) -> String {
+        let supported = !cli_effort_choices(cli).is_empty();
+        if !supported {
+            return if is_ja {
+                "推論: CLI 既定".to_owned()
+            } else {
+                "Effort: CLI default".to_owned()
+            };
+        }
+        let effective = effective_cli_effort(cli, self.settings.agent.effort);
+        let short = self.t(reasoning_options::short_key(effective));
+        if is_ja {
+            format!("推論: {short}")
+        } else {
+            format!("Effort: {short}")
+        }
+    }
+
+    /// Opens the composer CLI reasoning effort dropdown menu for `cli`.
+    pub(crate) fn open_composer_effort_menu(&mut self, at: Point<Pixels>, cli: ExternalAgentApp) {
+        let choices = cli_effort_choices(cli);
+        if choices.is_empty() {
+            return;
+        }
+        let current = effective_cli_effort(cli, self.settings.agent.effort);
+        let mut menu = ContextMenu::new(at, self.t(Key::AgentEffort));
+        for &effort in choices {
+            menu = menu.toggle(
+                self.t(reasoning_options::effort_key(effort)),
+                MenuCommand::ComposerEffort(effort),
+                effort == current,
+            );
+        }
+        self.open_menu(menu);
+    }
+
     fn open_agent_cli_menu(&mut self, at: Point<Pixels>, is_ja: bool) {
         let title = if is_ja {
             "内蔵 CLI エージェント"
@@ -420,6 +477,36 @@ impl AurisApp {
                     })),
             );
 
+        let effort_supported = !cli_effort_choices(selected_cli).is_empty();
+        let effort_label = self.composer_effort_button_label(selected_cli, is_ja);
+        let effort_tip = if !effort_supported {
+            if is_ja {
+                "OpenCode CLI は独立した effort オプションを持たないため CLI 側の設定が使われます"
+            } else {
+                "OpenCode CLI uses its own model variant config instead of a standalone effort flag"
+            }
+        } else if is_ja {
+            "コンポーザー CLI の推論レベル（起動・再起動時に適用）"
+        } else {
+            "Composer CLI reasoning effort (applied on start or restart)"
+        };
+        let effort_picker = div()
+            .flex_shrink_0()
+            .debug_selector(|| "agent-effort-picker".to_owned())
+            .child(
+                Button::new("agent-effort-picker", effort_label)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .icon_after(IconName::ChevronDown)
+                    .tooltip(effort_tip)
+                    .disabled(!effort_supported)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        let cli = this.agent_terminal.selected_cli;
+                        this.open_composer_effort_menu(event.position(), cli);
+                        cx.notify();
+                    })),
+            );
+
         let (launch_label, launch_icon, launch_primary, launch_tip) = match active_session {
             None => (
                 if is_ja { "起動" } else { "Start" },
@@ -528,6 +615,7 @@ impl AurisApp {
             .items_center()
             .gap(px(4.0))
             .child(cli_picker)
+            .child(effort_picker)
             .child(start_btn)
             .children(close_btn)
             .child(div().flex_1().min_w(px(4.0)))
@@ -956,6 +1044,7 @@ impl AurisApp {
             claude_cfg,
             antigravity_settings.as_deref(),
             codex_server.as_deref(),
+            self.settings.agent.effort,
         ) {
             Ok(plan) => plan,
             Err(error) => {

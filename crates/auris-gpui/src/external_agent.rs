@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 
 use auris_i18n::{Key, Language};
-use auris_session::ExternalAgentApp;
 use auris_session::external_mcp::{
     McpRegistration, claude_code_live_allowed_tools, codex_live_approval_config_args,
     default_antigravity_cli_settings_path, ensure_mcp_registered,
@@ -20,6 +19,7 @@ use auris_session::external_mcp::{
     resolve_opencode_mcp_config_path, resolve_t3_code_mcp_config_path,
     resolve_windows_claude_config_path,
 };
+use auris_session::{ExternalAgentApp, ReasoningEffort};
 use gpui::{ClipboardItem, Context};
 
 use crate::app::AurisApp;
@@ -154,6 +154,82 @@ pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
     }
 }
 
+/// Effort choices exposed for each embedded/external CLI coding agent.
+///
+/// OpenCode has no standalone `--effort` flag (effort is baked into `provider/model#variant`),
+/// so it returns an empty slice and keeps the CLI's configured default.
+pub(crate) fn cli_effort_choices(app: ExternalAgentApp) -> &'static [ReasoningEffort] {
+    match app {
+        ExternalAgentApp::AntigravityCli => &[
+            ReasoningEffort::Default,
+            ReasoningEffort::None,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::Xhigh,
+            ReasoningEffort::Max,
+        ],
+        ExternalAgentApp::ClaudeCodeCli => &[
+            ReasoningEffort::Default,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::Xhigh,
+            ReasoningEffort::Max,
+        ],
+        ExternalAgentApp::CodexCli => &[
+            ReasoningEffort::Default,
+            ReasoningEffort::None,
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::Xhigh,
+        ],
+        _ => &[],
+    }
+}
+
+/// Maps a saved `ReasoningEffort` to the nearest level supported by `app`.
+pub(crate) fn effective_cli_effort(
+    app: ExternalAgentApp,
+    effort: ReasoningEffort,
+) -> ReasoningEffort {
+    match app {
+        ExternalAgentApp::AntigravityCli => match effort {
+            ReasoningEffort::Minimal => ReasoningEffort::Low,
+            other => other,
+        },
+        ExternalAgentApp::ClaudeCodeCli => match effort {
+            ReasoningEffort::None | ReasoningEffort::Minimal => ReasoningEffort::Low,
+            other => other,
+        },
+        ExternalAgentApp::CodexCli => match effort {
+            ReasoningEffort::Max => ReasoningEffort::Xhigh,
+            other => other,
+        },
+        _ => ReasoningEffort::Default,
+    }
+}
+
+/// Returns the CLI flags that request `effort` for `app`, or empty when `Default` / unsupported.
+pub(crate) fn cli_effort_args(app: ExternalAgentApp, effort: ReasoningEffort) -> Vec<String> {
+    let effective = effective_cli_effort(app, effort);
+    if effective == ReasoningEffort::Default {
+        return Vec::new();
+    }
+    let level = effective.as_str();
+    match app {
+        ExternalAgentApp::AntigravityCli | ExternalAgentApp::ClaudeCodeCli => {
+            vec!["--effort".into(), level.into()]
+        }
+        ExternalAgentApp::CodexCli => {
+            vec!["-c".into(), format!("model_reasoning_effort=\"{level}\"")]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Builds the launch plan for `app` targeting `ctx`.
 pub(crate) fn build_launch_plan(
     app: ExternalAgentApp,
@@ -162,6 +238,7 @@ pub(crate) fn build_launch_plan(
     claude_mcp_config: Option<&Path>,
     antigravity_settings: Option<&Path>,
     codex_server_name: Option<&str>,
+    effort: ReasoningEffort,
 ) -> Result<LaunchPlan, String> {
     let prompt = handoff_prompt(ctx);
     match app {
@@ -223,10 +300,12 @@ pub(crate) fn build_launch_plan(
         ExternalAgentApp::CodexCli => {
             let program = find_codex_launcher(paths.codex)?;
             let server_name = codex_server_name.unwrap_or("auris-live");
+            let mut args_before_prompt = codex_live_approval_config_args(server_name);
+            args_before_prompt.extend(cli_effort_args(app, effort));
             Ok(LaunchPlan::SpawnTerminal {
                 slug: "codex",
                 program,
-                args_before_prompt: codex_live_approval_config_args(server_name),
+                args_before_prompt,
                 workspace_dir: ctx.workspace_dir.clone(),
                 clipboard_prompt: prompt,
             })
@@ -238,6 +317,7 @@ pub(crate) fn build_launch_plan(
                 args_before_prompt.push("--mcp-config".into());
                 args_before_prompt.push(mcp_cfg.to_string_lossy().into_owned());
             }
+            args_before_prompt.extend(cli_effort_args(app, effort));
             let allowed = claude_code_live_allowed_tools("auris-live");
             if !allowed.is_empty() {
                 args_before_prompt.push("--allowedTools".into());
@@ -261,6 +341,7 @@ pub(crate) fn build_launch_plan(
                 args_before_prompt.push("--settings".into());
                 args_before_prompt.push(settings_path.to_string_lossy().into_owned());
             }
+            args_before_prompt.extend(cli_effort_args(app, effort));
             args_before_prompt.push("-i".into());
             Ok(LaunchPlan::SpawnTerminal {
                 slug: "antigravity",
@@ -292,6 +373,19 @@ pub(crate) struct WorkshopSubagentPlan {
     pub(crate) args: Vec<String>,
 }
 
+/// Per-CLI MCP and reasoning options shared when constructing a CLI subagent invocation.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CliLaunchOptions<'a> {
+    /// Path to Claude Code's MCP config file, when launching Claude Code.
+    pub(crate) claude_mcp_config: Option<&'a Path>,
+    /// Path to Antigravity's session-scoped live settings file, when launching Antigravity.
+    pub(crate) antigravity_settings: Option<&'a Path>,
+    /// Codex MCP server name (`auris-live`), when launching Codex.
+    pub(crate) codex_server_name: Option<&'a str>,
+    /// Requested composer reasoning effort (`Default` keeps the CLI's own default).
+    pub(crate) effort: ReasoningEffort,
+}
+
 /// Builds a non-interactive, single-task CLI invocation for an autonomous AI Workshop candidate
 /// subagent pinned to `target_id` (`workshop-c<id>`).
 ///
@@ -306,9 +400,7 @@ pub(crate) struct WorkshopSubagentPlan {
 pub(crate) fn build_workshop_subagent_plan(
     app: ExternalAgentApp,
     paths: ConfiguredCliPaths<'_>,
-    claude_mcp_config: Option<&Path>,
-    antigravity_settings: Option<&Path>,
-    codex_server_name: Option<&str>,
+    options: CliLaunchOptions<'_>,
     target_id: &str,
     prompt: String,
 ) -> Result<WorkshopSubagentPlan, String> {
@@ -321,9 +413,10 @@ pub(crate) fn build_workshop_subagent_plan(
     };
     let args = build_workshop_subagent_args(
         app,
-        claude_mcp_config,
-        antigravity_settings,
-        codex_server_name,
+        options.claude_mcp_config,
+        options.antigravity_settings,
+        options.codex_server_name,
+        options.effort,
         target_id,
         prompt,
     )?;
@@ -336,6 +429,7 @@ pub(crate) fn build_workshop_subagent_args(
     claude_mcp_config: Option<&Path>,
     antigravity_settings: Option<&Path>,
     codex_server_name: Option<&str>,
+    effort: ReasoningEffort,
     target_id: &str,
     prompt: String,
 ) -> Result<Vec<String>, String> {
@@ -346,6 +440,7 @@ pub(crate) fn build_workshop_subagent_args(
                 args.push("--settings".into());
                 args.push(settings_path.to_string_lossy().into_owned());
             }
+            args.extend(cli_effort_args(app, effort));
             args.push("-p".into());
             args.push(prompt);
             Ok(args)
@@ -356,6 +451,7 @@ pub(crate) fn build_workshop_subagent_args(
                 args.push("--mcp-config".into());
                 args.push(mcp_cfg.to_string_lossy().into_owned());
             }
+            args.extend(cli_effort_args(app, effort));
             let allowed = claude_code_live_allowed_tools("auris-live");
             if !allowed.is_empty() {
                 args.push("--allowedTools".into());
@@ -381,6 +477,7 @@ pub(crate) fn build_workshop_subagent_args(
                 ),
             ];
             args.extend(codex_live_approval_config_args(server_name));
+            args.extend(cli_effort_args(app, effort));
             args.push(prompt);
             Ok(args)
         }
@@ -1070,6 +1167,7 @@ impl AurisApp {
             claude_cfg,
             antigravity_settings.as_deref(),
             codex_server.as_deref(),
+            self.settings.agent.effort,
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -1187,6 +1285,7 @@ mod tests {
             None,
             None,
             None,
+            ReasoningEffort::Default,
         )
         .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = codex else {
@@ -1203,6 +1302,7 @@ mod tests {
             None,
             None,
             None,
+            ReasoningEffort::Default,
         )
         .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_saved else {
@@ -1220,6 +1320,7 @@ mod tests {
             None,
             None,
             None,
+            ReasoningEffort::Default,
         )
         .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_unsaved else {
@@ -1235,6 +1336,7 @@ mod tests {
             None,
             None,
             None,
+            ReasoningEffort::Default,
         )
         .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = agy else {
@@ -1252,6 +1354,7 @@ mod tests {
             None,
             None,
             None,
+            ReasoningEffort::Default,
         )
         .unwrap();
         let LaunchPlan::OpenUrl {
@@ -1303,6 +1406,7 @@ mod tests {
             None,
             None,
             Some("auris-live"),
+            ReasoningEffort::High,
         )
         .unwrap();
         let LaunchPlan::SpawnTerminal {
@@ -1324,6 +1428,11 @@ mod tests {
         assert!(args_before_prompt.contains(
             &"mcp_servers.auris-live.tools.live_project.approval_mode=\"prompt\"".to_string()
         ));
+        assert!(
+            args_before_prompt
+                .windows(2)
+                .any(|w| w == ["-c", "model_reasoning_effort=\"high\""])
+        );
 
         // Claude Code CLI
         let claude_cli = build_launch_plan(
@@ -1333,6 +1442,7 @@ mod tests {
             Some(&claude_mcp),
             None,
             None,
+            ReasoningEffort::Xhigh,
         )
         .unwrap();
         let LaunchPlan::SpawnTerminal {
@@ -1348,11 +1458,13 @@ mod tests {
         assert_eq!(program, fake_claude);
         assert_eq!(args_before_prompt[0], "--mcp-config");
         assert_eq!(args_before_prompt[1], claude_mcp.to_string_lossy().as_ref());
-        assert_eq!(args_before_prompt[2], "--allowedTools");
-        assert!(args_before_prompt[3].contains("mcp__auris-live__edit_notes"));
-        assert!(!args_before_prompt[3].contains("mcp__auris-live__live_project"));
-        assert!(!args_before_prompt[3].contains("mcp__auris-live__render"));
-        assert_eq!(args_before_prompt[4], "--");
+        assert_eq!(args_before_prompt[2], "--effort");
+        assert_eq!(args_before_prompt[3], "xhigh");
+        assert_eq!(args_before_prompt[4], "--allowedTools");
+        assert!(args_before_prompt[5].contains("mcp__auris-live__edit_notes"));
+        assert!(!args_before_prompt[5].contains("mcp__auris-live__live_project"));
+        assert!(!args_before_prompt[5].contains("mcp__auris-live__render"));
+        assert_eq!(args_before_prompt[6], "--");
 
         // Antigravity CLI
         let agy_settings = dir.path().join("settings-antigravity.json");
@@ -1363,6 +1475,7 @@ mod tests {
             None,
             Some(&agy_settings),
             None,
+            ReasoningEffort::Max,
         )
         .unwrap();
         let LaunchPlan::SpawnTerminal {
@@ -1378,13 +1491,26 @@ mod tests {
         assert_eq!(program, fake_agy);
         assert_eq!(
             args_before_prompt,
-            vec!["--settings", agy_settings.to_string_lossy().as_ref(), "-i"]
+            vec![
+                "--settings",
+                agy_settings.to_string_lossy().as_ref(),
+                "--effort",
+                "max",
+                "-i"
+            ]
         );
 
-        // OpenCode CLI
-        let opencode_cli =
-            build_launch_plan(ExternalAgentApp::OpenCodeCli, &ctx, paths, None, None, None)
-                .unwrap();
+        // OpenCode CLI (ignores standalone effort; keeps CLI default)
+        let opencode_cli = build_launch_plan(
+            ExternalAgentApp::OpenCodeCli,
+            &ctx,
+            paths,
+            None,
+            None,
+            None,
+            ReasoningEffort::High,
+        )
+        .unwrap();
         let LaunchPlan::SpawnTerminal {
             slug,
             program,
@@ -1401,8 +1527,16 @@ mod tests {
         // T3 Code
         let mut t3_ctx = ctx.clone();
         t3_ctx.title = "Midnight Express — Auris Studio".into();
-        let t3 =
-            build_launch_plan(ExternalAgentApp::T3Code, &t3_ctx, paths, None, None, None).unwrap();
+        let t3 = build_launch_plan(
+            ExternalAgentApp::T3Code,
+            &t3_ctx,
+            paths,
+            None,
+            None,
+            None,
+            ReasoningEffort::Default,
+        )
+        .unwrap();
         let LaunchPlan::LaunchT3Code {
             program,
             workspace_dir,
@@ -1960,6 +2094,7 @@ mod tests {
             None,
             Some(Path::new("/tmp/settings-antigravity.json")),
             None,
+            ReasoningEffort::High,
             "workshop-c1",
             "Compose A".into(),
         )
@@ -1970,6 +2105,8 @@ mod tests {
                 "--no-server",
                 "--settings",
                 "/tmp/settings-antigravity.json",
+                "--effort",
+                "high",
                 "-p",
                 "Compose A",
             ]
@@ -1980,6 +2117,7 @@ mod tests {
             Some(Path::new("/tmp/claude.json")),
             None,
             None,
+            ReasoningEffort::Medium,
             "workshop-c2",
             "Compose B".into(),
         )
@@ -1991,6 +2129,7 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--mcp-config", "/tmp/claude.json"])
         );
+        assert!(claude.windows(2).any(|w| w == ["--effort", "medium"]));
         assert!(claude.contains(&"--allowedTools".to_string()));
         assert_eq!(claude[claude.len() - 2], "--");
         assert_eq!(claude.last().unwrap(), "Compose B");
@@ -2000,6 +2139,7 @@ mod tests {
             None,
             None,
             Some("auris-live"),
+            ReasoningEffort::Max,
             "workshop-c3",
             "Compose C".into(),
         )
@@ -2020,6 +2160,12 @@ mod tests {
         assert!(codex.contains(
             &"mcp_servers.auris-live.default_tools_approval_mode=\"approve\"".to_string()
         ));
+        // Codex maps `Max` to its highest supported level `xhigh`.
+        assert!(
+            codex
+                .windows(2)
+                .any(|w| w == ["-c", "model_reasoning_effort=\"xhigh\""])
+        );
         assert_eq!(codex.last().unwrap(), "Compose C");
 
         let opencode = build_workshop_subagent_args(
@@ -2027,11 +2173,29 @@ mod tests {
             None,
             None,
             None,
+            ReasoningEffort::High,
             "workshop-c4",
             "Compose D".into(),
         )
         .unwrap();
         assert_eq!(opencode, vec!["run", "--archived", "Compose D"]);
+
+        // `Default` omits any effort override flag.
+        let codex_default = build_workshop_subagent_args(
+            ExternalAgentApp::CodexCli,
+            None,
+            None,
+            Some("auris-live"),
+            ReasoningEffort::Default,
+            "workshop-c4b",
+            "Compose D2".into(),
+        )
+        .unwrap();
+        assert!(
+            !codex_default
+                .iter()
+                .any(|a| a.starts_with("model_reasoning_effort="))
+        );
 
         assert!(
             build_workshop_subagent_args(
@@ -2039,6 +2203,7 @@ mod tests {
                 None,
                 None,
                 None,
+                ReasoningEffort::Default,
                 "workshop-c5",
                 "Nope".into(),
             )

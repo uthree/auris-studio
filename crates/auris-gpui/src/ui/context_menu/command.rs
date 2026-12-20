@@ -377,6 +377,9 @@ pub enum MenuCommand {
     WorkshopRefreshModels,
     /// Selects which embedded CLI subagent composes parallel candidates in AI Workshop.
     WorkshopSubagentCli(auris_session::ExternalAgentApp),
+    /// Selects the reasoning effort passed to composer CLI agents (workshop subagents and the
+    /// embedded/external CLI launcher). The workshop director stays fixed at medium effort.
+    ComposerEffort(auris_session::ReasoningEffort),
     /// Opens the active project in an external GUI or CLI coding agent window.
     OpenExternalAgent(auris_session::ExternalAgentApp),
     /// Straighten a clip out, taking one of its curves off entirely.
@@ -1298,6 +1301,7 @@ impl AurisApp {
             MenuCommand::WorkshopSubagentCli(cli) => {
                 self.agent_terminal.selected_cli = cli;
             }
+            MenuCommand::ComposerEffort(effort) => self.choose_composer_effort(effort, cx),
             MenuCommand::OpenExternalAgent(app) => self.open_in_external_agent(app, cx),
 
             MenuCommand::ClearCurve { clip, which } => {

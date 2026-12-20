@@ -35,7 +35,7 @@ use auris_session::external_mcp::{
 };
 use auris_session::prelude::*;
 use auris_session::workshop::{Feedback, Store};
-use auris_session::{AgentPreferences, ExternalAgentApp, SongIdea, WorkshopDraft};
+use auris_session::{AgentPreferences, ExternalAgentApp, ReasoningEffort, SongIdea, WorkshopDraft};
 use gpui::{
     AnyElement, Bounds, Context, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
     Point, SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
@@ -46,7 +46,9 @@ use super::view::TerminalView;
 use super::{EMBEDDED_CLI_AGENTS, cli_short_label, is_cli_available};
 use crate::app::{AurisApp, Pane};
 use crate::dock::Panel;
-use crate::external_agent::{ConfiguredCliPaths, build_workshop_subagent_plan};
+use crate::external_agent::{
+    CliLaunchOptions, ConfiguredCliPaths, build_workshop_subagent_plan, cli_effort_choices,
+};
 use crate::settings_window::SettingsTab;
 use crate::ui::context_menu::{ContextMenu, MenuCommand, MenuEntry};
 use crate::ui::model_search::{ModelOption, cloud_notice, parse_model_list};
@@ -65,6 +67,9 @@ const CARD_LANE_HEIGHT: Pixels = px(14.0);
 const CARD_TIMELINE_MAX_HEIGHT: Pixels = px(84.0);
 /// Minimum timeline span shown on a candidate's mini-timeline (4 bars in 4/4).
 const MIN_TIMELINE_TICKS: i64 = TICKS_PER_QUARTER * 16;
+/// Fixed reasoning effort for the AI Workshop director so planning stays responsive while the
+/// user's effort setting governs only composer CLIs.
+const WORKSHOP_DIRECTOR_EFFORT: ReasoningEffort = ReasoningEffort::Medium;
 
 /// Strips trailing ellipsis characters from menu/action labels used as window titles.
 fn title_of(label: &str) -> String {
@@ -154,7 +159,7 @@ pub(crate) struct WorkshopViewState {
     /// In-flight background model discovery channel.
     model_receiver: Option<mpsc::Receiver<Result<String, String>>>,
     /// Latest nonfatal model discovery error shown in the composer.
-    model_error: Option<String>,
+    pub(super) model_error: Option<String>,
     /// Background workshop director owner (external-composer mode).
     runtime: Option<Workshop>,
     /// Latest durable snapshot from `runtime`.
@@ -363,6 +368,15 @@ fn collect_card_mini_lanes(project: &Project, theme: &crate::theme::Theme) -> Ve
 }
 
 impl AurisApp {
+    /// Returns director preferences for AI Workshop planning/conversation with reasoning effort
+    /// fixed to [`WORKSHOP_DIRECTOR_EFFORT`] so composer-effort changes never slow down the
+    /// director.
+    fn workshop_director_preferences(&self) -> AgentPreferences {
+        let mut prefs = self.agent_terminal.workshop.preferences.clone();
+        prefs.effort = WORKSHOP_DIRECTOR_EFFORT;
+        prefs
+    }
+
     /// Ensures the workshop director runtime, preferences, model discovery, and chat input entity
     /// are initialized.
     fn ensure_workshop_initialized(&mut self, cx: &mut Context<Self>) {
@@ -426,9 +440,10 @@ impl AurisApp {
         self.settings.agent.api_key_env = chosen.api_key_env;
         self.settings.agent.discovery_endpoint = chosen.discovery_endpoint;
         self.settings.agent.model = chosen.model;
-        self.settings.agent.effort = chosen.effort;
         self.settings.agent.thinking = chosen.thinking;
         self.settings.agent.fast_mode = chosen.fast_mode;
+        // Keep the user's composer CLI effort untouched when switching the director model.
+        self.agent_terminal.workshop.preferences.effort = self.settings.agent.effort;
         if let Err(error) = self.save_settings() {
             self.agent_terminal.workshop.model_error =
                 Some(crate::i18n::error_text(&error, self.language()));
@@ -811,9 +826,12 @@ impl AurisApp {
         let plan = build_workshop_subagent_plan(
             cli,
             paths,
-            claude_cfg,
-            antigravity_settings.as_deref(),
-            codex_server.as_deref(),
+            CliLaunchOptions {
+                claude_mcp_config: claude_cfg,
+                antigravity_settings: antigravity_settings.as_deref(),
+                codex_server_name: codex_server.as_deref(),
+                effort: self.settings.agent.effort,
+            },
             target_id,
             prompt,
         )?;
@@ -1006,7 +1024,7 @@ impl AurisApp {
             return;
         }
         self.ensure_workshop_initialized(cx);
-        let prefs = self.agent_terminal.workshop.preferences.clone();
+        let prefs = self.workshop_director_preferences();
         if !prefs.is_configured() {
             self.agent_terminal.workshop.model_error = Some(
                 if self.language() == Language::Japanese {
@@ -1820,7 +1838,7 @@ impl AurisApp {
                                         tid.clone(),
                                         msg_idx,
                                         vec![opt_idx],
-                                        Box::new(this.agent_terminal.workshop.preferences.clone()),
+                                        Box::new(this.workshop_director_preferences()),
                                     ));
                                 }
                                 this.agent_terminal.workshop.choice_picks = None;
@@ -1887,7 +1905,7 @@ impl AurisApp {
                                         tid.clone(),
                                         msg_idx,
                                         chosen.clone(),
-                                        Box::new(this.agent_terminal.workshop.preferences.clone()),
+                                        Box::new(this.workshop_director_preferences()),
                                     ));
                                 }
                                 this.agent_terminal.workshop.choice_picks = None;
@@ -2060,7 +2078,7 @@ impl AurisApp {
                                     cx,
                                 );
                             }
-                            let prefs = this.agent_terminal.workshop.preferences.clone();
+                            let prefs = this.workshop_director_preferences();
                             if let Some(runtime) = &this.agent_terminal.workshop.runtime {
                                 runtime.send(WorkshopCommand::Retry(id, Box::new(prefs)));
                             }
@@ -2738,6 +2756,21 @@ impl AurisApp {
                     })),
             );
 
+        let subagent_cli = self.agent_terminal.selected_cli;
+        let effort_supported = !cli_effort_choices(subagent_cli).is_empty();
+        let effort_label = self.composer_effort_button_label(subagent_cli, is_ja);
+        let effort_tip = if !effort_supported {
+            if is_ja {
+                "OpenCode CLI は独立した effort オプションを持たないため CLI 側の設定が使われます"
+            } else {
+                "OpenCode CLI uses its own model variant config instead of a standalone effort flag"
+            }
+        } else if is_ja {
+            "作曲サブエージェントの推論レベル（ディレクターは中固定）"
+        } else {
+            "Composer subagent reasoning effort (director stays fixed at Medium)"
+        };
+
         let subagent_dropdown = div()
             .min_w_0()
             .flex_shrink_0()
@@ -2749,6 +2782,24 @@ impl AurisApp {
                     .icon_after(IconName::ChevronDown)
                     .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
                         this.workshop_subagent_cli_menu(event.position(), is_ja);
+                        cx.notify();
+                    })),
+            );
+
+        let effort_dropdown = div()
+            .min_w_0()
+            .flex_shrink_0()
+            .debug_selector(|| "workshop-composer-effort".to_owned())
+            .child(
+                Button::new("workshop-composer-effort", effort_label)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .icon_after(IconName::ChevronDown)
+                    .tooltip(effort_tip)
+                    .disabled(!effort_supported)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        let cli = this.agent_terminal.selected_cli;
+                        this.open_composer_effort_menu(event.position(), cli);
                         cx.notify();
                     })),
             );
@@ -2790,6 +2841,7 @@ impl AurisApp {
             .gap(spacing.xs)
             .child(model_dropdown)
             .child(subagent_dropdown)
+            .child(effort_dropdown)
             .child(settings_btn)
             .child(div().flex_1())
             .children(stop_btn)
@@ -3142,6 +3194,41 @@ mod tests {
         paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert_eq!(this.agent_terminal.selected_cli, ExternalAgentApp::CodexCli);
+        });
+
+        // Choosing composer effort persists to settings while keeping director effort fixed.
+        click("workshop-composer-effort", cx);
+        paint(&app, cx);
+        crate::harness::choose(
+            &app,
+            cx,
+            &MenuCommand::ComposerEffort(ReasoningEffort::High),
+        );
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.settings.agent.effort, ReasoningEffort::High);
+            assert_eq!(
+                this.settings_baseline.borrow().agent.effort,
+                ReasoningEffort::High
+            );
+            assert_eq!(
+                this.workshop_director_preferences().effort,
+                WORKSHOP_DIRECTOR_EFFORT
+            );
+        });
+
+        // Switching the director model must not overwrite the user's composer effort setting.
+        click("workshop-model", cx);
+        paint(&app, cx);
+        crate::harness::choose(&app, cx, &MenuCommand::WorkshopModel(0));
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.settings.agent.model, "claude-opus");
+            assert_eq!(this.settings.agent.effort, ReasoningEffort::High);
+            assert_eq!(
+                this.workshop_director_preferences().effort,
+                WORKSHOP_DIRECTOR_EFFORT
+            );
         });
     }
 
