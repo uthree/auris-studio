@@ -29,7 +29,7 @@ pub(super) struct Pinch {
     pub(super) width: Ticks,
 }
 
-fn scale(initial: f32, current: f32) -> f32 {
+pub(super) fn scale(initial: f32, current: f32) -> f32 {
     if initial < 32. || (current - initial).abs() < 8. {
         1.
     } else {

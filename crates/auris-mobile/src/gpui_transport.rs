@@ -93,6 +93,32 @@ impl RulerDrag {
 }
 
 impl PianoRoll {
+    pub(super) fn timeline_action(
+        &mut self,
+        action: RulerAction,
+        visible: (Ticks, Ticks),
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let RulerAction::Seek(at) = action else {
+            return self.apply_ruler_action(action, cx);
+        };
+        let Ok(editor) = &self.editor else {
+            return;
+        };
+        let snapped =
+            super::ruler_labels::tap_tick(editor.signatures(), at, visible, f32::from(width));
+        if self
+            .editor
+            .as_mut()
+            .is_ok_and(|editor| editor.clear_single_beat(at))
+        {
+            cx.notify();
+        } else {
+            self.seek_to(snapped, cx);
+        }
+    }
+
     pub(super) fn apply_ruler_action(&mut self, action: RulerAction, cx: &mut Context<Self>) {
         match action {
             RulerAction::Preview => cx.notify(),

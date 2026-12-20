@@ -1819,6 +1819,7 @@ fn drum_page_controls(track: TrackId, page: usize, pages: usize, cx: &Context<Pi
                 {
                     view.expanded_lane = None;
                 }
+                view.grid.row_window = None;
                 view.lane_page = Some((track, previous));
                 cx.notify();
             }))
@@ -1835,6 +1836,7 @@ fn drum_page_controls(track: TrackId, page: usize, pages: usize, cx: &Context<Pi
                     {
                         view.expanded_lane = None;
                     }
+                    view.grid.row_window = None;
                     view.lane_page = Some((track, page + 1));
                     cx.notify();
                 }),

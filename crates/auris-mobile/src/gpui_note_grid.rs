@@ -1,5 +1,5 @@
 use super::SelectionAction;
-use super::ruler_labels::{DrumZoom, PitchPage};
+use super::ruler_labels::{DrumZoom, PitchPage, RowWindow};
 #[cfg(target_os = "android")]
 #[path = "gpui_reference_grid.rs"]
 mod reference_grid;
@@ -315,7 +315,8 @@ pub(super) struct GridState {
     ruler_gesture: RulerGesture,
     timeline: Option<(ClipId, TimelineView)>,
     #[cfg(target_os = "android")]
-    pinch_center: Option<Pixels>,
+    pinch_center: Option<(Point<Pixels>, (f32, f32), TimelineView, RowWindow, f32)>,
+    pub(super) row_window: Option<(ClipId, RowWindow)>,
 }
 
 impl Default for GridState {
@@ -348,12 +349,14 @@ impl Default for GridState {
             timeline: None,
             #[cfg(target_os = "android")]
             pinch_center: None,
+            row_window: None,
         }
     }
 }
 
 impl GridState {
     fn reveal_pitch(&mut self, pitch: u8) {
+        self.row_window = None;
         self.octave = ((pitch / 12) as i8 - 1).clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end());
         if self.pitch_page != PitchPage::Full {
             self.pitch_page = PitchPage::for_pitch(pitch);
@@ -1043,6 +1046,30 @@ impl PianoRoll {
         let lane_zoom = self.grid.drum_zoom;
         let page_size = if drum { lane_zoom.size() } else { 12 };
         let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), page_size);
+        let total = if drum { rows.len() } else { 128 };
+        let custom = self
+            .grid
+            .row_window
+            .filter(|(id, _)| *id == clip)
+            .map(|(_, w)| w.gesture(total, 0., 0., 1.));
+        let visible_rows = custom.unwrap_or_else(|| {
+            if drum {
+                let first = page * page_size;
+                RowWindow {
+                    first,
+                    count: page_size.min(total.saturating_sub(first)),
+                }
+            } else {
+                RowWindow {
+                    first: 127 - rows[0].pitch as usize,
+                    count: rows.len(),
+                }
+            }
+        });
+        if !drum && custom.is_some() {
+            let high = 127 - visible_rows.first;
+            rows = editor.rows_for((high + 1 - visible_rows.count) as u8..=high as u8);
+        }
         let page_controls = if drum {
             use crate::editor::DrumRowsMode;
             let mode = editor.drum_mode;
@@ -1069,6 +1096,7 @@ impl PianoRoll {
                                 .bg(rgb(if value == mode { 0x26635f } else { 0x354760 }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.grid.cancel_grid_gesture();
+                                    view.grid.row_window = None;
                                     view.lane_page = None;
                                     if let Ok(editor) = &mut view.editor {
                                         editor.drum_mode = value;
@@ -1088,6 +1116,7 @@ impl PianoRoll {
                                 view.grid.cancel_grid_gesture();
                                 let (next, focus) = lane_zoom.toggle(page, selected_row);
                                 view.grid.drum_zoom = next;
+                                view.grid.row_window = None;
                                 view.lane_page = Some((track, focus));
                                 cx.notify();
                             },
@@ -1097,7 +1126,7 @@ impl PianoRoll {
             )
         } else {
             let twelve = editor.session().tuning().is_twelve_tone();
-            let page_label = if twelve && pitch_page != PitchPage::Full {
+            let page_label = if twelve && (custom.is_some() || pitch_page != PitchPage::Full) {
                 format!("{}–{}", rows.last().unwrap().label, rows[0].label)
             } else if twelve {
                 format!("{} {octave}", Key::MidiOctave.get(ui_language()))
@@ -1109,8 +1138,8 @@ impl PianoRoll {
         };
         let rows: Vec<_> = rows
             .into_iter()
-            .skip(page * page_size)
-            .take(page_size)
+            .skip(if drum { visible_rows.first } else { 0 })
+            .take(visible_rows.count)
             .collect();
         let editable = self.grid.layer.editable();
         let playback = self.grid.playback(editor, clip);
@@ -1518,7 +1547,14 @@ impl PianoRoll {
             &hit_pitches,
         ));
         #[cfg(target_os = "android")]
-        let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
+        let grid = pinch_input(
+            grid,
+            clip,
+            timeline.clone(),
+            clip_bars,
+            (visible_rows, total, drum),
+            cx,
+        );
         let grid =
             pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
                 #[cfg(target_os = "android")]
@@ -2008,6 +2044,7 @@ impl PianoRoll {
                     button("drum-empty-all", Key::DrumEditorAllNotes.get(lang)).on_click(
                         cx.listener(|view, _, _, cx| {
                             view.grid.cancel_grid_gesture();
+                            view.grid.row_window = None;
                             view.lane_page = None;
                             if let Ok(editor) = &mut view.editor {
                                 editor.drum_mode = DrumRowsMode::All;
@@ -2028,7 +2065,9 @@ impl PianoRoll {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .max_h(px(if drum && lane_zoom.0 {
+                    .max_h(px(if custom.is_some() {
+                        60. * row_count as f32
+                    } else if drum && lane_zoom.0 {
                         60. * row_count as f32
                     } else if !drum && pitch_page != PitchPage::Full {
                         360.
@@ -2084,6 +2123,7 @@ impl PianoRoll {
                 .when(available, |view| {
                     view.on_click(cx.listener(move |view, _, _, cx| {
                         view.grid.forget_notes();
+                        view.grid.row_window = None;
                         view.grid.octave = target;
                         view.grid.pitch_page = next;
                         cx.notify();
@@ -2116,6 +2156,7 @@ impl PianoRoll {
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.grid.cancel_grid_gesture();
+                    view.grid.row_window = None;
                     view.grid.pitch_page = if page == PitchPage::Full {
                         view.grid
                             .selected
@@ -3224,7 +3265,7 @@ impl PianoRoll {
                     .ruler_gesture
                     .update(phase, position.x, tick, end_of_song, &signatures)
             {
-                view.apply_ruler_action(action, cx);
+                view.timeline_action(action, visible, area.size.width, cx);
             }
         });
         div()
@@ -3340,6 +3381,7 @@ fn pinch_input(
     clip: ClipId,
     timeline: TimelineView,
     clip_bars: (Ticks, Ticks),
+    (rows, total, drum): (RowWindow, usize, bool),
     cx: &Context<PianoRoll>,
 ) -> crate::gpui::Stateful<Div> {
     use crate::gpui::TouchPhase;
@@ -3347,22 +3389,42 @@ fn pinch_input(
     pinch_surface(surface, cx, move |view, area, event, cx| {
         match event.phase {
             TouchPhase::Started if area.contains(&event.position) => {
-                view.grid.pinch_center = Some(event.position.x);
+                view.grid.pinch_center = Some((
+                    event.position,
+                    gpui_mobile::android::pinch_span(),
+                    timeline.clone(),
+                    rows,
+                    f32::from(area.size.height).max(1.),
+                ));
                 view.grid.cancel_grid_gesture();
             }
             TouchPhase::Moved => {
-                let Some(previous) = view.grid.pinch_center.replace(event.position.x) else {
-                    view.grid.pinch_center = None;
+                let Some((origin, span, mut scaled, initial, height)) =
+                    view.grid.pinch_center.clone()
+                else {
                     return;
                 };
-                let mut scaled = view
-                    .grid
-                    .timeline
-                    .as_ref()
-                    .filter(|(id, _)| *id == clip)
-                    .map_or_else(|| timeline.clone(), |(_, timeline)| timeline.clone());
-                scaled.zoom_by((1. + event.delta).max(0.01), previous - area.origin.x);
-                scaled.scroll_by(previous - event.position.x);
+                let current = gpui_mobile::android::pinch_span();
+                let sx = super::track_viewport::scale(span.0, current.0);
+                let sy = super::track_viewport::scale(span.1, current.1);
+                let y = f32::from(origin.y - area.origin.y) / height;
+                let moved = f32::from(event.position.y - area.origin.y) / height;
+                let next = initial.gesture(total, y, moved, sy);
+                if next != initial || view.grid.row_window.is_some() {
+                    view.grid.row_window = Some((clip, next));
+                    if drum {
+                        view.lane_page = Some((
+                            view.editor.as_ref().expect("open editor").track(),
+                            view.grid.drum_zoom.page(next.first),
+                        ));
+                    } else {
+                        view.grid.octave = ((127 - next.first - next.count / 2) / 12) as i8 - 1;
+                    }
+                }
+                if sx != 1. {
+                    scaled.zoom_by(sx, origin.x - area.origin.x);
+                }
+                scaled.scroll_by(origin.x - event.position.x);
                 constrain_timeline(&mut scaled, area.size.width, clip_bars);
                 view.grid.timeline = Some((clip, scaled));
             }
