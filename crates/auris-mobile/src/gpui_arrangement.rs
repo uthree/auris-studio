@@ -1094,7 +1094,7 @@ impl PianoRoll {
                 timeline_end,
                 &ruler_signatures,
             ) {
-                view.apply_ruler_action(action, cx);
+                view.timeline_action(action, (range.start, range.end), area.size.width, cx);
             }
         });
         #[cfg(target_os = "android")]

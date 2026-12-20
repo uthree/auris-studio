@@ -685,7 +685,7 @@ impl Editor {
         self.rows_for(start..=(start + 11).min(127))
     }
 
-    fn rows_for(&self, pitches: std::ops::RangeInclusive<u8>) -> Vec<Row> {
+    pub(super) fn rows_for(&self, pitches: std::ops::RangeInclusive<u8>) -> Vec<Row> {
         if self.is_drum() {
             return self.drum_rows();
         }
@@ -1415,6 +1415,26 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn loop_region(&self) -> Option<(Ticks, Ticks)> {
         self.session.project().loop_region
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn clear_single_beat(&mut self, at: Ticks) -> bool {
+        let Some((start, end)) = self.loop_region() else {
+            return false;
+        };
+        if !self.session.project().loop_enabled || !(start..end).contains(&at) {
+            return false;
+        }
+        let map = self.signatures();
+        let beat = map.signature_at(start).ticks_per_beat();
+        if (start - map.bar_floor(start)).raw() % beat.raw() != 0
+            || end != (start + beat).min(self.timeline_end())
+        {
+            return false;
+        }
+        self.session.set_loop_enabled(false);
+        self.session.set_loop_region(Ticks::ZERO, Ticks::ZERO);
+        true
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -5054,6 +5074,20 @@ mod tests {
         editor.undo();
         assert!(editor.session.glissandi(clip).is_empty());
         assert_eq!(editor.roll_notes().count(), 1);
+    }
+
+    #[test]
+    fn tapping_only_the_active_single_beat_clears_the_cycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut e = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let beat = e.signatures().signature_at(Ticks::ZERO).ticks_per_beat();
+        e.set_roll_loop(Ticks::ZERO, beat + beat).unwrap();
+        assert!(!e.clear_single_beat(beat));
+        e.set_roll_loop(beat, beat + beat).unwrap();
+        assert!(!e.clear_single_beat(beat + beat));
+        assert!(e.clear_single_beat(beat + Ticks(1)));
+        assert_eq!(e.loop_region(), None);
+        assert!(!e.session.project().loop_enabled);
     }
 
     #[test]
