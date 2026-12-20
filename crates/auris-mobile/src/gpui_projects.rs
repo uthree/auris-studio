@@ -35,7 +35,7 @@ pub(super) struct About {
     pub(super) crash: Option<auris_session::diagnostics::CrashReport>,
     notices: Vec<String>,
     error: Option<String>,
-    pub(super) document: Option<(String, String)>,
+    pub(super) document: Option<(String, super::voice_policy::Notice)>,
 }
 
 enum NameAction {
@@ -104,7 +104,7 @@ impl PianoRoll {
             crash: None,
             notices: Vec::new(),
             error: None,
-            document: Some((name, text)),
+            document: Some((name, super::voice_policy::Notice::new(text))),
         });
         cx.notify();
     }
@@ -138,8 +138,9 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(10.));
-        if let Some((_, text)) = &about.document {
-            for paragraph in text.split("\n\n") {
+        if let Some((_, notice)) = &about.document {
+            list = list.children(notice.actions(lang));
+            for paragraph in notice.text.split("\n\n") {
                 list = list.child(div().flex_shrink_0().text_sm().child(paragraph.to_owned()));
             }
         } else {
@@ -187,7 +188,8 @@ impl PianoRoll {
                             .map(|text| text.replace("\r\n", "\n"))
                             .unwrap_or_else(|err| err.to_string());
                         if let Some(about) = &mut view.project_browser.about {
-                            about.document = Some((name.clone(), text));
+                            about.document =
+                                Some((name.clone(), super::voice_policy::Notice::plain(text)));
                         }
                         cx.notify();
                     }),
