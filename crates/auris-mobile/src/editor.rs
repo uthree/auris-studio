@@ -11,14 +11,14 @@ use auris_session::prelude::{
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 use auris_session::prelude::{
-    Glissando, ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature, WaveformPeaks,
+    ParamDescriptor, ParamId, Quantize, SignatureMap, TimeSignature, WaveformPeaks,
 };
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 use auris_session::prelude::{Destination, Tap};
 
 #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-use auris_session::prelude::{ClipPreset, ClipRecipe, Project};
+use auris_session::prelude::{ClipPreset, ClipRecipe, Glissando, Project};
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 #[path = "audio_check.rs"]
@@ -75,6 +75,7 @@ pub(super) struct ClipRow<'a> {
     pub(super) content_length: Ticks,
     pub(super) muted: bool,
     pub(super) notes: &'a [Note],
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) glissandi: &'a [Glissando],
     pub(super) audio: Option<AudioPreview<'a>>,
 }
@@ -1424,6 +1425,7 @@ impl Editor {
                 content_length: clip.length,
                 muted: clip.muted,
                 notes: &clip.notes,
+                #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
                 glissandi: &clip.glissandi,
                 audio: None,
             })
@@ -1436,6 +1438,7 @@ impl Editor {
                 content_length: self.session.audio_clip_length_ticks(clip),
                 muted: clip.muted,
                 notes: &[],
+                #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
                 glissandi: &[],
                 audio: Some(AudioPreview {
                     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
