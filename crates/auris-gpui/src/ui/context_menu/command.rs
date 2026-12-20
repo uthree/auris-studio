@@ -371,6 +371,12 @@ pub enum MenuCommand {
     NewAudioTrack,
     /// Append a bus.
     NewBusTrack,
+    /// Selects a discovered director model (and its provider route) in AI Workshop.
+    WorkshopModel(usize),
+    /// Re-scans available providers and models for the AI Workshop director dropdown.
+    WorkshopRefreshModels,
+    /// Selects which embedded CLI subagent composes parallel candidates in AI Workshop.
+    WorkshopSubagentCli(auris_session::ExternalAgentApp),
     /// Straighten a clip out, taking one of its curves off entirely.
     ClearCurve {
         /// Whose curve.
@@ -1285,6 +1291,11 @@ impl AurisApp {
             MenuCommand::NewSingerTrack => self.add_singer_track(),
             MenuCommand::NewAudioTrack => self.add_audio_track(),
             MenuCommand::NewBusTrack => self.add_bus_track(),
+            MenuCommand::WorkshopModel(index) => self.choose_cli_workshop_model(index, cx),
+            MenuCommand::WorkshopRefreshModels => self.refresh_cli_workshop_models(cx),
+            MenuCommand::WorkshopSubagentCli(cli) => {
+                self.agent_terminal.selected_cli = cli;
+            }
 
             MenuCommand::ClearCurve { clip, which } => {
                 self.session.clear_curve(clip, which);

@@ -3452,6 +3452,7 @@ impl AurisApp {
             self.settings.agent = previous;
             return Err(error);
         }
+        self.agent_terminal.workshop.preferences = self.settings.agent.clone();
         Ok(())
     }
 

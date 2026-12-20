@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use atelier::{Button, ControlSize, IconName, TextInputEvent};
@@ -33,11 +34,11 @@ use auris_session::external_mcp::{
     write_antigravity_live_session_settings,
 };
 use auris_session::prelude::*;
-use auris_session::workshop::{Direction, Feedback, Store};
-use auris_session::{ExternalAgentApp, SongIdea, WorkshopDraft};
+use auris_session::workshop::{Feedback, Store};
+use auris_session::{AgentPreferences, ExternalAgentApp, SongIdea, WorkshopDraft};
 use gpui::{
     AnyElement, Bounds, Context, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
-    SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
+    Point, SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::pty::{PtySession, TerminalPalette};
@@ -46,9 +47,16 @@ use super::{EMBEDDED_CLI_AGENTS, cli_short_label, is_cli_available};
 use crate::app::{AurisApp, Pane};
 use crate::dock::Panel;
 use crate::external_agent::{ConfiguredCliPaths, LaunchPlan, build_launch_plan};
+use crate::settings_window::SettingsTab;
+use crate::ui::context_menu::{ContextMenu, MenuCommand, MenuEntry};
+use crate::ui::model_search::{ModelOption, cloud_notice, parse_model_list};
 use crate::ui::preview_player::PlayerState;
 use crate::ui::text_input::MirroredInput;
 
+/// Maximum column width for the workshop transcript and composer.
+const COLUMN_WIDTH: Pixels = px(1120.0);
+/// Width of the collapsible workshop thread sidebar.
+const SIDEBAR_WIDTH: Pixels = px(220.0);
 /// Minimum interval between automatic background draft audition renders per candidate.
 const DRAFT_RENDER_INTERVAL: Duration = Duration::from_secs(12);
 /// Height of each track lane inside a candidate card's compact mini-timeline.
@@ -57,6 +65,36 @@ const CARD_LANE_HEIGHT: Pixels = px(14.0);
 const CARD_TIMELINE_MAX_HEIGHT: Pixels = px(84.0);
 /// Minimum timeline span shown on a candidate's mini-timeline (4 bars in 4/4).
 const MIN_TIMELINE_TICKS: i64 = TICKS_PER_QUARTER * 16;
+
+/// Strips trailing ellipsis characters from menu/action labels used as window titles.
+fn title_of(label: &str) -> String {
+    label.trim_end_matches(['…', '.']).to_owned()
+}
+
+/// Computes the explicit transcript column width so GPUI/Taffy measures wrapped text accurately
+/// inside a vertical scroll viewport without shrinking or overlapping sibling blocks.
+fn transcript_width(body: Pixels, inset: Pixels) -> Pixels {
+    (body - inset * 2.0).max(px(0.0)).min(COLUMN_WIDTH)
+}
+
+/// Picks a live fallback model when the remembered model is no longer served by its provider.
+fn fallback_model(models: &[ModelOption], prefs: &AgentPreferences) -> Option<usize> {
+    if prefs.model.trim().is_empty()
+        || models.is_empty()
+        || models.iter().any(|model| model.matches(prefs))
+    {
+        return None;
+    }
+    models
+        .iter()
+        .position(|model| {
+            model
+                .connection
+                .as_ref()
+                .is_some_and(|route| route.matches(prefs))
+        })
+        .or(Some(0))
+}
 
 /// One live candidate subagent owned by the desktop AI Workshop.
 pub(crate) struct LiveCandidateRunner {
@@ -105,10 +143,18 @@ struct CandidateAudition {
 pub(crate) struct WorkshopViewState {
     /// Whether this project tab is currently showing the full-window AI Workshop view.
     pub(crate) active: bool,
-    /// Default number of parallel candidates requested (2 or 3).
-    pub(crate) candidate_count: usize,
     /// Whether the thread sidebar is open.
     sidebar_open: bool,
+    /// Active director provider/model preferences (synchronized with `settings.agent`).
+    pub(crate) preferences: AgentPreferences,
+    /// Whether `preferences` has been initialized from `settings.agent`.
+    preferences_loaded: bool,
+    /// Models discovered across all installed/configured providers for the dropdown picker.
+    pub(crate) models: Vec<ModelOption>,
+    /// In-flight background model discovery channel.
+    model_receiver: Option<mpsc::Receiver<Result<String, String>>>,
+    /// Latest nonfatal model discovery error shown in the composer.
+    model_error: Option<String>,
     /// Background workshop director owner (external-composer mode).
     runtime: Option<Workshop>,
     /// Latest durable snapshot from `runtime`.
@@ -137,8 +183,12 @@ impl Default for WorkshopViewState {
     fn default() -> Self {
         Self {
             active: false,
-            candidate_count: 3,
             sidebar_open: false,
+            preferences: AgentPreferences::default(),
+            preferences_loaded: false,
+            models: Vec::new(),
+            model_receiver: None,
+            model_error: None,
             runtime: None,
             snapshot: None,
             startup_error: None,
@@ -155,6 +205,11 @@ impl Default for WorkshopViewState {
 }
 
 impl WorkshopViewState {
+    /// Returns whether the workshop director is planning or any candidate subagent is running.
+    fn busy(&self) -> bool {
+        self.snapshot.as_ref().is_some_and(|s| s.planning)
+            || self.runners.values().any(|r| !r.finalized)
+    }
     /// Returns whether any embedded candidate terminal inside the workshop currently holds focus.
     pub(crate) fn is_candidate_terminal_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         self.active
@@ -218,65 +273,6 @@ pub(crate) fn seconds_for_x(x: Pixels, bounds: Bounds<Pixels>, duration_seconds:
     }
     let ratio = ((f32::from(x) - f32::from(bounds.origin.x)) / width).clamp(0.0, 1.0);
     f64::from(ratio) * duration_seconds
-}
-
-/// Builds default distinct creative directions when the user launches a direct N-candidate CLI
-/// round without going through the director chat model first.
-pub(crate) fn build_direct_directions(brief: &str, count: usize, is_ja: bool) -> Vec<Direction> {
-    let count = count.clamp(2, 3);
-    let trimmed = brief.trim();
-    let presets: [(&str, &str, &str); 3] = if is_ja {
-        [
-            (
-                "案 A — 王道・メロディ重視",
-                "キャッチーな旋律と明快な構成で、リクエストの核をストレートに表現するアプローチ。",
-                "Aim for an immediate, memorable melody and clear section contrast with balanced band/acoustic instrumentation.",
-            ),
-            (
-                "案 B — リズム＆グルーヴ重視",
-                "リズム隊とベースの動き・シンコペーションを前に出し、推進力と立体感を作るアプローチ。",
-                "Emphasize rhythmic drive, tight bass/drum groove, syncopation, and energetic dynamic build-ups.",
-            ),
-            (
-                "案 C — 雰囲気・色彩重視",
-                "ハーモニーの響きや音色レイヤー、空間の広がりで情景を深く描くアプローチ。",
-                "Focus on rich harmony, atmospheric timbre layering, expressive dynamics, and spatial depth.",
-            ),
-        ]
-    } else {
-        [
-            (
-                "Take A — Melodic & Direct",
-                "Clear hook, memorable melody, and focused section contrast faithful to the brief.",
-                "Aim for an immediate, memorable melody and clear section contrast with balanced instrumentation.",
-            ),
-            (
-                "Take B — Groove & Energy",
-                "Rhythm-forward arrangement with driving bass, punchy drums, and strong lift.",
-                "Emphasize rhythmic drive, tight bass/drum groove, syncopation, and energetic dynamic build-ups.",
-            ),
-            (
-                "Take C — Atmospheric & Harmonic",
-                "Richer chord color, layered timbres, and spatial depth highlighting mood.",
-                "Focus on rich harmony, atmospheric timbre layering, expressive dynamics, and spatial depth.",
-            ),
-        ]
-    };
-
-    presets
-        .into_iter()
-        .take(count)
-        .map(|(title, desc, angle)| Direction {
-            title: title.to_string(),
-            description: desc.to_string(),
-            instructions: format!(
-                "User request:\n{trimmed}\n\nCreative angle ({title}):\n{angle}\n\nCompose a complete, musical piece directly in the assigned live project."
-            ),
-            sources: Vec::new(),
-            inputs: Vec::new(),
-            protected_tracks: Vec::new(),
-        })
-        .collect()
 }
 
 /// Builds the starter prompt handed to one parallel CLI subagent in the AI Workshop.
@@ -367,8 +363,18 @@ fn collect_card_mini_lanes(project: &Project, theme: &crate::theme::Theme) -> Ve
 }
 
 impl AurisApp {
-    /// Ensures the workshop director runtime and chat input entity are initialized.
+    /// Ensures the workshop director runtime, preferences, model discovery, and chat input entity
+    /// are initialized.
     fn ensure_workshop_initialized(&mut self, cx: &mut Context<Self>) {
+        if !self.agent_terminal.workshop.preferences_loaded {
+            self.agent_terminal.workshop.preferences = self.settings.agent.clone();
+            self.agent_terminal.workshop.preferences_loaded = true;
+            if !cfg!(test) {
+                self.agent_terminal.workshop.model_receiver = Some(
+                    auris_agent::discover_models_background(self.settings.agent.clone()),
+                );
+            }
+        }
         if self.agent_terminal.workshop.chat_input.is_none() {
             let input = MirroredInput::new(cx, |this, event, text, cx| {
                 this.agent_terminal.workshop.chat_draft = text;
@@ -390,10 +396,134 @@ impl AurisApp {
         }
     }
 
+    /// Selects a discovered director model (and its provider route) from the workshop dropdown and
+    /// persists the choice into application settings.
+    pub(crate) fn choose_cli_workshop_model(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.agent_terminal.workshop.busy() {
+            return;
+        }
+        let Some(model) = self.agent_terminal.workshop.models.get(index).cloned() else {
+            return;
+        };
+        if model.connection.is_some() {
+            let prefs = &self.agent_terminal.workshop.preferences;
+            let endpoint = auris_session::AgentEndpoint {
+                provider: prefs.provider.clone(),
+                url: prefs.url.clone(),
+                api_key_env: prefs.api_key_env.clone(),
+            };
+            self.agent_terminal
+                .workshop
+                .preferences
+                .discovery_endpoint
+                .get_or_insert(endpoint);
+        }
+        model.apply_to(&mut self.agent_terminal.workshop.preferences);
+        let chosen = self.agent_terminal.workshop.preferences.clone();
+        self.settings.agent.backend = chosen.backend;
+        self.settings.agent.provider = chosen.provider;
+        self.settings.agent.url = chosen.url;
+        self.settings.agent.api_key_env = chosen.api_key_env;
+        self.settings.agent.discovery_endpoint = chosen.discovery_endpoint;
+        self.settings.agent.model = chosen.model;
+        self.settings.agent.effort = chosen.effort;
+        self.settings.agent.thinking = chosen.thinking;
+        self.settings.agent.fast_mode = chosen.fast_mode;
+        if let Err(error) = self.save_settings() {
+            self.agent_terminal.workshop.model_error =
+                Some(crate::i18n::error_text(&error, self.language()));
+        } else {
+            self.agent_terminal.workshop.model_error = None;
+        }
+        cx.notify();
+    }
+
+    /// Re-scans available providers and models for the AI Workshop director dropdown.
+    pub(crate) fn refresh_cli_workshop_models(&mut self, cx: &mut Context<Self>) {
+        if self.agent_terminal.workshop.busy() {
+            return;
+        }
+        if !self.agent_terminal.workshop.preferences.is_configured() {
+            self.agent_terminal.workshop.preferences = self.settings.agent.clone();
+        }
+        self.agent_terminal.workshop.model_receiver =
+            Some(auris_agent::discover_models_background(
+                self.agent_terminal.workshop.preferences.clone(),
+            ));
+        self.agent_terminal.workshop.model_error = None;
+        cx.notify();
+    }
+
+    fn workshop_model_menu(&mut self, at: Point<Pixels>) {
+        let mut menu = ContextMenu::new(at, self.t(Key::AgentModelLabel));
+        let prefs = self.agent_terminal.workshop.preferences.clone();
+        let models = self.agent_terminal.workshop.models.clone();
+        for (index, model) in models.iter().enumerate() {
+            menu = menu.toggle(
+                model.picker_label(&prefs),
+                MenuCommand::WorkshopModel(index),
+                model.matches(&prefs),
+            );
+        }
+        if !models.is_empty() {
+            menu = menu.separator();
+        }
+        menu = menu.item(
+            self.t(Key::WorkshopRefreshModels),
+            MenuCommand::WorkshopRefreshModels,
+        );
+        self.open_menu(menu);
+    }
+
+    fn workshop_subagent_cli_menu(&mut self, at: Point<Pixels>, is_ja: bool) {
+        let title = if is_ja {
+            "サブエージェント CLI"
+        } else {
+            "Subagent CLI"
+        };
+        let paths = ConfiguredCliPaths {
+            codex: &self.settings.agent.codex_path,
+            claude: &self.settings.agent.claude_path,
+            antigravity: &self.settings.agent.antigravity_path,
+            opencode: &self.settings.agent.opencode_path,
+            t3: "",
+        };
+        let selected = self.agent_terminal.selected_cli;
+        let mut menu = ContextMenu::new(at, title);
+        for cli in EMBEDDED_CLI_AGENTS {
+            let available = is_cli_available(cli, paths);
+            let label = if available {
+                cli.display_name().to_string()
+            } else if is_ja {
+                format!("{}（未検出）", cli.display_name())
+            } else {
+                format!("{} (not found)", cli.display_name())
+            };
+            menu = menu.toggle(
+                label,
+                MenuCommand::WorkshopSubagentCli(cli),
+                cli == selected,
+            );
+        }
+        self.open_menu(menu);
+    }
+
     /// Opens the multi-candidate AI Workshop view for this project tab.
     pub(crate) fn open_cli_workshop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.project_chooser = None;
         self.agent_terminal.workshop.active = true;
+        if !self.agent_terminal.workshop.busy() {
+            self.agent_terminal.workshop.preferences = self.settings.agent.clone();
+            self.agent_terminal.workshop.preferences_loaded = true;
+            if self.agent_terminal.workshop.models.is_empty()
+                && self.agent_terminal.workshop.model_receiver.is_none()
+                && !cfg!(test)
+            {
+                self.agent_terminal.workshop.model_receiver = Some(
+                    auris_agent::discover_models_background(self.settings.agent.clone()),
+                );
+            }
+        }
         self.ensure_workshop_initialized(cx);
         if let Some(input) = &self.agent_terminal.workshop.chat_input {
             window.focus(input.focus_handle());
@@ -433,6 +563,47 @@ impl AurisApp {
         if !self.agent_terminal.workshop.active {
             return;
         }
+        // 0. Drain background provider/model discovery results.
+        if let Some(answer) = self
+            .agent_terminal
+            .workshop
+            .model_receiver
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        {
+            self.agent_terminal.workshop.model_receiver = None;
+            if self.menu.as_ref().is_some_and(|menu| {
+                menu.entries.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        MenuEntry::Item(item)
+                            if matches!(
+                                item.command,
+                                MenuCommand::WorkshopModel(_) | MenuCommand::WorkshopRefreshModels
+                            )
+                    )
+                })
+            }) {
+                self.menu = None;
+            }
+            match answer.and_then(|text| parse_model_list(&text)) {
+                Ok(models) => {
+                    if !self.agent_terminal.workshop.busy()
+                        && let Some(index) =
+                            fallback_model(&models, &self.agent_terminal.workshop.preferences)
+                    {
+                        models[index].apply_to(&mut self.agent_terminal.workshop.preferences);
+                    }
+                    self.agent_terminal.workshop.models = models;
+                    self.agent_terminal.workshop.model_error = None;
+                }
+                Err(error) => {
+                    self.agent_terminal.workshop.model_error = Some(error);
+                }
+            }
+            cx.notify();
+        }
+
         // 1. Drain latest director snapshot.
         let latest = self
             .agent_terminal
@@ -835,60 +1006,33 @@ impl AurisApp {
         .detach();
     }
 
-    /// Submits the source-chat draft to the director model (or starts a direct CLI round when no
-    /// director model is configured).
+    /// Submits the source-chat draft to the director model, letting the director decide how many
+    /// candidate directions to propose.
     pub(crate) fn workshop_submit_chat(&mut self, cx: &mut Context<Self>) {
         let text = self.agent_terminal.workshop.chat_draft.trim().to_owned();
         if text.is_empty() {
             return;
         }
         self.ensure_workshop_initialized(cx);
-        if self.settings.agent.is_configured() {
-            if let Some(runtime) = &self.agent_terminal.workshop.runtime {
-                let mut prefs = self.settings.agent.clone();
-                if self.agent_terminal.workshop.candidate_count == 2 {
-                    // Gently hint the director toward 2 candidates when the user selected "2 takes".
-                    let suffix = if self.language() == Language::Japanese {
-                        "\n（候補は2案で提案してください）"
-                    } else {
-                        "\n(Please propose 2 candidate directions.)"
-                    };
-                    runtime.send(WorkshopCommand::Send(
-                        format!("{text}{suffix}"),
-                        Box::new(prefs),
-                        Vec::new(),
-                    ));
+        let prefs = self.agent_terminal.workshop.preferences.clone();
+        if !prefs.is_configured() {
+            self.agent_terminal.workshop.model_error = Some(
+                if self.language() == Language::Japanese {
+                    "ディレクターのモデルが未選択です。下のドロップダウンからモデルを選ぶか、設定画面でプロバイダーを設定してください。".to_string()
                 } else {
-                    prefs.max_tool_calls = prefs.max_tool_calls.or(Some(500));
-                    runtime.send(WorkshopCommand::Send(text, Box::new(prefs), Vec::new()));
-                }
-            }
-        } else {
-            self.workshop_start_direct_round(text, cx);
+                    "No director model selected. Choose a model from the dropdown below or configure a provider in Settings.".to_string()
+                },
+            );
+            cx.notify();
             return;
         }
-        self.agent_terminal.workshop.chat_draft.clear();
-        cx.notify();
-    }
-
-    /// Launches 2 or 3 parallel CLI candidate subagents directly from `brief`, bypassing the
-    /// director model (useful when no built-in API model is configured or for instant A/B runs).
-    pub(crate) fn workshop_start_direct_round(&mut self, brief: String, cx: &mut Context<Self>) {
-        let trimmed = brief.trim().to_owned();
-        if trimmed.is_empty() {
-            return;
-        }
-        self.ensure_workshop_initialized(cx);
-        let count = self.agent_terminal.workshop.candidate_count;
-        let is_ja = self.language() == Language::Japanese;
-        let directions = build_direct_directions(&trimmed, count, is_ja);
         if let Some(runtime) = &self.agent_terminal.workshop.runtime {
-            runtime.send(WorkshopCommand::StartExternalRound {
-                user_message: trimmed,
-                directions,
-            });
+            let mut prefs = prefs;
+            prefs.max_tool_calls = prefs.max_tool_calls.or(Some(500));
+            runtime.send(WorkshopCommand::Send(text, Box::new(prefs), Vec::new()));
+            self.agent_terminal.workshop.chat_draft.clear();
+            self.agent_terminal.workshop.model_error = None;
         }
-        self.agent_terminal.workshop.chat_draft.clear();
         cx.notify();
     }
 
@@ -1098,7 +1242,8 @@ impl AurisApp {
 
     /// Tells the director to continue iterating from completed candidate `id`.
     fn workshop_select_to_continue(&mut self, id: u64, cx: &mut Context<Self>) {
-        if !self.settings.agent.is_configured() {
+        let prefs = self.agent_terminal.workshop.preferences.clone();
+        if !prefs.is_configured() {
             return;
         }
         let message = if self.language() == Language::Japanese {
@@ -1108,11 +1253,7 @@ impl AurisApp {
                 .to_string()
         };
         if let Some(runtime) = &self.agent_terminal.workshop.runtime {
-            runtime.send(WorkshopCommand::Select(
-                id,
-                Box::new(self.settings.agent.clone()),
-                message,
-            ));
+            runtime.send(WorkshopCommand::Select(id, Box::new(prefs), message));
         }
         cx.notify();
     }
@@ -1136,9 +1277,25 @@ impl AurisApp {
         }
 
         let theme = self.theme.clone();
+        let spacing = theme.atelier.spacing;
         let is_ja = self.language() == Language::Japanese;
         let project_tabs = self.render_project_tabs(window, cx);
         let prompt = self.render_prompt(window, cx);
+        let menu = self
+            .render_context_menu(window, cx)
+            .map(IntoElement::into_any_element);
+
+        let body_width = Some(self.agent_terminal.workshop.scroll.bounds().size.width)
+            .filter(|w| *w > px(0.0))
+            .unwrap_or_else(|| {
+                let sidebar_w = if self.agent_terminal.workshop.sidebar_open {
+                    SIDEBAR_WIDTH
+                } else {
+                    px(0.0)
+                };
+                (window.viewport_size().width - sidebar_w).max(px(320.0))
+            });
+        let column = transcript_width(body_width, spacing.xxl);
 
         let titlebar = self.render_workshop_titlebar(window, is_ja, cx);
         let sidebar = self
@@ -1146,8 +1303,8 @@ impl AurisApp {
             .workshop
             .sidebar_open
             .then(|| self.render_workshop_sidebar(is_ja, cx));
-        let stream = self.render_workshop_stream(is_ja, cx);
-        let composer = self.render_workshop_composer(window, is_ja, cx);
+        let stream = self.render_workshop_stream(column, is_ja, cx);
+        let composer = self.render_workshop_composer(window, column, is_ja, cx);
 
         div()
             .id("cli-workshop-root")
@@ -1162,6 +1319,12 @@ impl AurisApp {
             .text_sm()
             .track_focus(&self.focus)
             .key_context(self.window_context())
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.menu_key(event, window, cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::actions::OpenSettings, _, cx| {
                     this.open_settings(cx);
@@ -1206,8 +1369,9 @@ impl AurisApp {
                             .child(composer),
                     ),
             )
-            .children(crate::titlebar::resize_handles(window))
+            .children(menu)
             .children(prompt)
+            .children(crate::titlebar::resize_handles(window))
             .into_any_element()
     }
 
@@ -1249,25 +1413,28 @@ impl AurisApp {
         crate::titlebar::bar(
             window,
             theme,
-            crate::titlebar::Parts::new("song-workshop-title", self.t(Key::WorkshopTitle))
-                .leading(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(
-                            div()
-                                .debug_selector(|| "song-back".to_owned())
-                                .child(back_btn),
-                        )
-                        .child(threads_btn),
-                )
-                .trailing(
-                    div()
-                        .pr(px(6.0))
-                        .debug_selector(|| "workshop-open-editor".to_owned())
-                        .child(editor_btn),
-                ),
+            crate::titlebar::Parts::new(
+                "song-workshop-title",
+                title_of(self.t(Key::WorkshopTitle)),
+            )
+            .leading(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .debug_selector(|| "song-back".to_owned())
+                            .child(back_btn),
+                    )
+                    .child(threads_btn),
+            )
+            .trailing(
+                div()
+                    .pr(px(6.0))
+                    .debug_selector(|| "workshop-open-editor".to_owned())
+                    .child(editor_btn),
+            ),
             crate::titlebar::controls(
                 window,
                 theme,
@@ -1296,15 +1463,12 @@ impl AurisApp {
             .map(|s| s.threads.iter().filter(|t| !t.archived).cloned().collect())
             .unwrap_or_default();
 
-        let new_label = if is_ja {
-            "+ 新しい曲"
-        } else {
-            "+ New Song"
-        };
+        let new_label = if is_ja { "新しい曲" } else { "New Song" };
         let mut list = div()
             .id("workshop-thread-list")
             .flex_1()
             .min_h_0()
+            .w_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
@@ -1325,23 +1489,24 @@ impl AurisApp {
                 div()
                     .id(("workshop-thread", idx))
                     .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
                     .px(px(8.0))
-                    .py(px(5.0))
+                    .py(px(6.0))
                     .rounded(px(5.0))
                     .bg(if selected {
                         theme.accent_soft
                     } else {
                         gpui::transparent_black()
                     })
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(if selected {
                         theme.accent_text
                     } else {
                         theme.text_muted
                     })
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.surface_hover))
                     .on_mouse_down(
@@ -1354,54 +1519,55 @@ impl AurisApp {
                             cx.notify();
                         }),
                     )
-                    .child(title),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(title),
+                    ),
             );
         }
 
         div()
             .id("workshop-sidebar")
-            .w(px(210.0))
+            .w(SIDEBAR_WIDTH)
             .flex_shrink_0()
             .h_full()
-            .p(px(8.0))
+            .p(px(10.0))
             .bg(theme.surface_raised)
             .border_r_1()
             .border_color(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .child(
-                div()
-                    .id("workshop-new-thread")
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(theme.accent)
-                    .text_color(theme.text_on_accent)
-                    .text_size(px(11.5))
-                    .text_center()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
+                div().w_full().flex_shrink_0().child(
+                    Button::new("workshop-new-thread", new_label)
+                        .primary()
+                        .icon(IconName::Plus)
+                        .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(runtime) = &this.agent_terminal.workshop.runtime {
                                 runtime.send(WorkshopCommand::NewThread);
                             }
-                            cx.stop_propagation();
                             cx.notify();
-                        }),
-                    )
-                    .child(new_label),
+                        })),
+                ),
             )
             .child(list)
     }
 
     fn render_workshop_stream(
         &self,
+        column: Pixels,
         is_ja: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
+        let spacing = theme.atelier.spacing;
+        let shape = theme.atelier.shape;
         let snapshot = self.agent_terminal.workshop.snapshot.as_ref();
         let startup_error = self.agent_terminal.workshop.startup_error.clone();
         let runtime_error = snapshot.and_then(|s| s.error.clone());
@@ -1410,25 +1576,27 @@ impl AurisApp {
             .map(|s| s.document.thread_id.clone())
             .unwrap_or_default();
 
-        let mut column = div()
-            .w_full()
-            .max_w(px(1160.0))
+        let mut transcript = div()
+            .debug_selector(|| "song-workshop-transcript".into())
+            .w(column)
             .mx_auto()
-            .px(px(20.0))
-            .py(px(16.0))
+            .py(spacing.lg)
             .flex()
             .flex_col()
-            .gap(px(14.0));
+            .gap(spacing.xl);
 
         if let Some(err) = startup_error.or(runtime_error) {
-            column = column.child(
+            transcript = transcript.child(
                 div()
-                    .p(px(10.0))
-                    .rounded(px(6.0))
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .p(spacing.md)
+                    .rounded(shape.radius_md)
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.danger)
-                    .text_size(px(11.5))
+                    .text_size(theme.atelier.typography.size_sm)
                     .text_color(theme.danger)
                     .child(err),
             );
@@ -1439,7 +1607,6 @@ impl AurisApp {
 
         if !has_messages && !has_rounds {
             let cli_name = cli_short_label(self.agent_terminal.selected_cli);
-            let count = self.agent_terminal.workshop.candidate_count;
             let heading = if is_ja {
                 "複数の候補曲を聴き比べながら作る AI ワークショップ"
             } else {
@@ -1447,35 +1614,41 @@ impl AurisApp {
             };
             let body = if is_ja {
                 format!(
-                    "下のチャットで作りたい曲のイメージを相談すると、ディレクターが {count} つの方向性を起案し、{cli_name} CLI サブエージェントが並列で候補曲を作曲します。各候補カードではライブターミナル表示と途中経過プレイヤー＆ミニタイムラインで聴き比べ、気に入った案をエディターへ採用できます。"
+                    "下のチャットで作りたい曲のイメージを相談すると、ディレクターがリクエストに応じた方向性を起案し、{cli_name} CLI サブエージェントが並列で候補曲を作曲します。各候補カードではライブターミナル表示と途中経過プレイヤー＆ミニタイムラインで聴き比べ、気に入った案をエディターへ採用できます。"
                 )
             } else {
                 format!(
-                    "Describe your song below. The director plans {count} distinct creative directions and spawns parallel {cli_name} CLI subagents. Watch each candidate's live terminal, audition work-in-progress mixes and mini-timelines side by side, then adopt your favorite into the DAW editor."
+                    "Describe your song below. The director plans creative directions tailored to your request and spawns parallel {cli_name} CLI subagents. Watch each candidate's live terminal, audition work-in-progress mixes and mini-timelines side by side, then adopt your favorite into the DAW editor."
                 )
             };
-            column = column.child(
+            transcript = transcript.child(
                 div()
                     .id("workshop-welcome-card")
                     .debug_selector(|| "workshop-welcome-card".to_owned())
-                    .mt(px(24.0))
-                    .p(px(18.0))
-                    .rounded(px(10.0))
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .mt(spacing.lg)
+                    .p(spacing.lg)
+                    .rounded(shape.radius_lg)
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.border_subtle)
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(spacing.sm)
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .flex_shrink_0()
+                            .text_size(theme.atelier.typography.size_lg)
+                            .font_weight(theme.atelier.typography.heading_weight)
                             .text_color(theme.text)
                             .child(heading),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .flex_shrink_0()
+                            .text_size(theme.atelier.typography.size_md)
                             .text_color(theme.text_muted)
                             .child(body),
                     ),
@@ -1484,69 +1657,79 @@ impl AurisApp {
             let msg_count = snap.document.messages.len();
             for (msg_idx, msg) in snap.document.messages.iter().enumerate() {
                 let is_last = msg_idx + 1 == msg_count;
-                let bubble = if msg.user {
-                    div().w_full().flex().justify_end().child(
-                        div()
-                            .max_w(px(720.0))
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .rounded(px(10.0))
-                            .bg(theme.accent_soft)
-                            .text_color(theme.text)
-                            .text_size(px(12.5))
-                            .child(msg.text.clone()),
-                    )
-                } else {
-                    let mut reply_box = div()
+                let entry = crate::ui::agent_messages::workshop_message(
+                    ("song-workshop-message", msg_idx),
+                    msg.user,
+                    msg.text.clone(),
+                );
+                let message_block = if msg.user {
+                    div()
+                        .debug_selector(move || format!("workshop-message-row-{msg_idx}"))
                         .w_full()
-                        .max_w(px(780.0))
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .rounded(px(10.0))
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .child(entry)
+                } else {
+                    div()
+                        .debug_selector(move || format!("workshop-message-row-{msg_idx}"))
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .px(spacing.lg)
+                        .py(spacing.md)
+                        .rounded(shape.radius_lg)
                         .bg(theme.surface_raised)
                         .border_1()
                         .border_color(theme.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(theme.text)
-                                .child(msg.text.clone()),
-                        );
-
-                    if is_last
-                        && !planning
-                        && let Some(card) = &msg.choices
-                    {
-                        reply_box = reply_box.child(
-                            self.render_workshop_choices(&thread_id, msg_idx, card, is_ja, cx),
-                        );
-                    }
-                    div().w_full().flex().justify_start().child(reply_box)
+                        .child(entry)
                 };
-                column = column.child(bubble);
+                transcript = transcript.child(message_block);
+
+                if !msg.user
+                    && is_last
+                    && !planning
+                    && let Some(card) = &msg.choices
+                {
+                    transcript = transcript.child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .flex_shrink_0()
+                            .px(spacing.lg)
+                            .py(spacing.md)
+                            .rounded(shape.radius_lg)
+                            .bg(theme.surface_raised)
+                            .border_1()
+                            .border_color(theme.border_subtle)
+                            .child(
+                                self.render_workshop_choices(&thread_id, msg_idx, card, is_ja, cx),
+                            ),
+                    );
+                }
 
                 // Render any candidate rounds attached right after this message.
-                for round in snap
+                for (round_idx, round) in snap
                     .document
                     .rounds
                     .iter()
-                    .filter(|r| r.after_message == msg_idx + 1)
+                    .enumerate()
+                    .filter(|(_, r)| r.after_message == msg_idx + 1)
                 {
-                    column = column.child(self.render_workshop_round(snap, round, is_ja, cx));
+                    transcript = transcript
+                        .child(self.render_workshop_round(snap, round_idx, round, is_ja, cx));
                 }
             }
 
             // Catch any rounds whose `after_message` sits at 0 or past `messages.len()`.
-            for round in snap
+            for (round_idx, round) in snap
                 .document
                 .rounds
                 .iter()
-                .filter(|r| r.after_message == 0 || r.after_message > msg_count)
+                .enumerate()
+                .filter(|(_, r)| r.after_message == 0 || r.after_message > msg_count)
             {
-                column = column.child(self.render_workshop_round(snap, round, is_ja, cx));
+                transcript =
+                    transcript.child(self.render_workshop_round(snap, round_idx, round, is_ja, cx));
             }
         }
 
@@ -1556,15 +1739,18 @@ impl AurisApp {
             } else {
                 "Director is planning candidate directions…"
             };
-            column = column.child(
+            transcript = transcript.child(
                 div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(8.0))
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .px(spacing.lg)
+                    .py(spacing.md)
+                    .rounded(shape.radius_lg)
                     .bg(theme.surface_raised)
                     .border_1()
                     .border_color(theme.border_subtle)
-                    .text_size(px(12.0))
+                    .text_size(theme.atelier.typography.size_sm)
                     .text_color(theme.text_muted)
                     .child(label),
             );
@@ -1578,7 +1764,13 @@ impl AurisApp {
             .w_full()
             .overflow_y_scroll()
             .track_scroll(&self.agent_terminal.workshop.scroll)
-            .child(column)
+            .child(
+                div().w_full().px(spacing.xxl).child(
+                    atelier::SelectionScope::new("song-workshop-selection")
+                        .scroll(&self.agent_terminal.workshop.scroll)
+                        .child(transcript),
+                ),
+            )
     }
 
     fn render_workshop_choices(
@@ -1638,7 +1830,7 @@ impl AurisApp {
                                         tid.clone(),
                                         msg_idx,
                                         vec![opt_idx],
-                                        Box::new(this.settings.agent.clone()),
+                                        Box::new(this.agent_terminal.workshop.preferences.clone()),
                                     ));
                                 }
                                 this.agent_terminal.workshop.choice_picks = None;
@@ -1705,7 +1897,7 @@ impl AurisApp {
                                         tid.clone(),
                                         msg_idx,
                                         chosen.clone(),
-                                        Box::new(this.settings.agent.clone()),
+                                        Box::new(this.agent_terminal.workshop.preferences.clone()),
                                     ));
                                 }
                                 this.agent_terminal.workshop.choice_picks = None;
@@ -1723,16 +1915,22 @@ impl AurisApp {
     fn render_workshop_round(
         &self,
         snapshot: &Snapshot,
+        round_idx: usize,
         round: &auris_session::workshop::Round,
         is_ja: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let spacing = self.theme.atelier.spacing;
         let mut grid = div()
+            .id(("song-candidates", round_idx))
+            .debug_selector(move || format!("song-candidates-{round_idx}"))
             .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .overflow_x_scroll()
             .flex()
-            .flex_wrap()
             .items_start()
-            .gap(px(12.0));
+            .gap(spacing.md);
         for candidate in &round.candidates {
             grid = grid.child(self.render_workshop_candidate_card(snapshot, candidate, is_ja, cx));
         }
@@ -1893,8 +2091,10 @@ impl AurisApp {
 
         let header = div()
             .w_full()
+            .min_w_0()
+            .flex_shrink_0()
             .flex()
-            .items_center()
+            .items_start()
             .justify_between()
             .gap(px(6.0))
             .child(
@@ -1902,19 +2102,23 @@ impl AurisApp {
                     .flex_1()
                     .min_w_0()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .min_w_0()
+                            .text_size(theme.atelier.typography.size_md)
+                            .font_weight(theme.atelier.typography.heading_weight)
                             .text_color(theme.text)
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(candidate.direction.title.clone()),
+                            .child(atelier::SelectableText::new(
+                                SharedString::from(format!("workshop-title-{id}")),
+                                candidate.direction.title.clone(),
+                            )),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .px(px(6.0))
                             .py(px(1.0))
                             .rounded_full()
@@ -1931,6 +2135,7 @@ impl AurisApp {
         let player_bar = div()
             .id(("workshop-cand-player", id as usize))
             .w_full()
+            .flex_shrink_0()
             .px(px(8.0))
             .py(px(6.0))
             .rounded(px(6.0))
@@ -2297,6 +2502,7 @@ impl AurisApp {
 
         let footer = div()
             .w_full()
+            .flex_shrink_0()
             .pt(px(2.0))
             .flex()
             .flex_wrap()
@@ -2309,29 +2515,32 @@ impl AurisApp {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .when(ready && self.settings.agent.is_configured(), |row| {
-                        row.child(
-                            div()
-                                .id(("workshop-continue", id as usize))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .border_1()
-                                .border_color(theme.border_subtle)
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.workshop_select_to_continue(id, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(continue_label),
-                        )
-                    })
+                    .when(
+                        ready && self.agent_terminal.workshop.preferences.is_configured(),
+                        |row| {
+                            row.child(
+                                div()
+                                    .id(("workshop-continue", id as usize))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(theme.border_subtle)
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.workshop_select_to_continue(id, cx);
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                                    .child(continue_label),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .id(("workshop-adopt", id as usize))
@@ -2367,30 +2576,44 @@ impl AurisApp {
             .id(("workshop-card", id as usize))
             .debug_selector(move || format!("workshop-card-{id}"))
             .flex_1()
-            .min_w(px(340.0))
-            .p(px(12.0))
-            .rounded(px(10.0))
+            .min_w(px(300.0))
+            .flex_shrink_0()
+            .p(theme.atelier.spacing.md)
+            .rounded(theme.atelier.shape.radius_lg)
             .bg(theme.surface_raised)
             .border_1()
-            .border_color(theme.border_subtle)
+            .border_color(if running {
+                theme.accent.opacity(0.45)
+            } else {
+                theme.border_subtle
+            })
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(theme.atelier.spacing.sm)
             .child(header)
             .when(!candidate.direction.description.trim().is_empty(), |card| {
                 card.child(
                     div()
-                        .text_size(px(11.5))
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .text_size(theme.atelier.typography.size_sm)
                         .text_color(theme.text_muted)
-                        .child(candidate.direction.description.clone()),
+                        .child(atelier::SelectableText::new(
+                            SharedString::from(format!("workshop-concept-{id}")),
+                            candidate.direction.description.clone(),
+                        )),
                 )
             })
             .child(player_bar)
-            .children(mini_timeline_el)
-            .children(terminal_section)
+            .children(mini_timeline_el.map(|el| el.flex_shrink_0()))
+            .children(terminal_section.map(|el| el.flex_shrink_0()))
             .when_some(error, |card, err| {
                 card.child(
                     div()
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
                         .px(px(8.0))
                         .py(px(5.0))
                         .rounded(px(5.0))
@@ -2406,27 +2629,53 @@ impl AurisApp {
     fn render_workshop_composer(
         &self,
         window: &Window,
+        column: Pixels,
         is_ja: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
-        let count = self.agent_terminal.workshop.candidate_count;
-        let has_director = self.settings.agent.is_configured();
+        let spacing = theme.atelier.spacing;
+        let prefs = &self.agent_terminal.workshop.preferences;
         let draft = self.agent_terminal.workshop.chat_draft.clone();
-        let can_send = !draft.trim().is_empty();
+        let busy = self.agent_terminal.workshop.busy();
         let planning = self
             .agent_terminal
             .workshop
             .snapshot
             .as_ref()
             .is_some_and(|s| s.planning);
-        let any_running = !self.agent_terminal.workshop.runners.is_empty()
-            && self
-                .agent_terminal
-                .workshop
-                .runners
-                .values()
-                .any(|r| !r.finalized);
+        let can_send = !draft.trim().is_empty() && !planning && prefs.is_configured();
+        let fetching_models = self.agent_terminal.workshop.model_receiver.is_some();
+
+        let model_label = self
+            .agent_terminal
+            .workshop
+            .models
+            .iter()
+            .find(|m| m.matches(prefs))
+            .map(|m| m.label())
+            .unwrap_or_else(|| {
+                if !prefs.model.is_empty() {
+                    let conn = auris_agent::ModelConnection::from_preferences(prefs);
+                    format!("{} ({})", prefs.model, conn.label())
+                } else if fetching_models {
+                    self.t(Key::AgentModelsFetching).to_string()
+                } else {
+                    self.t(Key::AgentChooseModel).to_string()
+                }
+            });
+
+        let subagent_label = if is_ja {
+            format!(
+                "サブエージェント: {}",
+                cli_short_label(self.agent_terminal.selected_cli)
+            )
+        } else {
+            format!(
+                "Subagent: {}",
+                cli_short_label(self.agent_terminal.selected_cli)
+            )
+        };
 
         let input_el = self.agent_terminal.workshop.chat_input.as_ref().map(|mi| {
             let focused = mi.is_focused(window);
@@ -2444,312 +2693,109 @@ impl AurisApp {
                 .child(input)
         });
 
-        let send_label = if has_director {
-            if is_ja {
-                "相談して作成"
-            } else {
-                "Send to Director"
-            }
-        } else if is_ja {
-            "直接生成"
-        } else {
-            "Generate"
-        };
-        let direct_label = if is_ja {
-            format!("直接 {count} 案を作る")
-        } else {
-            format!("Direct {count} Takes")
-        };
+        let model_dropdown = div()
+            .min_w_0()
+            .max_w(px(360.0))
+            .overflow_hidden()
+            .debug_selector(|| "workshop-model".to_owned())
+            .child(
+                Button::new("workshop-model", model_label)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .icon_after(IconName::ChevronDown)
+                    .disabled(busy)
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                        this.workshop_model_menu(event.position());
+                        cx.notify();
+                    })),
+            );
 
-        let mut bar = div()
+        let subagent_dropdown = div()
+            .min_w_0()
+            .flex_shrink_0()
+            .debug_selector(|| "workshop-subagent-cli".to_owned())
+            .child(
+                Button::new("workshop-subagent-cli", subagent_label)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .icon_after(IconName::ChevronDown)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.workshop_subagent_cli_menu(event.position(), is_ja);
+                        cx.notify();
+                    })),
+            );
+
+        let settings_btn = Button::icon_only("workshop-model-settings", IconName::Settings)
+            .ghost()
+            .size(ControlSize::Small)
+            .tooltip(self.t(Key::AgentConfigure))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.open_settings_tab(SettingsTab::Agent, cx);
+            }));
+
+        let stop_btn = busy.then(|| {
+            Button::new("workshop-stop-all", self.t(Key::WorkshopCancel))
+                .ghost()
+                .size(ControlSize::Small)
+                .icon(IconName::Stop)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.workshop_stop_candidate(None, cx);
+                }))
+        });
+
+        let send_btn = div().debug_selector(|| "workshop-send".to_owned()).child(
+            Button::new("workshop-send", self.t(Key::WorkshopSend))
+                .primary()
+                .size(ControlSize::Small)
+                .disabled(!can_send)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.workshop_submit_chat(cx);
+                })),
+        );
+
+        let controls_row = div()
             .w_full()
-            .max_w(px(1160.0))
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(spacing.xs)
+            .child(model_dropdown)
+            .child(subagent_dropdown)
+            .child(settings_btn)
+            .child(div().flex_1())
+            .children(stop_btn)
+            .child(send_btn);
+
+        let notice = cloud_notice(prefs, self.language());
+        let model_error = self.agent_terminal.workshop.model_error.clone();
+
+        let bar = div()
+            .w(column)
             .mx_auto()
-            .px(px(20.0))
-            .py(px(10.0))
+            .py(spacing.sm)
             .flex()
             .flex_col()
-            .gap(px(6.0));
-
-        // Subagent CLI picker and parallel candidate count right above the composer input.
-        let selected_cli = self.agent_terminal.selected_cli;
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        let mut cli_pills = div().flex().items_center().flex_wrap().gap(px(4.0)).child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_faint)
-                .pr(px(2.0))
-                .child(if is_ja {
-                    "候補サブエージェント:"
-                } else {
-                    "Subagent CLI:"
-                }),
-        );
-        for cli in EMBEDDED_CLI_AGENTS {
-            let active = cli == selected_cli;
-            let available = is_cli_available(cli, paths);
-            let label = cli_short_label(cli);
-            cli_pills = cli_pills.child(
-                div()
-                    .id(SharedString::from(format!("workshop-cli-{label}")))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(if active {
-                        theme.accent
-                    } else {
-                        theme.border_subtle
-                    })
-                    .bg(if active {
-                        theme.accent_soft
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_size(px(10.5))
-                    .text_color(if !available {
-                        theme.text_faint
-                    } else if active {
-                        theme.accent_text
-                    } else {
-                        theme.text_muted
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.agent_terminal.selected_cli = cli;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(label),
-            );
-        }
-        let count_picker = div()
-            .flex()
-            .items_center()
-            .gap(px(3.0))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_faint)
-                    .pr(px(2.0))
-                    .child(if is_ja {
-                        "並列候補:"
-                    } else {
-                        "Candidates:"
-                    }),
-            )
-            .children([2usize, 3usize].into_iter().map(|n| {
-                let active = count == n;
-                let text = if is_ja {
-                    format!("{n}案")
-                } else {
-                    format!("{n} takes")
-                };
-                div()
-                    .id(("workshop-count", n))
-                    .debug_selector(move || format!("workshop-count-{n}"))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(if active {
-                        theme.accent
-                    } else {
-                        theme.border_subtle
-                    })
-                    .bg(if active {
-                        theme.accent_soft
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_size(px(10.5))
-                    .text_color(if active {
-                        theme.accent_text
-                    } else {
-                        theme.text_muted
-                    })
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.agent_terminal.workshop.candidate_count = n;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(text)
-            }));
-        bar = bar.child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(cli_pills)
-                .child(count_picker),
-        );
-
-        if !has_director {
-            let hint = if is_ja {
-                "ディレクター相談モデルが未設定です。そのまま下のボタンで並列 CLI サブエージェントから直接 2〜3 案を作成できます。"
-            } else {
-                "No director model configured yet — you can still launch 2–3 parallel CLI subagents directly below, or configure one in Settings."
-            };
-            bar = bar.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_faint)
-                            .child(hint),
-                    )
-                    .child(
-                        div()
-                            .id("workshop-open-settings")
-                            .px(px(7.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .border_1()
-                            .border_color(theme.border_subtle)
-                            .text_size(px(10.5))
-                            .text_color(theme.text_muted)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.open_settings(cx);
-                                    cx.stop_propagation();
-                                    cx.notify();
-                                }),
-                            )
-                            .child(if is_ja {
-                                "設定を開く"
-                            } else {
-                                "Open Settings"
-                            }),
-                    ),
-            );
-        }
-
-        let mut controls = div().flex().items_center().gap(px(6.0));
-        if has_director {
-            controls = controls.child(
-                div()
-                    .id("workshop-direct-compose")
-                    .debug_selector(|| "workshop-direct-compose".to_owned())
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .text_size(px(11.5))
-                    .text_color(if can_send {
-                        theme.text_muted
-                    } else {
-                        theme.text_faint
-                    })
-                    .when(can_send, |el| {
-                        el.cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    let text = this.agent_terminal.workshop.chat_draft.clone();
-                                    this.workshop_start_direct_round(text, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                    })
-                    .child(direct_label),
-            );
-        }
-
-        if planning || any_running {
-            controls = controls.child(
-                div()
-                    .id("workshop-stop-all")
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.danger)
-                    .text_size(px(11.5))
-                    .text_color(theme.danger)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.workshop_stop_candidate(None, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(if is_ja { "すべて停止" } else { "Stop All" }),
-            );
-        }
-
-        controls = controls.child(
-            div()
-                .id("workshop-send")
-                .debug_selector(|| "workshop-send".to_owned())
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .bg(if can_send && !planning {
-                    theme.accent
-                } else {
-                    theme.surface_sunken
-                })
-                .text_size(px(11.5))
-                .text_color(if can_send && !planning {
-                    theme.text_on_accent
-                } else {
-                    theme.text_faint
-                })
-                .when(can_send && !planning, |el| {
-                    el.cursor_pointer().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.workshop_submit_chat(cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                })
-                .child(send_label),
-        );
-
-        bar = bar.child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().flex_1().min_w_0().children(input_el))
-                .child(controls),
-        );
+            .gap(spacing.xs)
+            .child(div().w_full().min_w_0().children(input_el))
+            .children(notice)
+            .child(controls_row)
+            .when_some(model_error, |col, err| {
+                col.child(
+                    div()
+                        .w_full()
+                        .text_size(theme.atelier.typography.size_xs)
+                        .text_color(theme.danger)
+                        .child(err),
+                )
+            });
 
         div()
             .id("workshop-composer")
             .debug_selector(|| "workshop-composer".to_owned())
             .w_full()
             .flex_shrink_0()
+            .px(spacing.xxl)
             .bg(theme.surface_raised)
             .border_t_1()
             .border_color(theme.border_subtle)
@@ -2761,25 +2807,18 @@ impl AurisApp {
 mod tests {
     use super::*;
     use crate::harness::{click, open, paint};
+    use auris_session::workshop::{Candidate, Direction, Message, Round};
 
     #[test]
-    fn format_clock_and_seconds_for_x_clamp_cleanly() {
+    fn format_clock_title_of_and_seconds_for_x_work_cleanly() {
         assert_eq!(format_clock(-1.0), "00:00");
         assert_eq!(format_clock(65.4), "01:05");
+        assert_eq!(title_of("AIワークショップ..."), "AIワークショップ");
+        assert_eq!(title_of("AI Workshop…"), "AI Workshop");
         let bounds = Bounds::new(point(px(10.0), px(0.0)), size(px(200.0), px(10.0)));
         assert_eq!(seconds_for_x(px(0.0), bounds, 30.0), 0.0);
         assert_eq!(seconds_for_x(px(110.0), bounds, 30.0), 15.0);
         assert_eq!(seconds_for_x(px(300.0), bounds, 30.0), 30.0);
-    }
-
-    #[test]
-    fn direct_directions_default_to_two_or_three_distinct_angles() {
-        let two = build_direct_directions("upbeat chiptune", 2, false);
-        assert_eq!(two.len(), 2);
-        assert_ne!(two[0].title, two[1].title);
-        let three = build_direct_directions("夏の終わりのJ-POP", 3, true);
-        assert_eq!(three.len(), 3);
-        assert!(three[2].instructions.contains("夏の終わりのJ-POP"));
     }
 
     #[gpui::test]
@@ -2804,15 +2843,38 @@ mod tests {
 
         app.read_with(cx, |this, _| {
             assert!(this.agent_terminal.workshop.active);
-            assert_eq!(this.agent_terminal.workshop.candidate_count, 3);
         });
         assert!(cx.debug_bounds("cli-workshop-root").is_some());
         assert!(cx.debug_bounds("workshop-composer").is_some());
+        assert!(cx.debug_bounds("workshop-model").is_some());
+        assert!(cx.debug_bounds("workshop-subagent-cli").is_some());
 
-        // Switch candidate count to 2 takes and start a direct parallel round.
-        click("workshop-count-2", cx);
-        app.update(cx, |this, cx| {
-            this.workshop_start_direct_round("Bright synthwave intro".into(), cx);
+        // Start a director-decided 2-candidate external round.
+        app.update(cx, |this, _| {
+            let directions = vec![
+                Direction {
+                    title: "Take A".into(),
+                    description: "Melodic synthwave".into(),
+                    instructions: "Compose take A".into(),
+                    sources: Vec::new(),
+                    inputs: Vec::new(),
+                    protected_tracks: Vec::new(),
+                },
+                Direction {
+                    title: "Take B".into(),
+                    description: "Driving bassline".into(),
+                    instructions: "Compose take B".into(),
+                    sources: Vec::new(),
+                    inputs: Vec::new(),
+                    protected_tracks: Vec::new(),
+                },
+            ];
+            this.agent_terminal.workshop.runtime.as_ref().unwrap().send(
+                WorkshopCommand::StartExternalRound {
+                    user_message: "Bright synthwave intro".into(),
+                    directions,
+                },
+            );
         });
 
         // Wait briefly for the background workshop thread to publish the external_pending round.
@@ -2865,6 +2927,193 @@ mod tests {
                     .iter()
                     .any(|t| t.name == "Workshop Lead")
             );
+        });
+    }
+
+    #[gpui::test]
+    fn workshop_messages_do_not_overlap_cards_and_support_selection_copy(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx) = open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.open_cli_workshop(window, cx);
+                let mut doc = auris_session::workshop::Document::default();
+                doc.messages.push(Message {
+                    user: true,
+                    text: "内蔵音源のピアノだけでクラシックっぽい曲を作ってみて。".into(),
+                    attachments: Vec::new(),
+                    references: Vec::new(),
+                    choices: None,
+                });
+                doc.messages.push(Message {
+                    user: false,
+                    text: "内蔵音源のピアノだけを使ったクラシック調の独奏曲を、時代感や表現の異なる3つの方向性で制作します。\n\n1. 黄昏のノクターン — ロマン派風の叙情的な夜想曲。柔らかな分散和音の上を歌うように流れる旋律と、情熱的に高揚する中間部のコントラストを味わえる一曲です。\n2. 陽だまりのソナチネ — モーツァルト風の明るく端正な古典派ソナチネ。軽快な伴奏と歯切れよい旋律で明快に聴かせます。\n3. 嵐の夜のプレリュード — ベートーヴェン風の劇的な短調ピアノ独奏曲。重厚な低音のうねりと緊迫した動機から嵐のように高揚します。".into(),
+                    attachments: Vec::new(),
+                    references: Vec::new(),
+                    choices: None,
+                });
+                doc.rounds.push(Round {
+                    after_message: 2,
+                    candidates: (1u64..=3)
+                        .map(|id| Candidate {
+                            id,
+                            parent: None,
+                            ready: true,
+                            error: None,
+                            direction: Direction {
+                                title: format!("Candidate {id}"),
+                                description: format!("Description for candidate {id}"),
+                                instructions: "Compose".into(),
+                                sources: Vec::new(),
+                                inputs: Vec::new(),
+                                protected_tracks: Vec::new(),
+                            },
+                            feedback: None,
+                            tools: Default::default(),
+                            production: Default::default(),
+                            recoveries: 0,
+                            issues: Vec::new(),
+                        })
+                        .collect(),
+                });
+                this.agent_terminal.workshop.snapshot = Some(Snapshot {
+                    document: doc,
+                    threads: Vec::new(),
+                    preferences: Default::default(),
+                    planning: false,
+                    progress: Default::default(),
+                    status: Default::default(),
+                    running_since: Default::default(),
+                    live_timings: Default::default(),
+                    tool_failures: Default::default(),
+                    previews: Default::default(),
+                    preview_errors: Default::default(),
+                    candidates: Default::default(),
+                    checkpoints: Default::default(),
+                    working: Default::default(),
+                    composition: Default::default(),
+                    handled: 0,
+                    external_pending: Default::default(),
+                    error: None,
+                });
+            });
+        });
+        paint(&app, cx);
+
+        // Director reply must sit strictly above every candidate card (no vertical overlap).
+        let msg_bounds = cx
+            .debug_bounds("workshop-message-row-1")
+            .expect("director message row drawn");
+        for selector in ["workshop-card-1", "workshop-card-2", "workshop-card-3"] {
+            let card_bounds = cx.debug_bounds(selector).expect("candidate card drawn");
+            assert!(
+                msg_bounds.bottom() <= card_bounds.top(),
+                "director message bottom {:?} overlapped {selector} top {:?}",
+                msg_bounds.bottom(),
+                card_bounds.top()
+            );
+        }
+
+        // Selecting a user message and dragging into the director reply copies both on secondary-c.
+        let from = cx
+            .debug_bounds("song-workshop-message-0-text")
+            .expect("user message text drawn");
+        let to = (0..8)
+            .rev()
+            .find_map(|n| cx.debug_bounds(format!("song-workshop-message-1-block-{n}").leak()))
+            .expect("director answer block drawn");
+        let start = from.origin + point(px(0.5), px(0.5));
+        let end = to.bottom_right() - point(px(0.5), px(0.5));
+        crate::harness::press(cx, start);
+        paint(&app, cx);
+        crate::harness::drag_to(cx, end);
+        paint(&app, cx);
+        crate::harness::release(cx, end);
+        paint(&app, cx);
+        cx.simulate_keystrokes("secondary-c");
+        cx.update(|_, cx| {
+            let copied = cx
+                .read_from_clipboard()
+                .and_then(|c| c.text())
+                .unwrap_or_default();
+            assert!(
+                copied.contains("内蔵音源のピアノだけでクラシックっぽい曲を作ってみて。"),
+                "copied text should contain user message: {copied:?}"
+            );
+            assert!(
+                copied.contains("黄昏のノクターン") && copied.contains("嵐の夜のプレリュード"),
+                "copied text should contain director reply: {copied:?}"
+            );
+        });
+
+        // Candidate card titles are also selectable and copyable.
+        crate::harness::select_text(&app, cx, "workshop-title-1");
+        cx.simulate_keystrokes("secondary-c");
+        cx.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+                Some("Candidate 1")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn workshop_model_and_subagent_dropdowns_update_selection_and_persist(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx) = open(cx);
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| {
+                this.open_cli_workshop(window, cx);
+                this.agent_terminal.workshop.models = vec![
+                    ModelOption {
+                        name: "claude-opus".into(),
+                        display_name: Some("Claude Opus".into()),
+                        connection: Some(auris_agent::ModelConnection {
+                            backend: "claude".into(),
+                            provider: "ollama".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    ModelOption {
+                        name: "gpt-5".into(),
+                        display_name: Some("GPT-5".into()),
+                        connection: Some(auris_agent::ModelConnection {
+                            backend: "codex".into(),
+                            provider: "ollama".into(),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ];
+            });
+        });
+        paint(&app, cx);
+
+        click("workshop-model", cx);
+        paint(&app, cx);
+        crate::harness::choose(&app, cx, &MenuCommand::WorkshopModel(1));
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.agent_terminal.workshop.preferences.model, "gpt-5");
+            assert_eq!(this.agent_terminal.workshop.preferences.backend, "codex");
+            assert_eq!(this.settings.agent.model, "gpt-5");
+            assert_eq!(this.settings.agent.backend, "codex");
+            assert_eq!(this.settings_baseline.borrow().agent.model, "gpt-5");
+        });
+
+        click("workshop-subagent-cli", cx);
+        paint(&app, cx);
+        crate::harness::choose(
+            &app,
+            cx,
+            &MenuCommand::WorkshopSubagentCli(ExternalAgentApp::CodexCli),
+        );
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.agent_terminal.selected_cli, ExternalAgentApp::CodexCli);
         });
     }
 

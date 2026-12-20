@@ -14,7 +14,11 @@ mod about;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop only uses the settings-window helpers.
 #[allow(dead_code)]
 pub(crate) mod agent_limits;
+// Shared with `crates/auris-mobile` via `#[path]`; desktop uses Atelier message bubbles in AI Workshop.
+#[allow(dead_code)]
+pub(crate) mod agent_messages;
 pub(crate) mod agent_terminal;
+// Shared with `crates/auris-mobile` via `#[path]`; desktop uses model discovery/formatting in AI Workshop.
 pub mod analyser;
 pub mod arrangement;
 mod arrangement_paint;
@@ -68,6 +72,9 @@ pub mod mixer;
 pub(crate) mod mixer_graph;
 mod mixer_note_ui;
 mod mixer_routing_ui;
+#[allow(dead_code)]
+#[path = "agent_chat/model_search.rs"]
+pub(crate) mod model_search;
 pub(crate) mod music_analysis;
 mod music_analysis_ui;
 pub(crate) mod note_snap;
