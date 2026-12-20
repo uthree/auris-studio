@@ -15,6 +15,7 @@ pub(crate) mod agent_limits;
 mod agent_messages;
 mod agent_selection;
 mod agent_stream;
+pub(crate) mod agent_terminal;
 mod agent_tool_events;
 mod agent_transcript;
 mod agent_usage;

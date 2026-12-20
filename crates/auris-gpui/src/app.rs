@@ -1816,6 +1816,8 @@ pub struct AurisApp {
     pub(crate) timbre_search_input: crate::ui::text_input::MirroredInput,
     /// The agent panel: its transcript, its fields, and the child process behind them.
     pub(crate) agent_chat: crate::ui::agent_chat::AgentChat,
+    /// Desktop embedded CLI terminal tabs inside the Agent panel.
+    pub(crate) agent_terminal: crate::ui::agent_terminal::AgentTerminalState,
     /// Whether [`Self::status`] is reporting a failure, so it can be shown as one.
     pub(crate) status_failed: bool,
     /// The open project's path, when it has changed on disk under a window holding unsaved
@@ -2378,6 +2380,7 @@ impl AurisApp {
                 },
             ),
             agent_chat: crate::ui::agent_chat::AgentChat::default(),
+            agent_terminal: crate::ui::agent_terminal::AgentTerminalState::default(),
             automation_lanes: BTreeMap::new(),
             spectrogram_tracks: Default::default(),
             spectrograms: Default::default(),
@@ -2482,6 +2485,7 @@ impl AurisApp {
             || self.library_search_focused
             || (self.timbre_map.open && self.timbre_map.search_focused)
             || self.agent_chat.typing()
+            || self.agent_terminal.focused
     }
 
     /// The key context the window itself should name.
@@ -2625,6 +2629,12 @@ impl AurisApp {
                 self.last_pane = Pane::Arrangement;
             }
         }
+        let terminal_had_focus_before_hide =
+            self.agent_terminal
+                .sync_focus(self.panels.is_open(Panel::Agent), window, cx);
+        if terminal_had_focus_before_hide {
+            window.focus(self.panes.handle(Pane::Arrangement));
+        }
         if !self.panels.is_open(Panel::Agent) {
             let input_had_focus = self
                 .agent_chat
@@ -2658,6 +2668,8 @@ impl AurisApp {
             if !focus.is_focused(window) {
                 window.focus(focus);
             }
+        } else if self.agent_terminal.is_active_focused(window, cx) {
+            // The embedded CLI terminal owns its own GPUI focus handle and IME input handler.
         } else if self.inline_prompt_open(window) {
             // Atelier's inline field focuses its own input when it opens, and gives the keyboard
             // back when it closes.

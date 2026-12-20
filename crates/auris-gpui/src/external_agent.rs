@@ -238,6 +238,9 @@ pub(crate) fn build_launch_plan(
             if !allowed.is_empty() {
                 args_before_prompt.push("--allowedTools".into());
                 args_before_prompt.push(allowed.join(","));
+                // `--allowedTools` is variadic in Claude Code; terminate option parsing with `--`
+                // so the trailing starter prompt is never consumed as another tool name.
+                args_before_prompt.push("--".into());
             }
             Ok(LaunchPlan::SpawnTerminal {
                 slug: "claude",
@@ -463,7 +466,7 @@ fn find_on_path(bin_name: &str) -> Option<PathBuf> {
     None
 }
 
-fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
+pub(crate) fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let path = PathBuf::from(configured);
@@ -508,7 +511,7 @@ fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
     )
 }
 
-fn find_claude_cli(configured: &str) -> Result<PathBuf, String> {
+pub(crate) fn find_claude_cli(configured: &str) -> Result<PathBuf, String> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let path = PathBuf::from(configured);
@@ -547,7 +550,7 @@ fn find_claude_cli(configured: &str) -> Result<PathBuf, String> {
     Err("Could not find `claude` CLI. Install Claude Code or set the Claude path in Settings → Agent.".into())
 }
 
-fn find_antigravity_cli(configured: &str) -> Result<PathBuf, String> {
+pub(crate) fn find_antigravity_cli(configured: &str) -> Result<PathBuf, String> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let path = PathBuf::from(configured);
@@ -590,7 +593,7 @@ fn find_antigravity_cli(configured: &str) -> Result<PathBuf, String> {
     Err("Could not find `agy` CLI. Install Antigravity CLI or set the Antigravity path in Settings → Agent.".into())
 }
 
-fn find_opencode_cli(configured: &str) -> Result<PathBuf, String> {
+pub(crate) fn find_opencode_cli(configured: &str) -> Result<PathBuf, String> {
     let configured = configured.trim();
     if !configured.is_empty() {
         let path = PathBuf::from(configured);
@@ -1180,6 +1183,7 @@ mod tests {
         assert!(args_before_prompt[3].contains("mcp__auris-live__edit_notes"));
         assert!(!args_before_prompt[3].contains("mcp__auris-live__live_project"));
         assert!(!args_before_prompt[3].contains("mcp__auris-live__render"));
+        assert_eq!(args_before_prompt[4], "--");
 
         // Antigravity CLI
         let agy_settings = dir.path().join("settings-antigravity.json");
