@@ -7,6 +7,76 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.29.0 — 2026-12-20
+
+**A live MCP bridge with an embedded CLI agent terminal and parallel AI Workshop, an Android GPUI
+editor, richer MIDI expression and note-roll video visualizers, and refined physical instruments
+and singing synthesis.** External coding agents can now edit the live desktop session over
+`auris-mcp --live`, run inside an embedded terminal or in parallel in the AI Workshop, and share
+the Android GPUI editor with desktop. Note editing adds reusable curves, ornaments, techniques,
+independent chord voices, grooves, and chord-tone glissandi, while video export gains scrolling
+audio waveforms, velocity bars, pitch bend motion, and mix-driven spectrum/stereogram visualizers.
+
+### Live MCP bridge, embedded CLI agent terminal, and AI Workshop
+
+* **Persistent live MCP bridge (`auris-mcp --live`) and `auris mcp setup`**: connects Codex,
+  Claude, Antigravity, OpenCode, and T3 Code directly to running Auris Studio windows over loopback,
+  with auto-registration, stale path repair, session-scoped auto-approval for reversible edits,
+  external agent launchers, and grouped `ActiveMcpBurst` version history pairs.
+* **Embedded GPUI CLI terminal and multi-candidate AI Workshop**: adds a desktop `portable-pty` +
+  `alacritty_terminal` panel with TrueColor, Japanese IME, geometric block elements, and drag-and-drop
+  paths, alongside a parallel CLI-subagent AI Workshop with live mini-timelines, audition players,
+  and a synced Composer CLI reasoning effort picker (with the director fixed at Medium).
+* **Independent monospace font setting**: adds `mono_font_family` under Settings → Appearance,
+  applied live to `Theme::mono_font`, `LogView`, and the embedded terminal.
+* **FreeHand workflow and workshop refinements**: replaces the legacy desktop chat/workshop UI with
+  the FreeHand + Auris craft harness, retains substitutions and unmet requests on Workshop candidate
+  cards, withholds live tools when asking for song directions, and improves the audio-capable
+  composer listening harness (disabling rock finger noise in rock-oriented genre guides).
+
+### Android editor and shared UI
+
+* **Android GPUI editor (`auris-mobile`)**: adds a GPUI-based Android editor sharing arrangement,
+  piano roll, video export, and agent UI code with desktop.
+
+### MIDI editing, expression, performance, and glissando
+
+* **Curve generation and reusable gestures**: generates MIDI and automation curves from shared
+  shapes (`tool_help` loads detailed operations on demand) and saves/applies reusable pitch bend and
+  CC gesture patterns across notes.
+* **Ornaments, techniques, independent voices, and shaping**: writes trills, tremolo, rolls, grace
+  notes, and flams in a single `edit_notes` call; resolves named techniques against each
+  instrument's choice list; separates selected chord tones for independent pitch and CC expression;
+  and shapes dynamics, timing, and articulation with reusable grooves and previews.
+* **Glissando chord steps and clip previews**: adds a `chord` step-set preset to `edit_glissando`
+  and desktop/Android piano-roll menus (`Notes of the Chord` / `コードの構成音`), and draws glissando
+  objects directly in timeline clip previews.
+* **Performance chain and overlay UI**: unifies performance chain slots with effects, adds inline
+  inspector parameter editing, and draws performance overlay notes as outlines.
+
+### Video export visualizers
+
+* **Waveforms, velocity, pitch bend, and mix visualizers**: adds scrolling audio track waveforms
+  (`--no-audio-waveforms`), velocity bars inside notes (`--no-velocity`), vertical pitch bend
+  animation (`--no-pitch-bend`), and bottom-left spectrum / bottom-right stereogram visualizers
+  (`--no-spectrum`, `--no-stereogram`) with a customizable visualizer colour across desktop, mobile,
+  and CLI. Audio-only projects can now export video.
+
+### Physical instruments
+
+* **Unified playback and export quality**: gives each physical instrument one quality setting used
+  for both live playback and offline export.
+* **Strings, drums, and piano**: refines physical strings against recordings and rapid passages;
+  adds per-part shaping controls and Rock/Tight Pop presets to Physical Drums; and balances physical
+  piano bass, tames keybed knock, and adds a `key_noise` parameter.
+
+### Singing synthesis and sound search
+
+* **DiffSinger pitch and duration predictors**: enables DiffSinger variance/duration prediction
+  with shared phoneme ID support and per-speaker onset timing after Japanese sokuon.
+* **Voice synthesis settings and audio-file search**: organizes singing synthesis and VOICEVOX
+  settings into a dedicated tab, and adds audio-file sound search to the timbre map UI and docs.
+
 ## 0.28.0 — 2026-12-14
 
 **Playable built-in instruments, a singing voice map, recording-calibrated physical models, and
