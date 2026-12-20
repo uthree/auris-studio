@@ -1,6 +1,6 @@
 ---
 name: auris-sound-design
-description: Design, build, measure and deliver sound effects and ambiences for games and video with Auris Studio — impacts, whooshes, footsteps, doors, glass, UI sounds, magic, sci-fi weapons, explosions, ambience loops, and retro 8-bit effects — by deriving them from the physics of the event, recordings and Auris instruments. Use the installed Auris CLI/MCP tools; for music, themes and cues use auris-composition instead.
+description: Design, build, measure and deliver sound effects and ambiences for games and video with Auris Studio — launching the live desktop window over `auris-mcp --live` by default so the user can watch layers and audition in real time, with headless CLI/MCP fallback. Covers impacts, whooshes, footsteps, doors, glass, UI sounds, magic, sci-fi weapons, explosions, ambience loops, and retro 8-bit effects. For music, themes and cues use auris-composition instead.
 ---
 
 # Auris Sound Design
@@ -9,11 +9,14 @@ Use this skill when a request needs a sound effect, a set of variations, or an a
 
 The working method is reasoning, not taste. Name the physical event, derive its pitches, decays and timing from physics, build it, and check those numbers on the result. Then make it usable: layers, exaggeration, space, variations and a clean delivery. The style of the project decides the source first; a retro 8-bit voice is only for a retro brief.
 
-## Choose the Auris door
+## Choose the Auris door (live GUI first)
 
-- Prefer the live Auris MCP tools when a desktop session is open and the sound belongs in the current project.
-- Otherwise use `auris-mcp` from the caller's MCP configuration, with the `manual` and `mix` tool groups (`AURIS_MCP_TOOL_GROUPS=manual,mix`, or `all`), or the `auris` CLI for headless rendering. Look for the executables on PATH, then in the installed app: `/Applications/Auris Studio.app/Contents/MacOS/` or `~/Applications/Auris Studio.app/Contents/MacOS/` on macOS, `%LOCALAPPDATA%\Programs\Auris Studio\` on Windows. Do not install, download or replace binaries during a creative task.
-- Read [workflow.md](references/workflow.md) for the tool calls: projects, the Workspace, scripts, recordings, measuring, rendering and delivery.
+- **Default: live desktop window (`auris-mcp --live`)**. Whenever live MCP tools (`live_launch`, `live_windows`, `live_project`) are available on a desktop host, launch or target the **Auris Studio GUI window** so the user can see each sound layer on its track, inspect the mixer, audition via `live_transport` or spacebar, and undo any step with `Ctrl+Z` / `Cmd+Z`:
+  1. Check `live_windows` for an open tab. For a new sound-effect project, call `live_launch` (`{ "new_project": true }`) or `live_project` (`{ "action": "new" }`), then `live_project` (`{ "action": "save_as", "path": "<path>" }`) when you need a persistent `Workspace/` folder for scripts and candidate WAVs.
+  2. For an existing `.auris` file, target its open tab or open it with `live_launch` (`{ "project": "<path>" }`) / `live_project` (`{ "action": "open", "path": "<path>" }`).
+  3. Pass `window` when multiple tabs are open, and save changes with `live_project` (`save` / `save_as`) before finishing.
+- **Fallback: headless (`auris-mcp` saved-project mode or `auris` CLI)**. Use headless mode only when live tools are unavailable, there is no desktop display (SSH/CI), or headless/batch execution was explicitly requested. Enable `AURIS_MCP_TOOL_GROUPS=manual,mix` (or `all`). Look for executables on `PATH`, then `/Applications/Auris Studio.app/Contents/MacOS/` or `~/Applications/Auris Studio.app/Contents/MacOS/` on macOS, and `%LOCALAPPDATA%\Programs\Auris Studio\` on Windows. Do not install, download or replace binaries during a creative task.
+- Read [workflow.md](references/workflow.md) for the tool calls: live window setup, projects, the Workspace, scripts, recordings, measuring, listening, rendering and delivery.
 
 The techniques live in the installed build's documentation, not in this skill: `search_documentation` with a technique's name below returns how to do it. Look up the ones a step names before doing that step.
 
@@ -51,7 +54,7 @@ Techniques: Delivery format.
 
 ## Boundaries
 
-- Never claim to have heard a sound. Measurements show that the design was carried out, not that it is good; deliver the audio for the user's listening.
+- When your client supports audio blocks, call `listen` (and `compare_to`) to audit candidates by ear alongside `sound_design analyze`; if your client cannot receive audio, do not call `listen` and never claim to have heard a sound. Measurements show that the design was carried out, not that it is subjectively right; deliver the audio for the user's listening.
 - Do not use a recording whose licence is unknown, and do not strip credits.
 - Do not replace a user's existing sounds or project content; add new tracks, clips or files beside them.
 - Do not fabricate a tool call, a file, a measurement or a source. If Auris or a needed tool group is unavailable, say what is missing and offer the script-only fallback.
