@@ -354,12 +354,36 @@ impl PtySession {
     }
 
     /// Returns whether the child process has exited.
+    ///
+    /// On Windows ConPTY, the PTY output pipe can stay open past process exit while the master
+    /// handle or a grandchild process remains alive, so this also polls `Child::try_wait`.
     pub(crate) fn is_exited(&self) -> bool {
-        self.exited.load(Ordering::Acquire)
+        if self.exited.load(Ordering::Acquire) {
+            return true;
+        }
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(child) = guard.as_mut()
+            && let Ok(Some(status)) = child.try_wait()
+        {
+            self.exited.store(true, Ordering::Release);
+            if let Ok(mut note) = self.exit_note.lock()
+                && note.is_none()
+            {
+                *note = Some(if status.success() {
+                    "Session ended".into()
+                } else {
+                    format!("Session exited ({status})")
+                });
+            }
+            self.generation.fetch_add(1, Ordering::Release);
+            return true;
+        }
+        false
     }
 
     /// Optional status message recorded when the child process ended.
     pub(crate) fn exit_note(&self) -> Option<String> {
+        let _ = self.is_exited();
         self.exit_note.lock().ok().and_then(|g| g.clone())
     }
 

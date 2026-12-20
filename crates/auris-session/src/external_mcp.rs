@@ -1257,17 +1257,20 @@ pub fn resolve_codex_server_name(config_path: Option<&Path>) -> String {
 
 /// Returns session-only Codex CLI `-c` override arguments that auto-approve read-only and
 /// Undo-reversible Auris live tools while keeping [`LIVE_CONFIRMATION_TOOLS`] behind `prompt`.
+///
+/// Codex's `-c key=value` parser splits dotted key paths without TOML key unquoting, so bare
+/// server names such as `auris-live` or `auris_live` must be emitted unquoted to merge into the
+/// existing `[mcp_servers.<name>]` table rather than creating a quoted server with no transport.
 pub fn codex_live_approval_config_args(server_name: &str) -> Vec<String> {
-    let quoted_server = toml_basic_string(server_name);
     let mut args = Vec::with_capacity((1 + LIVE_CONFIRMATION_TOOLS.len()) * 2);
     args.push("-c".into());
     args.push(format!(
-        "mcp_servers.\"{quoted_server}\".default_tools_approval_mode=\"approve\""
+        "mcp_servers.{server_name}.default_tools_approval_mode=\"approve\""
     ));
     for tool in LIVE_CONFIRMATION_TOOLS {
         args.push("-c".into());
         args.push(format!(
-            "mcp_servers.\"{quoted_server}\".tools.{tool}.approval_mode=\"prompt\""
+            "mcp_servers.{server_name}.tools.{tool}.approval_mode=\"prompt\""
         ));
     }
     args
@@ -1634,11 +1637,10 @@ mod tests {
         assert_eq!(args[0], "-c");
         assert_eq!(
             args[1],
-            "mcp_servers.\"auris-live\".default_tools_approval_mode=\"approve\""
+            "mcp_servers.auris-live.default_tools_approval_mode=\"approve\""
         );
         for gated in LIVE_CONFIRMATION_TOOLS {
-            let expected =
-                format!("mcp_servers.\"auris-live\".tools.{gated}.approval_mode=\"prompt\"");
+            let expected = format!("mcp_servers.auris-live.tools.{gated}.approval_mode=\"prompt\"");
             assert!(
                 args.contains(&expected),
                 "missing prompt override for {gated}"

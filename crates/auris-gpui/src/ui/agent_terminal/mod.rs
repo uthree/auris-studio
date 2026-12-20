@@ -494,6 +494,7 @@ impl AurisApp {
         right_group = right_group.child(
             div()
                 .id("agent-terminal-popout")
+                .debug_selector(|| "agent-terminal-popout".to_owned())
                 .px(px(7.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
@@ -505,12 +506,59 @@ impl AurisApp {
                 .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _window, cx| {
-                        this.open_in_external_agent(selected_cli, cx);
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                        use crate::ui::context_menu::{ContextMenu, MenuCommand};
+                        let title = if is_ja {
+                            "外部エージェントで開く"
+                        } else {
+                            "Open in External Agent"
+                        };
+                        let menu = ContextMenu::new(event.position, title)
+                            .item(
+                                ExternalAgentApp::CodexDesktop.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexDesktop),
+                            )
+                            .item(
+                                ExternalAgentApp::ClaudeDesktop.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeDesktop),
+                            )
+                            .item(
+                                ExternalAgentApp::AntigravityDesktop.display_name(),
+                                MenuCommand::OpenExternalAgent(
+                                    ExternalAgentApp::AntigravityDesktop,
+                                ),
+                            )
+                            .item(
+                                ExternalAgentApp::OpenCodeDesktop.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeDesktop),
+                            )
+                            .item(
+                                ExternalAgentApp::T3Code.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::T3Code),
+                            )
+                            .separator()
+                            .item(
+                                ExternalAgentApp::AntigravityCli.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::AntigravityCli),
+                            )
+                            .item(
+                                ExternalAgentApp::ClaudeCodeCli.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeCodeCli),
+                            )
+                            .item(
+                                ExternalAgentApp::CodexCli.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexCli),
+                            )
+                            .item(
+                                ExternalAgentApp::OpenCodeCli.display_name(),
+                                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeCli),
+                            );
+                        this.open_menu(menu);
                         cx.stop_propagation();
+                        cx.notify();
                     }),
                 )
-                .child(popout_label),
+                .child(format!("{popout_label} ▾")),
         );
         actions_row = actions_row.child(right_group);
 

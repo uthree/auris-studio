@@ -204,7 +204,7 @@ impl Render for AurisApp {
         }
         if self.agent_terminal.workshop.active {
             self.main_was_active = window.is_window_active();
-            let title = self.t(Key::WorkshopTitle);
+            let title = self.t(Key::WorkshopTitle).trim_end_matches(['…', '.']);
             if self.titled != title {
                 window.set_window_title(title);
                 self.titled = title.to_string();

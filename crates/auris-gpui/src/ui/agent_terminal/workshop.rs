@@ -1515,10 +1515,8 @@ impl AurisApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(title),
+                            .h(px(18.0))
+                            .child(crate::ui::picker_label::bounded_picker_label(title)),
                     ),
             );
         }
@@ -2035,6 +2033,44 @@ impl AurisApp {
 
         // Header row.
         let mut header_actions = div().flex().items_center().gap(px(4.0));
+        if !running && !ready {
+            header_actions = header_actions.child(
+                div()
+                    .id(("workshop-cand-retry", id as usize))
+                    .debug_selector(move || format!("workshop-cand-retry-{id}"))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .text_size(px(10.5))
+                    .text_color(theme.text_muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.agent_terminal.workshop.launched_ids.remove(&id);
+                            if let Some(runner) = this.agent_terminal.workshop.runners.remove(&id) {
+                                runner
+                                    .cancel
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                crate::live_bridge::unregister_workshop_target(
+                                    &runner.target_id,
+                                    cx,
+                                );
+                            }
+                            let prefs = this.agent_terminal.workshop.preferences.clone();
+                            if let Some(runtime) = &this.agent_terminal.workshop.runtime {
+                                runtime.send(WorkshopCommand::Retry(id, Box::new(prefs)));
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .child(if is_ja { "再試行" } else { "Retry" }),
+            );
+        }
         if running {
             header_actions = header_actions
                 .child(

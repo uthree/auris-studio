@@ -368,7 +368,6 @@ pub(crate) fn build_workshop_subagent_args(
         }
         ExternalAgentApp::CodexCli => {
             let server_name = codex_server_name.unwrap_or("auris-live");
-            let quoted_server = server_name.replace('\\', "\\\\").replace('"', "\\\"");
             let quoted_target = target_id.replace('\\', "\\\\").replace('"', "\\\"");
             let mut args = vec![
                 "exec".to_string(),
@@ -378,7 +377,7 @@ pub(crate) fn build_workshop_subagent_args(
                 "always".to_string(),
                 "-c".to_string(),
                 format!(
-                    "mcp_servers.\"{quoted_server}\".env.AURIS_LIVE_DEFAULT_WINDOW=\"{quoted_target}\""
+                    "mcp_servers.{server_name}.env.AURIS_LIVE_DEFAULT_WINDOW=\"{quoted_target}\""
                 ),
             ];
             args.extend(codex_live_approval_config_args(server_name));
@@ -1320,10 +1319,10 @@ mod tests {
         assert_eq!(args_before_prompt[0], "-c");
         assert_eq!(
             args_before_prompt[1],
-            "mcp_servers.\"auris-live\".default_tools_approval_mode=\"approve\""
+            "mcp_servers.auris-live.default_tools_approval_mode=\"approve\""
         );
         assert!(args_before_prompt.contains(
-            &"mcp_servers.\"auris-live\".tools.live_project.approval_mode=\"prompt\"".to_string()
+            &"mcp_servers.auris-live.tools.live_project.approval_mode=\"prompt\"".to_string()
         ));
 
         // Claude Code CLI
@@ -2016,10 +2015,10 @@ mod tests {
             ]
         );
         assert!(codex.contains(
-            &"mcp_servers.\"auris-live\".env.AURIS_LIVE_DEFAULT_WINDOW=\"workshop-c3\"".to_string()
+            &"mcp_servers.auris-live.env.AURIS_LIVE_DEFAULT_WINDOW=\"workshop-c3\"".to_string()
         ));
         assert!(codex.contains(
-            &"mcp_servers.\"auris-live\".default_tools_approval_mode=\"approve\"".to_string()
+            &"mcp_servers.auris-live.default_tools_approval_mode=\"approve\"".to_string()
         ));
         assert_eq!(codex.last().unwrap(), "Compose C");
 
