@@ -84,12 +84,39 @@ desktop GUI app or interactive CLI terminal window already targeting the current
   new OS terminal window in the project folder running `codex "<starter prompt>"`.
 - **Open in Claude Code (CLI)** — writes a dedicated `claude-mcp.json` pointing at
   `auris-mcp --live` and opens a new OS terminal window running
-  `claude --mcp-config <claude-mcp.json> "<starter prompt>"`.
+  `claude --mcp-config <claude-mcp.json> --allowedTools <reversible-tools> "<starter prompt>"`,
+  pre-approving read-only and Undo-reversible live edits while keeping disk/external tools behind
+  confirmation.
 - **Open in Antigravity CLI** — registers `auris-live` in `~/.gemini/config/mcp_config.json`
-  if missing and opens a new OS terminal window running `agy -i "<starter prompt>"`.
+  if missing, generates a session-only `--settings` file merging any existing `permissions` rules
+  with `allow: ["mcp(auris-live/*)"]` and explicit `ask` rules for disk/external tools, and opens
+  a new OS terminal window running `agy --settings <session-settings.json> -i "<starter prompt>"`.
 - **Open in OpenCode CLI** — registers `auris-live` in `~/.config/opencode/opencode.json`
   if missing and opens a new OS terminal window in the project folder running
   `opencode --prompt "<starter prompt>"`.
+
+## Tool annotations and reversible auto-approval
+
+Because every live document edit lands in Auris Studio as an ordinary Undo / checkpoint step
+without touching files on disk, `auris-mcp --live` advertises MCP `ToolAnnotations` across three
+safety tiers:
+
+- **Read-only** (`readOnlyHint: true`, `destructiveHint: false`): project inspection, note/lyric
+  reading, instrument/voice search, audio analysis, and `listen`.
+- **Reversible live edits** (`readOnlyHint: false`, `destructiveHint: false`): arrangement, note,
+  lyric, harmony, instrument, mixer, performance, checkpoint, and `live_transport` actions inside
+  the open window.
+- **Disk / external actions** (`destructiveHint: true`, `openWorldHint: true`): `live_project`
+  (`save`, `save_as`, `open`, `new`), `live_launch`, `render`, `export_midi`, `export_timeline`,
+  `verify_render`, `import_audio`, `import_midi`, `import_transcription`, `load_sample`,
+  `audio_assets`, `execution_trace`, and `script_tools`.
+
+When launching **Antigravity CLI** or **Claude Code (CLI)** from Auris Studio, read-only and
+reversible live tools are pre-approved for that session only (existing user `deny`/`ask` rules are
+preserved), while disk/external tools stay behind explicit confirmation. To apply the same policy
+globally in Antigravity (App or CLI), add `mcp(auris-live/*)` to **Allow** and the disk/external
+tools (such as `mcp(auris-live/live_project)` and `mcp(auris-live/render)`) to **Ask** —
+Antigravity evaluates rules in `Deny > Ask > Allow` order.
 
 ## Safety
 

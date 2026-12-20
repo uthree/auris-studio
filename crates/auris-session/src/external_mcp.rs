@@ -988,6 +988,260 @@ fn upsert_t3_code_json_mcp(path: &Path, mcp_bin: &str) -> Result<McpRegistration
     Ok(McpRegistration::Registered)
 }
 
+/// Risk tier of a live `auris-mcp --live` tool, used both for MCP `ToolAnnotations` and for
+/// pre-approving undoable edits in external CLI launchers while keeping disk/external actions
+/// behind explicit user confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveToolSafety {
+    /// Inspects the open document, references, or audio without mutating the document or disk.
+    ReadOnly,
+    /// Mutates only the open in-memory document (reversible via Auris Undo / checkpoints) or
+    /// controls live playback transport without writing project or external files to disk.
+    ReversibleEdit,
+    /// Saves or opens files on disk, exports/imports external files, accesses the network,
+    /// launches processes, or otherwise has side effects that Auris Undo alone cannot reverse.
+    ExternalOrDisk,
+}
+
+/// Live MCP tools that only read the open document, reference catalogs, or rendered audio.
+pub const LIVE_READ_ONLY_TOOLS: &[&str] = &[
+    "live_windows",
+    "live_context",
+    "inspect_project",
+    "read_notes",
+    "inspect_instrument",
+    "inspect_performance",
+    "inspect_singer",
+    "instrument_diagnostics",
+    "search_instruments",
+    "search_instruments_batch",
+    "list_voices",
+    "search_voices",
+    "measure_voice_range",
+    "analyze_lyrics",
+    "suggest_harmony",
+    "diagnose_song",
+    "melody_shape",
+    "lyric_accent",
+    "lyric_rhythm",
+    "arrangement_shape",
+    "lint_project",
+    "inspect_audio",
+    "mix_balance",
+    "modulation_spectrum",
+    "listen",
+    "preview",
+    "sound_design",
+    "workspace",
+    "read_report",
+    "search_documentation",
+    "discover_tools",
+    "tool_help",
+    "capabilities",
+];
+
+/// Live MCP tools whose edits apply inside the open Auris Studio window as Undo / checkpoint
+/// steps (or control live transport) without writing project or external files to disk.
+pub const LIVE_REVERSIBLE_EDIT_TOOLS: &[&str] = &[
+    "live_transport",
+    "add_track",
+    "rename_track",
+    "remove_track",
+    "setup_tracks",
+    "layer",
+    "add_clip",
+    "edit_clip",
+    "edit_clips",
+    "edit_clip_curve",
+    "edit_glissando",
+    "edit_notes",
+    "edit_vocal_notes",
+    "edit_recipe",
+    "edit_timeline",
+    "edit_harmony",
+    "set_harmony",
+    "set_loop",
+    "generate_phrase",
+    "generate_phrases",
+    "accompaniment",
+    "compose_cue",
+    "design_sfx",
+    "set_instrument",
+    "set_instrument_params",
+    "set_drum_assignment",
+    "set_performance",
+    "edit_sample_map",
+    "plugin_state",
+    "set_singer_voice",
+    "write_lyrics",
+    "write_lyrics_batch",
+    "edit_lyrics",
+    "repair_lyrics",
+    "edit_comments",
+    "mixer_graph",
+    "automation",
+    "normalize_mix",
+    "apply_lint_fixes",
+    "ignore_lint",
+    "checkpoints",
+    "history",
+    "source_material",
+    "sing",
+];
+
+/// Live MCP tools that persist files to disk, read/write external paths, touch the network,
+/// launch processes, or require explicit user consent, so they remain confirmation-gated.
+pub const LIVE_CONFIRMATION_TOOLS: &[&str] = &[
+    "live_project",
+    "live_launch",
+    "render",
+    "export_midi",
+    "export_timeline",
+    "verify_render",
+    "import_audio",
+    "import_midi",
+    "import_transcription",
+    "load_sample",
+    "audio_assets",
+    "execution_trace",
+    "script_tools",
+];
+
+/// Returns the explicit safety classification for a known live MCP tool name, or `None` if the
+/// tool has not been classified yet.
+pub fn classify_known_live_tool(name: &str) -> Option<LiveToolSafety> {
+    if LIVE_READ_ONLY_TOOLS.contains(&name) {
+        Some(LiveToolSafety::ReadOnly)
+    } else if LIVE_REVERSIBLE_EDIT_TOOLS.contains(&name) {
+        Some(LiveToolSafety::ReversibleEdit)
+    } else if LIVE_CONFIRMATION_TOOLS.contains(&name) {
+        Some(LiveToolSafety::ExternalOrDisk)
+    } else {
+        None
+    }
+}
+
+/// Returns the safety tier of a live MCP tool, failing closed to [`LiveToolSafety::ExternalOrDisk`]
+/// for any unknown tool name.
+pub fn live_tool_safety(name: &str) -> LiveToolSafety {
+    classify_known_live_tool(name).unwrap_or(LiveToolSafety::ExternalOrDisk)
+}
+
+/// Returns the default Antigravity CLI global settings path
+/// (`~/.gemini/antigravity-cli/settings.json`).
+pub fn default_antigravity_cli_settings_path() -> Option<PathBuf> {
+    Some(
+        user_home_dir()?
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("settings.json"),
+    )
+}
+
+/// Resolves the MCP server name registered for Auris live in Antigravity's `mcp_config.json`.
+///
+/// Prefers `"auris-live"`, falls back to `"auris_live"` if only that legacy key is present, and
+/// defaults to `"auris-live"`.
+pub fn resolve_antigravity_server_name(mcp_config_path: Option<&Path>) -> String {
+    if let Some(path) = mcp_config_path
+        && let Ok(Some(root)) = read_json_object(path)
+        && let Some(servers) = root
+            .get("mcpServers")
+            .and_then(serde_json::Value::as_object)
+    {
+        if servers.contains_key("auris-live") {
+            return "auris-live".into();
+        }
+        if servers.contains_key("auris_live") {
+            return "auris_live".into();
+        }
+    }
+    "auris-live".into()
+}
+
+/// Builds a session-only Antigravity CLI `--settings` JSON object that auto-approves read-only
+/// and Undo-reversible Auris live tools while keeping disk/external tools behind `ask`.
+///
+/// Any existing `permissions` (`allow`, `ask`, `deny`) in `existing_settings_path` are preserved
+/// intact so user-defined `deny` or `ask` rules continue to take precedence under Antigravity's
+/// `Deny > Ask > Allow` evaluation order. Only the `permissions` key is emitted so other CLI
+/// preferences are never overridden.
+pub fn build_antigravity_live_session_settings(
+    existing_settings_path: Option<&Path>,
+    server_name: &str,
+) -> serde_json::Value {
+    let mut allow = Vec::<String>::new();
+    let mut ask = Vec::<String>::new();
+    let mut deny = Vec::<String>::new();
+
+    if let Some(path) = existing_settings_path
+        && let Ok(Some(root)) = read_json_object(path)
+        && let Some(perms) = root
+            .get("permissions")
+            .and_then(serde_json::Value::as_object)
+    {
+        extend_string_array(&mut allow, perms.get("allow"));
+        extend_string_array(&mut ask, perms.get("ask"));
+        extend_string_array(&mut deny, perms.get("deny"));
+    }
+
+    push_unique(&mut allow, format!("mcp({server_name}/*)"));
+    for tool in LIVE_CONFIRMATION_TOOLS {
+        push_unique(&mut ask, format!("mcp({server_name}/{tool})"));
+    }
+
+    serde_json::json!({
+        "permissions": {
+            "allow": allow,
+            "ask": ask,
+            "deny": deny,
+        }
+    })
+}
+
+/// Writes the session-only Antigravity CLI permission settings file into `launch_dir` and returns
+/// its path for passing to `agy --settings <path>`.
+pub fn write_antigravity_live_session_settings(
+    launch_dir: &Path,
+    existing_settings_path: Option<&Path>,
+    server_name: &str,
+) -> Result<PathBuf, String> {
+    let settings = build_antigravity_live_session_settings(existing_settings_path, server_name);
+    let path = launch_dir.join("settings-antigravity.json");
+    let bytes = serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())?;
+    write_atomic(&path, &bytes)?;
+    Ok(path)
+}
+
+/// Returns the Claude Code `--allowedTools` entries (`mcp__<server>__<tool>`) for all read-only
+/// and Undo-reversible Auris live tools, intentionally omitting [`LIVE_CONFIRMATION_TOOLS`] so
+/// saving, exporting, and external file actions stay confirmation-gated.
+pub fn claude_code_live_allowed_tools(server_name: &str) -> Vec<String> {
+    LIVE_READ_ONLY_TOOLS
+        .iter()
+        .chain(LIVE_REVERSIBLE_EDIT_TOOLS.iter())
+        .map(|tool| format!("mcp__{server_name}__{tool}"))
+        .collect()
+}
+
+fn extend_string_array(dst: &mut Vec<String>, value: Option<&serde_json::Value>) {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for item in items {
+        if let Some(s) = item.as_str() {
+            push_unique(dst, s.to_owned());
+        }
+    }
+}
+
+fn push_unique(dst: &mut Vec<String>, item: String) {
+    if !dst.iter().any(|existing| existing == &item) {
+        dst.push(item);
+    }
+}
+
 fn find_on_path(bin_name: &str) -> Option<PathBuf> {
     let paths = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&paths) {
@@ -1108,6 +1362,134 @@ mod tests {
                 McpInspectStatus::Configured {
                     command: real_s.clone()
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn live_tool_safety_lists_are_disjoint_and_unknown_tools_fail_closed() {
+        let mut seen = std::collections::HashSet::new();
+        for &name in LIVE_READ_ONLY_TOOLS {
+            assert!(seen.insert(name), "duplicate tool in safety lists: {name}");
+            assert_eq!(
+                classify_known_live_tool(name),
+                Some(LiveToolSafety::ReadOnly)
+            );
+            assert_eq!(live_tool_safety(name), LiveToolSafety::ReadOnly);
+        }
+        for &name in LIVE_REVERSIBLE_EDIT_TOOLS {
+            assert!(seen.insert(name), "duplicate tool in safety lists: {name}");
+            assert_eq!(
+                classify_known_live_tool(name),
+                Some(LiveToolSafety::ReversibleEdit)
+            );
+            assert_eq!(live_tool_safety(name), LiveToolSafety::ReversibleEdit);
+        }
+        for &name in LIVE_CONFIRMATION_TOOLS {
+            assert!(seen.insert(name), "duplicate tool in safety lists: {name}");
+            assert_eq!(
+                classify_known_live_tool(name),
+                Some(LiveToolSafety::ExternalOrDisk)
+            );
+            assert_eq!(live_tool_safety(name), LiveToolSafety::ExternalOrDisk);
+        }
+        assert_eq!(classify_known_live_tool("future_unclassified_tool"), None);
+        assert_eq!(
+            live_tool_safety("future_unclassified_tool"),
+            LiveToolSafety::ExternalOrDisk
+        );
+    }
+
+    #[test]
+    fn antigravity_session_settings_preserves_existing_rules_and_gates_disk_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("settings.json");
+        std::fs::write(
+            &existing,
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "model": "Gemini 4 Neon",
+                "trustedWorkspaces": ["C:\\proj"],
+                "permissions": {
+                    "allow": ["command(git status)"],
+                    "ask": ["command(git push)", "mcp(auris-live/live_project)"],
+                    "deny": ["write_file(.env)", "mcp(auris-live/remove_track)"]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let generated = build_antigravity_live_session_settings(Some(&existing), "auris-live");
+        let root = generated.as_object().unwrap();
+        assert_eq!(
+            root.keys().collect::<Vec<_>>(),
+            vec!["permissions"],
+            "session settings must not override unrelated user preferences"
+        );
+        let allow: Vec<&str> = generated["permissions"]["allow"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let ask: Vec<&str> = generated["permissions"]["ask"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        let deny: Vec<&str> = generated["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+
+        assert!(allow.contains(&"command(git status)"));
+        assert!(allow.contains(&"mcp(auris-live/*)"));
+        assert!(ask.contains(&"command(git push)"));
+        assert!(ask.contains(&"mcp(auris-live/live_project)"));
+        assert!(ask.contains(&"mcp(auris-live/render)"));
+        assert!(ask.contains(&"mcp(auris-live/export_midi)"));
+        assert!(ask.contains(&"mcp(auris-live/audio_assets)"));
+        assert_eq!(
+            ask.iter()
+                .filter(|rule| **rule == "mcp(auris-live/live_project)")
+                .count(),
+            1,
+            "existing ask rules must not be duplicated"
+        );
+        assert_eq!(
+            deny,
+            vec!["write_file(.env)", "mcp(auris-live/remove_track)"]
+        );
+    }
+
+    #[test]
+    fn resolve_antigravity_server_name_supports_legacy_underscore_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("mcp_config.json");
+        std::fs::write(
+            &cfg,
+            r#"{"mcpServers":{"auris_live":{"command":"auris-mcp","args":["--live"]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(resolve_antigravity_server_name(Some(&cfg)), "auris_live");
+        assert_eq!(resolve_antigravity_server_name(None), "auris-live");
+    }
+
+    #[test]
+    fn claude_code_allowed_tools_includes_reversible_and_omits_confirmation_tools() {
+        let allowed = claude_code_live_allowed_tools("auris-live");
+        assert!(allowed.contains(&"mcp__auris-live__inspect_project".to_string()));
+        assert!(allowed.contains(&"mcp__auris-live__edit_notes".to_string()));
+        assert!(allowed.contains(&"mcp__auris-live__mixer_graph".to_string()));
+        assert!(allowed.contains(&"mcp__auris-live__live_transport".to_string()));
+        for gated in LIVE_CONFIRMATION_TOOLS {
+            let formatted = format!("mcp__auris-live__{gated}");
+            assert!(
+                !allowed.contains(&formatted),
+                "confirmation tool {gated} must not be pre-allowed"
             );
         }
     }

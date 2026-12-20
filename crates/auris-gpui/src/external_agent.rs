@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 
 use auris_i18n::{Key, Language};
 use auris_session::ExternalAgentApp;
-use auris_session::external_mcp::{McpRegistration, ensure_mcp_registered};
+use auris_session::external_mcp::{
+    McpRegistration, claude_code_live_allowed_tools, default_antigravity_cli_settings_path,
+    ensure_mcp_registered, resolve_antigravity_server_name,
+    write_antigravity_live_session_settings,
+};
 #[cfg(test)]
 use auris_session::external_mcp::{
     ensure_mcp_registered_at, resolve_antigravity_mcp_config_path,
@@ -154,6 +158,7 @@ pub(crate) fn build_launch_plan(
     ctx: &ExternalAgentContext,
     paths: ConfiguredCliPaths<'_>,
     claude_mcp_config: Option<&Path>,
+    antigravity_settings: Option<&Path>,
 ) -> Result<LaunchPlan, String> {
     let prompt = handoff_prompt(ctx);
     match app {
@@ -229,6 +234,11 @@ pub(crate) fn build_launch_plan(
                 args_before_prompt.push("--mcp-config".into());
                 args_before_prompt.push(mcp_cfg.to_string_lossy().into_owned());
             }
+            let allowed = claude_code_live_allowed_tools("auris-live");
+            if !allowed.is_empty() {
+                args_before_prompt.push("--allowedTools".into());
+                args_before_prompt.push(allowed.join(","));
+            }
             Ok(LaunchPlan::SpawnTerminal {
                 slug: "claude",
                 program,
@@ -239,10 +249,16 @@ pub(crate) fn build_launch_plan(
         }
         ExternalAgentApp::AntigravityCli => {
             let program = find_antigravity_cli(paths.antigravity)?;
+            let mut args_before_prompt = Vec::new();
+            if let Some(settings_path) = antigravity_settings {
+                args_before_prompt.push("--settings".into());
+                args_before_prompt.push(settings_path.to_string_lossy().into_owned());
+            }
+            args_before_prompt.push("-i".into());
             Ok(LaunchPlan::SpawnTerminal {
                 slug: "antigravity",
                 program,
-                args_before_prompt: vec!["-i".into()],
+                args_before_prompt,
                 workspace_dir: ctx.workspace_dir.clone(),
                 clipboard_prompt: prompt,
             })
@@ -889,6 +905,25 @@ impl AurisApp {
             }
         };
 
+        let launch_dir = auris_session::config_dir().join("live-workspace");
+        let antigravity_settings = if app == ExternalAgentApp::AntigravityCli {
+            let server_name = resolve_antigravity_server_name(mcp_config_path.as_deref());
+            let existing = default_antigravity_cli_settings_path();
+            match write_antigravity_live_session_settings(
+                &launch_dir,
+                existing.as_deref(),
+                &server_name,
+            ) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    log::warn!("Could not write Antigravity CLI session settings: {error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let paths = ConfiguredCliPaths {
             codex: &self.settings.agent.codex_path,
             claude: &self.settings.agent.claude_path,
@@ -899,7 +934,13 @@ impl AurisApp {
         let claude_cfg = (app == ExternalAgentApp::ClaudeCodeCli)
             .then_some(mcp_config_path.as_deref())
             .flatten();
-        let plan = match build_launch_plan(app, &ctx, paths, claude_cfg) {
+        let plan = match build_launch_plan(
+            app,
+            &ctx,
+            paths,
+            claude_cfg,
+            antigravity_settings.as_deref(),
+        ) {
             Ok(plan) => plan,
             Err(error) => {
                 self.set_failed_status(
@@ -938,7 +979,6 @@ impl AurisApp {
                 clipboard_prompt,
             } => {
                 cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt.clone()));
-                let launch_dir = auris_session::config_dir().join("live-workspace");
                 prepare_cli_launcher_files(
                     &launch_dir,
                     slug,
@@ -1010,7 +1050,8 @@ mod tests {
     fn launch_plans_build_expected_deep_links_for_desktop_apps() {
         let saved = sample_ctx(true, Language::English);
         let empty = ConfiguredCliPaths::default();
-        let codex = build_launch_plan(ExternalAgentApp::CodexDesktop, &saved, empty, None).unwrap();
+        let codex =
+            build_launch_plan(ExternalAgentApp::CodexDesktop, &saved, empty, None, None).unwrap();
         let LaunchPlan::OpenUrl { url, .. } = codex else {
             panic!("expected OpenUrl for Codex Desktop");
         };
@@ -1019,7 +1060,7 @@ mod tests {
         assert!(!url.contains('+'), "spaces should use %20, not +: {url}");
 
         let claude_saved =
-            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, empty, None).unwrap();
+            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &saved, empty, None, None).unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_saved else {
             panic!("expected OpenUrl for Claude Desktop");
         };
@@ -1029,15 +1070,22 @@ mod tests {
 
         let unsaved = sample_ctx(false, Language::English);
         let claude_unsaved =
-            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &unsaved, empty, None).unwrap();
+            build_launch_plan(ExternalAgentApp::ClaudeDesktop, &unsaved, empty, None, None)
+                .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = claude_unsaved else {
             panic!("expected OpenUrl for Claude Desktop");
         };
         assert!(url.starts_with("claude://claude.ai/new?q="));
         assert!(!url.contains("&folder="));
 
-        let agy =
-            build_launch_plan(ExternalAgentApp::AntigravityDesktop, &saved, empty, None).unwrap();
+        let agy = build_launch_plan(
+            ExternalAgentApp::AntigravityDesktop,
+            &saved,
+            empty,
+            None,
+            None,
+        )
+        .unwrap();
         let LaunchPlan::OpenUrl { url, .. } = agy else {
             panic!("expected OpenUrl for Antigravity Desktop");
         };
@@ -1047,7 +1095,8 @@ mod tests {
         assert!(url.contains("%20"));
 
         let opencode =
-            build_launch_plan(ExternalAgentApp::OpenCodeDesktop, &saved, empty, None).unwrap();
+            build_launch_plan(ExternalAgentApp::OpenCodeDesktop, &saved, empty, None, None)
+                .unwrap();
         let LaunchPlan::OpenUrl {
             url,
             clipboard_prompt,
@@ -1090,7 +1139,8 @@ mod tests {
         let ctx = sample_ctx(true, Language::Japanese);
 
         // Codex CLI
-        let codex_cli = build_launch_plan(ExternalAgentApp::CodexCli, &ctx, paths, None).unwrap();
+        let codex_cli =
+            build_launch_plan(ExternalAgentApp::CodexCli, &ctx, paths, None, None).unwrap();
         let LaunchPlan::SpawnTerminal {
             slug,
             program,
@@ -1110,6 +1160,7 @@ mod tests {
             &ctx,
             paths,
             Some(&claude_mcp),
+            None,
         )
         .unwrap();
         let LaunchPlan::SpawnTerminal {
@@ -1123,14 +1174,23 @@ mod tests {
         };
         assert_eq!(slug, "claude");
         assert_eq!(program, fake_claude);
-        assert_eq!(
-            args_before_prompt,
-            vec!["--mcp-config", claude_mcp.to_string_lossy().as_ref()]
-        );
+        assert_eq!(args_before_prompt[0], "--mcp-config");
+        assert_eq!(args_before_prompt[1], claude_mcp.to_string_lossy().as_ref());
+        assert_eq!(args_before_prompt[2], "--allowedTools");
+        assert!(args_before_prompt[3].contains("mcp__auris-live__edit_notes"));
+        assert!(!args_before_prompt[3].contains("mcp__auris-live__live_project"));
+        assert!(!args_before_prompt[3].contains("mcp__auris-live__render"));
 
         // Antigravity CLI
-        let agy_cli =
-            build_launch_plan(ExternalAgentApp::AntigravityCli, &ctx, paths, None).unwrap();
+        let agy_settings = dir.path().join("settings-antigravity.json");
+        let agy_cli = build_launch_plan(
+            ExternalAgentApp::AntigravityCli,
+            &ctx,
+            paths,
+            None,
+            Some(&agy_settings),
+        )
+        .unwrap();
         let LaunchPlan::SpawnTerminal {
             slug,
             program,
@@ -1142,11 +1202,14 @@ mod tests {
         };
         assert_eq!(slug, "antigravity");
         assert_eq!(program, fake_agy);
-        assert_eq!(args_before_prompt, vec!["-i"]);
+        assert_eq!(
+            args_before_prompt,
+            vec!["--settings", agy_settings.to_string_lossy().as_ref(), "-i"]
+        );
 
         // OpenCode CLI
         let opencode_cli =
-            build_launch_plan(ExternalAgentApp::OpenCodeCli, &ctx, paths, None).unwrap();
+            build_launch_plan(ExternalAgentApp::OpenCodeCli, &ctx, paths, None, None).unwrap();
         let LaunchPlan::SpawnTerminal {
             slug,
             program,
@@ -1163,7 +1226,7 @@ mod tests {
         // T3 Code
         let mut t3_ctx = ctx.clone();
         t3_ctx.title = "Midnight Express — Auris Studio".into();
-        let t3 = build_launch_plan(ExternalAgentApp::T3Code, &t3_ctx, paths, None).unwrap();
+        let t3 = build_launch_plan(ExternalAgentApp::T3Code, &t3_ctx, paths, None, None).unwrap();
         let LaunchPlan::LaunchT3Code {
             program,
             workspace_dir,

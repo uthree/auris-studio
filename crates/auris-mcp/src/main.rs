@@ -21,10 +21,12 @@
 
 mod live;
 
+use auris_session::external_mcp::{LiveToolSafety, live_tool_safety};
 use auris_toolbox as toolbox;
 
 use rmcp::model::{
     CallToolResult, ContentBlock, ErrorData, Implementation, ServerCapabilities, ServerConfig,
+    ToolAnnotations,
 };
 use rmcp::{ServerHandler, ServiceExt};
 
@@ -50,11 +52,13 @@ impl ServerHandler for AurisMcp {
             .filter(|t| self.groups.allows(&t.name))
             .map(|mut t| {
                 toolbox::compact_parameters(&mut t.parameters);
+                let annotations = saved_tool_annotations(&t.name);
                 rmcp::model::Tool::new(
                     t.name,
                     toolbox::concise_description(&t.description),
                     t.parameters.as_object().expect("object schema").clone(),
                 )
+                .annotate(annotations)
             })
             .collect();
         Ok(rmcp::model::ListToolsResult {
@@ -110,6 +114,26 @@ impl ServerHandler for AurisMcp {
         info.server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         info.instructions = Some(self.groups.instructions());
         info
+    }
+}
+
+/// Maps a saved-project tool name to MCP [`ToolAnnotations`]. Unlike `--live` mode, mutating
+/// tools write directly to the `.auris` file on disk and are therefore marked destructive.
+fn saved_tool_annotations(name: &str) -> ToolAnnotations {
+    match live_tool_safety(name) {
+        LiveToolSafety::ReadOnly => ToolAnnotations::new()
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(false),
+        LiveToolSafety::ReversibleEdit => ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .open_world(false),
+        LiveToolSafety::ExternalOrDisk => ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .open_world(true),
     }
 }
 

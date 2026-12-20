@@ -5,6 +5,7 @@
 //! as one ordinary Undo step, while realtime playback, selection context and audio listening
 //! stay synchronized with the desktop UI.
 
+use auris_session::external_mcp::{LiveToolSafety, live_tool_safety};
 use auris_toolbox as toolbox;
 use auris_toolbox::live_bridge::{
     BridgeClient, BridgeCommandOutput, BridgePayload, BridgeRequest, LIVE_MCP_INSTRUCTIONS,
@@ -14,7 +15,7 @@ use auris_toolbox::live_bridge::{
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
     Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-    Tool,
+    Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
@@ -60,11 +61,13 @@ impl ServerHandler for LiveAurisMcp {
             .into_iter()
             .map(|mut def| {
                 toolbox::compact_parameters(&mut def.parameters);
+                let annotations = live_tool_annotations(&def.name);
                 Tool::new(
                     def.name,
                     toolbox::concise_description(&def.description),
                     def.parameters.as_object().expect("object schema").clone(),
                 )
+                .annotate(annotations)
             })
             .collect();
         Ok(ListToolsResult {
@@ -113,6 +116,26 @@ impl ServerHandler for LiveAurisMcp {
             ]))),
         };
         recover_live_argument_error(result, &name, known)
+    }
+}
+
+/// Maps a live tool name to MCP [`ToolAnnotations`] reflecting its Undo reversibility and
+/// external side-effect boundary.
+fn live_tool_annotations(name: &str) -> ToolAnnotations {
+    match live_tool_safety(name) {
+        LiveToolSafety::ReadOnly => ToolAnnotations::new()
+            .read_only(true)
+            .destructive(false)
+            .idempotent(true)
+            .open_world(false),
+        LiveToolSafety::ReversibleEdit => ToolAnnotations::new()
+            .read_only(false)
+            .destructive(false)
+            .open_world(false),
+        LiveToolSafety::ExternalOrDisk => ToolAnnotations::new()
+            .read_only(false)
+            .destructive(true)
+            .open_world(true),
     }
 }
 
@@ -561,6 +584,22 @@ mod tests {
         assert!(listed.tools.iter().any(|t| t.name == "live_transport"));
         assert!(listed.tools.iter().any(|t| t.name == "setup_tracks"));
         assert!(!listed.tools.iter().any(|t| t.name == "production_record"));
+
+        let ann = |tool_name: &str| {
+            listed
+                .tools
+                .iter()
+                .find(|t| t.name == tool_name)
+                .and_then(|t| t.annotations.as_ref())
+                .unwrap_or_else(|| panic!("missing annotations on {tool_name}"))
+        };
+        assert_eq!(ann("live_windows").read_only_hint, Some(true));
+        assert_eq!(ann("live_windows").destructive_hint, Some(false));
+        assert_eq!(ann("setup_tracks").read_only_hint, Some(false));
+        assert_eq!(ann("setup_tracks").destructive_hint, Some(false));
+        assert_eq!(ann("live_project").read_only_hint, Some(false));
+        assert_eq!(ann("live_project").destructive_hint, Some(true));
+        assert_eq!(ann("render").destructive_hint, Some(true));
 
         // 1. live_windows
         let windows_res = client

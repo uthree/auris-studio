@@ -1029,6 +1029,36 @@ mod tests {
     }
 
     #[test]
+    fn every_live_mcp_tool_has_an_explicit_safety_classification() {
+        use auris_session::external_mcp::{LiveToolSafety, classify_known_live_tool};
+
+        let defs = live_mcp_definitions();
+        for def in &defs {
+            assert!(
+                classify_known_live_tool(&def.name).is_some(),
+                "live MCP tool '{}' is missing from auris_session::external_mcp safety lists",
+                def.name
+            );
+        }
+        assert_eq!(
+            classify_known_live_tool("inspect_project"),
+            Some(LiveToolSafety::ReadOnly)
+        );
+        assert_eq!(
+            classify_known_live_tool("edit_notes"),
+            Some(LiveToolSafety::ReversibleEdit)
+        );
+        assert_eq!(
+            classify_known_live_tool("live_project"),
+            Some(LiveToolSafety::ExternalOrDisk)
+        );
+        assert_eq!(
+            classify_known_live_tool("render"),
+            Some(LiveToolSafety::ExternalOrDisk)
+        );
+    }
+
+    #[test]
     fn live_project_args_validate_all_actions() {
         let (_, new_act) = LiveProjectArgs {
             window: None,
