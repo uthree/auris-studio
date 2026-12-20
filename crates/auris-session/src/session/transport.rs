@@ -30,11 +30,85 @@ use crate::history::Edit;
 use super::Session;
 
 impl Session {
+    /// Rebase the source clock into an independent reference editor or preview.
+    /// Preserve glides even when the first audible note falls inside a ramp.
+    pub fn set_reference_timeline(
+        &mut self,
+        score: &crate::midi_reference::MidiReference,
+        offset: Ticks,
+    ) -> Result<(), crate::SessionError> {
+        use auris_core::time::{SignatureMap, SignaturePoint, TempoMap, TempoPoint};
+        let origin = Ticks(
+            score
+                .source_origin_ticks
+                .checked_add(offset.0)
+                .filter(|t| *t >= 0)
+                .ok_or_else(|| {
+                    crate::SessionError::InvalidNotes("Invalid MIDI reference origin".into())
+                })?,
+        );
+        let tempo = TempoMap::from_points(
+            std::iter::once(TempoPoint {
+                tick: Ticks::ZERO,
+                bpm: score.tempo_map.bpm_at(origin),
+                ramp: score.tempo_map.ramps_at(origin),
+            })
+            .chain(
+                score
+                    .tempo_map
+                    .points()
+                    .iter()
+                    .filter(|p| p.tick > origin)
+                    .map(|p| TempoPoint {
+                        tick: p.tick - origin,
+                        ..*p
+                    }),
+            )
+            .collect(),
+        )?;
+        let signatures = SignatureMap::from_points(
+            std::iter::once(SignaturePoint {
+                tick: Ticks::ZERO,
+                signature: score.signatures.signature_at(origin),
+            })
+            .chain(
+                score
+                    .signatures
+                    .points()
+                    .iter()
+                    .filter(|p| p.tick > origin)
+                    .map(|p| SignaturePoint {
+                        tick: p.tick - origin,
+                        ..*p
+                    }),
+            )
+            .collect(),
+        );
+        self.record(Edit::SetTempoPoint);
+        self.project.tempo_map = tempo;
+        self.project.signatures = signatures;
+        self.invalidate_graph();
+        self.publish_loop();
+        Ok(())
+    }
+
     /// Starts playback.
     pub fn play(&mut self) {
         // A chord changed since the last frame was drawn is in tune before the first note.
         self.retune_resonators();
         self.send(EngineCommand::Play);
+    }
+
+    /// Seeks to a cue and starts playback, using the project's count-in at that cue.
+    pub fn play_from_with_count_in(&mut self, at: Ticks) {
+        let at = at.max_zero();
+        let count = self.count_in_at(at);
+        self.seek(at);
+        self.counting = count;
+        if let Some(count) = count {
+            self.send(EngineCommand::CountIn(count));
+        }
+        self.play();
     }
 
     /// Stops playback, leaving the playhead where it is.

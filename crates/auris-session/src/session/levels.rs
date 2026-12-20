@@ -37,6 +37,93 @@ use crate::{Edit, ParamTarget};
 
 use super::Session;
 
+#[path = "normalize_job.rs"]
+mod normalize_job;
+pub use normalize_job::{NormalizeJob, NormalizeMeasurement};
+
+fn normalization_offset(
+    faders: &[(TrackId, f32)],
+    limiter: Option<&MasterLimiter>,
+    target_lufs: f32,
+    ceiling_db: f32,
+    loudness: Option<f32>,
+    peak: f32,
+    dry_peak: Option<f32>,
+) -> Result<f32, SessionError> {
+    let Some(lufs) = loudness else {
+        return Err(SessionError::MixNormalization("the mix is silent".into()));
+    };
+    // With a limiter last on the master, the ceiling is the limiter's to keep and the peaks
+    // may be pushed into it by up to [`NORMALIZE_LIMITER_ALLOWANCE_DB`]; without one, the
+    // loudest moment as it stands is the whole limit.
+    let peak_room = match (limiter, dry_peak) {
+        // The limiter takes off `pre + input + offset - (ceiling - master)` at the loudest
+        // moment, where `pre` is that moment measured with the limiter out at the master's
+        // own fader. Holding that to the allowance, the master gain cancels.
+        (Some(limiter), Some(dry)) => {
+            NORMALIZE_LIMITER_ALLOWANCE_DB + ceiling_db - limiter.input_db - dry
+        }
+        _ => ceiling_db - peak,
+    };
+    let desired = (target_lufs - lufs).min(peak_room);
+    let lower = faders
+        .iter()
+        .map(|(_, gain)| FADER_RANGE_DB.0 - gain)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let upper = faders
+        .iter()
+        .map(|(_, gain)| FADER_RANGE_DB.1 - gain)
+        .fold(f32::INFINITY, f32::min);
+    let offset_db = desired.clamp(lower, upper);
+    Ok(offset_db)
+}
+
+impl Session {
+    fn normalization_faders(
+        &self,
+        target_lufs: f32,
+        ceiling_db: f32,
+    ) -> Result<Vec<(TrackId, f32)>, SessionError> {
+        if !target_lufs.is_finite() || !(-60.0..=-6.0).contains(&target_lufs) {
+            return Err(SessionError::MixNormalization(
+                "target_lufs must be finite and between -60 and -6".into(),
+            ));
+        }
+        if !ceiling_db.is_finite() || !(-12.0..=0.0).contains(&ceiling_db) {
+            return Err(SessionError::MixNormalization(
+                "ceiling_db must be finite and between -12 and 0".into(),
+            ));
+        }
+        let faders: Vec<_> = self
+            .project
+            .tracks
+            .iter()
+            .filter(|track| !track.kind.is_bus())
+            .map(|track| (track.id, track.mixer.gain_db))
+            .collect();
+        if faders.is_empty() {
+            return Err(SessionError::MixNormalization("no source tracks".into()));
+        }
+        Ok(faders)
+    }
+    fn begin_normalized_edit(
+        &mut self,
+        faders: Vec<(TrackId, f32)>,
+        limiter: Option<&MasterLimiter>,
+        ceiling_db: f32,
+        offset_db: f32,
+    ) {
+        self.begin_transaction(Edit::BalanceLevels);
+        if let Some(limiter) = limiter {
+            let held = (ceiling_db - self.project.master.gain_db).clamp(-24.0, 0.0);
+            self.set_param(limiter.ceiling, held);
+        }
+        for (id, gain) in faders {
+            self.set_param(ParamTarget::TrackGain(id), gain + offset_db);
+        }
+    }
+}
+
 #[path = "levels_job.rs"]
 mod job;
 pub use job::{
@@ -293,29 +380,7 @@ impl Session {
         target_lufs: f32,
         ceiling_db: f32,
     ) -> Result<NormalizeMixReport, SessionError> {
-        if !target_lufs.is_finite() || !(-60.0..=-6.0).contains(&target_lufs) {
-            return Err(SessionError::MixNormalization(
-                "target_lufs must be finite and between -60 and -6".into(),
-            ));
-        }
-        if !ceiling_db.is_finite() || !(-12.0..=0.0).contains(&ceiling_db) {
-            return Err(SessionError::MixNormalization(
-                "ceiling_db must be finite and between -12 and 0".into(),
-            ));
-        }
-        let faders: Vec<_> = self
-            .project
-            .tracks
-            .iter()
-            .filter(|track| !track.kind.is_bus())
-            .map(|track| (track.id, track.mixer.gain_db))
-            .collect();
-        if faders.is_empty() {
-            return Err(SessionError::MixNormalization("no source tracks".into()));
-        }
-        let automated = faders
-            .iter()
-            .any(|(id, _)| self.is_automated(ParamTarget::TrackGain(*id)));
+        let faders = self.normalization_faders(target_lufs, ceiling_db)?;
         // One render serves every measurement where it can: the signal arriving at the master
         // limiter, the limiter then run over it here. Without that signal, each measurement is
         // a render of its own.
@@ -347,20 +412,17 @@ impl Session {
         let Some(lufs) = before.lufs else {
             return Err(SessionError::MixNormalization("the mix is silent".into()));
         };
-        // With a limiter last on the master, the ceiling is the limiter's to keep and the peaks
-        // may be pushed into it by up to [`NORMALIZE_LIMITER_ALLOWANCE_DB`]; without one, the
-        // loudest moment as it stands is the whole limit.
+        let automated = faders
+            .iter()
+            .any(|(id, _)| self.is_automated(ParamTarget::TrackGain(*id)));
         let peak_room = match (&limiter, dry_peak) {
-            // The limiter takes off `pre + input + offset - (ceiling - master)` at the loudest
-            // moment, where `pre` is that moment measured with the limiter out at the master's
-            // own fader. Holding that to the allowance, the master gain cancels.
             (Some(limiter), Some(dry)) => {
                 NORMALIZE_LIMITER_ALLOWANCE_DB + ceiling_db - limiter.input_db - dry
             }
             _ => ceiling_db - before.true_peak_db,
         };
         let desired = (target_lufs - lufs).min(peak_room);
-        let stop = limiter.as_ref().map(|l| l.slot);
+        let stop = limiter.as_ref().map(|limiter| limiter.slot);
         let insert_at = self
             .project
             .master
@@ -374,15 +436,15 @@ impl Session {
         let offset_db = if use_trim {
             (current + desired).clamp(FADER_RANGE_DB.0, FADER_RANGE_DB.1) - current
         } else {
-            let lower = faders
-                .iter()
-                .map(|(_, gain)| FADER_RANGE_DB.0 - gain)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let upper = faders
-                .iter()
-                .map(|(_, gain)| FADER_RANGE_DB.1 - gain)
-                .fold(f32::INFINITY, f32::min);
-            desired.clamp(lower, upper)
+            normalization_offset(
+                &faders,
+                limiter.as_ref(),
+                target_lufs,
+                ceiling_db,
+                before.lufs,
+                before.true_peak_db,
+                dry_peak,
+            )?
         };
         self.begin_transaction(Edit::BalanceLevels);
         if let Some(limiter) = &limiter {
@@ -407,7 +469,7 @@ impl Session {
                     .master
                     .effects
                     .iter_mut()
-                    .find(|s| s.id == id)
+                    .find(|slot| slot.id == id)
                     .expect("normalization insert is present");
                 slot.state
                     .params
@@ -764,6 +826,102 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detached_normalization_checks_owner_revision_and_cancellation_before_commit() {
+        use std::sync::atomic::AtomicBool;
+        let (mut session, _) = balanced();
+        let before = session.project().clone();
+        let (mut other, _) = balanced();
+        let cancel = AtomicBool::new(false);
+        let run = |s: &mut Session| {
+            s.begin_lint_normalization(s.revision())
+                .unwrap()
+                .run(&cancel)
+                .unwrap()
+        };
+        assert!(matches!(
+            other.continue_lint_normalization(run(&mut session), &cancel),
+            Err(SessionError::LintStale)
+        ));
+        let result = run(&mut session);
+        assert!(matches!(
+            session.continue_lint_normalization(result, &AtomicBool::new(true)),
+            Err(SessionError::LintStale)
+        ));
+        let mut result = run(&mut session);
+        loop {
+            assert_eq!(session.project(), &before);
+            let Some(job) = session
+                .continue_lint_normalization(result, &cancel)
+                .unwrap()
+            else {
+                break;
+            };
+            result = job.run(&cancel).unwrap();
+        }
+        let after = session.project().clone();
+        assert_ne!(after, before);
+        assert_eq!(session.undo(), Some(Edit::BalanceLevels));
+        assert_eq!(session.project(), &before);
+        let stale = run(&mut session);
+        let target =
+            crate::session::style_checks::style_checks(session.project().style).loudness_target();
+        session.normalize_mix(target, -1.).unwrap();
+        assert!(matches!(
+            session.continue_lint_normalization(stale, &cancel),
+            Err(SessionError::LintStale)
+        ));
+        for track in &after.tracks {
+            let actual = session.project().track(track.id).unwrap().mixer.gain_db;
+            assert!((track.mixer.gain_db - actual).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn detached_normalization_without_a_limiter_respects_an_open_gesture() {
+        use std::sync::atomic::AtomicBool;
+        let mut session = written_by_hand(true);
+        let before = session.project().clone();
+        let cancel = AtomicBool::new(false);
+        let start = |s: &mut Session| {
+            s.begin_lint_normalization(s.revision())
+                .unwrap()
+                .run(&cancel)
+                .unwrap()
+        };
+        let result = start(&mut session);
+        let verify = session
+            .continue_lint_normalization(result, &cancel)
+            .unwrap()
+            .unwrap();
+        let measured = verify.run(&cancel).unwrap();
+        session.begin_transaction(Edit::BalanceLevels);
+        assert!(matches!(
+            session.continue_lint_normalization(measured, &cancel),
+            Err(SessionError::LintStale)
+        ));
+        assert!(session.transaction.is_some());
+        session.cancel_transaction();
+        assert_eq!(session.project(), &before);
+        let result = start(&mut session);
+        let verify = session
+            .continue_lint_normalization(result, &cancel)
+            .unwrap()
+            .unwrap();
+        assert!(
+            session
+                .continue_lint_normalization(verify.run(&cancel).unwrap(), &cancel)
+                .unwrap()
+                .is_none()
+        );
+        let after = session.project().clone();
+        session.undo();
+        assert_eq!(session.project(), &before);
+        let (target, ceiling) = session.lint_normalization_target();
+        session.normalize_mix(target, ceiling).unwrap();
+        assert_eq!(session.project(), &after);
+    }
 
     #[test]
     fn normalization_keeps_automated_faders_and_reuses_only_its_own_trim() {

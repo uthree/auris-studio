@@ -1,43 +1,37 @@
 //! A graph presentation of the session's mixer, with document-authoritative connections.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 
 use auris_i18n::Key;
 use auris_session::mixer_graph::{MixerEdge, MixerEdgeKind, MixerGraph, MixerNode, MixerPort};
 use auris_session::prelude::*;
 use gpui::{AnyElement, Axis, Entity, IntoElement, MouseButton, SharedString, div, prelude::*, px};
-use gpui_flow::{
-    Connection, EdgeFlow, EdgeStroke, FlowEdge, FlowGraph, FlowNode, FlowPoint, FlowState,
-    HandleDef, HandlePosition,
-};
+use gpui_flow::{EdgeFlow, EdgeStroke, FlowGraph, FlowNode, FlowPoint, FlowState};
 
 use crate::app::AurisApp;
 use crate::theme::{Metrics, Theme};
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::mixer::output_levels_shown;
 use crate::ui::plugin_window::PluginSubject;
 use crate::ui::widgets::{ButtonState, ButtonStyle, button, button_enabled, channel_meter};
 
-const NODE_WIDTH: f32 = 176.0;
-/// The handle on a strip's top edge that a sidechain lands on.
-const KEY_HANDLE: &str = "key";
-const COLUMN: f32 = 360.0;
-const ROW: f32 = 280.0;
-// Curve control points are separated enough to leave a label-height gap at their midpoints.
-const WIRE_LANE_SPACING: f32 = 48.0;
-const SIGNAL_FLOW_SPACING: f32 = 120.0;
-const SIGNAL_FLOW_LENGTH: f32 = 24.0;
-const SIGNAL_FLOW_SPEED: f64 = 90.0;
-const MIN_ZOOM: f32 = 0.5;
-const MAX_ZOOM: f32 = 2.0;
+#[path = "mixer_graph_ui.rs"]
+mod shared;
+#[cfg(test)]
+use shared::KEY_HANDLE;
+pub(crate) use shared::output_levels_shown;
+use shared::{
+    Gesture, MAX_ZOOM, MIN_ZOOM, NODE_WIDTH, SIGNAL_FLOW_LENGTH, SIGNAL_FLOW_SPACING, edge_id,
+    flow_edge, gesture, gesture_port, node_handles, node_id, positions, signal_flow_phase,
+    strip_targets, wire_activity, wire_lanes,
+};
 
 #[path = "mixer_graph_tooltip.rs"]
 mod wire_tooltip;
 
 #[path = "mixer_graph_menu.rs"]
 mod menu;
-pub use menu::NewMixerTrack;
+pub use shared::NewMixerTrack;
 
 #[cfg(test)]
 #[path = "mixer_graph_wires_tests.rs"]
@@ -109,34 +103,6 @@ fn wire_style(kind: MixerEdgeKind, theme: &Theme) -> (gpui::Hsla, EdgeStroke) {
     }
 }
 
-/// The words on an output wire: what it is, its level once it is not unity, and its tap once it
-/// is taken before the fader. A plain unity output says only that it is one.
-pub(crate) fn output_wire_label(output: &str, pre_mark: &str, gain_db: f32, tap: Tap) -> String {
-    let mut label = output.to_string();
-    if gain_db != 0.0 {
-        label.push_str(&format!(" {gain_db:.1} dB"));
-    }
-    if tap == Tap::PreFader {
-        label.push_str(&format!(" · {pre_mark}"));
-    }
-    label
-}
-
-fn wire_activity(peak: f32) -> f32 {
-    if !peak.is_finite() || peak <= 0.0 {
-        return 0.0;
-    }
-    // A logarithmic scale makes quiet but audible routes visible without flashing on digital
-    // noise. Directional highlights use the same measured strength as the stationary glow.
-    ((20.0 * peak.log10() + 60.0) / 60.0).clamp(0.0, 1.0)
-}
-
-fn signal_flow_phase(elapsed: Duration) -> f32 {
-    // Reduce in double precision before converting, so long-running sessions keep smooth motion.
-    (elapsed.as_secs_f64() * SIGNAL_FLOW_SPEED / f64::from(SIGNAL_FLOW_SPACING)).rem_euclid(1.0)
-        as f32
-}
-
 fn wire_palette(theme: &Theme) -> [u32; 4] {
     [
         theme.mixer_output_color(),
@@ -145,36 +111,6 @@ fn wire_palette(theme: &Theme) -> [u32; 4] {
         theme.accent,
     ]
     .map(|color| u32::from(color.to_rgb()) >> 8)
-}
-
-fn wire_lanes(graph: &MixerGraph) -> HashMap<SharedString, f32> {
-    let mut pairs: HashMap<_, Vec<_>> = HashMap::new();
-    for edge in &graph.edges {
-        pairs
-            .entry((edge.source, edge.target))
-            .or_default()
-            .push(edge);
-    }
-    pairs
-        .into_values()
-        .flat_map(|mut edges| {
-            edges.sort_by_key(|edge| match edge.kind {
-                MixerEdgeKind::Output {
-                    tap: Tap::PostFader,
-                    ..
-                } => (0, 0),
-                MixerEdgeKind::Output {
-                    tap: Tap::PreFader, ..
-                } => (1, 0),
-                MixerEdgeKind::Sidechain { slot } => (2, slot.0),
-                MixerEdgeKind::Notes => (3, 0),
-            });
-            let center = (edges.len() - 1) as f32 / 2.0;
-            edges.into_iter().enumerate().map(move |(index, edge)| {
-                (edge_id(edge), (index as f32 - center) * WIRE_LANE_SPACING)
-            })
-        })
-        .collect()
 }
 
 fn wire_legend(label: &'static str, color: gpui::Hsla, stroke: EdgeStroke) -> AnyElement {
@@ -242,144 +178,6 @@ where
     .max_w_full()
     .min_w_0()
     .overflow_hidden()
-}
-
-fn node_id(node: MixerNode) -> SharedString {
-    format!("mix-track-{}", node.0.map_or(0, |id| id.0)).into()
-}
-
-fn edge_id(edge: &MixerEdge) -> SharedString {
-    let source = edge.source.key();
-    match edge.kind {
-        MixerEdgeKind::Output { tap, .. } => format!(
-            "mix-output-{source}-{}{}",
-            edge.target.key(),
-            if tap == Tap::PreFader { "-pre" } else { "" }
-        ),
-        MixerEdgeKind::Sidechain { slot } => {
-            format!("mix-key-{source}-{}-{}", edge.target.key(), slot.0)
-        }
-        MixerEdgeKind::Notes => format!("mix-notes-{source}-{}", edge.target.key()),
-    }
-    .into()
-}
-
-/// What a finished drag asks for: a new output, or a key for one of the target's effects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Gesture {
-    Output(TrackId, MixerNode),
-    Key(TrackId, MixerNode),
-}
-
-fn gesture(graph: &MixerGraph, connection: &Connection) -> Option<Gesture> {
-    let source = graph.nodes.iter().find_map(|node| match node {
-        MixerNode(Some(track)) if node_id(*node) == connection.source => Some(*track),
-        _ => None,
-    })?;
-    let target = *graph
-        .nodes
-        .iter()
-        .find(|node| node_id(**node) == connection.target)?;
-    Some(
-        if connection
-            .target_handle
-            .as_ref()
-            .map(|handle| handle.as_ref())
-            == Some(KEY_HANDLE)
-        {
-            Gesture::Key(source, target)
-        } else {
-            Gesture::Output(source, target)
-        },
-    )
-}
-
-/// A strip of the project: a track's or bus's, or the master's for `None`.
-fn strip_of(project: &Project, owner: Option<TrackId>) -> Option<&MixerStrip> {
-    match owner {
-        Some(id) => project.track(id).map(|track| &track.mixer),
-        None => Some(&project.master),
-    }
-}
-
-/// Longest-path columns make every dependency point forward, including sidechains. Rows leave
-/// room for each card's inserts, which are part of the card rather than nodes of their own.
-fn positions(graph: &MixerGraph, project: &Project) -> HashMap<MixerNode, FlowPoint> {
-    let indices: HashMap<_, _> = graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (*n, i))
-        .collect();
-    let mut incoming = vec![0; graph.nodes.len()];
-    let mut outgoing = vec![Vec::new(); graph.nodes.len()];
-    for edge in &graph.edges {
-        if let (Some(&from), Some(&to)) = (indices.get(&edge.source), indices.get(&edge.target)) {
-            outgoing[from].push(to);
-            incoming[to] += 1;
-        }
-    }
-    let mut columns = vec![0; graph.nodes.len()];
-    let mut ready: VecDeque<_> = incoming
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &n)| (n == 0).then_some(i))
-        .collect();
-    while let Some(from) = ready.pop_front() {
-        for &to in &outgoing[from] {
-            columns[to] = columns[to].max(columns[from] + 1);
-            incoming[to] -= 1;
-            if incoming[to] == 0 {
-                ready.push_back(to);
-            }
-        }
-    }
-    let mut rows = HashMap::new();
-    let mut y = 24.0;
-    let effect_rows =
-        |owner: &Option<TrackId>| strip_of(project, *owner).map_or(0, |strip| strip.effects.len());
-    for node in &graph.nodes {
-        {
-            let owner = &node.0;
-            rows.insert(*owner, y);
-            let outputs: Vec<Output> = graph
-                .edges
-                .iter()
-                .filter_map(|edge| match (edge.kind, edge.target) {
-                    (
-                        MixerEdgeKind::Output {
-                            track,
-                            gain_db,
-                            tap,
-                        },
-                        MixerNode(target),
-                    ) if Some(track) == *owner => Some(Output {
-                        to: auris_session::mixer_graph::destination(target),
-                        gain_db,
-                        tap,
-                    }),
-                    _ => None,
-                })
-                .collect();
-            let rows = if output_levels_shown(&outputs) {
-                outputs.len()
-            } else {
-                0
-            };
-            y += ROW + rows as f32 * 64.0 + effect_rows(owner) as f32 * 40.0;
-        }
-    }
-    graph
-        .nodes
-        .iter()
-        .enumerate()
-        .map(|(i, node)| {
-            (
-                *node,
-                FlowPoint::new(24.0 + columns[i] as f32 * COLUMN, rows[&node.0]),
-            )
-        })
-        .collect()
 }
 
 impl AurisApp {
@@ -767,32 +565,12 @@ impl AurisApp {
         for connection in pending {
             let document = self.session.mixer_graph();
             let result = gesture(&document, &connection)
-                .and_then(|gesture| self.mixer_gesture_port(gesture))
+                .and_then(|gesture| gesture_port(&mut self.session, gesture))
                 .map(|(from, port)| self.session.connect_mixer(from, port));
             match result {
                 Some(Ok(true)) => {}
                 Some(Err(error)) => self.set_failed_status(self.failure(Key::MixerGraph, &error)),
                 _ => self.set_failed_status(self.t(Key::MixerConnectionRejected).to_string()),
-            }
-        }
-    }
-
-    /// The port a drag lands on. A key goes to the first effect on the strip that will take it
-    /// from this source; the effect's own menu chooses another.
-    fn mixer_gesture_port(&mut self, gesture: Gesture) -> Option<(TrackId, MixerPort)> {
-        match gesture {
-            Gesture::Output(from, to) => Some((from, MixerPort::Input(to))),
-            Gesture::Key(from, to) => {
-                let slots: Vec<_> = strip_of(self.session.project(), to.0)?
-                    .effects
-                    .iter()
-                    .map(|effect| effect.id)
-                    .collect();
-                slots
-                    .into_iter()
-                    .map(|slot| MixerPort::Key(to, slot))
-                    .find(|port| self.session.can_connect_mixer(from, *port))
-                    .map(|port| (from, port))
             }
         }
     }
@@ -865,9 +643,7 @@ impl AurisApp {
                         .session
                         .can_connect_mixer(source, MixerPort::Input(*target));
                     if input
-                        || self
-                            .mixer_gesture_port(Gesture::Key(source, *target))
-                            .is_some()
+                        || gesture_port(&mut self.session, Gesture::Key(source, *target)).is_some()
                     {
                         allowed.insert((node_id(*node), node_id(*target)));
                     }
@@ -917,23 +693,17 @@ impl AurisApp {
         let layout = positions(document, self.session.project());
         let lanes = wire_lanes(document);
         let old_owners: HashSet<_> = canvas.document.nodes.iter().copied().collect();
-        let mut keyed = HashSet::new();
-        for node in &document.nodes {
-            let slots: Vec<_> = strip_of(self.session.project(), node.0)
-                .map(|strip| strip.effects.iter().map(|effect| effect.id).collect())
-                .unwrap_or_default();
-            if slots
-                .into_iter()
-                .any(|slot| self.session.effect_wants_sidechain(node.0, slot))
-            {
-                keyed.insert(*node);
-            }
-        }
+        let handles: Vec<_> = document
+            .nodes
+            .iter()
+            .map(|node| node_handles(&mut self.session, *node))
+            .collect();
         canvas.state.update(cx, |state, _| {
             let nodes = document
                 .nodes
                 .iter()
-                .map(|node| {
+                .zip(handles)
+                .map(|(node, handles)| {
                     let id = node_id(*node);
                     let existing = state.get_node(&id).filter(|_| old_owners.contains(node));
                     let position = existing
@@ -945,21 +715,6 @@ impl AurisApp {
                                 .map(|p| FlowPoint::new(p.x, p.y))
                         })
                         .unwrap_or(layout[node]);
-                    let owner = node.0;
-                    let mut handles = Vec::new();
-                    if owner.is_some() {
-                        handles.push(HandleDef::source(HandlePosition::Right));
-                    }
-                    if owner.is_none_or(|id| {
-                        self.project()
-                            .track(id)
-                            .is_some_and(|track| track.kind.is_bus())
-                    }) {
-                        handles.push(HandleDef::target(HandlePosition::Left));
-                    }
-                    if keyed.contains(node) {
-                        handles.push(HandleDef::target(HandlePosition::Top).id(KEY_HANDLE));
-                    }
                     let mut flow = FlowNode::new(id, position.x, position.y)
                         .size(NODE_WIDTH, 136.0)
                         .handles(handles);
@@ -978,34 +733,17 @@ impl AurisApp {
                 .iter()
                 .map(|edge| {
                     let id = edge_id(edge);
-                    let (color, stroke) = wire_style(edge.kind, &theme);
-                    let mut flow =
-                        FlowEdge::new(id.clone(), node_id(edge.source), node_id(edge.target))
-                            .color(u32::from(color.to_rgb()) >> 8);
-                    flow.stroke = stroke;
-                    flow.lane_offset = lanes.get(&id).copied().unwrap_or_default();
+                    let (color, _) = wire_style(edge.kind, &theme);
+                    let mut flow = flow_edge(
+                        edge,
+                        u32::from(color.to_rgb()) >> 8,
+                        lanes.get(&id).copied().unwrap_or_default(),
+                        self.language,
+                    );
                     flow.selected = state
                         .edges
                         .iter()
                         .any(|existing| existing.id == id && existing.selected);
-                    flow.deletable = true;
-                    flow.selectable = true;
-                    match edge.kind {
-                        MixerEdgeKind::Output { gain_db, tap, .. } => {
-                            flow = flow.label(output_wire_label(
-                                self.t(Key::OutputShort),
-                                self.t(Key::OutputPreFaderMark),
-                                gain_db,
-                                tap,
-                            ));
-                        }
-                        MixerEdgeKind::Sidechain { .. } => {
-                            flow = flow
-                                .label(self.t(Key::MenuSidechain))
-                                .target_handle(KEY_HANDLE);
-                        }
-                        MixerEdgeKind::Notes => flow = flow.label(self.t(Key::MixerNotesWire)),
-                    }
                     flow
                 })
                 .collect();
@@ -1227,6 +965,7 @@ impl AurisApp {
             card =
                 card.child(self.mixer_effect_row(owner, slot, &effect_id, enabled, key, zoom, cx));
         }
+        let [(gain_target, gain_label), (pan_target, pan_label)] = strip_targets(node);
         card = card
             .child(node_button(
                 zoom,
@@ -1241,8 +980,8 @@ impl AurisApp {
             .child(
                 self.fader_control(
                     SharedString::from(format!("graph-gain-{id}")),
-                    self.t(Key::Volume),
-                    owner.map_or(ParamTarget::MasterGain, ParamTarget::TrackGain),
+                    self.t(gain_label),
+                    gain_target,
                     gain,
                     cx,
                 )
@@ -1251,8 +990,8 @@ impl AurisApp {
             .child(
                 self.fader_control(
                     SharedString::from(format!("graph-pan-{id}")),
-                    self.t(Key::Pan),
-                    owner.map_or(ParamTarget::MasterPan, ParamTarget::TrackPan),
+                    self.t(pan_label),
+                    pan_target,
                     pan,
                     cx,
                 )

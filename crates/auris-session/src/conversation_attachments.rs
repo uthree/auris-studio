@@ -93,12 +93,14 @@ pub(crate) fn resolve(root: &Path, path: &Path) -> PathBuf {
 
 /// Whether a file is inside this archive, including after following filesystem links.
 pub(crate) fn owns(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root).is_ok_and(archived)
-        && root
-            .join("attachments")
-            .canonicalize()
-            .ok()
-            .is_some_and(|root| path.canonicalize().is_ok_and(|path| path.starts_with(root)))
+    let Ok(relative) = path.strip_prefix(root) else {
+        return false;
+    };
+    archived(relative)
+        && root.canonicalize().is_ok_and(|root| {
+            path.canonicalize()
+                .is_ok_and(|path| path == root.join(relative))
+        })
 }
 
 /// Copy archived assets alongside a conversation during Save As.

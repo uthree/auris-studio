@@ -20,6 +20,7 @@ auris-session.workspace = true
 auris-toolbox.workspace = true
 futures.workspace = true
 html5ever = "0.27"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # Decodes pages that declare a legacy charset, such as Shift_JIS.
 encoding_rs = "0.8"
 url.workspace = true
@@ -45,3 +46,7 @@ axum = "0.8"
 tokio-util = { version = "0.7", features = ["codec", "rt"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+# NativeActivity packaging has no JVM component for rustls-platform-verifier.
+webpki-root-certs = "1"

@@ -42,10 +42,12 @@ pub enum VideoCodec {
     OpenH264,
     /// ffmpeg's own MPEG-4 Part 2 encoder: in every build, larger files, and still an `.mp4`.
     Mpeg4,
+    /// Android's built-in AVC encoder.
+    AndroidAvc,
 }
 
 impl VideoCodec {
-    /// Every codec, in order of preference.
+    /// The codecs ffmpeg can use, in order of preference.
     pub const PREFERENCE: [VideoCodec; 5] = [
         VideoCodec::X264,
         VideoCodec::VideoToolbox,
@@ -54,7 +56,7 @@ impl VideoCodec {
         VideoCodec::Mpeg4,
     ];
 
-    /// ffmpeg's name for the encoder.
+    /// The encoder name.
     pub fn encoder(self) -> &'static str {
         match self {
             Self::X264 => "libx264",
@@ -62,6 +64,7 @@ impl VideoCodec {
             Self::MediaFoundation => "h264_mf",
             Self::OpenH264 => "libopenh264",
             Self::Mpeg4 => "mpeg4",
+            Self::AndroidAvc => "MediaCodec (AVC)",
         }
     }
 
@@ -94,6 +97,7 @@ impl VideoCodec {
             Self::MediaFoundation => &["-c:v", "h264_mf", "-pix_fmt", "nv12", "-b:v"],
             Self::OpenH264 => &["-c:v", "libopenh264", "-pix_fmt", "yuv420p", "-b:v"],
             Self::Mpeg4 => &["-c:v", "mpeg4", "-q:v", "2", "-pix_fmt", "yuv420p"],
+            Self::AndroidAvc => unreachable!("not an ffmpeg encoder"),
         };
         let mut arguments: Vec<String> = list.iter().map(|arg| (*arg).to_string()).collect();
         if arguments.last().is_some_and(|last| last == "-b:v") {

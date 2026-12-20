@@ -196,6 +196,56 @@ impl Backend {
         }
     }
 
+    pub(crate) fn for_relay(
+        prefs: &auris_session::AgentPreferences,
+        credential: Option<String>,
+    ) -> Result<Self, String> {
+        if prefs.provider == "chatgpt" {
+            let token = credential.ok_or("Sign in with ChatGPT to use this connection.")?;
+            return Self::for_chatgpt(prefs, token);
+        }
+        Self::relay_options(prefs, credential, false).map(Self::Rig)
+    }
+
+    pub(crate) fn for_chatgpt(
+        prefs: &auris_session::AgentPreferences,
+        access_token: String,
+    ) -> Result<Self, String> {
+        chatgpt::options(prefs, access_token).map(Self::Rig)
+    }
+
+    pub(crate) fn relay_options(
+        prefs: &auris_session::AgentPreferences,
+        credential: Option<String>,
+        listing: bool,
+    ) -> Result<crate::Options, String> {
+        if !matches!(prefs.backend.as_str(), "" | "rig") || prefs.provider != "openai" {
+            return Err("The relay requires an OpenAI-compatible connection".into());
+        }
+        let endpoint = crate::relay_url(&prefs.url, credential.is_some())?;
+        if credential
+            .as_deref()
+            .is_some_and(|key| key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()))
+        {
+            return Err(
+                "The relay token must contain visible ASCII characters without spaces.".into(),
+            );
+        }
+        let args = if listing {
+            vec!["models".into()]
+        } else {
+            vec![]
+        };
+        let mut options = match parse_command(&args, &|_| None, prefs)? {
+            Command::Run(options) | Command::Models(options) => options,
+            _ => return Err("Expected agent settings".into()),
+        };
+        options.url = Some(endpoint.to_string());
+        options.key = credential.map(Secret::from);
+        options.relay = true;
+        Ok(options)
+    }
+
     pub(crate) async fn run(
         self,
         bridge: &Bridge,

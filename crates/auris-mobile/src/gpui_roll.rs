@@ -1,0 +1,1450 @@
+use auris_i18n::Language;
+
+#[cfg(target_os = "android")]
+static DEVICE_LANGUAGE: std::sync::RwLock<Option<Language>> = std::sync::RwLock::new(None);
+
+#[cfg(target_os = "android")]
+pub(super) fn update_language(tag: &str) -> bool {
+    let language = Language::from_locale(tag).unwrap_or_default();
+    let mut current = DEVICE_LANGUAGE.write().unwrap_or_else(|e| e.into_inner());
+    current.replace(language) != Some(language)
+}
+
+pub(crate) fn open_project_first() -> &'static str {
+    auris_i18n::Key::MobileOpenProjectFirst.get(ui_language())
+}
+
+fn failure_text(error: &(dyn std::error::Error + 'static)) -> String {
+    error
+        .downcast_ref::<auris_session::SessionError>()
+        .map_or_else(
+            || error.to_string(),
+            |e| session_error::error_text(e, ui_language()),
+        )
+}
+
+pub(crate) fn ui_language() -> Language {
+    #[cfg(target_os = "android")]
+    {
+        DEVICE_LANGUAGE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        static PREVIEW: std::sync::LazyLock<Language> =
+            std::sync::LazyLock::new(Language::from_system);
+        *PREVIEW
+    }
+}
+
+#[cfg(target_os = "android")]
+use std::time::Duration;
+
+use auris_session::prelude::{EffectSlotId, ParamTarget, Ticks, TrackId};
+
+#[cfg(target_os = "android")]
+use crate::gpui::Task;
+use crate::{
+    editor::{Editor, Result},
+    gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*, px, rgb},
+};
+
+#[cfg(target_os = "android")]
+#[path = "gpui_projects.rs"]
+mod projects;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_startup.rs"]
+mod startup;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_project_share.rs"]
+mod project_share;
+#[cfg(target_os = "android")]
+#[path = "gpui_workspace.rs"]
+mod workspace;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_audio_export.rs"]
+mod audio_export;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_audio_clip.rs"]
+mod audio_clip;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/audio_clip_ui.rs"]
+mod audio_clip_ui;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/audio_process_ui.rs"]
+mod audio_process_ui;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_export_progress.rs"]
+mod export_progress;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/audio_export_ui.rs"]
+mod audio_export_ui;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_video_export.rs"]
+mod video_export;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/video_export_ui.rs"]
+mod video_export_ui;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/silent_export_ui.rs"]
+mod silent_export_ui;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_back.rs"]
+mod back;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/crash_offer.rs"]
+mod crash_offer;
+#[cfg(target_os = "android")]
+#[path = "gpui_issue.rs"]
+mod issue;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/issue_ui.rs"]
+mod issue_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_recovery.rs"]
+mod recovery;
+
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/recovery_ui.rs"]
+mod recovery_ui;
+
+#[cfg(target_os = "android")]
+#[path = "gpui_media.rs"]
+mod media;
+
+#[path = "gpui_controls.rs"]
+mod controls;
+#[cfg(target_os = "android")]
+#[path = "gpui_curve_lane.rs"]
+mod curve_lane;
+#[cfg(target_os = "android")]
+#[path = "gpui_event_list.rs"]
+mod event_list;
+#[path = "../../auris-gpui/src/ui/meter_widget.rs"]
+mod meter_widget;
+#[path = "gpui_mixer.rs"]
+mod mixer;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/mixer_routing_ui.rs"]
+mod mixer_routing_ui;
+#[path = "gpui_performance.rs"]
+mod performance;
+#[cfg(target_os = "android")]
+#[path = "gpui_pins.rs"]
+mod pins;
+#[cfg(target_os = "android")]
+#[path = "gpui_routing.rs"]
+mod routing;
+#[cfg(target_os = "android")]
+#[path = "gpui_signal_flow.rs"]
+mod signal_flow;
+use controls::Panel;
+
+#[path = "gpui_arrangement.rs"]
+mod arrangement;
+#[path = "../../auris-gpui/src/ui/arrangement_paint.rs"]
+mod arrangement_paint;
+#[path = "gpui_audio.rs"]
+mod audio;
+#[path = "gpui_automation.rs"]
+mod automation;
+#[path = "../../auris-gpui/src/ui/automation_geometry.rs"]
+mod automation_geometry;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/colour_swatch.rs"]
+mod colour_swatch;
+#[cfg(target_os = "android")]
+#[path = "gpui_drum_analysis.rs"]
+mod drum_analysis;
+#[path = "gpui_envelope.rs"]
+mod envelope;
+#[path = "../../auris-gpui/src/ui/envelope_ui.rs"]
+mod envelope_ui;
+#[path = "../../auris-gpui/src/ui/graph_paint.rs"]
+mod graph_paint;
+#[path = "gpui_harmony.rs"]
+mod harmony;
+#[path = "gpui_history.rs"]
+mod history;
+#[path = "../../auris-gpui/src/ui/history_ui.rs"]
+pub(crate) mod history_ui;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/preview_player.rs"]
+mod preview_player;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/preview_timeline.rs"]
+mod preview_timeline;
+#[path = "gpui_problems.rs"]
+mod problems;
+#[path = "../../auris-gpui/src/ui/problems_ui.rs"]
+pub(crate) mod problems_ui;
+#[path = "../../auris-gpui/src/ui/progression_ui.rs"]
+mod progression_ui;
+#[path = "gpui_tuning.rs"]
+mod tuning;
+#[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
+mod tuning_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_workshop.rs"]
+mod workshop;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/workshop_ui.rs"]
+mod workshop_ui;
+#[cfg(target_os = "android")]
+pub(super) use workshop::workshop_button;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/about.rs"]
+mod about;
+#[path = "../../auris-gpui/src/ui/balance_ui.rs"]
+mod balance_ui;
+#[path = "../../auris-gpui/src/ui/drum_pad_ui.rs"]
+mod drum_pad_ui;
+#[path = "gpui_layer.rs"]
+mod layer;
+#[cfg(target_os = "android")]
+pub(crate) use layer::shape_summary;
+#[path = "../../auris-gpui/src/ui/export_report.rs"]
+mod export_report;
+#[path = "../../auris-gpui/src/ui/layer_shape_ui.rs"]
+pub(crate) mod layer_shape_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_midi.rs"]
+mod midi;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/midi_ui.rs"]
+mod midi_ui;
+#[path = "../../auris-gpui/src/ui/missing_assets.rs"]
+pub(crate) mod missing_assets;
+#[cfg(target_os = "android")]
+#[path = "gpui_music_analysis.rs"]
+mod music_analysis;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/music_analysis_ui.rs"]
+mod music_analysis_ui;
+#[path = "gpui_note_grid.rs"]
+mod note_grid;
+#[cfg(target_os = "android")]
+pub(crate) use note_grid::NoteDrag;
+#[path = "../../auris-gpui/src/ui/canvas_text.rs"]
+mod canvas_text;
+#[path = "../../auris-gpui/src/ui/param_widget.rs"]
+mod param_widget;
+#[path = "gpui_part.rs"]
+mod part;
+#[path = "../../auris-gpui/src/ui/part_recipe.rs"]
+pub(crate) mod part_recipe;
+#[path = "../../auris-gpui/src/ui/performance_dials.rs"]
+mod performance_dials;
+#[path = "../../auris-gpui/src/ui/picker_label.rs"]
+mod picker_label;
+#[path = "gpui_pointer_input.rs"]
+pub(crate) mod pointer_input;
+#[path = "../../auris-gpui/src/ui/preference_form.rs"]
+mod preference_form;
+#[path = "../../auris-gpui/src/ui/preset_picker.rs"]
+pub(super) mod preset_picker;
+#[cfg(target_os = "android")]
+#[path = "gpui_recording.rs"]
+mod recording;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/recording_ui.rs"]
+mod recording_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_reference_take.rs"]
+mod reference_take;
+#[path = "../../auris-gpui/src/ui/roll_drum.rs"]
+mod roll_drum;
+#[path = "../../auris-gpui/src/ui/roll_glissando.rs"]
+mod roll_glissando;
+#[path = "../../auris-gpui/src/ui/roll_grid.rs"]
+mod roll_grid;
+#[path = "../../auris-gpui/src/ui/roll_note.rs"]
+mod roll_note;
+#[path = "../../auris-gpui/src/ui/roll_singing.rs"]
+mod roll_singing;
+#[path = "../../auris-gpui/src/ui/sample_map_ui.rs"]
+mod sample_map_ui;
+#[path = "gpui_sampler.rs"]
+mod sampler;
+#[path = "../../auris-gpui/src/ui/score_preview.rs"]
+mod score_preview;
+#[path = "../../auris-gpui/src/ui/selection_geometry.rs"]
+mod selection_geometry;
+#[path = "../../auris-gpui/src/ui/session_error.rs"]
+mod session_error;
+#[path = "../../auris-gpui/src/ui/sfx_designer_ui.rs"]
+pub(super) mod sfx_designer_ui;
+#[cfg(target_os = "android")]
+#[path = "gpui_singer.rs"]
+mod singer;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/singer_labels.rs"]
+pub(crate) mod singer_labels;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/singer_schedule.rs"]
+mod singer_schedule;
+#[path = "../../auris-gpui/src/ui/soundfont_picker.rs"]
+mod soundfont_picker;
+#[path = "gpui_soundfonts.rs"]
+mod soundfonts;
+#[cfg(target_os = "android")]
+#[path = "gpui_spectrogram.rs"]
+mod spectrogram;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/spectrogram_ui.rs"]
+mod spectrogram_ui;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/structure_ui.rs"]
+mod structure_ui;
+#[path = "../../auris-gpui/src/ui/technique_choices.rs"]
+mod technique_choices;
+#[cfg(target_os = "android")]
+#[path = "gpui_timbre_colours.rs"]
+mod timbre_colours;
+#[cfg(target_os = "android")]
+#[path = "gpui_timbre_finder.rs"]
+mod timbre_finder;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/timbre_track_colour.rs"]
+mod timbre_track_colour;
+#[allow(dead_code)]
+#[path = "../../auris-gpui/src/ui/time_axis.rs"]
+mod time_axis;
+#[path = "gpui_timing.rs"]
+mod timing;
+#[path = "../../auris-gpui/src/ui/track_edits.rs"]
+pub(crate) mod track_edits;
+#[path = "gpui_transport.rs"]
+mod transport;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/voice_finder.rs"]
+mod voice_finder;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/voice_policy.rs"]
+mod voice_policy;
+#[cfg(target_os = "android")]
+#[path = "../../auris-gpui/src/ui/voicevox_form.rs"]
+mod voicevox_form;
+// The desktop probe uses the readout without opening Android text dialogs.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[path = "../../auris-gpui/src/ui/transport_position.rs"]
+mod transport_position;
+
+pub(super) struct PianoRoll {
+    pub(super) editor: Result<Editor>,
+    #[cfg(target_os = "android")]
+    pub(super) agent: crate::gpui_agent::AgentPanel,
+    #[cfg(target_os = "android")]
+    pub(super) agent_poll: Option<Task<()>>,
+    #[cfg(target_os = "android")]
+    pub(super) retired_agent_images: Vec<std::sync::Arc<crate::gpui::RenderImage>>,
+    #[cfg(target_os = "android")]
+    projects: Option<crate::projects::ProjectLibrary>,
+    #[cfg(target_os = "android")]
+    project_browser: projects::ProjectBrowser,
+    #[cfg(target_os = "android")]
+    pub(super) startup_open: bool,
+    #[cfg(target_os = "android")]
+    android_app: android_activity::AndroidApp,
+    #[cfg(target_os = "android")]
+    back: back::Navigation,
+    #[cfg(target_os = "android")]
+    _viewed_project_listener: Task<()>,
+    #[cfg(target_os = "android")]
+    _generation_listener: Task<()>,
+    #[cfg(target_os = "android")]
+    _text_listener: Task<()>,
+    #[cfg(target_os = "android")]
+    document_transfer: Option<&'static str>,
+    #[cfg(target_os = "android")]
+    audio_export: audio_export::AudioExportState,
+    #[cfg(target_os = "android")]
+    clip_processor: Option<audio_process_ui::ClipProcessor>,
+    #[cfg(target_os = "android")]
+    export_progress: Option<std::sync::Arc<export_progress::ExportProgress>>,
+    #[cfg(target_os = "android")]
+    video_export: video_export::VideoExportState,
+    #[cfg(target_os = "android")]
+    issue: Option<issue::Report>,
+    #[cfg(target_os = "android")]
+    reviewing_crash: bool,
+    #[cfg(target_os = "android")]
+    crash: Option<auris_session::diagnostics::CrashReport>,
+    #[cfg(target_os = "android")]
+    recovery: recovery::Recovery,
+    #[cfg(target_os = "android")]
+    autosave: recovery::Autosave,
+    #[cfg(target_os = "android")]
+    _autosave_watcher: Task<()>,
+    #[cfg(target_os = "android")]
+    chord_analysis: music_analysis_ui::MusicAnalysisState,
+    #[cfg(target_os = "android")]
+    drum_analysis: drum_analysis::DrumAnalysis,
+    #[cfg(target_os = "android")]
+    analysis_foreground: bool,
+    #[cfg(target_os = "android")]
+    background_lint: bool,
+    #[cfg(target_os = "android")]
+    _analysis_watcher: Task<()>,
+    #[cfg(target_os = "android")]
+    hum_analysis: music_analysis::HumAnalysis,
+    #[cfg(target_os = "android")]
+    singer: singer::SingerPanel,
+    message: Option<SharedString>,
+    audio: audio::AudioState,
+    #[cfg(target_os = "android")]
+    reference_take: Option<reference_take::Take>,
+    #[cfg(target_os = "android")]
+    midi: midi::MidiState,
+    #[cfg(target_os = "android")]
+    recording: recording::RecordingState,
+    playhead: Option<Ticks>,
+    count_in_beats: u32,
+    transport_open: bool,
+    panel: Panel,
+    soundfonts: soundfonts::SoundFontBrowser,
+    lane_page: Option<(TrackId, usize)>,
+    grid: note_grid::GridState,
+    #[cfg(target_os = "android")]
+    event_list: event_list::EventList,
+    #[cfg(target_os = "android")]
+    curve_lane: curve_lane::CurveLane,
+    #[cfg(target_os = "android")]
+    pins: pins::Pins,
+    arrangement: arrangement::ArrangementState,
+    #[cfg(target_os = "android")]
+    spectrograms: spectrogram::Spectrograms,
+    #[cfg(target_os = "android")]
+    timbre_colours: timbre_colours::TimbreColours,
+    #[cfg(target_os = "android")]
+    timbre_finder: timbre_finder::TimbreFinder,
+    #[cfg(target_os = "android")]
+    timbre_categories: timbre_finder::TimbreCategories,
+    #[cfg(target_os = "android")]
+    signal_flow: Option<signal_flow::SignalFlow>,
+    master_mixer: bool,
+    effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
+    #[cfg(target_os = "android")]
+    workshop: workshop::State,
+    versions: history_ui::HistoryPanel,
+    ignore_menu: Option<(u64, String)>,
+    envelope_drag: Option<envelope::Drag>,
+    parameter_scroll: crate::gpui::ScrollHandle,
+    pad_list: Option<(auris_session::prelude::TrackId, bool)>,
+    pad_choke: Option<(auris_session::prelude::TrackId, u8)>,
+    sample_layers: Option<(auris_session::prelude::TrackId, usize)>,
+    layer_drag: Option<layer::LayerDrag>,
+    #[cfg(target_os = "android")]
+    slider_axis: Option<controls::SliderAxis>,
+    performance_added: Vec<(auris_session::prelude::ClipId, technique_choices::Technique)>,
+    performance_preview: Option<performance::Preview>,
+    parameter_preview: Option<(ParamTarget, f32)>,
+    parameter_choice: Option<controls::ParameterChoice>,
+    part: part::PartState,
+}
+
+impl PianoRoll {
+    #[cfg(target_os = "android")]
+    fn watch_generation_taps(cx: &mut Context<Self>) -> Task<()> {
+        let incoming = crate::gpui_android::generation_taps();
+        cx.spawn(async move |view, cx| {
+            while let Ok(tap) = incoming.recv().await {
+                if view
+                    .update(cx, |view, cx| view.reveal_generation(tap, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    #[cfg(target_os = "android")]
+    fn reveal_generation(
+        &mut self,
+        tap: crate::gpui_android::GenerationTap,
+        cx: &mut Context<Self>,
+    ) {
+        // Never switch projects, discard an editor or approve a pending operation.
+        if self.document_transfer.is_some()
+            || self.project_browser.open
+            || self.project_browser.about.is_some()
+            || self.clip_processor.is_some()
+            || !matches!(self.recovery.dialog, recovery::RecoveryDialog::Hidden)
+            || self.reference_take.is_some()
+            || self.workshop.open
+        {
+            return;
+        }
+        use crate::gpui_android::GenerationTap;
+        // Follow the order in the combined notification. Never switch threads
+        // for parked jobs: Workshop marks the working threads in its sidebar.
+        let workshop = match tap {
+            GenerationTap::Progress => !self.agent.busy && self.workshop.has_live_generation(),
+            GenerationTap::Failure(token) => self.workshop.take_failure_tap(token),
+        };
+        if workshop {
+            if self.startup_open {
+                self.open_workshop(cx);
+            } else if self.editor.is_ok() && self.agent.can_open_workshop() {
+                self.show_panel(Panel::Agent, cx);
+                self.open_workshop(cx);
+            }
+        } else if !self.startup_open && self.editor.is_ok() && self.focus_notified_turn(tap) {
+            self.show_panel(Panel::Agent, cx);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn reveal_pending_approval(&mut self, cx: &mut Context<Self>) {
+        if self.startup_open
+            || self.document_transfer.is_some()
+            || self.project_browser.open
+            || self.project_browser.about.is_some()
+            || self.workshop.open
+            || self.clip_processor.is_some()
+        {
+            return;
+        }
+        if self.focus_agent_approval() {
+            self.show_panel(Panel::Agent, cx);
+        }
+    }
+
+    pub(super) fn new(
+        editor: Result<Editor>,
+        #[cfg(target_os = "android")] projects: Option<crate::projects::ProjectLibrary>,
+        #[cfg(target_os = "android")] android_app: android_activity::AndroidApp,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        #[cfg(target_os = "android")]
+        {
+            cx.on_app_quit(|view, _| {
+                view.preserve_interrupted_project();
+                std::future::ready(())
+            })
+            .detach();
+            cx.on_release(|view, _| view.preserve_interrupted_project())
+                .detach();
+        }
+        cx.observe_window_activation(window, |view, window, cx| {
+            #[cfg(target_os = "android")]
+            {
+                view.analysis_foreground = window.is_window_active();
+                view.watch_music_route(cx);
+                if !view.analysis_foreground {
+                    view.poll_background_check(false, cx);
+                }
+            }
+            #[cfg(target_os = "android")]
+            {
+                if !window.is_window_active() {
+                    view.stop_reference_take(false, cx);
+                }
+                if view.reference_take.is_none() {
+                    view.midi_foreground(window.is_window_active(), cx);
+                }
+            }
+            if !window.is_window_active() && view.audio.active() {
+                view.stop_audio(cx);
+            }
+        })
+        .detach();
+        #[cfg(target_os = "android")]
+        cx.defer_in(window, |view, window, cx| {
+            view.analysis_foreground = window.is_window_active();
+            view.midi_foreground(window.is_window_active(), cx);
+        });
+        #[cfg(target_os = "android")]
+        let startup_crash = android_app
+            .internal_data_path()
+            .and_then(|_| crash_offer::take_crash_offer());
+        #[cfg(target_os = "android")]
+        let (recovery, recovery_error) = recovery::Recovery::startup(projects.as_ref(), cx);
+        #[cfg(target_os = "android")]
+        let message = match &editor {
+            Ok(editor) => editor.opening_notice().map(Into::into),
+            Err(error) => Some(failure_text(error.as_ref()).into()),
+        }
+        .or_else(|| recovery_error.map(Into::into));
+        #[cfg(target_os = "android")]
+        let grid = projects
+            .as_ref()
+            .map(|p| note_grid::GridState::load(&p.roll_settings_path()))
+            .unwrap_or_default();
+        #[cfg(not(target_os = "android"))]
+        let grid = note_grid::GridState::default();
+        let panel = if editor.as_ref().is_ok_and(Editor::opens_in_arrangement) {
+            Panel::Arrangement
+        } else {
+            Panel::Roll
+        };
+        Self {
+            #[cfg(target_os = "android")]
+            reference_take: None,
+            #[cfg(target_os = "android")]
+            midi: midi::MidiState::new(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::midi_settings_path),
+            ),
+            #[cfg(target_os = "android")]
+            agent: crate::gpui_agent::AgentPanel::new(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::agent_settings_path),
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::voices_directory),
+            ),
+            #[cfg(target_os = "android")]
+            agent_poll: None,
+            #[cfg(target_os = "android")]
+            retired_agent_images: Vec::new(),
+            #[cfg(target_os = "android")]
+            project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            startup_open: projects.is_some(),
+            #[cfg(target_os = "android")]
+            android_app,
+            #[cfg(target_os = "android")]
+            back: back::Navigation::new(window, cx),
+            #[cfg(target_os = "android")]
+            _viewed_project_listener: Self::watch_viewed_projects(cx),
+            #[cfg(target_os = "android")]
+            _generation_listener: Self::watch_generation_taps(cx),
+            #[cfg(target_os = "android")]
+            _text_listener: {
+                let changes = crate::gpui_android::text_changes();
+                cx.spawn(async move |view, cx| {
+                    while changes.recv().await.is_ok() {
+                        if view.update(cx, |_, cx| cx.notify()).is_err() {
+                            break;
+                        }
+                    }
+                })
+            },
+            #[cfg(target_os = "android")]
+            document_transfer: None,
+            #[cfg(target_os = "android")]
+            audio_export: audio_export::AudioExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            export_progress: None,
+            #[cfg(target_os = "android")]
+            clip_processor: None,
+            #[cfg(target_os = "android")]
+            video_export: video_export::VideoExportState::new(projects.as_ref()),
+            #[cfg(target_os = "android")]
+            issue: None,
+            #[cfg(target_os = "android")]
+            reviewing_crash: false,
+            #[cfg(target_os = "android")]
+            crash: startup_crash,
+            #[cfg(target_os = "android")]
+            recovery,
+            #[cfg(target_os = "android")]
+            autosave: Default::default(),
+            #[cfg(target_os = "android")]
+            _autosave_watcher: Self::watch_autosave(cx),
+            #[cfg(target_os = "android")]
+            chord_analysis: Default::default(),
+            #[cfg(target_os = "android")]
+            drum_analysis: drum_analysis::DrumAnalysis::new(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::drum_maps_path),
+            ),
+            #[cfg(target_os = "android")]
+            analysis_foreground: window.is_window_active(),
+            #[cfg(target_os = "android")]
+            background_lint: projects
+                .as_ref()
+                .and_then(|p| {
+                    auris_session::settings::read_config_text(&p.background_lint_path()).ok()
+                })
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(true),
+            #[cfg(target_os = "android")]
+            _analysis_watcher: Self::watch_background_analysis(cx),
+            #[cfg(target_os = "android")]
+            hum_analysis: Default::default(),
+            #[cfg(target_os = "android")]
+            singer: Default::default(),
+            #[cfg(target_os = "android")]
+            spectrograms: Default::default(),
+            #[cfg(target_os = "android")]
+            timbre_colours: Default::default(),
+            #[cfg(target_os = "android")]
+            timbre_finder: Default::default(),
+            #[cfg(target_os = "android")]
+            timbre_categories: timbre_finder::TimbreCategories::load(
+                projects
+                    .as_ref()
+                    .map(crate::projects::ProjectLibrary::timbre_icons_path),
+            ),
+            #[cfg(target_os = "android")]
+            projects,
+            editor,
+            #[cfg(target_os = "android")]
+            message,
+            #[cfg(not(target_os = "android"))]
+            message: None,
+            audio: audio::AudioState::default(),
+            #[cfg(target_os = "android")]
+            recording: Default::default(),
+            playhead: None,
+            count_in_beats: 0,
+            transport_open: false,
+            panel,
+            soundfonts: soundfonts::SoundFontBrowser::default(),
+            lane_page: None,
+            grid,
+            #[cfg(target_os = "android")]
+            event_list: Default::default(),
+            #[cfg(target_os = "android")]
+            curve_lane: Default::default(),
+            #[cfg(target_os = "android")]
+            pins: pins::Pins::default(),
+            arrangement: arrangement::ArrangementState::default(),
+            #[cfg(target_os = "android")]
+            signal_flow: None,
+            master_mixer: false,
+            effect_in_editor: None,
+            #[cfg(target_os = "android")]
+            workshop: Default::default(),
+            versions: Default::default(),
+            ignore_menu: None,
+            envelope_drag: None,
+            parameter_scroll: crate::gpui::ScrollHandle::new(),
+            pad_list: None,
+            pad_choke: None,
+            sample_layers: None,
+            layer_drag: None,
+            #[cfg(target_os = "android")]
+            slider_axis: None,
+            performance_added: Vec::new(),
+            performance_preview: None,
+            parameter_preview: None,
+            parameter_choice: None,
+            part: part::PartState::default(),
+        }
+    }
+
+    pub(super) fn edit(
+        &mut self,
+        operation: impl FnOnce(&mut Editor) -> Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_with_status(|editor| operation(editor).map(|()| None), cx);
+    }
+
+    pub(super) fn edit_with_status(
+        &mut self,
+        operation: impl FnOnce(&mut Editor) -> Result<Option<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(editor) = &mut self.editor {
+            self.message = match operation(editor) {
+                Ok(status) => status.map(Into::into),
+                Err(error) => Some(failure_text(error.as_ref()).into()),
+            };
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn request_editor_text(
+        &mut self,
+        title: &str,
+        initial: &str,
+        commit: impl FnOnce(&mut Editor, &str) -> Result<()> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_text(
+            title,
+            initial,
+            move |view, value, cx| {
+                view.edit(|editor| commit(editor, value), cx);
+            },
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    fn request_text(
+        &mut self,
+        title: &str,
+        initial: &str,
+        commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.request_text_with_mode(title, initial, false, commit, cx);
+    }
+
+    #[cfg(target_os = "android")]
+    fn request_text_with_mode(
+        &mut self,
+        title: &str,
+        initial: &str,
+        multiline: bool,
+        commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.await_text(
+            crate::gpui_text_input::request_text(title, initial, multiline),
+            commit,
+            cx,
+        );
+    }
+
+    #[cfg(target_os = "android")]
+    fn await_text(
+        &mut self,
+        request: std::result::Result<std::sync::mpsc::Receiver<Option<String>>, String>,
+        commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = match request {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                self.message = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            loop {
+                executor.timer(Duration::from_millis(55)).await;
+                match receiver.try_recv() {
+                    Ok(Some(value)) => {
+                        let _ = view.update(cx, |view, cx| {
+                            commit(view, &value, cx);
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+/// Space available to a conversation after system bars and window padding.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct ConversationLayout {
+    pub(crate) scroll_controls: bool,
+    pub(crate) side_controls: bool,
+    pub(crate) queue_height: crate::gpui::Pixels,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl ConversationLayout {
+    #[cfg(target_os = "android")]
+    pub(crate) fn split(
+        self,
+        id: &'static str,
+        tools: impl IntoElement,
+        conversation: impl IntoElement,
+    ) -> Div {
+        let sidebar = div()
+            .id(id)
+            .w(crate::gpui::relative(0.36))
+            .flex_shrink_0()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(tools);
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .gap(px(8.))
+            .child(sidebar)
+            .child(conversation)
+    }
+
+    fn new(
+        width: crate::gpui::Pixels,
+        height: crate::gpui::Pixels,
+        body: crate::gpui::Pixels,
+    ) -> Self {
+        let scroll_controls = height < px(640.) || body > px(18.);
+        Self {
+            scroll_controls,
+            side_controls: scroll_controls && width >= px(640.) && width > height,
+            queue_height: (height - px(616.)).clamp(px(112.), px(202.)),
+        }
+    }
+}
+
+#[test]
+fn conversation_layout_reserves_room_for_the_composer() {
+    let layout = |w, h, font| ConversationLayout::new(px(w), px(h), px(font));
+    let phone = layout(412., 850., 16.);
+    assert!(!phone.scroll_controls && !phone.side_controls);
+    assert_eq!(phone.queue_height, px(202.));
+    let landscape = layout(850., 330., 16.);
+    assert!(landscape.scroll_controls && landscape.side_controls);
+    assert_eq!(landscape.queue_height, px(112.));
+    let split = layout(385., 360., 16.);
+    assert!(split.scroll_controls && !split.side_controls);
+    assert!(layout(412., 850., 24.).scroll_controls);
+}
+
+impl Render for PianoRoll {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "android")]
+        window.set_rem_size(px(crate::gpui_android::body_size()));
+        if let Ok(editor) = &mut self.editor {
+            editor.cancel_stale_check();
+        }
+        #[cfg(target_os = "android")]
+        self.schedule_auto_sing(cx);
+        #[cfg(target_os = "android")]
+        self.poll_singer_portrait(window, cx);
+        #[cfg(target_os = "android")]
+        let (top, bottom, left, right) = {
+            let safe = window.insets().safe_area;
+            // Android can deliver the status bar inset after the first frame.
+            (safe.top.max(px(24.)), safe.bottom, safe.left, safe.right)
+        };
+        #[cfg(not(target_os = "android"))]
+        let (top, bottom, left, right) = (px(0.), px(0.), px(0.), px(0.));
+        #[cfg(target_os = "android")]
+        let layout = ConversationLayout::new(
+            window.viewport_size().width - left - right - px(20.),
+            window.viewport_size().height - top - bottom - px(24.),
+            window.rem_size(),
+        );
+        let panel = div()
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x171b24))
+            .text_color(rgb(0xe0e8f5))
+            .pt(top + px(12.))
+            .pb(bottom + px(12.))
+            .pl(left + px(10.))
+            .pr(right + px(10.));
+        #[cfg(target_os = "android")]
+        {
+            self.sync_back();
+            self.video_export.release_previews(window);
+            self.spectrograms.release_images(window);
+            for image in self.retired_agent_images.drain(..) {
+                if let Err(error) = window.drop_image(image) {
+                    log::debug!("could not release an attachment preview: {error}");
+                }
+            }
+        }
+        #[cfg(target_os = "android")]
+        if let Some(take) = &self.reference_take {
+            return panel.child(self.render_reference_take(take, cx));
+        }
+        #[cfg(target_os = "android")]
+        if let Some(label) = self.document_transfer {
+            return if let Some(progress) = self
+                .render_recovery_progress(cx)
+                .or_else(|| self.render_export_progress(cx))
+            {
+                panel.items_center().justify_center().child(progress)
+            } else {
+                panel.child(label)
+            };
+        }
+        #[cfg(target_os = "android")]
+        if let Some(report) = &self.issue {
+            return panel.child(report.render(self.agent.workshop_preferences().is_ok(), cx));
+        }
+        #[cfg(target_os = "android")]
+        if let Some(report) = &self.crash {
+            use auris_i18n::Key;
+            let lang = ui_language();
+            if self.reviewing_crash {
+                return panel
+                    .gap(px(8.))
+                    .child(Key::IssueCrashReport.get(lang))
+                    .child(
+                        div()
+                            .id("crash-review")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(
+                                auris_session::issue_report::bounded(&report.text, 60000)
+                                    .lines()
+                                    .map(|line| {
+                                        div().flex_shrink_0().text_sm().child(line.to_owned())
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ),
+                    )
+                    .child(
+                        button("report-crash", Key::CrashOfferReport.get(lang))
+                            .on_click(cx.listener(|view, _, _, cx| view.start_issue(cx))),
+                    )
+                    .child(
+                        button("close-crash-review", Key::CrashOfferDismiss.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.crash = None;
+                                view.reviewing_crash = false;
+                                cx.notify();
+                            }),
+                        ),
+                    );
+            }
+            return panel
+                .gap(px(12.))
+                .child(
+                    div()
+                        .id("startup-crash-offer")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(crash_offer::message(
+                            report,
+                            lang,
+                            div().text_color(rgb(0xb3c3d8)),
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(8.))
+                        .child(
+                            button("startup-crash-report", Key::IssueReviewContext.get(lang))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.reviewing_crash = true;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            button("startup-crash-dismiss", Key::CrashOfferDismiss.get(lang))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.crash = None;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+        }
+        #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_recovery(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_audio_export(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_video_dialog(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
+        if let Some(dialog) = self.render_clip_processor(cx) {
+            return panel.items_center().justify_center().child(dialog);
+        }
+        #[cfg(target_os = "android")]
+        let panel = panel.children(self.autosave.error.clone().map(|message| {
+            div()
+                .text_sm()
+                .text_color(rgb(0xf0b47d))
+                .truncate()
+                .child(message)
+        }));
+        #[cfg(target_os = "android")]
+        if self.startup_open && self.workshop.open {
+            return panel.child(self.render_workshop(layout, cx));
+        }
+        #[cfg(target_os = "android")]
+        if self.startup_open && !self.project_browser.open && self.project_browser.about.is_none() {
+            return panel.child(self.render_startup(cx));
+        }
+        #[cfg(target_os = "android")]
+        if self.projects.is_some()
+            && (self.project_browser.open
+                || self.project_browser.about.is_some()
+                || self.editor.is_err())
+        {
+            return panel.children(self.message.clone()).child(
+                self.render_projects(window.viewport_size().width - left - right >= px(700.), cx),
+            );
+        }
+        let Ok(_editor) = &self.editor else {
+            return panel.children(self.editor.as_ref().err().map(ToString::to_string));
+        };
+
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::SignalFlow {
+            return panel
+                .child(self.render_signal_flow(window, cx))
+                .children(self.message.clone());
+        }
+
+        let width = window.viewport_size().width - left - right - px(20.);
+        let compact = window.viewport_size().height - top - bottom - px(24.) < px(420.);
+
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.curve_lane.menu {
+            return panel
+                .child(self.render_curve_menu(cx))
+                .children(self.message.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.event_list.open && width < px(900.) {
+            return panel
+                .child(self.render_event_list(width, true, cx))
+                .children(self.message.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.curve_lane.shown.is_some() && compact {
+            let tools = div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .pb(px(4.))
+                .child(
+                    button(
+                        "curve-projects",
+                        auris_i18n::Key::MobileProjects.get(ui_language()),
+                    )
+                    .rounded(px(5.))
+                    .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .child(auris_i18n::Key::PianoRoll.get(ui_language())),
+                )
+                .child(
+                    button(
+                        "curve-transport",
+                        if self.audio.playing {
+                            auris_i18n::Key::WorkshopStop.get(ui_language())
+                        } else {
+                            auris_i18n::Key::MobilePlay.get(ui_language())
+                        },
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
+                )
+                .child(
+                    button("curve-save", auris_i18n::Key::CmdSave.get(ui_language()))
+                        .on_click(cx.listener(|view, _, _, cx| view.save_current_project(cx))),
+                );
+            return panel
+                .child(tools)
+                .child(self.render_grid(width, compact, cx))
+                .children(self.message.clone());
+        }
+        let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
+        #[cfg(target_os = "android")]
+        let title = button(
+            "agent-panel",
+            auris_i18n::Key::AgentPanel.get(ui_language()),
+        )
+        .rounded(px(5.))
+        .bg(rgb(if self.panel == Panel::Agent {
+            0x26635f
+        } else {
+            0x354760
+        }))
+        .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Agent, cx)));
+        #[cfg(not(target_os = "android"))]
+        let title = auris_i18n::Key::PianoRoll.get(ui_language());
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(px(44.))
+            .min_h(crate::gpui::rems(1.9))
+            .child(title)
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(self.transport_readout(cx))
+                    .child(
+                        button(
+                            "transport",
+                            if self.audio.playing {
+                                auris_i18n::Key::WorkshopStop.get(ui_language())
+                            } else {
+                                auris_i18n::Key::MobilePlay.get(ui_language())
+                            },
+                        )
+                        .on_click(toggle_playback),
+                    )
+                    .child(
+                        button("save", auris_i18n::Key::CmdSave.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                #[cfg(target_os = "android")]
+                                view.save_current_project(cx);
+                                #[cfg(not(target_os = "android"))]
+                                view.edit(Editor::save, cx);
+                            }),
+                        ),
+                    ),
+            );
+        let tabs = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(4.))
+            .pb(px(6.))
+            .children(Panel::ALL.map(|tab| {
+                let sound_subpanel = self.panel == Panel::SoundFonts;
+                #[cfg(target_os = "android")]
+                let sound_subpanel = sound_subpanel || self.panel == Panel::TimbreMap;
+                button(("panel", tab as usize), tab.label())
+                    .rounded(px(5.))
+                    .bg(rgb(
+                        if self.panel == tab || (tab == Panel::Sound && sound_subpanel) {
+                            0x26635f
+                        } else {
+                            0x354760
+                        },
+                    ))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.show_panel(tab, cx);
+                    }))
+            }));
+        #[cfg(target_os = "android")]
+        let projects = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pb(px(4.))
+            .child(
+                button(
+                    "projects",
+                    auris_i18n::Key::MobileProjects.get(ui_language()),
+                )
+                .rounded(px(5.))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.show_projects(cx);
+                })),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(
+                _editor.document().file_stem().map_or_else(
+                    || "Project".into(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+            ))
+            .child(self.record_button(cx));
+        let panel = if compact {
+            let strip = div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(toolbar.flex_none())
+                .child(tabs.flex_nowrap().flex_none().pb(px(0.)));
+            #[cfg(target_os = "android")]
+            let strip = strip.child(projects.flex_none().w(px(300.)).pb(px(0.)));
+            panel
+                .child(
+                    div()
+                        .id("compact-navigation")
+                        .flex()
+                        .flex_none()
+                        .h(px(46.))
+                        .min_h(crate::gpui::rems(1.9))
+                        .overflow_x_scroll()
+                        .child(strip.flex_none()),
+                )
+                .children(self.transport_open.then(|| {
+                    div()
+                        .id("compact-transport")
+                        .max_h(px(96.))
+                        .overflow_y_scroll()
+                        .child(self.transport_controls(cx))
+                }))
+        } else {
+            #[cfg(target_os = "android")]
+            let panel = panel.child(projects);
+            panel
+                .child(toolbar)
+                .children(self.transport_open.then(|| self.transport_controls(cx)))
+                .child(tabs)
+        };
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Agent {
+            if self.workshop.open {
+                return panel.child(self.render_workshop(layout, cx));
+            }
+            return panel.child(self.render_agent(layout, cx));
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Analysis {
+            return panel.child(self.render_music_analysis(cx));
+        }
+        if self.panel == Panel::Arrangement {
+            return panel
+                .child(self.render_arrangement(cx))
+                .children(self.message.clone());
+        }
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::AudioClip {
+            return panel
+                .child(self.render_audio_clip_options(cx))
+                .children(self.message.clone());
+        }
+        if self.panel == Panel::Automation {
+            return panel.child(self.render_automation_choices(cx));
+        }
+        if self.panel != Panel::Roll {
+            let message = self.message.clone();
+            #[cfg(target_os = "android")]
+            let message = message.filter(|message| {
+                self.panel != Panel::Sound
+                    || !_editor.is_singer()
+                    || message.as_ref() != auris_i18n::Key::SingerCancelling.get(ui_language())
+            });
+            let panel = panel.children(message);
+            return panel
+                .child(self.controls(window, cx))
+                .children(self.render_parameter_choice(cx));
+        }
+        #[cfg(target_os = "android")]
+        if self.event_list.open {
+            let table = self
+                .render_event_list(px(370.), false, cx)
+                .flex_none()
+                .w(px(370.));
+            return panel
+                .child(
+                    div().relative().flex_1().min_h_0().child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .gap(px(8.))
+                            .child(self.render_grid(width - px(378.), compact, cx))
+                            .child(table),
+                    ),
+                )
+                .children(self.message.clone());
+        }
+        panel
+            .child(self.render_grid(width, compact, cx))
+            .children(self.message.clone())
+    }
+}
+
+fn drum_page(
+    track: TrackId,
+    page: Option<(TrackId, usize)>,
+    count: usize,
+    size: usize,
+) -> (usize, usize) {
+    let pages = count.div_ceil(size).max(1);
+    let current = page
+        .filter(|(current, _)| *current == track)
+        .map_or(0, |(_, page)| page);
+    (current.min(pages - 1), pages)
+}
+
+fn drum_page_controls(track: TrackId, page: usize, pages: usize, cx: &Context<PianoRoll>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .flex_shrink_0()
+        .children(page.checked_sub(1).map(|previous| {
+            button(
+                "previous-lanes",
+                auris_i18n::Key::MobilePrevious.get(ui_language()),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.lane_page = Some((track, previous));
+                cx.notify();
+            }))
+        }))
+        .child(format!("Lanes {} / {pages}", page + 1))
+        .children((page + 1 < pages).then(|| {
+            button("next-lanes", auris_i18n::Key::MobileNext.get(ui_language())).on_click(
+                cx.listener(move |view, _, _, cx| {
+                    view.lane_page = Some((track, page + 1));
+                    cx.notify();
+                }),
+            )
+        }))
+}
+
+// Use vector chevrons even on phones whose text font lacks the disclosure glyphs.
+pub(super) fn disclosure_button(
+    id: impl Into<ElementId>,
+    label: String,
+    expanded: bool,
+) -> Stateful<Div> {
+    #[cfg(target_os = "android")]
+    let icon: &'static [u8] = if expanded {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M3 6l5 5 5-5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    } else {
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M6 3l5 5-5 5" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+    };
+    #[cfg(target_os = "android")]
+    let chevron = crate::gpui::svg().data(icon);
+    // The desktop probe's GPUI only loads SVGs through an asset source.
+    #[cfg(not(target_os = "android"))]
+    let chevron = div().child(if expanded { "⌄" } else { "›" });
+    button(id, "")
+        .min_h(px(44.))
+        .h_auto()
+        .flex_shrink_0()
+        .child(
+            chevron
+                .size(px(18.))
+                .text_color(rgb(0xe9edf5))
+                .flex_shrink_0(),
+        )
+        .child(div().ml(px(5.)).min_w_0().child(label))
+}
+
+/// Keep the dismissal mark visible even when the sound or voice name is long.
+#[cfg(target_os = "android")]
+fn filter_chip(id: SharedString, label: String) -> Stateful<Div> {
+    button_frame(id)
+        .min_h(px(44.))
+        .max_w_full()
+        .gap(px(6.))
+        .child(div().min_w_0().truncate().child(label))
+        .child(div().flex_shrink_0().child("\u{d7}"))
+}
+
+pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    button_frame(id).child(label.into())
+}
+
+fn button_frame(id: impl Into<ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(12.))
+        .h(px(36.))
+        .min_h(crate::gpui::rems(1.65))
+        .flex()
+        .items_center()
+        .rounded_full()
+        .bg(rgb(0x354760))
+}

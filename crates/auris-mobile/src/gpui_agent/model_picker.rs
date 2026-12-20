@@ -1,0 +1,287 @@
+//! Model listing for the endpoint selected in Android's agent panel.
+use super::*;
+use model_search::ModelOption;
+
+#[derive(Default)]
+pub(super) struct Picker {
+    // Only an explicit command can select once discovery finishes.
+    command_connection: Option<Connection>,
+    awaiting_catalog: bool,
+    pending: Option<mpsc::Receiver<Result<String, String>>>,
+    models: Vec<ModelOption>,
+    pub(super) query: String,
+    matches: Vec<usize>,
+    error: Option<String>,
+}
+
+impl Picker {
+    pub(super) fn fetch(&mut self, agent: &mut AgentPanel, refresh: bool) {
+        let settings = &agent.settings;
+        let credential = match settings.provider {
+            Provider::ChatGpt => {
+                self.awaiting_catalog = true;
+                agent.read_chat_session(if refresh { "refresh" } else { "status" });
+                if let Some(session) = &agent.chat_session {
+                    self.accept_chat_catalog(session);
+                }
+                return;
+            }
+            Provider::Ollama => Ok(None),
+            Provider::Relay => settings.credential(),
+        };
+        match credential
+            .and_then(|token| auris_agent::list_selected_models(agent.preferences(), token))
+        {
+            Ok(receiver) => self.pending = Some(receiver),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub(super) fn accept_chat_catalog(&mut self, session: &connection::ChatSession) {
+        if !self.awaiting_catalog {
+            return;
+        }
+        match session.catalog() {
+            Ok(None) => return,
+            Ok(Some(names)) => {
+                self.models = names
+                    .iter()
+                    .map(|name| ModelOption {
+                        display_name: session.model_labels.get(name).cloned(),
+                        efforts: session.listed_efforts(name),
+                        context_length: session
+                            .model_windows
+                            .get(name)
+                            .copied()
+                            .filter(|size| *size > 0),
+                        name: name.clone(),
+                        ..Default::default()
+                    })
+                    .collect();
+                self.matches = model_search::matches(&self.query, &self.models);
+            }
+            Err("") => self.error = Some(Key::ChatGptRequired.get(ui_language()).into()),
+            Err(message) => self.error = Some(message.to_owned()),
+        }
+        self.awaiting_catalog = false;
+    }
+
+    pub(super) fn loading(&self) -> bool {
+        self.awaiting_catalog || self.pending.is_some()
+    }
+
+    pub(super) fn search(&mut self, query: &str) {
+        self.command_connection = None;
+        self.query = query.to_owned();
+        self.matches = model_search::matches(query, &self.models);
+    }
+
+    pub(super) fn poll(&mut self) {
+        let Some(receiver) = &self.pending else {
+            return;
+        };
+        let result = match receiver.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => Err("Model discovery stopped".into()),
+            Ok(result) => result.and_then(|line| model_search::parse_model_list(&line)),
+        };
+        self.pending = None;
+        match result {
+            Ok(mut models) => {
+                let mut seen = std::collections::HashSet::new();
+                models.retain(|model| {
+                    !model.name.trim().is_empty()
+                        && !model.name.chars().any(char::is_control)
+                        && seen.insert(model.name.clone())
+                });
+                self.models = models;
+                self.matches = model_search::matches(&self.query, &self.models);
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+}
+
+impl AgentPanel {
+    pub(super) fn start_model_command(&mut self, query: &str) {
+        self.status = None;
+        let mut picker = Picker::default();
+        picker.search(query);
+        if !query.trim().is_empty() {
+            picker.command_connection = Some(self.settings.clone());
+        }
+        picker.fetch(self, false);
+        self.models = Some(picker);
+    }
+
+    pub(super) fn finish_model_command(&mut self) {
+        let Some(picker) = &mut self.models else {
+            return;
+        };
+        if picker.loading() {
+            return;
+        }
+        let Some(original) = picker.command_connection.take() else {
+            return;
+        };
+        if original != self.settings || picker.error.is_some() {
+            return;
+        }
+        let Some(index) = model_search::command_match(&picker.query, &picker.models) else {
+            return;
+        };
+        let name = picker.models[index].name.clone();
+        self.choose_listed_model(index, &name);
+    }
+
+    fn choose_listed_model(&mut self, index: usize, name: &str) {
+        if !self.can_switch_conversation() {
+            return;
+        }
+        let Some(model) = self
+            .models
+            .as_ref()
+            .and_then(|picker| picker.models.get(index))
+            .filter(|model| model.name == name)
+        else {
+            return;
+        };
+        let mut prefs = self.preferences();
+        model.apply_to(&mut prefs);
+        let window = model.context_length;
+        // A listing cannot switch the endpoint bound to the Android credential.
+        let levels = model.efforts.clone();
+        let mut settings = self.settings.clone();
+        settings.profile_mut().model = prefs.model;
+        settings.profile_mut().effort = prefs.effort;
+        match self.save_connection(settings) {
+            Ok(()) => {
+                self.context_window = window;
+                self.model_efforts = levels;
+                self.models = None;
+                self.status = None;
+            }
+            Err(error) => self.status = Some(error),
+        }
+    }
+}
+
+impl PianoRoll {
+    pub(super) fn fetch_models(&mut self, cx: &mut Context<Self>) {
+        if !self.agent.can_switch_conversation() {
+            return;
+        }
+        let mut picker = Picker::default();
+        let refresh = self.agent.models.is_some();
+        if let Some(old) = self.agent.models.take() {
+            picker.query = old.query;
+        }
+        picker.fetch(&mut self.agent, refresh);
+        self.agent.models = Some(picker);
+        self.agent.choosing_provider = false;
+        self.agent.choosing_mode = false;
+        self.agent.choosing_effort = false;
+        self.watch_agent_if_needed(cx);
+        cx.notify();
+    }
+
+    pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
+        let lang = ui_language();
+        let settings = &self.agent.settings;
+        let mut list = div()
+            .id("agent-model-list")
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        if let Some(error) = &picker.error {
+            list = list.child(error.clone());
+        } else if picker.loading() {
+            list = list.child(Key::AgentModelsFetching.get(lang));
+        } else if picker.matches.is_empty() {
+            list = list.child(
+                if picker.models.is_empty() {
+                    Key::AgentModelsEmpty
+                } else {
+                    Key::MobileModelEmpty
+                }
+                .get(lang),
+            );
+        }
+        let selected = self.agent.preferences();
+        for &index in &picker.matches {
+            let model = &picker.models[index];
+            let name = model.name.clone();
+            let active = model.matches(&selected);
+            let mut label = model.picker_label(&selected);
+            if model.label() != name {
+                label = format!("{label} · {name}");
+            }
+            if let Some(tokens) = model.context_length {
+                label.push_str(&format!(" · {tokens}"));
+            }
+            list = list.child(
+                button(("agent-model-choice", index), label)
+                    .min_h(px(44.))
+                    .h_auto()
+                    .block()
+                    .py_2()
+                    .flex_shrink_0()
+                    .when(active, |b| b.bg(rgb(0x26635f)))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.agent.choose_listed_model(index, &name);
+                        cx.notify();
+                    })),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_1()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .child(
+                        button("model-back", Key::AgentBackToConversation.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.agent.models = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        button("model-refresh", Key::AgentModelsFetch.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                if !view.agent.models.as_ref().is_some_and(Picker::loading) {
+                                    view.fetch_models(cx);
+                                }
+                            }),
+                        ),
+                    )
+                    .children((settings.provider != Provider::ChatGpt).then(|| {
+                        button("model-manual", Key::MobileModelManual.get(lang)).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.agent.models = None;
+                                view.agent_input(Input::Model, cx);
+                            }),
+                        )
+                    })),
+            )
+            .child(div().text_sm().child(settings.profile().server.clone()))
+            .child(super::search_field(
+                "model-search",
+                Key::MobileModelSearch,
+                &picker.query,
+                Input::ModelSearch,
+                cx,
+            ))
+            .children(self.agent.status_text())
+            .child(list)
+    }
+}

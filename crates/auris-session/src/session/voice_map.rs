@@ -1,10 +1,10 @@
 //! The voice map's doors on the session: capturing a scan, keeping what it measured, and
 //! auditioning a speaker without a track.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::Session;
-use crate::SessionError;
 use crate::voice_ranges::{
     RangeScanReport, RangeScanVoice, VoiceRangeScanJob, VoiceRangeScanResult,
 };
@@ -12,6 +12,28 @@ use crate::voice_timbres::{
     PREVIEW_PITCH, VoiceMap, VoiceMapJob, VoiceMapResult, VoiceMapSource, VoicePreview,
     VoicePreviewJob, VoiceTimbreBook,
 };
+use crate::{SessionError, SingerVoiceLoadJob};
+
+#[derive(Clone, Copy)]
+enum VoiceScanAccess {
+    Explicit,
+    Automatic,
+    Catalog,
+}
+
+impl VoiceScanAccess {
+    fn load(self, session: &mut Session, path: &Path) -> SingerVoiceLoadJob {
+        match self {
+            Self::Explicit => session.begin_singer_voice_load(path),
+            Self::Automatic => session.begin_local_singer_voice_load(path),
+            Self::Catalog => session.begin_catalog_scan_voice_load(path),
+        }
+    }
+
+    fn retain_models(self) -> bool {
+        !matches!(self, Self::Catalog)
+    }
+}
 
 impl Session {
     /// Every voice timbre this installation has measured.
@@ -36,7 +58,11 @@ impl Session {
     /// at a network path is opened too. An agent's search takes
     /// [`Self::voice_map_job_for_automatic_access`] instead.
     pub fn voice_map_job(&mut self, settings: &crate::Settings, refresh: bool) -> VoiceMapJob {
-        self.voice_map_job_with(settings, refresh, false)
+        self.voice_map_for_entries(
+            crate::library::voices_with_settings(settings),
+            refresh,
+            VoiceScanAccess::Explicit,
+        )
     }
 
     /// [`Self::voice_map_job`] under the automatic access policy an agent's tools follow.
@@ -45,23 +71,34 @@ impl Session {
         settings: &crate::Settings,
         refresh: bool,
     ) -> VoiceMapJob {
-        self.voice_map_job_with(settings, refresh, true)
+        self.voice_map_for_entries(
+            crate::library::voices_with_settings(settings),
+            refresh,
+            VoiceScanAccess::Automatic,
+        )
     }
 
-    fn voice_map_job_with(
+    /// Captures a worker scan of a supplied voice catalog under the automatic access policy.
+    /// Completed measurements can be kept without retaining the models opened by the worker.
+    /// Set `refresh` to measure speakers again even if the book already covers them.
+    pub fn catalog_voice_map_job(
         &mut self,
-        settings: &crate::Settings,
+        voices: Vec<(String, PathBuf)>,
         refresh: bool,
-        automatic: bool,
     ) -> VoiceMapJob {
-        let voices = crate::library::voices_with_settings(settings)
+        self.voice_map_for_entries(voices, refresh, VoiceScanAccess::Catalog)
+    }
+
+    fn voice_map_for_entries(
+        &mut self,
+        entries: Vec<(String, PathBuf)>,
+        refresh: bool,
+        access: VoiceScanAccess,
+    ) -> VoiceMapJob {
+        let voices = entries
             .into_iter()
             .map(|(name, path)| VoiceMapSource {
-                load: if automatic {
-                    self.begin_local_singer_voice_load(&path)
-                } else {
-                    self.begin_singer_voice_load(&path)
-                },
+                load: access.load(self, &path),
                 name,
                 path,
             })
@@ -70,11 +107,12 @@ impl Session {
             voices,
             book: self.voice_timbres.book.clone(),
             refresh,
+            retain_models: access.retain_models(),
         }
     }
 
-    /// Keeps what a finished scan measured in the installation's book and hands the voices it
-    /// opened to the session's cache, so choosing one of them next does not open it again.
+    /// Keeps what a finished scan measured in the installation's book and caches any models
+    /// returned by the worker.
     /// Returns the map. A book that cannot be written is logged: the map is still good for
     /// this run, and the next scan sings those speakers again.
     pub fn finish_voice_map(&mut self, result: VoiceMapResult) -> VoiceMap {
@@ -96,6 +134,26 @@ impl Session {
         index: usize,
         pitch: u8,
     ) -> Result<VoicePreviewJob, SessionError> {
+        self.voice_preview_job_with(map, index, pitch, VoiceScanAccess::Explicit)
+    }
+
+    /// Captures an audition of a mapped speaker under the automatic access policy.
+    pub fn catalog_voice_preview_job(
+        &mut self,
+        map: &VoiceMap,
+        index: usize,
+        pitch: u8,
+    ) -> Result<VoicePreviewJob, SessionError> {
+        self.voice_preview_job_with(map, index, pitch, VoiceScanAccess::Automatic)
+    }
+
+    fn voice_preview_job_with(
+        &mut self,
+        map: &VoiceMap,
+        index: usize,
+        pitch: u8,
+        access: VoiceScanAccess,
+    ) -> Result<VoicePreviewJob, SessionError> {
         let point = map
             .points()
             .get(index)
@@ -106,7 +164,7 @@ impl Session {
             ));
         }
         Ok(VoicePreviewJob {
-            load: self.begin_singer_voice_load(&point.entry.voice),
+            load: access.load(self, &point.entry.voice),
             speaker: point.entry.speaker.clone(),
             pitch,
         })
@@ -136,7 +194,21 @@ impl Session {
     /// run on a worker. Each speaker costs a few minutes of synthesised audio, so this is only
     /// ever started on request.
     pub fn voice_range_scan_job(&mut self, map: &VoiceMap) -> VoiceRangeScanJob {
-        let mut voices: Vec<(std::path::PathBuf, String, Vec<String>)> = Vec::new();
+        self.voice_range_scan_job_with(map, VoiceScanAccess::Explicit)
+    }
+
+    /// Captures a scan of the map's unmeasured speaker ranges under the automatic access
+    /// policy. The worker releases each model after measuring its speakers.
+    pub fn catalog_voice_range_scan_job(&mut self, map: &VoiceMap) -> VoiceRangeScanJob {
+        self.voice_range_scan_job_with(map, VoiceScanAccess::Catalog)
+    }
+
+    fn voice_range_scan_job_with(
+        &mut self,
+        map: &VoiceMap,
+        access: VoiceScanAccess,
+    ) -> VoiceRangeScanJob {
+        let mut voices: Vec<(PathBuf, String, Vec<String>)> = Vec::new();
         for point in map.points() {
             let entry = &point.entry;
             if self
@@ -157,15 +229,18 @@ impl Session {
         let voices = voices
             .into_iter()
             .map(|(path, name, speakers)| RangeScanVoice {
-                load: self.begin_singer_voice_load(&path),
+                load: access.load(self, &path),
                 name,
                 speakers,
             })
             .collect();
-        VoiceRangeScanJob { voices }
+        VoiceRangeScanJob {
+            voices,
+            retain_models: access.retain_models(),
+        }
     }
 
-    /// Keeps what a finished range scan measured, and the voices it opened.
+    /// Keeps what a finished range scan measured and caches any models returned by the worker.
     pub fn finish_voice_range_scan(&mut self, result: VoiceRangeScanResult) -> RangeScanReport {
         for loaded in result.loaded {
             let _ = self.continue_singer_voice_load(loaded);

@@ -138,12 +138,7 @@ pub(super) fn section_handle_at(
     visible: (Ticks, Ticks),
     x: Pixels,
 ) -> Option<Ticks> {
-    let (from, to) = visible;
-    let handles: Vec<Ticks> = points
-        .iter()
-        .filter(|point| point.label.is_some() && point.tick >= from && point.tick <= to)
-        .map(|point| point.tick)
-        .collect();
+    let handles: Vec<Ticks> = crate::ui::structure_ui::named_boundaries(points, visible).collect();
     chord_handle_at(view, &handles, x)
 }
 

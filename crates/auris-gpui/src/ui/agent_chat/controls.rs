@@ -1,15 +1,10 @@
 //! Permission decisions and controls owned by the desktop session.
 use super::*;
 use crate::ui::chat_commands::{self, Scope};
-use auris_session::agent_policy::{Decision, Mode, OPERATIONS, Operation};
+use auris_session::agent_policy::{Decision, Mode, Operation};
 
-const MODES: [Mode; 5] = [
-    Mode::ReadOnly,
-    Mode::Edit,
-    Mode::Plan,
-    Mode::AutoReview,
-    Mode::Bypass,
-];
+use super::super::agent_approval::MODES;
+pub(super) use super::super::agent_approval::mode_warns;
 
 #[derive(Default)]
 pub(super) struct Controls {
@@ -68,94 +63,15 @@ fn completed_review_operations(entries: &[ChatEntry]) -> Vec<serde_json::Value> 
     completed
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Approval {
-    Once,
-    Always,
-    Deny,
-    Reviewed,
-}
+pub(super) use super::super::agent_approval::Approval;
 
-/// Whether a mode takes the person at the keyboard out of the loop, and so has to say so on
-/// screen for as long as it is chosen rather than once when it is picked.
-pub(super) fn mode_warns(mode: Mode) -> bool {
-    matches!(mode, Mode::Bypass)
-}
+#[cfg(test)]
+use super::super::agent_approval::approval_summary;
+use super::super::agent_approval::mode_key;
 
-/// What an operation awaiting approval would do, in words, when its kind says so with
-/// certainty. `None` leaves the card to the operation's own name and arguments.
-pub(super) fn approval_summary(operation: &Operation) -> Option<Key> {
-    match operation.name.as_str() {
-        "cli_command" => Some(Key::AgentApprovalRunCommand),
-        "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
-        "cli_file_read" => Some(Key::AgentApprovalReadOutside),
-        "search_internet" => Some(Key::AgentApprovalInternet),
-        "read_web_page" => Some(Key::AgentApprovalReadWebPage),
-        "edit_project.ignore_lint" => Some(Key::AgentApprovalIgnoreLint),
-        _ if operation.mutating && operation.confirm => Some(Key::AgentApprovalReplaces),
-        _ if operation.mutating => Some(Key::AgentApprovalEdits),
-        _ => None,
-    }
-}
+pub(super) use super::super::chat_commands::phase_turn::turn_policy;
 
-/// A read-only turn keeps the user's rules but not their mode: plan mode refuses every change,
-/// even under an allow rule or bypass, and leaves reads and network questions as they were.
-pub(super) fn turn_policy(
-    chosen: &auris_session::agent_policy::Policy,
-    read_only: bool,
-) -> auris_session::agent_policy::Policy {
-    let mut policy = chosen.clone();
-    if read_only {
-        policy.mode = Mode::Plan;
-    }
-    policy
-}
-
-fn mode_key(mode: Mode) -> Key {
-    match mode {
-        Mode::ReadOnly => Key::AgentReadOnly,
-        Mode::Edit => Key::AgentEditMode,
-        Mode::AutoReview => Key::AgentAutoReview,
-        Mode::Plan => Key::AgentPlanMode,
-        Mode::Bypass => Key::AgentBypassMode,
-    }
-}
-
-pub(crate) fn effort_key(effort: ReasoningEffort) -> Key {
-    match effort {
-        ReasoningEffort::Default => Key::AgentEffortDefault,
-        ReasoningEffort::None => Key::AgentEffortNone,
-        ReasoningEffort::Minimal => Key::AgentEffortMinimal,
-        ReasoningEffort::Low => Key::AgentEffortLow,
-        ReasoningEffort::Medium => Key::AgentEffortMedium,
-        ReasoningEffort::High => Key::AgentEffortHigh,
-        ReasoningEffort::Xhigh => Key::AgentEffortXhigh,
-        ReasoningEffort::Max => Key::AgentEffortMax,
-    }
-}
-
-pub(crate) fn effort_choices(openai: bool) -> &'static [ReasoningEffort] {
-    if openai {
-        &[
-            ReasoningEffort::Default,
-            ReasoningEffort::None,
-            ReasoningEffort::Minimal,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Xhigh,
-        ]
-    } else {
-        &[
-            ReasoningEffort::Default,
-            ReasoningEffort::None,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Max,
-        ]
-    }
-}
+pub(crate) use super::super::reasoning_options::effort_choices;
 
 /// The requests an automatic reviewer may weigh an operation against: the newest ones the user
 /// typed in this window, as many as fit the review's evidence budget.
@@ -194,43 +110,23 @@ impl AurisApp {
     }
     /// Observe the same parsed events used by the desktop polling path before policy/execution.
     pub(super) fn observe_agent_trace_event(&self, event: &AgentEvent) {
+        use crate::ui::agent_tool_events::{trace_permission, trace_tool};
         match event {
             AgentEvent::Trace { call_id, tool, ok } => {
-                if let Some(ok) = ok {
-                    let _ = self.session.record_execution_outcome(
-                        call_id,
-                        tool,
-                        if *ok { "success" } else { "failed" },
-                    );
-                } else {
-                    let _ = self.session.record_execution_call(call_id, tool);
-                }
+                trace_tool(&self.session, call_id, tool, *ok)
             }
             AgentEvent::Call { call_id, tool, .. } => {
-                let _ = self.session.record_execution_call(call_id, tool);
+                trace_tool(&self.session, call_id, tool, None)
             }
             AgentEvent::Result {
                 call_id, tool, ok, ..
-            } => {
-                let _ = self.session.record_execution_outcome(
-                    call_id,
-                    tool,
-                    if *ok { "success" } else { "failed" },
-                );
-            }
+            } => trace_tool(&self.session, call_id, tool, Some(*ok)),
             AgentEvent::Permission {
                 id,
                 origin,
                 tool,
                 args,
-            } => {
-                let operation = Operation::parse(tool, args)
-                    .map(|operation| operation.name)
-                    .unwrap_or_else(|_| tool.clone());
-                let _ = self
-                    .session
-                    .record_permission_request(*id, origin.clone(), &operation);
-            }
+            } => trace_permission(&self.session, *id, origin.clone(), tool, args),
             AgentEvent::Ended | AgentEvent::Error { .. } => self.session.cancel_execution_calls(),
             _ => {}
         }
@@ -441,15 +337,8 @@ impl AurisApp {
         use auris_agent::approval_review::Verdict;
         match result {
             Ok(review) => {
-                let label = self.t(match review.verdict {
-                    Verdict::Approve => Key::AgentRuleAllow,
-                    Verdict::Ask => Key::AgentAwaitingApproval,
-                    Verdict::Deny => Key::AgentRuleDeny,
-                });
                 self.agent_chat.push_entry(ChatEntry::Status(
-                    self.t(Key::AgentReviewResult)
-                        .replace("{decision}", label)
-                        .replace("{reason}", &review.reason),
+                    super::super::agent_approval::review_result(&review, self.language()),
                 ));
                 match review.verdict {
                     Verdict::Approve => self.agent_approval(Approval::Reviewed),
@@ -552,22 +441,7 @@ impl AurisApp {
     pub(super) fn agent_control_command(&mut self, text: &str) -> bool {
         let (command, value) = text.split_once(' ').unwrap_or((text, ""));
         let value = value.trim();
-        let mode = match command {
-            "/read-only" => Some(Mode::ReadOnly),
-            "/edit" => Some(Mode::Edit),
-            "/plan" => Some(Mode::Plan),
-            "/auto-review" => Some(Mode::AutoReview),
-            "/bypass" => Some(Mode::Bypass),
-            "/mode" => match value {
-                "read_only" | "read-only" => Some(Mode::ReadOnly),
-                "edit" => Some(Mode::Edit),
-                "plan" => Some(Mode::Plan),
-                "auto_review" | "auto-review" => Some(Mode::AutoReview),
-                "bypass" => Some(Mode::Bypass),
-                _ => None,
-            },
-            _ => None,
-        };
+        let mode = chat_commands::control_words::mode(command, value);
         if let Some(mode) = mode {
             self.agent_mode(mode);
         } else {
@@ -597,8 +471,9 @@ impl AurisApp {
                         self.accept_agent_completion("/model ");
                         return true;
                     }
-                    let matches = super::model_search::matches(value, &self.agent_chat.models);
-                    if let Some(&index) = matches.first() {
+                    if let Some(index) =
+                        super::model_search::command_match(value, &self.agent_chat.models)
+                    {
                         self.choose_agent_model(index);
                         if self.agent_chat.models_error.is_some() {
                             return true;
@@ -727,68 +602,41 @@ impl AurisApp {
             .p_2()
             .text_xs()
             .child(self.t(Key::AgentPermissionHelp));
-        for operation in ["*", "edit_project.*"]
-            .into_iter()
-            .chain(OPERATIONS.iter().copied())
+        for super::super::agent_approval::RuleRow {
+            operation,
+            state,
+            next,
+            allow,
+            deny,
+        } in super::super::agent_approval::rules(&self.settings.agent.policy)
         {
-            let broad = matches!(operation, "*" | "edit_project.*");
-            let allow = self
-                .settings
-                .agent
-                .policy
-                .allow
-                .iter()
-                .any(|name| name == operation);
-            let deny = self
-                .settings
-                .agent
-                .policy
-                .deny
-                .iter()
-                .any(|name| name == operation);
-            let state = if deny {
-                Key::AgentRuleDeny
-            } else if allow {
-                Key::AgentRuleAllow
-            } else {
-                Key::AgentRuleDefault
-            };
-            content = content.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .flex_wrap()
-                    .child(div().flex_1().min_w_0().child(operation))
-                    .child(button_enabled(
-                        SharedString::from(format!("agent-rule-{operation}")),
-                        self.t(state),
-                        ButtonStyle::Normal,
-                        ButtonState::available(allow || deny, !operation_busy),
-                        if deny { theme.danger } else { theme.accent },
-                        theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let next = if deny {
-                                None
-                            } else if allow || broad {
-                                Some(false)
-                            } else {
-                                Some(true)
-                            };
-                            let previous = this.settings.agent.clone();
-                            if this.settings.agent.policy.set_rule(operation, next).is_ok() {
-                                if this.agent_chat.controls.pending.is_some() {
-                                    this.agent_approval(Approval::Deny);
-                                }
-                                this.agent_chat.controls.permits.clear();
-                                this.save_agent_policy(previous);
+            content = content.child(super::super::agent_approval::rule_row(operation).child(
+                button_enabled(
+                    SharedString::from(format!("agent-rule-{operation}")),
+                    self.t(state),
+                    ButtonStyle::Normal,
+                    ButtonState::available(allow || deny, !operation_busy),
+                    if deny { theme.danger } else { theme.accent },
+                    theme,
+                    cx.listener(move |this, _, _, cx| {
+                        let previous = this.settings.agent.clone();
+                        if this.settings.agent.policy.set_rule(operation, next).is_ok() {
+                            if this.agent_chat.controls.pending.is_some() {
+                                this.agent_approval(Approval::Deny);
                             }
-                            cx.notify();
-                        }),
-                    )),
-            );
+                            this.agent_chat.controls.permits.clear();
+                            this.save_agent_policy(previous);
+                        }
+                        cx.notify();
+                    }),
+                ),
+            ));
         }
         let percent = self.settings.agent.auto_compact_percent.unwrap_or(85);
+        let (label, value) = super::super::agent_approval::compact_threshold(
+            self.settings.agent.auto_compact_percent,
+            self.language(),
+        );
         content
             .child(
                 div()
@@ -799,23 +647,13 @@ impl AurisApp {
                     .child(self.t(Key::AgentAutoCompact))
                     .child(button_enabled(
                         "agent-auto-compact",
-                        if percent == 0 {
-                            self.t(Key::AgentCompactOff).to_string()
-                        } else {
-                            format!("{percent}%")
-                        },
+                        label,
                         ButtonStyle::Normal,
                         ButtonState::available(percent > 0, !operation_busy),
                         theme.accent,
                         theme,
-                        cx.listener(|this, _, _, cx| {
+                        cx.listener(move |this, _, _, cx| {
                             let previous = this.settings.agent.clone();
-                            let value = match this.settings.agent.auto_compact_percent.unwrap_or(85)
-                            {
-                                0 => 70,
-                                70 => 85,
-                                _ => 0,
-                            };
                             this.settings.agent.auto_compact_percent = Some(value);
                             this.agent_chat.auto_compact_percent = Some(value);
                             this.save_agent_policy(previous);
@@ -833,10 +671,10 @@ impl AurisApp {
         let theme = &self.theme;
         // One answer leads. "Always" outlives this request, so it is the quietest of the three,
         // set apart at the far end rather than sitting beside "once" as its equal.
-        let respond = |id: &'static str, key: Key, style: ButtonStyle, answer: Approval| {
+        let respond = |id: &'static str, style: ButtonStyle, answer: Approval| {
             button(
                 id,
-                self.t(key),
+                self.t(answer.label()),
                 style,
                 false,
                 theme.accent,
@@ -854,26 +692,17 @@ impl AurisApp {
             .gap_1()
             .child(respond(
                 "agent-allow-once",
-                Key::AgentAllowOnce,
                 ButtonStyle::Primary,
                 Approval::Once,
             ))
-            .child(respond(
-                "agent-deny",
-                Key::AgentDenyOnce,
-                ButtonStyle::Normal,
-                Approval::Deny,
-            ))
+            .child(respond("agent-deny", ButtonStyle::Normal, Approval::Deny))
             .child(div().flex_1())
             .child(respond(
                 "agent-allow-always",
-                Key::AgentAllowAlways,
                 ButtonStyle::Ghost,
                 Approval::Always,
             ));
-        // Tables and commands in arguments line up only in a fixed-width face; one line per
-        // div, because a div's text collapses the newlines.
-        let arguments = serde_json::to_string_pretty(&pending.args).unwrap_or_default();
+        // Tables and commands in arguments line up only in a fixed-width face.
         let mono = {
             use gpui_component::ActiveTheme as _;
             cx.theme().mono_font_family.clone()
@@ -892,26 +721,22 @@ impl AurisApp {
             .text_xs()
             .text_color(theme.text_muted)
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text)
-                    .child(self.t(Key::AgentApprovalTitle)),
-            )
-            .when_some(approval_summary(&pending.operation), |this, summary| {
-                this.child(
-                    div()
-                        .id("agent-approval-summary")
-                        .debug_selector(|| "agent-approval-summary".into())
-                        .text_color(theme.text)
-                        .child(self.t(summary)),
+                super::super::agent_approval::approval_heading(
+                    &self.project().name,
+                    &pending.operation,
+                    &pending.args["command"],
+                    |key| self.t(key),
                 )
-            })
-            .child(format!(
-                "{} — {}",
-                self.project().name,
-                pending.operation.name
-            ))
+                .text_color(theme.text),
+            )
+            .children(
+                super::super::agent_approval::edit_details(
+                    &self.session,
+                    &pending.args["command"],
+                    self.language(),
+                )
+                .map(|text| super::super::agent_approval::approval_description(pending.id, text)),
+            )
             .when(self.agent_chat.controls.review.is_some(), |this| {
                 this.child(self.t(Key::AgentReviewing))
             })
@@ -940,12 +765,9 @@ impl AurisApp {
                     .bg(theme.surface_sunken)
                     .font_family(mono)
                     .text_color(theme.text)
-                    .children(
-                        arguments
-                            .lines()
-                            .map(|line| div().child(line.to_string()))
-                            .collect::<Vec<_>>(),
-                    ),
+                    .child(super::super::agent_approval::approval_arguments(
+                        &pending.args,
+                    )),
             )
             .child(
                 self.t(Key::AgentApprovalKeys)
@@ -1423,6 +1245,8 @@ mod tests {
             cx.debug_bounds("agent-approval-summary").is_some(),
             "removing a track is described, not only named"
         );
+        assert!(cx.debug_bounds("agent-approval-target").is_some());
+        assert!(cx.debug_bounds("agent-approval-details").is_some());
         let once = cx.debug_bounds("agent-allow-once").unwrap();
         let deny = cx.debug_bounds("agent-deny").unwrap();
         assert!(once.left() < deny.left(), "allowing once leads");
@@ -1589,7 +1413,10 @@ mod tests {
             ("edit_project.render", false, true, None),
         ] {
             assert_eq!(
-                approval_summary(&operation(name, mutating, confirm)),
+                approval_summary(
+                    &operation(name, mutating, confirm),
+                    &serde_json::Value::Null
+                ),
                 expected,
                 "{name}"
             );

@@ -219,11 +219,7 @@ impl AurisApp {
         let named = sections.label_at(tick).is_some();
         let title = match sections.section_at(tick) {
             Some((label, instance)) => {
-                if sections.repeats(label) > 1 {
-                    format!("{label} {instance}")
-                } else {
-                    label.to_string()
-                }
+                crate::ui::structure_ui::section_label(sections, label, instance)
             }
             None => self.t(Key::SetSectionTitle).to_string(),
         };
@@ -248,12 +244,8 @@ impl AurisApp {
 
     /// Opens the text sheet for the lyric line in force at `tick`, or a new line there.
     pub(crate) fn prompt_for_lyric_line(&mut self, tick: Ticks) {
-        let current = self
-            .project()
-            .lyrics
-            .text_at(tick)
-            .map(str::to_string)
-            .unwrap_or_default();
+        // Keep the inline editor under the pointer even if the line starts off screen.
+        let (_, current) = crate::ui::caption_ui::edit_point(self.project(), tick);
         let title = self.t(Key::SetLyricLineTitle);
         self.open_prompt(
             Prompt::new(title, PromptTarget::LyricLine(tick), current).inline(InlinePlace::Target),
@@ -373,7 +365,7 @@ impl AurisApp {
                     from,
                     // Counted off the ruler, so clearing "four bars from here" clears the four
                     // the ruler shows even where one of them is in a different meter.
-                    to: signatures.bar_start(signatures.bar_of(from) + bars.max(1) as u32),
+                    to: crate::ui::progression_ui::clear_end(from, bars, signatures),
                 },
             )
             // The tuning is here because it is the same kind of fact as the key: the pitch
@@ -397,15 +389,9 @@ impl AurisApp {
         let tuning = &self.project().tuning;
         let root = self.project().harmony.key_at(Ticks::ZERO).tonic;
         let mut menu = ContextMenu::new(anchor, self.t(Key::TuningTitle));
-        for preset in tuning_presets(root) {
-            let checked = preset
-                .tuning()
-                .is_ok_and(|named| same_scale(&named, tuning));
-            menu = menu.toggle(
-                preset_name(preset, self.language()),
-                MenuCommand::SetTuningPreset(preset),
-                checked,
-            );
+        for (preset, label, checked) in crate::ui::tuning_ui::choices(root, tuning, self.language())
+        {
+            menu = menu.toggle(label, MenuCommand::SetTuningPreset(preset), checked);
         }
         menu.separator()
             .item(
@@ -426,109 +412,22 @@ impl AurisApp {
     /// means what a musician tuning to 442 expects.
     pub(crate) fn prompt_for_tuning_reference(&mut self) {
         let tuning = &self.project().tuning;
-        let key = tuning.reference_key();
-        let title = messages::tuning_reference_title(
-            self.language(),
-            crate::ui::key_face::sounding_name(&Tuning::standard(), key),
-        );
-        let current = format!("{:.2}", tuning.reference_hz());
+        let (title, current) = crate::ui::tuning_ui::reference_prompt(tuning, self.language());
         self.open_prompt(Prompt::new(title, PromptTarget::TuningReference, current));
     }
 
     /// Every progression the composer knows by name, aimed at one position.
     pub(crate) fn progression_picker_menu(&self, anchor: Point<Pixels>, at: Ticks) -> ContextMenu {
         let mut menu = ContextMenu::new(anchor, self.t(Key::MenuWriteProgression));
-        for entry in progression_catalog() {
-            menu = menu.item(
-                // What it is called, not what the parser calls it and not what it is *for*. The
-                // slug — `axis-minor`, `doo-wop` — is the vocabulary of a specification file, and
-                // the description is a whole sentence; a menu of sixteen sentences is one nobody
-                // can scan.
-                auris_i18n::audio::theory_name(entry.name, self.language()),
-                MenuCommand::StampProgression {
-                    name: entry.name,
-                    at,
-                },
-            );
+        for (name, label) in crate::ui::progression_ui::progression_choices(self.language()) {
+            menu = menu.item(label, MenuCommand::StampProgression { name, at });
         }
         menu
     }
 }
 
-/// The tunings the menu offers, the twelve-note ones with a root built on `root`.
-pub(crate) fn tuning_presets(root: PitchClass) -> Vec<TuningPreset> {
-    let mut presets = vec![TuningPreset::Standard];
-    presets.extend([19, 22, 24, 31, 53].map(TuningPreset::Edo));
-    presets.extend([
-        TuningPreset::Just(root),
-        TuningPreset::Meantone(root),
-        TuningPreset::Pythagorean(root),
-        TuningPreset::Werckmeister,
-        TuningPreset::BohlenPierce,
-    ]);
-    presets
-}
-
-/// `true` when `a` and `b` are the same scale on the same root, whatever pitch each is pinned
-/// to — so choosing A = 442 leaves the standard tuning ticked in the menu.
-pub(crate) fn same_scale(a: &Tuning, b: &Tuning) -> bool {
-    a.degrees() == b.degrees() && a.root_key() == b.root_key()
-}
-
-/// What a preset is called, in `language`.
-pub(crate) fn preset_name(preset: TuningPreset, language: Language) -> String {
-    match preset {
-        TuningPreset::Standard => Key::TuningStandardName.get(language).to_string(),
-        TuningPreset::Edo(steps) => messages::tuning_edo(language, steps),
-        TuningPreset::Just(root) => messages::tuning_just(language, root.sharp_name()),
-        TuningPreset::Meantone(root) => messages::tuning_meantone(language, root.sharp_name()),
-        TuningPreset::Pythagorean(root) => {
-            messages::tuning_pythagorean(language, root.sharp_name())
-        }
-        TuningPreset::Werckmeister => Key::TuningWerckmeister.get(language).to_string(),
-        TuningPreset::BohlenPierce => Key::TuningBohlenPierce.get(language).to_string(),
-    }
-}
-
-/// What the document's tuning is called, in `language`: a preset's own name when it is one —
-/// whatever pitch it is pinned to — and otherwise the name it came with, from a Scala file.
-pub(crate) fn tuning_name(tuning: &Tuning, language: Language) -> String {
-    let roots = (0..12).map(PitchClass::new);
-    let candidates = roots.flat_map(tuning_presets);
-    for preset in candidates {
-        if preset
-            .tuning()
-            .is_ok_and(|named| same_scale(&named, tuning))
-        {
-            return preset_name(preset, language);
-        }
-    }
-    tuning.name().to_string()
-}
-
-/// Where a progression goes, and across how many bars.
-///
-/// The cycle region when there is one, because "set the cycle over the chorus, then act on it" is
-/// how the rest of the application already works, and it saves inventing a how-many-bars field
-/// that nothing else would use. Otherwise it starts where the pointer was, and zero bars means
-/// the chart's own length — which is what [`Session::stamp_named_progression`] reads it as.
-pub(super) fn progression_target(
-    loop_region: Option<(Ticks, Ticks)>,
-    tick: Ticks,
-    signatures: &SignatureMap,
-) -> (Ticks, usize) {
-    match loop_region {
-        Some((start, end)) if end > start => {
-            // Counted off the ruler rather than divided out of a length, so a cycle spanning a
-            // meter change reports the bars a person would count across it.
-            let bars = signatures.bar_of(end) - signatures.bar_of(start.max_zero());
-            // A cycle shorter than a bar still means one bar: the user asked for *there*, and
-            // writing nothing would look like the command had failed.
-            (start.max_zero(), bars.max(1) as usize)
-        }
-        _ => (tick, 0),
-    }
-}
+pub(super) use crate::ui::progression_ui::progression_target;
+pub(crate) use crate::ui::tuning_ui::tuning_name;
 
 /// What the harmony lane's menu acts on.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

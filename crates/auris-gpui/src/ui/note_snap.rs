@@ -1,114 +1,16 @@
 //! Piano-roll grid policy shared by note creation, movement, resizing and painting.
 
-use auris_i18n::{Key, Language};
+use auris_i18n::Key;
 use auris_session::PianoRollGrid;
 use auris_session::prelude::*;
 
-use gpui::px;
+pub(crate) use crate::ui::roll_grid::grid_step;
 
 use crate::app::AurisApp;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
-use crate::ui::timeline::TimelineView;
+use crate::ui::roll_grid::{NOTE_GRIDS, grid_label};
 
-const NOTE_GRIDS: [(PianoRollGrid, &str); 14] = [
-    (PianoRollGrid::Whole, "1/1"),
-    (PianoRollGrid::Half, "1/2"),
-    (PianoRollGrid::Quarter, "1/4"),
-    (PianoRollGrid::Eighth, "1/8"),
-    (PianoRollGrid::Sixteenth, "1/16"),
-    (PianoRollGrid::ThirtySecond, "1/32"),
-    (PianoRollGrid::SixtyFourth, "1/64"),
-    (PianoRollGrid::WholeTriplet, "1/1 T"),
-    (PianoRollGrid::HalfTriplet, "1/2 T"),
-    (PianoRollGrid::QuarterTriplet, "1/4 T"),
-    (PianoRollGrid::EighthTriplet, "1/8 T"),
-    (PianoRollGrid::SixteenthTriplet, "1/16 T"),
-    (PianoRollGrid::ThirtySecondTriplet, "1/32 T"),
-    (PianoRollGrid::SixtyFourthTriplet, "1/64 T"),
-];
-
-fn grid_label(choice: PianoRollGrid, language: Language) -> &'static str {
-    let key = match choice {
-        PianoRollGrid::Smart => Key::SnapSmart,
-        PianoRollGrid::Bar => Key::SnapBar,
-        PianoRollGrid::Beat => Key::SnapBeat,
-        PianoRollGrid::Division => Key::SnapDivision,
-        PianoRollGrid::Off => Key::GridFree,
-        _ => {
-            return NOTE_GRIDS
-                .iter()
-                .find(|(grid, _)| *grid == choice)
-                .map_or("", |(_, label)| label);
-        }
-    };
-    key.get(language)
-}
-
-/// A song-relative snap grid. Its origin follows the current time-signature segment.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct NoteSnap {
-    /// Distance between adjacent grid positions; one tick means free editing.
-    pub(crate) grid: Ticks,
-    /// Song position from which grid positions are counted.
-    pub(crate) origin: Ticks,
-    /// Whether edits preserve the original edge's offset from the grid.
-    pub(crate) relative: bool,
-}
-
-impl NoteSnap {
-    /// An absolute song position on the grid, used when creating a note.
-    pub(crate) fn position(self, tick: Ticks) -> Ticks {
-        self.origin + (tick - self.origin).snap_nearest(self.grid)
-    }
-
-    /// Movement of the grabbed edge; the same delta is applied to the whole selection.
-    pub(crate) fn delta(self, edge: Ticks, travel: Ticks) -> Ticks {
-        if travel == Ticks::ZERO {
-            return Ticks::ZERO;
-        }
-        if self.relative {
-            travel.snap_nearest(self.grid)
-        } else {
-            self.position(edge + travel) - edge
-        }
-    }
-}
-
-/// Grid spacing for both editing and drawing, including signature-aware bars and beats.
-pub(crate) fn grid_step(
-    view: &TimelineView,
-    signature: TimeSignature,
-    choice: PianoRollGrid,
-    division: Ticks,
-) -> Ticks {
-    use PianoRollGrid::*;
-    let whole = TICKS_PER_QUARTER * 4;
-    match choice {
-        Smart => [256, 128, 64, 32, 16, 8, 4, 2, 1]
-            .into_iter()
-            .map(|denominator| Ticks(whole / denominator))
-            .find(|step| step.raw() as f32 * view.pixels_per_tick() >= 7.0)
-            .unwrap_or_else(|| view.grid_step(signature, px(7.0))),
-        Bar => signature.ticks_per_bar(),
-        Beat => signature.ticks_per_beat(),
-        Division => division.max(Ticks(1)),
-        Whole => Ticks(whole),
-        Half => Ticks(whole / 2),
-        Quarter => Ticks(whole / 4),
-        Eighth => Ticks(whole / 8),
-        Sixteenth => Ticks(whole / 16),
-        ThirtySecond => Ticks(whole / 32),
-        SixtyFourth => Ticks(whole / 64),
-        WholeTriplet => Ticks(whole * 2 / 3),
-        HalfTriplet => Ticks(whole / 3),
-        QuarterTriplet => Ticks(whole / 6),
-        EighthTriplet => Ticks(whole / 12),
-        SixteenthTriplet => Ticks(whole / 24),
-        ThirtySecondTriplet => Ticks(whole / 48),
-        SixtyFourthTriplet => Ticks(whole / 96),
-        Off => Ticks(1),
-    }
-}
+use crate::ui::roll_grid::NoteSnap;
 
 impl AurisApp {
     /// Current grid, including Smart's effective interval as the editor is zoomed.
@@ -152,7 +54,7 @@ impl AurisApp {
             PianoRollGrid::Off,
         ]
         .into_iter()
-        .chain(NOTE_GRIDS.iter().map(|(grid, _)| *grid))
+        .chain(NOTE_GRIDS.iter().map(|(grid, _, _)| *grid))
         {
             menu = menu.toggle(
                 grid_label(grid, self.language()),
@@ -229,6 +131,7 @@ impl AurisApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::timeline::TimelineView;
 
     fn absolute() -> NoteSnap {
         NoteSnap {

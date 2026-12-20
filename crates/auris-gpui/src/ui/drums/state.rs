@@ -7,7 +7,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use auris_session::{DrumKitAnalysis, prelude::TrackId};
+use auris_i18n::{Key, Language};
+use auris_session::{DrumKitAnalysis, Session, SessionError, prelude::TrackId};
 
 pub(super) const DEBOUNCE: Duration = Duration::from_millis(800);
 pub(super) const CHECK_INTERVAL: Duration = Duration::from_millis(250);
@@ -40,6 +41,55 @@ pub(super) struct Job {
 }
 
 impl DrumAnalysisState {
+    #[cfg(target_os = "android")]
+    pub(super) fn busy(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub(super) fn observe_session(&mut self, session: &Session, now: Instant) {
+        let sources = session
+            .project()
+            .tracks
+            .iter()
+            .filter_map(|track| {
+                session
+                    .drum_analysis_source_key(track.id)
+                    .map(|key| (track.id, key))
+            })
+            .collect();
+        self.observe(sources, now);
+    }
+
+    /// Confirms the worker measured the current sound, including hosted state and reference tempo.
+    pub(super) fn finish_report(
+        &mut self,
+        session: &mut Session,
+        cancel: &Arc<AtomicBool>,
+        report: Result<DrumKitAnalysis, SessionError>,
+        language: Language,
+    ) {
+        self.observe_session(session, Instant::now());
+        let Some((track, source)) = self.take_finished(cancel) else {
+            return;
+        };
+        let outcome = match report {
+            Ok(report) => match session.drum_probe_request(report.track, &report.options) {
+                Ok(current)
+                    if current.track == track
+                        && current.source_fingerprint == report.source_fingerprint
+                        && current.sample_rate == report.sample_rate
+                        && current.bpm == report.bpm =>
+                {
+                    Outcome::Ready(Box::new(report))
+                }
+                Ok(_) => Outcome::Failed(Key::DrumAnalysisObsolete.get(language).to_owned()),
+                Err(error) => Outcome::Failed(error.to_string()),
+            },
+            Err(error) => Outcome::Failed(error.to_string()),
+        };
+        self.finish(track, source, outcome);
+    }
+
     /// Observes cheap sound keys; repeated observations leave attempts and results intact.
     pub(super) fn observe(&mut self, sources: BTreeMap<TrackId, u64>, now: Instant) {
         self.entries.retain(|track, _| sources.contains_key(track));

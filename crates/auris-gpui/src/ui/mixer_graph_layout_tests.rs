@@ -4,6 +4,29 @@ use crate::harness::{click, drag_to, drag_with, open, paint, press, release};
 use gpui::{Modifiers, TestAppContext, point};
 
 #[gpui::test]
+fn automatic_positions_leave_room_for_mixer_notes(cx: &mut TestAppContext) {
+    let (app, cx) = open(cx);
+    app.update(cx, |this, _| {
+        let first = MixerNode(Some(this.session.add_bus_track("First")));
+        let second = MixerNode(Some(this.session.add_bus_track("Second")));
+        let graph = this.session.mixer_graph();
+        let before = positions(&graph, this.session.project());
+        this.session
+            .add_comment(
+                CommentHost::Mixer(first),
+                Ticks::ZERO,
+                None,
+                "Verse\nChorus",
+            )
+            .unwrap();
+        let after = positions(&graph, this.session.project());
+        assert_eq!(after[&first], before[&first]);
+        assert_eq!(after[&second].x, before[&second].x);
+        assert!(after[&second].y > before[&second].y);
+    });
+}
+
+#[gpui::test]
 fn box_selected_nodes_move_together_in_one_undo_step_at_a_panned_zoom(cx: &mut TestAppContext) {
     let (app, cx) = open(cx);
     let group = app.update(cx, |this, _| {

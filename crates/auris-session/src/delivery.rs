@@ -245,7 +245,9 @@ impl RenderJob {
                 Ok((self.render(options, progress)?, None))
             }
         })?;
-        let file = self.write_delivered(path, audio, settings, shaping, loop_start, None)?;
+        let file = progress.within(0.9, 0.1, |progress| {
+            write_delivered(path, audio, settings, shaping, loop_start, None, progress)
+        })?;
         progress.report(1.0);
         Ok(file)
     }
@@ -333,50 +335,57 @@ impl RenderJob {
         let mut written = Vec::with_capacity(count);
         for (index, cut) in cuts.into_iter().enumerate() {
             let share = 1.0 / count as f32;
-            let audio = progress.within(index as f32 * share, share, |progress| {
-                self.render(&cut.options, progress)
-            })?;
-            written.push(self.write_delivered(
-                &folder.join(&cut.file_name),
-                audio,
-                settings,
-                shaping,
-                None,
-                Some(cut.label),
-            )?);
+            written.push(progress.within(index as f32 * share, share, |progress| {
+                let audio =
+                    progress.within(0.0, 0.9, |progress| self.render(&cut.options, progress))?;
+                progress.within(0.9, 0.1, |progress| {
+                    write_delivered(
+                        &folder.join(&cut.file_name),
+                        audio,
+                        settings,
+                        shaping,
+                        None,
+                        Some(cut.label),
+                        progress,
+                    )
+                })
+            })?);
         }
         progress.report(1.0);
         Ok(written)
     }
+}
 
-    fn write_delivered(
-        &self,
-        path: &Path,
-        audio: AudioBuffer,
-        settings: &AudioExportSettings,
-        shaping: &DeliveryShaping,
-        loop_start: Option<u64>,
-        section: Option<String>,
-    ) -> Result<DeliveredFile, SessionError> {
-        let rate = audio.sample_rate();
-        let (audio, report) =
-            shape_delivery(audio, shaping, loop_start).map_err(SessionError::RenderSource)?;
-        let frames = audio.frame_count() as u64;
-        let settings = AudioExportSettings {
-            sample_rate: rate.round().max(1.0) as u32,
-            loop_points: loop_start.map(|start| LoopPoints { start, end: frames }),
-            ..*settings
-        };
-        write_audio_with_progress(path, &audio, &settings, &mut |_| true)?;
-        Ok(DeliveredFile {
-            path: path.to_path_buf(),
-            section,
-            seconds: frames as f64 / rate,
-            channels: audio.channel_count(),
-            loop_start_frames: loop_start,
-            shaping: report,
-        })
-    }
+fn write_delivered(
+    path: &Path,
+    audio: AudioBuffer,
+    settings: &AudioExportSettings,
+    shaping: &DeliveryShaping,
+    loop_start: Option<u64>,
+    section: Option<String>,
+    progress: &mut RenderProgress<'_>,
+) -> Result<DeliveredFile, SessionError> {
+    let rate = audio.sample_rate();
+    let (audio, report) =
+        shape_delivery(audio, shaping, loop_start).map_err(SessionError::RenderSource)?;
+    let frames = audio.frame_count() as u64;
+    let settings = AudioExportSettings {
+        sample_rate: rate.round().max(1.0) as u32,
+        loop_points: loop_start.map(|start| LoopPoints { start, end: frames }),
+        ..*settings
+    };
+    write_audio_with_progress(path, &audio, &settings, &mut |fraction| {
+        progress.report(fraction);
+        !progress.is_cancelled()
+    })?;
+    Ok(DeliveredFile {
+        path: path.to_path_buf(),
+        section,
+        seconds: frames as f64 / rate,
+        channels: audio.channel_count(),
+        loop_start_frames: loop_start,
+        shaping: report,
+    })
 }
 
 #[cfg(test)]

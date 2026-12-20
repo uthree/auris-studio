@@ -247,11 +247,8 @@ impl AurisApp {
                     .auto_sing
                     .as_ref()
                     .is_some_and(|auto| auto.track == track_id);
-                let voice_status = match (singing, behind) {
-                    (true, _) => Some(self.t(Key::TakeRendering)),
-                    (false, true) => Some(self.t(Key::TakeBehind)),
-                    (false, false) => None,
-                };
+                let voice_status = crate::ui::singer_labels::header_key(singing, take_state)
+                    .map(|key| self.t(key));
                 let meter = self.track_meter(index);
                 // Latched by the engine and only put out by asking, so a transient that went
                 // over is still saying so long after the meter beside it has fallen back.

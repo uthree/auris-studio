@@ -5,7 +5,7 @@ use std::{cell::RefCell, rc::Rc, sync::mpsc};
 use auris_i18n::{Key, Language};
 use auris_session::issue_report::{ContextKind, Draft, Suggestion, bounded, redact};
 use gpui::{
-    AnyElement, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
+    AnyElement, Bounds, Context, Div, FocusHandle, IntoElement, KeyDownEvent, Render, Window,
     WindowBounds, WindowOptions, div, prelude::*, px, size,
 };
 
@@ -23,8 +23,8 @@ use crate::{
 /// Title, description, and one excerpt per [`ContextKind`].
 const FIELDS: usize = 2 + ContextKind::ALL.len();
 
-/// How much of a crash report is offered; a backtrace through gpui is long but not this long.
-const CRASH_EXCERPT: usize = 60_000;
+#[path = "ui/issue_ui.rs"]
+mod issue_ui;
 
 /// One report window holds consent only for the lifetime of its captured draft.
 pub(crate) struct IssueReportWindow {
@@ -137,26 +137,10 @@ impl AurisApp {
             .flatten()
             .collect(),
         );
-        let logs = crate::logbook::book()
-            .entries()
-            .iter()
-            .rev()
-            .take(100)
-            .map(|e| {
-                format!(
-                    "{}s {} {}: {}",
-                    e.seconds,
-                    e.level,
-                    e.target,
-                    bounded(&e.message, 1000)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let logs = redact(&logs, &private_paths);
+        let logs = issue_ui::usage_logs(&private_paths);
         let crash_text = crash
             .as_ref()
-            .map(|crash| redact(&bounded(&crash.text, CRASH_EXCERPT), &private_paths));
+            .map(|crash| issue_ui::crash_excerpt(&crash.text, &private_paths));
         let has_crash = crash_text.is_some();
         let environment = redact(&draft.environment, &private_paths);
         draft.environment = environment;
@@ -213,22 +197,9 @@ impl AurisApp {
     }
 }
 
-/// The crash report the start screen should offer, once per process and once per report.
-///
-/// Marked as offered as soon as it is taken, so a report the user dismisses is not offered on
-/// every launch after — it stays on disk, and **Help → Report a problem** still attaches it. Once
-/// per process because every project window builds its own view, and the offer belongs to the
-/// first.
-pub(crate) fn take_crash_offer() -> Option<auris_session::diagnostics::CrashReport> {
-    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        return None;
-    }
-    let crashes = auris_session::diagnostics::Crashes::default();
-    let report = crashes.unseen()?;
-    crashes.mark_seen(&report);
-    Some(report)
-}
+#[path = "ui/crash_offer.rs"]
+mod crash_offer;
+pub(crate) use crash_offer::take_crash_offer;
 
 impl AurisApp {
     /// Show the folder holding the log files and crash reports in the system's file manager.
@@ -264,12 +235,11 @@ impl AurisApp {
                 .pb(spacing.md)
                 .text_size(theme.atelier.typography.size_sm)
                 .text_color(theme.text)
-                .child(self.t(Key::CrashOffer))
-                .child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child(bounded(crash.summary(), 200)),
-                )
+                .child(crash_offer::message(
+                    crash,
+                    self.language(),
+                    div().text_color(theme.text_muted),
+                ))
                 .child(
                     div()
                         .flex()
@@ -325,8 +295,11 @@ impl IssueReportWindow {
     }
 
     fn sync_draft(&mut self) {
-        self.draft.title = bounded(self.fields[0].content(), 160).replace(['\r', '\n'], " ");
-        self.draft.description = bounded(self.fields[1].content(), 12_000);
+        issue_ui::fields(
+            &mut self.draft,
+            self.fields[0].content(),
+            self.fields[1].content(),
+        );
     }
 
     fn review_context(&mut self, kind: ContextKind, cx: &mut Context<Self>) {
@@ -342,24 +315,9 @@ impl IssueReportWindow {
         let spawned = std::thread::Builder::new()
             .name("auris-report-context".into())
             .spawn(move || {
-                let result = match kind {
-                    ContextKind::MusicPreferences => {
-                        auris_session::issue_report::preference_preview()
-                    }
-                    ContextKind::CompositionPrompts => (|| {
-                        let mut result = prompts;
-                        let document = auris_session::workshop::Store::library()
-                            .active_thread()?
-                            .load()?;
-                        for message in document.messages.iter().filter(|m| m.user).rev().take(12) {
-                            result.push_str("\n\nSong request:\n");
-                            result.push_str(&bounded(&message.text, 1500));
-                        }
-                        Ok(result)
-                    })(),
-                    ContextKind::UsageLogs | ContextKind::CrashReport => Ok(String::new()),
-                }
-                .map(|text| redact(&text, &paths));
+                let result = issue_ui::load_context(kind, prompts, &paths, || {
+                    Ok(auris_session::workshop::Store::library())
+                });
                 let _ = sender.send(result);
             });
         if let Err(error) = spawned {
@@ -429,13 +387,10 @@ impl IssueReportWindow {
     }
 
     fn start_diagnosis(&mut self, cx: &mut Context<Self>) {
-        let Some(body) = self.ai_confirmation.take() else {
+        self.sync_draft();
+        let Some(body) = issue_ui::approved_body(&self.draft, &mut self.ai_confirmation) else {
             return;
         };
-        self.sync_draft();
-        if body != self.draft.markdown() {
-            return;
-        }
         match auris_agent::issue_diagnosis::DiagnosisJob::start(
             self.prefs.clone(),
             body,
@@ -514,15 +469,6 @@ impl IssueReportWindow {
             .into_any_element()
     }
 
-    fn category_key(kind: ContextKind) -> Key {
-        match kind {
-            ContextKind::UsageLogs => Key::IssueLogs,
-            ContextKind::CompositionPrompts => Key::IssuePrompts,
-            ContextKind::MusicPreferences => Key::IssuePreferences,
-            ContextKind::CrashReport => Key::IssueCrashReport,
-        }
-    }
-
     fn context_row(&self, kind: ContextKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = &self.theme;
         let included = self.draft.includes(kind);
@@ -537,7 +483,7 @@ impl IssueReportWindow {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(self.t(Self::category_key(kind))),
+                            .child(self.t(issue_ui::category_key(kind))),
                     )
                     .child(div().text_xs().text_color(theme.text_muted).child(self.t(
                         if included {
@@ -700,8 +646,7 @@ impl Render for IssueReportWindow {
             titlebar::controls(window, &theme, |_, window, _| window.remove_window()),
         );
         let ai_available = auris_agent::input_suggestion::supported(&self.prefs);
-        let ready =
-            !self.draft.title.trim().is_empty() && !self.draft.description.trim().is_empty();
+        let ready = issue_ui::ready(&self.draft);
         let body = self.draft.markdown();
         let mut content = div()
             .flex()
@@ -709,48 +654,41 @@ impl Render for IssueReportWindow {
             .gap_4()
             .min_w_0()
             .children(self.proposal.as_ref().map(|proposal| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(self.t(Key::IssueProposalPrivacy))
-                    .child(proposal.title.clone())
-                    .child(proposal.explanation.clone())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(button(
-                                "issue-proposal-allow",
-                                self.t(Key::IssueProposalAllow),
-                                ButtonStyle::Normal,
-                                false,
-                                theme.accent,
-                                &theme,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(proposal) = this.proposal.take() {
-                                        this.invalidate();
-                                        this.fields[0] = TextField::new(proposal.title);
-                                        this.fields[1] = TextField::new(proposal.explanation);
-                                        this.sync_draft();
-                                        cx.notify();
-                                    }
-                                }),
-                            ))
-                            .child(button(
-                                "issue-proposal-exclude",
-                                self.t(Key::IssueExcludeContext),
-                                ButtonStyle::Normal,
-                                false,
-                                theme.accent,
-                                &theme,
-                                cx.listener(|this, _, _, cx| {
-                                    this.proposal = None;
+                issue_ui::proposal(proposal, self.language).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(button(
+                            "issue-proposal-allow",
+                            self.t(Key::IssueProposalAllow),
+                            ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(proposal) = this.proposal.take() {
+                                    this.invalidate();
+                                    this.fields[0] = TextField::new(proposal.title);
+                                    this.fields[1] = TextField::new(proposal.explanation);
+                                    this.sync_draft();
                                     cx.notify();
-                                }),
-                            )),
-                    )
+                                }
+                            }),
+                        ))
+                        .child(button(
+                            "issue-proposal-exclude",
+                            self.t(Key::IssueExcludeContext),
+                            ButtonStyle::Normal,
+                            false,
+                            theme.accent,
+                            &theme,
+                            cx.listener(|this, _, _, cx| {
+                                this.proposal = None;
+                                cx.notify();
+                            }),
+                        )),
+                )
             }))
             .child(
                 div()
@@ -916,7 +854,7 @@ impl Render for IssueReportWindow {
                     div()
                         .text_xs()
                         .text_color(theme.text_muted)
-                        .child(self.t(Key::IssueGithubHelp)),
+                        .child(issue_ui::handoff_help(self.language)),
                 )
                 .child(
                     div()
@@ -951,7 +889,7 @@ impl Render for IssueReportWindow {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     this.draft.markdown(),
                                 ));
-                                cx.open_url("https://github.com/uthree/auris-studio/issues/new");
+                                cx.open_url(issue_ui::NEW_ISSUE);
                             }),
                         )),
                 );

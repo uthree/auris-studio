@@ -12,51 +12,18 @@ use auris_session::prelude::*;
 use gpui::{Pixels, Point};
 
 use crate::app::{AurisApp, FadeEdge};
+use crate::ui::audio_clip_ui::{AudioClipOptions, FADE_SHAPES};
 use crate::ui::prompt::{Prompt, PromptTarget};
 
 use super::{ContextMenu, MenuCommand};
+use crate::ui::roll_note::{DYNAMICS, pitch_commands, quantize_commands};
 
 fn prompt_number(value: impl std::fmt::Display) -> String {
     value.to_string()
 }
 
-/// What the row that sets a clip's recorded tempo says.
-///
-/// A number where there is one, and plainly *not set* where there is not — the row is what tells
-/// somebody why the switch above it is doing nothing, so it has to say that rather than show a
-/// default that would look like an answer.
-pub fn source_tempo_label(bpm: Option<f64>, language: auris_i18n::Language) -> String {
-    match bpm {
-        Some(bpm) => messages::clip_source_tempo(language, bpm),
-        None => messages::clip_source_tempo_unknown(language),
-    }
-}
-
-/// The dynamic markings the note menu offers, and the MIDI velocity each one means.
-///
-/// The usual mapping — six steps of about 20, centred so mf is a little above the middle. Not
-/// translated: pp and ff are the notation, and a Japanese score prints them the same way.
-const DYNAMICS: [(&str, u8); 6] = [
-    ("pp", 24),
-    ("p", 48),
-    ("mp", 64),
-    ("mf", 80),
-    ("f", 100),
-    ("ff", 120),
-];
-
-/// Whether a clip running from `start` to `end` can be cut at `playhead`.
-///
-/// Strictly inside, both ends: a cut on either edge makes an empty clip and leaves the other
-/// exactly as it was, which is a command that appears to do nothing.
-///
-/// Free-standing because the window cannot check it. A headless session's playhead is an atomic
-/// the *audio thread* writes and there is no audio thread, so a seek is invisible to a test that
-/// drives the window — see the harness in `src/harness.rs`, which is a test build only.
-/// The rule is worth more than the line it takes.
-pub fn splittable(playhead: Ticks, start: Ticks, end: Ticks) -> bool {
-    playhead > start && playhead < end
-}
+#[cfg(test)]
+use crate::ui::track_edits::splittable;
 
 impl AurisApp {
     /// The menu for a clip in the arrangement.
@@ -71,20 +38,18 @@ impl AurisApp {
                 .to_string()
         };
         let playhead = self.playhead_ticks();
-        let splittable = self
-            .clip_extent(clip)
-            .is_some_and(|(start, end)| splittable(playhead, start, end));
+        let splittable = crate::ui::track_edits::can_split(
+            self.project(),
+            &self.clips_for_command(clip),
+            playhead,
+        );
         let is_midi = self.session.midi_clip(clip).is_some();
-        let is_drum = self
-            .project()
-            .midi_clip(clip)
-            .and_then(|(track, _)| self.project().track(track))
-            .is_some_and(|track| track.kind.is_drum());
-        let has_melody = !is_drum
-            && self
-                .session
-                .midi_clip(clip)
-                .is_some_and(|midi| !midi.notes.is_empty());
+        let audio = AudioClipOptions::read(&self.session, clip);
+        let can_fade_in = audio.as_ref().is_some_and(|clip| clip.fade_in.is_some());
+        let can_fade_out = audio.as_ref().is_some_and(|clip| clip.fade_out.is_some());
+        let follows_tempo = audio.as_ref().is_some_and(|clip| clip.follows_tempo);
+        let editor = crate::ui::track_edits::clip_editor(self.project(), clip);
+        let has_melody = crate::ui::part_recipe::can_accompany(self.project(), clip);
 
         let menu = ContextMenu::new(anchor, name)
             .item_if(
@@ -107,7 +72,11 @@ impl AurisApp {
             // several, or a neighbour on the lane. Whether those pieces agree enough to become
             // one is answered when the row is chosen, so a refusal can say why.
             .item_if(
-                is_midi && !self.clips_to_join(clip).is_empty(),
+                crate::ui::track_edits::show_join(
+                    self.project(),
+                    clip,
+                    self.clips_to_join(clip).len(),
+                ),
                 self.t(Key::MenuJoinClips),
                 MenuCommand::JoinClips(clip),
             )
@@ -146,15 +115,14 @@ impl AurisApp {
             // Only where there is a join to shape. A row that answered "those clips do not
             // overlap" would be a row offering to do nothing, on every clip in the project.
             .item_if(
-                !is_midi && self.session.crossfade_partner(clip).is_some(),
+                audio.as_ref().is_some_and(|clip| clip.can_crossfade),
                 self.t(Key::MenuCrossfade),
                 MenuCommand::Crossfade(clip),
             )
             // A shape each, and only for an edge that has a fade to shape. What a crossfade sets
             // for itself, offered by hand for a join somebody made by dragging a fade instead.
             .item_if(
-                self.audio_clip_shape(clip)
-                    .is_some_and(|(_, _, _, _, fade_in, _)| fade_in > 0),
+                can_fade_in,
                 self.t(Key::MenuFadeInShape),
                 MenuCommand::ShowFadeShapePicker {
                     clip,
@@ -163,8 +131,7 @@ impl AurisApp {
                 },
             )
             .item_if(
-                self.audio_clip_shape(clip)
-                    .is_some_and(|(_, _, _, _, _, fade_out)| fade_out > 0),
+                can_fade_out,
                 self.t(Key::MenuFadeOutShape),
                 MenuCommand::ShowFadeShapePicker {
                     clip,
@@ -173,8 +140,7 @@ impl AurisApp {
                 },
             )
             .item_if(
-                self.audio_clip_shape(clip)
-                    .is_some_and(|(_, _, _, _, fade_in, fade_out)| fade_in > 0 || fade_out > 0),
+                can_fade_in || can_fade_out,
                 self.t(Key::MenuClearFades),
                 MenuCommand::ClearFades(clip),
             )
@@ -186,22 +152,26 @@ impl AurisApp {
                 self.t(Key::MenuFollowTempo),
                 MenuCommand::FollowTempo {
                     clip,
-                    follows: !self.session.clip_follows_tempo(clip),
+                    follows: !follows_tempo,
                 },
-                self.session.clip_follows_tempo(clip),
+                follows_tempo,
             )
             .item_if(
                 !is_midi,
-                source_tempo_label(self.session.clip_source_bpm(clip), self.language()),
+                audio.as_ref().map_or_else(
+                    || messages::clip_source_tempo_unknown(self.language()),
+                    |clip| clip.source_tempo_label(self.language()),
+                ),
                 MenuCommand::ClipSourceTempo(clip),
             )
             .item_if(
-                is_midi,
-                self.t(if is_drum {
-                    Key::MenuEditInDrumEditor
-                } else {
-                    Key::MenuEditInPianoRoll
-                }),
+                !is_midi,
+                self.t(Key::ClipProcessTitle),
+                MenuCommand::ProcessClip(clip),
+            )
+            .item_if(
+                editor.is_some(),
+                self.t(editor.unwrap_or(Key::MenuEditInPianoRoll)),
                 MenuCommand::EditClip(clip),
             )
             // Only where there is a melody to read. A clip with no notes in it has no harmony,
@@ -237,10 +207,7 @@ impl AurisApp {
             FadeEdge::Out => Key::MenuFadeOutShape,
         };
         let mut menu = ContextMenu::new(anchor, self.t(title));
-        for (curve, label) in [
-            (FadeCurve::Linear, Key::MenuFadeLinear),
-            (FadeCurve::EqualPower, Key::MenuFadeEqualPower),
-        ] {
+        for (curve, label) in FADE_SHAPES {
             menu = menu.toggle(
                 self.t(label),
                 MenuCommand::SetFadeCurve { clip, edge, curve },
@@ -256,15 +223,12 @@ impl AurisApp {
     /// clip overlaps at most one neighbour in any arrangement somebody meant, and the nearest is
     /// the join in every arrangement they did not.
     pub(crate) fn crossfade_clip(&mut self, clip: ClipId) {
-        let Some((partner, _)) = self.session.crossfade_partner(clip) else {
-            self.set_failed_status(self.t(Key::ErrorNotOverlapping));
-            return;
-        };
-        match self.session.crossfade_clips(clip, partner) {
-            Ok(overlap) => {
-                let seconds = self.project().tempo_map.ticks_to_seconds(overlap).0;
-                let status = messages::crossfaded(self.language, seconds);
-                self.set_status(status);
+        match self.session.crossfade_neighbour(clip) {
+            Ok(seconds) => {
+                self.set_status(messages::crossfaded(self.language, seconds.0));
+            }
+            Err(auris_session::SessionError::NotOverlapping) => {
+                self.set_failed_status(self.t(Key::ErrorNotOverlapping));
             }
             Err(error) => {
                 let text = self.failure(Key::CmdCrossfade, &error);
@@ -325,19 +289,14 @@ impl AurisApp {
     /// believes nothing: the answer for material dropped into the piece it was made for is the
     /// piece's own tempo, and typing over a plausible number beats typing into an empty box.
     pub(crate) fn prompt_for_clip_source_tempo(&mut self, clip: ClipId) {
-        let Some(audio) = self.audio_clip(clip) else {
+        let Some(audio) = AudioClipOptions::read(&self.session, clip) else {
             return;
         };
-        let anchor = audio.anchored_at();
-        let current = self
-            .session
-            .clip_source_bpm(clip)
-            .unwrap_or_else(|| self.session.project().tempo_map.bpm_at(anchor));
         let title = self.t(Key::SetClipSourceTempoTitle);
         self.open_prompt(Prompt::new(
             title,
             PromptTarget::ClipSourceTempo(clip),
-            prompt_number(current),
+            prompt_number(audio.suggested_bpm),
         ));
     }
 
@@ -370,22 +329,6 @@ impl AurisApp {
         let singing = self.editing_a_singer_clip();
         let drumming = self.editing_a_drum_clip();
         let manual_phonemes = self.clip_accepts_phonemes(clip);
-        // Which ornaments the note under the pointer wears, for the toggle rows below.
-        let worn = under_pointer
-            .and_then(|index| {
-                self.session
-                    .midi_clip(clip)
-                    .and_then(|target| target.notes.get(index))
-            })
-            .map(|note| {
-                (
-                    note.scoop.is_some(),
-                    note.fall.is_some(),
-                    note.vibrato.is_some(),
-                )
-            })
-            .unwrap_or((false, false, false));
-
         let menu = ContextMenu::new(anchor, title);
         let menu = if singing && under_pointer.is_some() && !manual_phonemes {
             menu.item_greyed_unless(
@@ -399,190 +342,123 @@ impl AurisApp {
         } else {
             menu
         };
-        menu.item_if(
-            singing && under_pointer.is_some(),
-            self.t(Key::MenuEditLyric),
-            MenuCommand::EditLyric {
-                clip,
-                index: under_pointer.unwrap_or(0),
-            },
-        )
-        .item_if(
-            singing && manual_phonemes && under_pointer.is_some(),
-            self.t(Key::MenuEditPhonemes),
-            MenuCommand::EditPhonemes {
-                clip,
-                index: under_pointer.unwrap_or(0),
-            },
-        )
-        .item_if(
-            singing && has_selection,
-            self.t(Key::MenuWriteLyrics),
-            MenuCommand::WriteLyrics { clip },
-        )
-        // Only where a pin actually stands: a reset over nothing is a row that lies.
-        .item_if(
-            singing
-                && manual_phonemes
-                && under_pointer.is_some_and(|index| {
-                    self.session
-                        .midi_clip(clip)
-                        .and_then(|target| target.notes.get(index))
-                        .is_some_and(|note| !note.phoneme_seconds.is_empty())
+        let mut menu = menu
+            .item_if(
+                singing && under_pointer.is_some(),
+                self.t(Key::MenuEditLyric),
+                MenuCommand::EditLyric {
+                    clip,
+                    index: under_pointer.unwrap_or(0),
+                },
+            )
+            .item_if(
+                singing && manual_phonemes && under_pointer.is_some(),
+                self.t(Key::MenuEditPhonemes),
+                MenuCommand::EditPhonemes {
+                    clip,
+                    index: under_pointer.unwrap_or(0),
+                },
+            )
+            .item_if(
+                singing && has_selection,
+                self.t(Key::MenuWriteLyrics),
+                MenuCommand::WriteLyrics { clip },
+            )
+            // Only where a pin actually stands: a reset over nothing is a row that lies.
+            .item_if(
+                singing
+                    && manual_phonemes
+                    && under_pointer.is_some_and(|index| {
+                        crate::ui::roll_singing::has_timing_pin(&self.session, clip, index)
+                    }),
+                self.t(Key::MenuResetPhonemeTiming),
+                MenuCommand::ResetPhonemeTiming {
+                    clip,
+                    index: under_pointer.unwrap_or(0),
+                },
+            );
+        if singing
+            && let Some(index) = under_pointer
+            && let Some(note) = self
+                .session
+                .midi_clip(clip)
+                .and_then(|c| c.notes.get(index))
+        {
+            use crate::ui::roll_singing::{OrnamentAction, ornament_actions};
+            for action in ornament_actions(note) {
+                let command = match action {
+                    OrnamentAction::Scoop(on) => MenuCommand::SetScoop { clip, index, on },
+                    OrnamentAction::Fall(on) => MenuCommand::SetFall { clip, index, on },
+                    OrnamentAction::Vibrato(on) => MenuCommand::SetVibrato { clip, index, on },
+                    OrnamentAction::Reset => MenuCommand::ResetOrnaments { clip, index },
+                };
+                menu = menu.item(self.t(action.label()), command);
+            }
+        }
+        menu.separator()
+            .item_if(has_selection, self.t(Key::MenuCut), MenuCommand::CutNotes)
+            .item_if(has_selection, self.t(Key::MenuCopy), MenuCommand::CopyNotes)
+            // Offered whenever there is something to paste, selection or no selection: a paste
+            // is aimed at the playhead rather than at whatever happens to be picked out.
+            .item_if(
+                !self.session.clipboard().is_empty(),
+                self.t(Key::MenuPaste),
+                MenuCommand::PasteNotes,
+            )
+            .item_if(
+                has_selection,
+                self.t(Key::MenuDuplicate),
+                MenuCommand::DuplicateNotes,
+            )
+            .item_if(
+                has_selection,
+                self.t(Key::MenuDelete),
+                MenuCommand::DeleteNotes,
+            )
+            .separator()
+            .items_if(
+                has_selection,
+                pitch_commands(drumming)
+                    .map(|(key, shift)| (self.t(key), MenuCommand::TransposeNotes(shift))),
+            )
+            .separator()
+            .items_if(
+                has_selection,
+                quantize_commands(drumming)
+                    .map(|(key, mode)| (self.t(key), MenuCommand::QuantizeNotes(mode))),
+            )
+            .separator()
+            // Dynamics rather than a number, because that is what a musician means by "softer".
+            // The roll has coloured notes by velocity since it was written and nothing could
+            // change one; six markings cover the range a part is actually written in.
+            .items_if(
+                has_selection,
+                DYNAMICS
+                    .iter()
+                    .map(|(label, velocity)| (*label, MenuCommand::SetNoteVelocity(*velocity))),
+            )
+            .separator()
+            .item_if(
+                under_pointer.is_none(),
+                self.t(if drumming {
+                    Key::MenuAddDrumHitHere
+                } else {
+                    Key::MenuAddNoteHere
                 }),
-            self.t(Key::MenuResetPhonemeTiming),
-            MenuCommand::ResetPhonemeTiming {
-                clip,
-                index: under_pointer.unwrap_or(0),
-            },
-        )
-        // Each ornament row reads the note and toggles, and the label says which way. A
-        // full reset appears only over two or more, where it is shorter than the removes
-        // it stands for — over one it would be a remove wearing a longer name.
-        .item_if(
-            singing && under_pointer.is_some(),
-            self.t(match worn.0 {
-                true => Key::MenuRemoveScoop,
-                false => Key::MenuAddScoop,
-            }),
-            MenuCommand::SetScoop {
-                clip,
-                index: under_pointer.unwrap_or(0),
-                on: !worn.0,
-            },
-        )
-        .item_if(
-            singing && under_pointer.is_some(),
-            self.t(match worn.1 {
-                true => Key::MenuRemoveFall,
-                false => Key::MenuAddFall,
-            }),
-            MenuCommand::SetFall {
-                clip,
-                index: under_pointer.unwrap_or(0),
-                on: !worn.1,
-            },
-        )
-        .item_if(
-            singing && under_pointer.is_some(),
-            self.t(match worn.2 {
-                true => Key::MenuRemoveVibrato,
-                false => Key::MenuAddVibrato,
-            }),
-            MenuCommand::SetVibrato {
-                clip,
-                index: under_pointer.unwrap_or(0),
-                on: !worn.2,
-            },
-        )
-        .item_if(
-            singing && [worn.0, worn.1, worn.2].iter().filter(|on| **on).count() >= 2,
-            self.t(Key::MenuResetOrnaments),
-            MenuCommand::ResetOrnaments {
-                clip,
-                index: under_pointer.unwrap_or(0),
-            },
-        )
-        .separator()
-        .item_if(has_selection, self.t(Key::MenuCut), MenuCommand::CutNotes)
-        .item_if(has_selection, self.t(Key::MenuCopy), MenuCommand::CopyNotes)
-        // Offered whenever there is something to paste, selection or no selection: a paste
-        // is aimed at the playhead rather than at whatever happens to be picked out.
-        .item_if(
-            !self.session.clipboard().is_empty(),
-            self.t(Key::MenuPaste),
-            MenuCommand::PasteNotes,
-        )
-        .item_if(
-            has_selection,
-            self.t(Key::MenuDuplicate),
-            MenuCommand::DuplicateNotes,
-        )
-        .item_if(
-            has_selection,
-            self.t(Key::MenuDelete),
-            MenuCommand::DeleteNotes,
-        )
-        .separator()
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuOctaveUp),
-            MenuCommand::TransposeNotes(12),
-        )
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuOctaveDown),
-            MenuCommand::TransposeNotes(-12),
-        )
-        .item_if(
-            has_selection,
-            self.t(if drumming {
-                Key::MenuDrumVoiceUp
-            } else {
-                Key::MenuSemitoneUp
-            }),
-            MenuCommand::TransposeNotes(1),
-        )
-        .item_if(
-            has_selection,
-            self.t(if drumming {
-                Key::MenuDrumVoiceDown
-            } else {
-                Key::MenuSemitoneDown
-            }),
-            MenuCommand::TransposeNotes(-1),
-        )
-        .separator()
-        // The three quantise passes, spelt out rather than hidden behind one row that moves
-        // whichever number the last person chose. They snap to the editing grid, which is on
-        // screen above the notes being snapped.
-        .item_if(
-            has_selection,
-            self.t(Key::MenuQuantizeStarts),
-            MenuCommand::QuantizeNotes(Quantize::Starts),
-        )
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuQuantizeLengths),
-            MenuCommand::QuantizeNotes(Quantize::Lengths),
-        )
-        .item_if(
-            has_selection && !drumming,
-            self.t(Key::MenuQuantizeBoth),
-            MenuCommand::QuantizeNotes(Quantize::Both),
-        )
-        .separator()
-        // Dynamics rather than a number, because that is what a musician means by "softer".
-        // The roll has coloured notes by velocity since it was written and nothing could
-        // change one; six markings cover the range a part is actually written in.
-        .items_if(
-            has_selection,
-            DYNAMICS
-                .iter()
-                .map(|(label, velocity)| (*label, MenuCommand::SetNoteVelocity(*velocity))),
-        )
-        .separator()
-        .item_if(
-            under_pointer.is_none(),
-            self.t(if drumming {
-                Key::MenuAddDrumHitHere
-            } else {
-                Key::MenuAddNoteHere
-            }),
-            MenuCommand::NewNote { pitch, start },
-        )
-        // Pinned to this row: a note about these notes, for a person or the agent.
-        .item(
-            self.t(Key::MenuAddCommentHere),
-            MenuCommand::AddCommentAt {
-                host: CommentHost::Clip(clip),
-                at: start,
-                pitch: Some(pitch),
-            },
-        )
-        .item(self.t(Key::MenuSelectAllNotes), MenuCommand::SelectAllNotes)
-        .separator()
-        .item(self.t(Key::MenuRenameClip), MenuCommand::RenameClip(clip))
+                MenuCommand::NewNote { pitch, start },
+            )
+            // Pinned to this row: a note about these notes, for a person or the agent.
+            .item(
+                self.t(Key::MenuAddCommentHere),
+                MenuCommand::AddCommentAt {
+                    host: CommentHost::Clip(clip),
+                    at: start,
+                    pitch: Some(pitch),
+                },
+            )
+            .item(self.t(Key::MenuSelectAllNotes), MenuCommand::SelectAllNotes)
+            .separator()
+            .item(self.t(Key::MenuRenameClip), MenuCommand::RenameClip(clip))
     }
 
     /// The clips a menu command should act on.

@@ -15,8 +15,8 @@ use crate::theme::Metrics;
 use crate::theme::Theme;
 use crate::ui::icons::Icon;
 use crate::ui::plugin_editor::{
-    KNOB_CELL_WIDTH, ParamControl, button_row, control_for, knob_value_after_turn,
-    next_discrete_value, param_knob, slider_keyboard_step, slider_row, value_after_drag,
+    KNOB_CELL_WIDTH, ParamControl, button_row, control_for, knob_value_after_turn, param_knob,
+    slider_keyboard_step, slider_row, value_after_drag,
 };
 use crate::ui::plugin_window::PluginSubject;
 use crate::ui::scrollbars::ScrollPanel;
@@ -1300,7 +1300,7 @@ impl AurisApp {
                     &theme,
                     cx.listener(move |this, _, _, cx| {
                         let current = this.session.param_value(target, &owned);
-                        let next = next_discrete_value(&owned, current);
+                        let next = owned.next_discrete_value(current);
                         this.session.set_param(target, next);
                         cx.notify();
                     }),
@@ -1850,7 +1850,7 @@ impl AurisApp {
                                     .session
                                     .performance_param_value(clip, slot, param)
                                     .unwrap_or(owned.default);
-                                let next = next_discrete_value(&owned, current);
+                                let next = owned.next_discrete_value(current);
                                 let _ = this.session.set_performance_param(clip, slot, param, next);
                                 cx.notify();
                             }),

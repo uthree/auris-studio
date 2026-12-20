@@ -16,6 +16,16 @@ mod portrait;
 mod runtime;
 mod score;
 mod voicevox;
+#[cfg(target_os = "android")]
+pub use voicevox::native::{
+    install_voicevox_core_models, remove_voicevox_core_models, set_voicevox_core_directory,
+    voicevox_core_installed, voicevox_core_metas, with_voicevox_core_resources,
+};
+
+/// The reserved in-process singing endpoint, available on Android only.
+pub fn is_voicevox_core(url: &str) -> bool {
+    cfg!(target_os = "android") && url == "voicevox://local"
+}
 
 pub use backend::{BackendKind, SingingBackend, SingingRender, VoiceCapabilities, VoiceModel};
 pub use curves::{
@@ -33,7 +43,7 @@ pub use score::{MAX_CHUNK_FRAMES, MAX_REST_FRAMES};
 /// Hostnames are deliberately not resolved here: even `localhost` can be redirected by local
 /// resolver configuration, whereas `127.0.0.0/8` and `::1` carry the boundary in the manifest.
 pub fn automatic_voicevox_url_safe(url: &str) -> bool {
-    voicevox::loopback_url(url.trim_end_matches('/'))
+    is_voicevox_core(url.trim_end_matches('/')) || voicevox::loopback_url(url.trim_end_matches('/'))
 }
 
 /// Brings up the local VOICEVOX Engine at a base URL before Auris sings through it.

@@ -16,6 +16,13 @@ pub struct NoteSelectionPreview {
     events: Arc<[ScheduledEvent]>,
 }
 
+impl NoteSelectionPreview {
+    /// Offset of the last note-off in engine frames, including intervening rests.
+    pub fn duration_frames(&self) -> u64 {
+        self.events.last().map_or(0, |event| event.frame)
+    }
+}
+
 impl Session {
     /// Prepares only the selected notes, preserving rests, overlaps, lengths and velocities.
     /// Timing uses the song's tempo map at the clip's moved position.
@@ -133,6 +140,7 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(preview.duration_frames(), rate * 7 / 2);
         assert_eq!(session.playhead(), Ticks::ZERO);
         assert!(session.note_selection_preview(clip, &[]).is_none());
     }

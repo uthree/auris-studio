@@ -1,0 +1,59 @@
+name: Android GPUI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  apk:
+    name: Build and verify ${{ matrix.abi }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Install Android build dependencies
+        shell: pwsh
+        run: |
+          rustup toolchain install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup target add aarch64-linux-android x86_64-linux-android
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sdk = $env:ANDROID_HOME
+          $manager = Join-Path $sdk 'cmdline-tools/latest/bin/sdkmanager.bat'
+          & $manager "--sdk_root=$sdk" 'platforms;android-34' 'build-tools;35.0.0' 'ndk;30.0.16248370'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "ANDROID_NDK_HOME=$sdk/ndk/30.0.16248370" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: android-${{ matrix.abi }}
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Test the mobile editor on the host
+        if: matrix.abi == 'x86_64'
+        run: cargo test --locked -p auris-mobile --lib
+      - name: Test the shared GPUI preview
+        if: matrix.abi == 'x86_64'
+        run: cargo test --locked -p auris-mobile --features gpui-desktop-probe --example gpui_desktop_probe
+      - name: Fetch the desktop Japanese dictionary for physical devices
+        if: matrix.abi == 'arm64-v8a'
+        shell: pwsh
+        run: ./tools/fetch-dictionary.ps1
+      - name: Build and verify the debug APK
+        shell: pwsh
+        run: ./tools/mobile-probe/build-gpui-android.ps1 -Abi ${{ matrix.abi }}

@@ -14,11 +14,14 @@
 //!   it. Auris never ships one: a bundled ffmpeg is tens of megabytes on every platform, and an
 //!   H.264 encoder inside it is either GPL (x264) or the platform's own. The installed program
 //!   brings whichever encoder its owner chose, and [`Ffmpeg::probe`] picks the best of them.
+//!   Android uses the platform's AVC and AAC encoders and writes an MP4 with MediaMuxer.
 //!
 //! [`render_video`] puts the three together.
 
 #![warn(missing_docs)]
 
+#[cfg(target_os = "android")]
+mod android;
 mod chords;
 mod error;
 mod ffmpeg;
@@ -31,6 +34,18 @@ mod style;
 pub use error::VideoError;
 pub use ffmpeg::{Ffmpeg, VideoCodec, VideoWriter, install_command, install_page};
 pub use lyrics::{lyric_fit_ems, lyric_line_ems};
+#[cfg(target_os = "android")]
+pub use render::render_android_video;
 pub use render::{BackgroundImage, FrameRenderer, render_video};
 pub use score::{NoteScore, ScoreBeat, ScoreChord, ScoreLyric, ScoreNote, ScoreTempo, ScoreTrack};
 pub use style::{NoteColoring, NoteRollStyle, VideoSize};
+
+fn system_fonts() -> fontdb::Database {
+    let mut database = fontdb::Database::new();
+    if cfg!(target_os = "android") {
+        database.load_fonts_dir("/system/fonts");
+    } else {
+        database.load_system_fonts();
+    }
+    database
+}

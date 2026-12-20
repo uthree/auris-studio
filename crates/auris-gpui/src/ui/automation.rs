@@ -12,15 +12,11 @@
 use std::collections::BTreeMap;
 
 use auris_session::prelude::*;
-use gpui::{Bounds, Pixels, Point, point, px};
+use gpui::{Bounds, Pixels, Point, px};
 
 use crate::ui::timeline::TimelineView;
 
-/// Height of an automation row, in pixels.
-///
-/// Fixed rather than proportional to the track: a curve needs enough room to be aimed at, and a
-/// track squeezed down to a strip of waveform still wants a lane you can put a point on.
-pub const ROW_HEIGHT: Pixels = px(56.0);
+pub use super::automation_geometry::ROW_HEIGHT;
 
 /// How close to a point the pointer has to be to take hold of it.
 pub const GRAB: Pixels = px(5.0);
@@ -157,32 +153,7 @@ pub fn reorder_target(rows: &[LaneRow], dragged: TrackId, y: Pixels) -> Option<u
     (to != from).then_some(to)
 }
 
-/// Where `value` sits vertically inside a row spanning `min` to `max`.
-///
-/// The maximum is at the top, the way a fader reads and the way every automation lane in every
-/// DAW draws. A range with no width puts everything on the centre line rather than dividing by
-/// zero — that is a parameter that cannot be automated meaningfully, and a flat line says so.
-pub fn value_to_y(value: f32, min: f32, max: f32, top: Pixels, height: Pixels) -> Pixels {
-    let span = max - min;
-    let fraction = match span.abs() < f32::EPSILON {
-        true => 0.5,
-        false => ((value - min) / span).clamp(0.0, 1.0),
-    };
-    top + height * (1.0 - fraction)
-}
-
-/// The value a vertical position inside a row means.
-///
-/// The inverse of [`value_to_y`], and it has to stay one: a point dropped where the pointer is
-/// has to read back as the value that was drawn there, or a drag walks the curve away from the
-/// hand every time it is picked up again.
-pub fn y_to_value(y: Pixels, min: f32, max: f32, top: Pixels, height: Pixels) -> f32 {
-    if height <= px(0.0) {
-        return min;
-    }
-    let fraction = 1.0 - (f32::from(y - top) / f32::from(height)).clamp(0.0, 1.0);
-    min + (max - min) * fraction
-}
+pub use super::automation_geometry::{value_to_y, y_to_value};
 
 /// Where each of a lane's points is drawn, in window coordinates.
 pub fn point_positions(
@@ -191,120 +162,35 @@ pub fn point_positions(
     view: &TimelineView,
     row: Bounds<Pixels>,
 ) -> Vec<Point<Pixels>> {
-    lane.points()
-        .iter()
-        .map(|written| {
-            point(
-                row.origin.x + view.tick_to_x(written.tick),
-                value_to_y(
-                    written.value,
-                    range.0,
-                    range.1,
-                    row.origin.y,
-                    row.size.height,
-                ),
-            )
-        })
-        .collect()
+    super::automation_geometry::point_positions(lane, range, |tick| view.tick_to_x(tick), row)
 }
 
 /// The polyline a lane draws, in window coordinates.
-///
-/// A held lane gets the corner it needs: the value stays where it was until the next point and
-/// then steps, so the line is drawn as an L rather than a diagonal. Drawing a slope over a lane
-/// that holds would promise a sweep that is not going to happen.
-///
-/// Both ends run out to the edges of the row, because a lane holds its nearest value flat outside
-/// the stretch it was written over — and a curve that stopped at its last point would look like a
-/// parameter that stops being driven there.
+#[cfg(test)]
 pub fn curve_polyline(
     lane: &AutomationLane,
     range: (f32, f32),
     view: &TimelineView,
     row: Bounds<Pixels>,
 ) -> Vec<Point<Pixels>> {
-    let written = point_positions(lane, range, view, row);
-    let Some(first) = written.first().copied() else {
-        return Vec::new();
-    };
-    let last = written[written.len() - 1];
-    let mut line = Vec::with_capacity(written.len() * 2 + 2);
-    line.push(point(row.origin.x, first.y));
-    for (index, at) in written.iter().copied().enumerate() {
-        if lane.curve == AutomationCurve::Hold && index > 0 {
-            line.push(point(at.x, line[line.len() - 1].y));
-        }
-        line.push(at);
-    }
-    line.push(point(row.origin.x + row.size.width, last.y));
-    line
+    super::automation_geometry::curve_polyline(lane, range, |tick| view.tick_to_x(tick), row)
 }
 
-/// The point under the pointer, if the pointer is on one.
-///
-/// Returns the point's tick, which is what every command addresses a point by. Compared in pixels
-/// rather than in ticks so the grab is the same size at every zoom — at two bars to the screen a
-/// tick-wide tolerance would be untouchable, and at two beats it would swallow the whole lane.
+/// The written point nearest the pointer, within the desktop grab radius.
 pub fn point_at(
     positions: &[Point<Pixels>],
     lane: &AutomationLane,
     pointer: Point<Pixels>,
 ) -> Option<Ticks> {
-    positions
-        .iter()
-        .enumerate()
-        .filter(|(_, at)| (at.x - pointer.x).abs() <= GRAB && (at.y - pointer.y).abs() <= GRAB)
-        // The nearest, so overlapping points at a zoomed-out view still resolve to one of them
-        // rather than always to the earliest.
-        .min_by(|(_, a), (_, b)| {
-            let distance = |at: &Point<Pixels>| {
-                let (dx, dy) = (f32::from(at.x - pointer.x), f32::from(at.y - pointer.y));
-                dx * dx + dy * dy
-            };
-            distance(a).total_cmp(&distance(b))
-        })
-        .map(|(index, _)| lane.points()[index].tick)
+    super::automation_geometry::point_at(positions, lane, pointer, GRAB)
 }
 
-/// What a parameter's menu can offer about automating it.
-///
-/// Answered here rather than at the menu because the interesting part is which parameters have no
-/// answer at all. The lane column has one row per track, so a curve is only drawable under the
-/// track it belongs to — and the master strip is not a track. Its fader, its pan and the effects
-/// on it are automatable in the document and audible from it, but there is nowhere in the
-/// arrangement to draw them, so the menu says nothing rather than opening a lane that never
-/// appears.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct AutomationOffer {
-    /// The track whose lane would draw this curve, or `None` when no row could hold it.
-    pub lane: Option<TrackId>,
-    /// Whether that lane is open on this parameter already, so the row is also the way out.
-    pub showing: bool,
-    /// Whether there are points to throw away.
-    pub written: bool,
-}
-
-/// What [`AutomationOffer`] should say about `target`.
-///
-/// `open` is the lane each track is showing, and `written` whether the document holds a curve for
-/// this parameter — the session's answer, passed in so the rule can be asserted without one.
-pub fn automation_offer(
-    target: ParamTarget,
-    open: &BTreeMap<TrackId, ParamTarget>,
-    written: bool,
-) -> AutomationOffer {
-    let lane = target.track();
-    AutomationOffer {
-        lane,
-        showing: lane.is_some_and(|track| open.get(&track) == Some(&target)),
-        written,
-    }
-}
+pub use super::param_widget::automation_offer;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::size;
+    use gpui::{point, size};
 
     fn tracks() -> Vec<(TrackId, f32)> {
         vec![(TrackId(1), 72.0), (TrackId(2), 100.0), (TrackId(3), 72.0)]

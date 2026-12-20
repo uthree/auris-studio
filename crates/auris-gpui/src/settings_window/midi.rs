@@ -1,7 +1,8 @@
 //! The MIDI page: which keyboards are listened to, how they strike, and how a take is written.
 
 use super::*;
-use auris_session::{MidiPreferences, NoteRecordMode, VelocityCurve};
+use crate::ui::midi_ui::{RECORD_MODES, division_label, input_rows, input_status, velocity_label};
+use auris_session::{MidiPreferences, VelocityCurve};
 
 /// The MIDI inputs as the main window last saw them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,31 +23,6 @@ impl MidiPorts {
     }
 }
 
-/// The rows the inputs list shows: every input there is, then every one switched off that is
-/// not plugged in now, so a choice made about a keyboard can be taken back while it is away.
-pub(super) fn input_rows(ports: &MidiPorts, ignored: &[String]) -> Vec<String> {
-    let mut rows = ports.available.clone();
-    for name in ignored {
-        if !rows.contains(name) {
-            rows.push(name.clone());
-        }
-    }
-    rows
-}
-
-/// A picker's label for a quantise grid, as notes to a whole note.
-pub(super) fn division_label(division: u32) -> Option<&'static str> {
-    Some(match division {
-        4 => "1/4",
-        8 => "1/8",
-        12 => "1/8T",
-        16 => "1/16",
-        24 => "1/16T",
-        32 => "1/32",
-        _ => return None,
-    })
-}
-
 impl SettingsWindow {
     /// The measured MIDI keyboard latency, and the button that starts a tap-along on it.
     fn render_midi_latency(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -55,20 +31,7 @@ impl SettingsWindow {
             .read_with(cx, |app, _| app.session.calibrating_midi())
             .unwrap_or(false);
         let measured = self.audio.midi_calibration;
-        let note = if tapping {
-            self.t(Key::MidiTappingAlong).to_owned()
-        } else {
-            measured.map_or_else(
-                || self.t(Key::MidiLatencyUncalibrated).to_owned(),
-                |found| {
-                    messages::typing_latency_measured(
-                        self.language,
-                        found.offset_ms,
-                        found.spread_ms,
-                    )
-                },
-            )
-        };
+        let note = crate::ui::midi_ui::latency_note(&self.audio, tapping, self.language);
         let mut buttons = div().flex().gap_2().child(
             Button::new("measure-midi-latency", self.t(Key::MeasureInputLatency))
                 .size(ControlSize::Small)
@@ -146,19 +109,13 @@ impl SettingsWindow {
                         )),
                     ),
             );
-            let rows = input_rows(&self.midi_ports, &midi.ignored_inputs);
+            let rows = input_rows(&self.midi_ports.available, &midi.ignored_inputs);
             if rows.is_empty() {
                 inputs = inputs.child(note(self.t(Key::MidiNoInputs), &theme));
             }
             for name in rows {
                 let ignored = midi.ignored_inputs.contains(&name);
-                let state = if ignored {
-                    Key::MidiInputIgnored
-                } else if self.midi_ports.connected.contains(&name) {
-                    Key::MidiInputConnected
-                } else {
-                    Key::MidiInputAbsent
-                };
+                let state = input_status(ignored, self.midi_ports.connected.contains(&name));
                 let id = gpui::SharedString::from(format!("midi-input-{name}"));
                 let row = name.clone();
                 inputs = inputs.child(
@@ -180,13 +137,11 @@ impl SettingsWindow {
             let curves = VelocityCurve::ALL
                 .into_iter()
                 .map(|curve| {
-                    let label = match curve {
-                        VelocityCurve::Linear => Key::VelocityLinear,
-                        VelocityCurve::Soft => Key::VelocitySoft,
-                        VelocityCurve::Hard => Key::VelocityHard,
-                        VelocityCurve::Fixed => Key::VelocityFixed,
-                    };
-                    (curve, self.t(label).to_owned(), String::new())
+                    (
+                        curve,
+                        self.t(velocity_label(curve)).to_owned(),
+                        String::new(),
+                    )
                 })
                 .collect();
             let velocity = self.dropdown(
@@ -234,14 +189,10 @@ impl SettingsWindow {
         let mut recording = FormGroup::new(self.t(Key::MidiRecordingGroup));
         let any_recording = self.matches_section(Section::MidiRecording);
         if any_recording {
-            let modes = [
-                (NoteRecordMode::Takes, Key::RecordModeTakes),
-                (NoteRecordMode::Merge, Key::RecordModeMerge),
-                (NoteRecordMode::Replace, Key::RecordModeReplace),
-            ]
-            .into_iter()
-            .map(|(mode, label)| (mode, self.t(label).to_owned(), String::new()))
-            .collect();
+            let modes = RECORD_MODES
+                .into_iter()
+                .map(|(mode, label)| (mode, self.t(label).to_owned(), String::new()))
+                .collect();
             let mode = self.dropdown(
                 "note-record-mode",
                 modes,
@@ -353,9 +304,12 @@ mod tests {
             available: vec!["microKEY".into()],
             connected: vec!["microKEY".into()],
         };
-        assert_eq!(input_rows(&ports, &[]), vec!["microKEY".to_string()]);
         assert_eq!(
-            input_rows(&ports, &["Loopback".into(), "microKEY".into()]),
+            input_rows(&ports.available, &[]),
+            vec!["microKEY".to_string()]
+        );
+        assert_eq!(
+            input_rows(&ports.available, &["Loopback".into(), "microKEY".into()]),
             vec!["microKEY".to_string(), "Loopback".to_string()]
         );
     }

@@ -56,21 +56,33 @@ const MIN_WINDOW: usize = 64;
 /// back out by how much of them landed on each sample — and it sits under whatever fade the clip
 /// itself carries.
 pub fn time_stretch(input: &AudioBuffer, ratio: f64) -> AudioBuffer {
+    time_stretch_cancellable(input, ratio, || false).expect("stretch cannot be cancelled")
+}
+
+/// Stretches an offline buffer, returning no output if the caller cancels between windows.
+pub fn time_stretch_cancellable(
+    input: &AudioBuffer,
+    ratio: f64,
+    cancelled: impl Fn() -> bool,
+) -> Option<AudioBuffer> {
+    if cancelled() {
+        return None;
+    }
     let frames = input.frame_count();
     let channels = input.channel_count();
     if !ratio.is_finite() || channels == 0 || frames == 0 {
-        return input.clone();
+        return Some(input.clone());
     }
     let ratio = ratio.clamp(MIN_STRETCH, MAX_STRETCH);
     if (ratio - 1.0).abs() < 1e-6 {
-        return input.clone();
+        return Some(input.clone());
     }
     let out_frames = ((frames as f64) * ratio).round().max(1.0) as usize;
 
     // Windows have to fit twice over, or there is nothing to search among.
     let window = window_frames(input.sample_rate()).min(frames / 4) & !1;
     if window < MIN_WINDOW {
-        return truncated(input, out_frames);
+        return Some(truncated(input, out_frames));
     }
     let hop_out = window / 2;
     let hop_in = hop_out as f64 / ratio;
@@ -105,6 +117,9 @@ pub fn time_stretch(input: &AudioBuffer, ratio: f64) -> AudioBuffer {
     let mut nominal = 0f64;
     let mut at = 0usize;
     while at < out_frames {
+        if cancelled() {
+            return None;
+        }
         let want = (nominal.round() as usize).min(last_start);
         // What the previous window would run into if the material simply carried on. The first
         // window has nothing behind it, so it is taken where it was asked for.
@@ -148,7 +163,7 @@ pub fn time_stretch(input: &AudioBuffer, ratio: f64) -> AudioBuffer {
         }
     }
 
-    AudioBuffer::from_planar(out, input.sample_rate()).unwrap_or_else(|_| input.clone())
+    Some(AudioBuffer::from_planar(out, input.sample_rate()).unwrap_or_else(|_| input.clone()))
 }
 
 /// A window length in samples, at least [`MIN_WINDOW`] and always even.
@@ -440,6 +455,17 @@ fn squared_prefix(signal: &[f32]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelling_after_work_starts_discards_the_stretched_buffer() {
+        let windows = std::cell::Cell::new(0);
+        let result = time_stretch_cancellable(&sine(440.0, 1.0), 2.0, || {
+            windows.set(windows.get() + 1);
+            windows.get() == 4
+        });
+        assert!(result.is_none());
+        assert_eq!(windows.get(), 4);
+    }
 
     #[test]
     fn analysis_windows_are_always_even() {

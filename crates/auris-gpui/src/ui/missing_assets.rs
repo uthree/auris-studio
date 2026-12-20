@@ -29,6 +29,41 @@ pub(crate) enum MissingStatus {
     Several(usize),
 }
 
+impl MissingStatus {
+    /// Prefer missing files over version information when opening a song.
+    pub(crate) fn opened(self, language: Language, shown: &str, foreign: Option<&str>) -> String {
+        match (self, foreign) {
+            (MissingStatus::Nothing, Some("")) => {
+                messages::opened_from_older_build(language, shown)
+            }
+            (MissingStatus::Nothing, Some(version)) => {
+                messages::opened_from_build(language, shown, version)
+            }
+            (MissingStatus::Nothing, None) => messages::opened(language, shown),
+            (MissingStatus::Audio(path), _) => messages::opened_missing_one(language, shown, path),
+            (MissingStatus::SoundFont { file, tracks }, _) => {
+                messages::opened_missing_soundfont(language, shown, file, tracks)
+            }
+            (MissingStatus::Several(count), _) => {
+                messages::opened_missing_many(language, shown, count)
+            }
+        }
+    }
+    /// Report lost assets together with the unsaved recovery state.
+    pub(crate) fn recovered(self, language: Language, name: &str) -> String {
+        match self {
+            MissingStatus::Nothing => messages::recovered(language, name),
+            MissingStatus::Audio(path) => messages::recovered_missing_one(language, name, path),
+            MissingStatus::SoundFont { file, tracks } => {
+                messages::recovered_missing_soundfont(language, name, file, tracks)
+            }
+            MissingStatus::Several(count) => {
+                messages::recovered_missing_many(language, name, count)
+            }
+        }
+    }
+}
+
 /// Which status line a list of missing files gets.
 pub(crate) fn missing_status(missing: &[MissingAsset]) -> MissingStatus {
     match missing {
@@ -99,6 +134,25 @@ mod tests {
             path: "Audio/kick.wav".into(),
             kind: MissingAssetKind::Audio,
             tracks: tracks.iter().map(|id| TrackId(*id)).collect(),
+        }
+    }
+
+    #[test]
+    fn opening_and_recovery_prioritize_missing_fonts_and_count_mixed_assets() {
+        for lang in [Language::English, Language::Japanese] {
+            let lost = [font(&[1, 2]), audio(&[3])];
+            assert_eq!(
+                missing_status(&lost[..1]).opened(lang, "Song", Some("old")),
+                messages::opened_missing_soundfont(lang, "Song", "FluidR3_GM.sf2", 2)
+            );
+            assert_eq!(
+                missing_status(&lost).recovered(lang, "Song"),
+                messages::recovered_missing_many(lang, "Song", 2)
+            );
+            assert_eq!(
+                missing_status(&[]).opened(lang, "Song", Some("old")),
+                messages::opened_from_build(lang, "Song", "old")
+            );
         }
     }
 

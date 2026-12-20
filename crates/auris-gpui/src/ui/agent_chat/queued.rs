@@ -68,15 +68,8 @@ impl AgentChat {
         if !self.choices_open(index) {
             return;
         }
-        if let Some(ChatEntry::Choices { card, picked, .. }) = self.entries.get_mut(index)
-            && card.multiple
-            && option < card.options.len()
-        {
-            if let Some(at) = picked.iter().position(|&ticked| ticked == option) {
-                picked.remove(at);
-            } else {
-                picked.push(option);
-            }
+        if let Some(ChatEntry::Choices { card, picked, .. }) = self.entries.get_mut(index) {
+            card.toggle_pick(picked, option);
         }
     }
 }
@@ -162,9 +155,10 @@ impl AurisApp {
         {
             return false;
         }
-        if let Err(error) = auris_agent::validate_attachments(
+        if let Err(error) = crate::ui::attachment_feedback::validate(
             &self.settings.agent,
             &self.agent_chat.references.attachments,
+            self.language(),
         ) {
             self.agent_chat.references.attachment_error = Some(error);
             return false;
@@ -218,9 +212,11 @@ impl AurisApp {
             cx.notify();
             return;
         }
-        if let Err(error) =
-            auris_agent::validate_attachments(&self.settings.agent, &message.attachments)
-        {
+        if let Err(error) = crate::ui::attachment_feedback::validate(
+            &self.settings.agent,
+            &message.attachments,
+            self.language(),
+        ) {
             self.agent_chat.references.attachment_error = Some(error);
             self.agent_chat.queue_paused = true;
             cx.notify();
@@ -267,6 +263,14 @@ impl AurisApp {
         if !self.queued_attachments_available(message) {
             self.agent_chat.references.attachment_error =
                 Some(self.t(Key::AgentQueueReattach).into());
+            return;
+        }
+        if let Err(error) = crate::ui::attachment_feedback::validate(
+            &self.settings.agent,
+            &message.attachments,
+            self.language(),
+        ) {
+            self.agent_chat.references.attachment_error = Some(error);
             return;
         }
         if let Some(message) = self.agent_chat.queued.remove(index) {

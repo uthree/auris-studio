@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "android"))]
 use crate::PixelsExt;
 use std::collections::HashMap;
 use std::{rc::Rc, time::Duration};
@@ -329,56 +330,11 @@ impl FlowGraph {
                 let node_id = node_id.clone();
                 let state = state.clone();
                 move |event, _window, cx| {
-                    let multi = event.modifiers.secondary();
-                    let mouse_pos = event.position;
-
-                    state.update(cx, |state, _cx| {
-                        // Don't start node drag if we're connecting
-                        if state.connecting.is_some() {
-                            return;
-                        }
-
-                        // Preserve a selected group when dragging any of its nodes.
-                        let selected = state.get_node(&node_id).is_some_and(|n| n.selected);
-                        if !multi && !selected {
-                            for n in &mut state.nodes {
-                                n.selected = false;
-                            }
-                        }
-                        // Z-index elevation
-                        let max_z = state.nodes.iter().map(|n| n.z_index).max().unwrap_or(0);
-                        if let Some(n) = state.get_node_mut(&node_id) {
-                            n.selected = !n.selected || !multi;
-                            if n.selected {
-                                n.z_index = max_z + 1;
-                            }
-                        }
-
-                        // Start drag — collect all selected nodes
-                        let mut node_origins = Vec::new();
-                        if let Some(n) = state.get_node(&node_id) {
-                            if n.selected && n.draggable {
-                                for n in &state.nodes {
-                                    if n.selected && n.draggable {
-                                        node_origins.push((n.id.clone(), n.position));
-                                    }
-                                }
-                            }
-                        }
-
-                        if !node_origins.is_empty() {
-                            state.push_undo();
-                            state.drag_state = Some(DragState {
-                                origin_mouse: (mouse_pos.x.as_f32(), mouse_pos.y.as_f32()),
-                                node_origins,
-                            });
-                            for n in &mut state.nodes {
-                                if n.selected && n.draggable {
-                                    n.dragging = true;
-                                }
-                            }
-                            // Hosts group the following position updates into one document edit.
-                            _cx.notify();
+                    let multi = crate::secondary(event.modifiers, cx);
+                    let mouse = (event.position.x.as_f32(), event.position.y.as_f32());
+                    state.update(cx, |state, cx| {
+                        if state.begin_node_drag(&node_id, mouse, multi) {
+                            cx.notify();
                         }
                     });
                 }
@@ -893,18 +849,16 @@ impl Render for FlowGraph {
                             .when(edge.selectable, |element| {
                                 element
                                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                        window.focus(&select_focus);
+                                        crate::focus(window, &select_focus, cx);
+                                        let multi = crate::secondary(event.modifiers, cx);
                                         select_state.update(cx, |state, _| {
-                                            state.select_edge(
-                                                &select_id,
-                                                event.modifiers.secondary(),
-                                            )
+                                            state.select_edge(&select_id, multi)
                                         });
                                         cx.notify(entity_id);
                                         cx.stop_propagation();
                                     })
                                     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                                        window.focus(&menu_focus);
+                                        crate::focus(window, &menu_focus, cx);
                                         menu_state.update(cx, |state, cx| {
                                             if !state
                                                 .edges
@@ -1048,6 +1002,8 @@ impl Render for FlowGraph {
                         }
                     },
                     move |bounds, hitbox, window, cx| {
+                        #[cfg(target_os = "android")]
+                        crate::touch::register(bounds, state_for_canvas.clone(), entity_id, window);
                         // Observe the whole window so leaving the panel also cancels the delay.
                         window.on_mouse_event({
                             let graph = hover_graph.clone();
@@ -1124,8 +1080,9 @@ impl Render for FlowGraph {
             .on_mouse_down(MouseButton::Left, {
                 let entity_id = entity_id;
                 move |event, window, cx| {
-                    window.focus(&canvas_focus);
+                    crate::focus(window, &canvas_focus, cx);
                     let mouse_pos = event.position;
+                    let multi = crate::secondary(event.modifiers, cx);
                     state_for_mouse_down.update(cx, |state, _cx| {
                         // If a node drag or connection was already started, skip
                         if state.drag_state.is_some() || state.connecting.is_some() {
@@ -1135,8 +1092,13 @@ impl Render for FlowGraph {
                         // Try edge hit testing
                         let mx = mouse_pos.x.as_f32();
                         let my = mouse_pos.y.as_f32();
-                        if let Some(edge_id) = edges::hit_test_edges(state, mx, my, 5.0) {
-                            if !event.modifiers.secondary() {
+                        let edge_radius = if cfg!(target_os = "android") {
+                            11.0
+                        } else {
+                            5.0
+                        };
+                        if let Some(edge_id) = edges::hit_test_edges(state, mx, my, edge_radius) {
+                            if !multi {
                                 for n in &mut state.nodes {
                                     n.selected = false;
                                 }
@@ -1152,7 +1114,7 @@ impl Render for FlowGraph {
 
                         // Shift+drag → start box selection
                         if event.modifiers.shift {
-                            if !event.modifiers.secondary() {
+                            if !multi {
                                 for n in &mut state.nodes {
                                     n.selected = false;
                                 }
@@ -1168,7 +1130,7 @@ impl Render for FlowGraph {
                         }
 
                         // Deselect all nodes and edges
-                        if !event.modifiers.secondary() {
+                        if !multi {
                             for n in &mut state.nodes {
                                 n.selected = false;
                             }
@@ -1194,7 +1156,7 @@ impl Render for FlowGraph {
                     6.0,
                 );
                 if let Some(id) = edge {
-                    window.focus(&context_focus);
+                    crate::focus(window, &context_focus, cx);
                     state_for_context.update(cx, |state, cx| {
                         if !state
                             .edges
@@ -1215,155 +1177,21 @@ impl Render for FlowGraph {
                     cx.notify(entity_id);
                 }
             })
-            // Global mouse move → handle dragging, panning, or connecting
-            .on_mouse_move({
-                let entity_id = entity_id;
-                move |event, _window, cx| {
-                    let mouse_pos = event.position;
-                    let mx = mouse_pos.x.as_f32();
-                    let my = mouse_pos.y.as_f32();
-
-                    let mut changed = false;
-
-                    state_for_mouse_move.update(cx, |state, _cx| {
-                        // Box selection
-                        if let Some(ref mut sel) = state.selection_box {
-                            sel.current = (mx, my);
-                            // Select nodes whose screen bounds intersect the box
-                            let (sx, sy, ex, ey) = (
-                                sel.start.0.min(sel.current.0),
-                                sel.start.1.min(sel.current.1),
-                                sel.start.0.max(sel.current.0),
-                                sel.start.1.max(sel.current.1),
-                            );
-                            let mut viewport = state.viewport;
-                            viewport.x += state.origin.0;
-                            viewport.y += state.origin.1;
-                            for node in &mut state.nodes {
-                                if node.hidden {
-                                    continue;
-                                }
-                                let (nx, ny) = viewport.flow_to_screen(node.position);
-                                let nw = node.measured_width.map(|p| p.as_f32()).unwrap_or(150.0);
-                                let nh = node.measured_height.map(|p| p.as_f32()).unwrap_or(40.0);
-                                // AABB intersection
-                                let intersects = nx < ex && nx + nw > sx && ny < ey && ny + nh > sy;
-                                node.selected = intersects;
-                            }
-                            changed = true;
-                        }
-                        // Connection dragging with snap-to-handle
-                        else if state.connecting.is_some() {
-                            // Clone draft to avoid borrow conflict with find_snap_target
-                            let mut draft = state.connecting.clone().unwrap();
-                            let snap = state.find_snap_target(&draft, mx, my);
-                            if let Some(ref target) = snap {
-                                draft.to_point = target.point;
-                            } else {
-                                draft.to_point = (mx, my);
-                            }
-                            draft.snap_target = snap;
-                            state.connecting = Some(draft);
-                            changed = true;
-                        }
-                        // Node dragging
-                        else if let Some(ref drag) = state.drag_state {
-                            let dx = (mx - drag.origin_mouse.0) / state.viewport.zoom;
-                            let dy = (my - drag.origin_mouse.1) / state.viewport.zoom;
-
-                            let origins = drag.node_origins.clone();
-                            let snap = state.snap_to_grid;
-                            let snap_grid = state.snap_grid;
-                            for (node_id, origin) in &origins {
-                                let mut new_x = origin.x + dx;
-                                let mut new_y = origin.y + dy;
-
-                                if snap {
-                                    let (gx, gy) = snap_grid;
-                                    new_x = (new_x / gx).round() * gx;
-                                    new_y = (new_y / gy).round() * gy;
-                                }
-
-                                if let Some(node) = state.get_node_mut(node_id) {
-                                    node.position = FlowPoint::new(new_x, new_y);
-                                }
-                            }
-                            changed = true;
-                        }
-                        // Canvas panning
-                        else if let Some(pan) = state.pan_drag {
-                            state.viewport.x = pan.start_viewport.0 + (mx - pan.start_mouse.0);
-                            state.viewport.y = pan.start_viewport.1 + (my - pan.start_mouse.1);
-                            changed = true;
-                        }
-                    });
-
-                    if changed {
-                        cx.notify(entity_id);
-                    }
+            .on_mouse_move(move |event, _, cx| {
+                let mouse = (event.position.x.as_f32(), event.position.y.as_f32());
+                if state_for_mouse_move.update(cx, |state, _| state.move_pointer(mouse)) {
+                    cx.notify(entity_id);
                 }
             })
-            // Global mouse up → end dragging, panning, or cancel connection
-            .on_mouse_up(MouseButton::Left, {
-                let entity_id = entity_id;
-                move |_event, _window, cx| {
-                    let mut changed = false;
-
-                    state_for_mouse_up.update(cx, |state, _cx| {
-                        if state.selection_box.is_some() {
-                            state.selection_box = None;
-                            changed = true;
-                        }
-                        if let Some(draft) = state.connecting.take() {
-                            if let Some(snap) = draft.snap_target {
-                                // Complete the connection
-                                let (source, target, source_handle, target_handle) =
-                                    if draft.from_type == HandleType::Source {
-                                        (
-                                            draft.from_node.clone(),
-                                            snap.node_id.clone(),
-                                            draft.from_handle.clone(),
-                                            snap.handle_id.clone(),
-                                        )
-                                    } else {
-                                        (
-                                            snap.node_id.clone(),
-                                            draft.from_node.clone(),
-                                            snap.handle_id.clone(),
-                                            draft.from_handle.clone(),
-                                        )
-                                    };
-
-                                let connection = Connection {
-                                    source,
-                                    target,
-                                    source_handle,
-                                    target_handle,
-                                };
-
-                                state.complete_connection(connection);
-                                _cx.notify();
-                            }
-                            // else: connection cancelled (no snap target)
-                            changed = true;
-                        }
-                        if state.drag_state.is_some() {
-                            state.drag_state = None;
-                            for n in &mut state.nodes {
-                                n.dragging = false;
-                            }
-                            changed = true;
-                            _cx.notify();
-                        }
-                        if state.pan_drag.is_some() {
-                            state.pan_drag = None;
-                            changed = true;
-                        }
-                    });
-
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                if state_for_mouse_up.update(cx, |state, cx| {
+                    let changed = state.finish_pointer();
                     if changed {
-                        cx.notify(entity_id);
+                        cx.notify();
                     }
+                    changed
+                }) {
+                    cx.notify(entity_id);
                 }
             })
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
@@ -1397,7 +1225,7 @@ impl Render for FlowGraph {
                     // Undo: Cmd+Z (always allowed)
                     if !state_for_key.read(cx).externally_managed
                         && key == "z"
-                        && event.keystroke.modifiers.secondary()
+                        && crate::secondary(event.keystroke.modifiers, cx)
                         && !event.keystroke.modifiers.shift
                     {
                         state_for_key.update(cx, |state, _cx| {
@@ -1409,7 +1237,7 @@ impl Render for FlowGraph {
                     // Redo: Cmd+Shift+Z
                     if !state_for_key.read(cx).externally_managed
                         && key == "z"
-                        && event.keystroke.modifiers.secondary()
+                        && crate::secondary(event.keystroke.modifiers, cx)
                         && event.keystroke.modifiers.shift
                     {
                         state_for_key.update(cx, |state, _cx| {
@@ -1420,7 +1248,10 @@ impl Render for FlowGraph {
                     }
 
                     // Select all: Cmd+A
-                    if key == "a" && event.keystroke.modifiers.secondary() && graph_focused {
+                    if key == "a"
+                        && crate::secondary(event.keystroke.modifiers, cx)
+                        && graph_focused
+                    {
                         state_for_key.update(cx, |state, _cx| {
                             state.select_all();
                         });
@@ -1466,7 +1297,7 @@ impl Render for FlowGraph {
                     let delta = event.delta.pixel_delta(px(20.0));
                     let mouse_pos = event.position;
 
-                    if event.modifiers.secondary() || event.modifiers.control {
+                    if crate::secondary(event.modifiers, cx) || event.modifiers.control {
                         // Zoom towards mouse
                         let factor = (delta.y.as_f32() * 0.01).clamp(-4.0, 4.0).exp();
                         state_for_scroll.update(cx, |state, cx| {

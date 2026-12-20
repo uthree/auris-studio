@@ -56,8 +56,8 @@ pub struct DrumMapBook {
 }
 
 impl DrumMapBook {
-    fn lock() -> Result<std::fs::File, SessionError> {
-        let path = Self::path().with_extension("lock");
+    fn lock(path: &std::path::Path) -> Result<std::fs::File, SessionError> {
+        let path = path.with_extension("lock");
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| SessionError::SettingsWrite {
                 path: parent.to_path_buf(),
@@ -86,8 +86,12 @@ impl DrumMapBook {
 
     /// Loads the library, falling back to an empty one when missing or malformed.
     pub fn load() -> Self {
-        let path = Self::path();
-        let Ok(text) = read_config_text(&path) else {
+        Self::load_at(&Self::path())
+    }
+
+    /// Opens a map library in storage chosen by the frontend.
+    pub fn load_at(path: &std::path::Path) -> Self {
+        let Ok(text) = read_config_text(path) else {
             return Self::default();
         };
         match serde_json::from_str(&text) {
@@ -101,7 +105,10 @@ impl DrumMapBook {
 
     /// Writes the library, creating its configuration directory when needed.
     pub fn save(&self) -> Result<(), SessionError> {
-        let path = Self::path();
+        self.save_at(&Self::path())
+    }
+
+    fn save_at(&self, path: &std::path::Path) -> Result<(), SessionError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| SessionError::SettingsWrite {
                 path: parent.to_path_buf(),
@@ -109,8 +116,10 @@ impl DrumMapBook {
             })?;
         }
         let text = serde_json::to_string_pretty(self).map_err(auris_io::IoError::from)?;
-        write_config_bytes(&path, text.as_bytes())
-            .map_err(|source| SessionError::SettingsWrite { path, source })
+        write_config_bytes(path, text.as_bytes()).map_err(|source| SessionError::SettingsWrite {
+            path: path.to_path_buf(),
+            source,
+        })
     }
 
     /// Saved maps in picker order.
@@ -148,11 +157,21 @@ impl DrumMapBook {
         source: DrumMapSource,
         map: DrumMap,
     ) -> Result<bool, SessionError> {
-        let _lock = Self::lock()?;
-        let mut book = Self::load();
+        Self::keep_saved_at(&Self::path(), name, source, map)
+    }
+
+    /// Remembers a measured map in the frontend's library under a cross-process lock.
+    pub fn keep_saved_at(
+        path: &std::path::Path,
+        name: impl Into<String>,
+        source: DrumMapSource,
+        map: DrumMap,
+    ) -> Result<bool, SessionError> {
+        let _lock = Self::lock(path)?;
+        let mut book = Self::load_at(path);
         let kept = book.keep(name, source, map);
         if kept {
-            book.save()?;
+            book.save_at(path)?;
         }
         Ok(kept)
     }

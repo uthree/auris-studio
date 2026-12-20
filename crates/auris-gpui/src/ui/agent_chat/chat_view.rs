@@ -299,36 +299,41 @@ impl AurisApp {
                 } else if *ok {
                     (line.clone(), ToolState::Succeeded)
                 } else {
-                    (line.clone(), ToolState::Failed)
+                    (
+                        auris_i18n::messages::agent_interruption(line)
+                            .map_or_else(|| line.clone(), |key| key.get(language).to_owned()),
+                        ToolState::Failed,
+                    )
                 };
-                let mut sections = Vec::new();
-                if !args.is_empty() {
-                    sections.push(format!("{}\n{args}", Key::AgentToolArguments.get(language)));
-                }
-                if !detail.is_empty() {
-                    sections.push(format!("{}\n{detail}", Key::AgentToolResult.get(language)));
-                }
+                let title = super::agent_transcript::tool_title(name, args);
+                let (title, summary) = if *ok && !line.is_empty() {
+                    super::super::agent_approval::score_tool_row(&title, args, language)
+                        .unwrap_or((title, summary))
+                } else {
+                    (title, summary)
+                };
+                let details =
+                    super::agent_transcript::tool_details(args, detail, *ok, line, language);
                 let icon = crate::ui::icons::tool_icon(name).atelier_name();
                 if !images.is_empty() || !audio.is_empty() {
                     return self.media_tool_entry(
                         key,
                         ToolRow {
-                            name: name.clone().into(),
+                            name: title.into(),
                             summary: summary.into(),
                             state,
                             icon,
-                            detail: (!sections.is_empty()).then(|| sections.join("\n\n").into()),
+                            detail: details.map(Into::into),
                         },
                         images.clone(),
                         audio.clone(),
                         cx,
                     );
                 }
-                let entry = ViewEntry::tool(name.clone(), summary, state).icon(icon);
-                if sections.is_empty() {
-                    entry
-                } else {
-                    entry.detail(sections.join("\n\n"))
+                let entry = ViewEntry::tool(title, summary, state).icon(icon);
+                match details {
+                    Some(text) => entry.detail(text),
+                    None => entry,
                 }
             }
             ChatEntry::Error(message) => {
@@ -502,11 +507,8 @@ impl AurisApp {
                 .iter()
                 .enumerate()
                 .filter_map(|(clip, recording)| {
-                    let label = match recording.clip.label.as_str() {
-                        "before" => Some(Key::AgentHeardBefore.get(language)),
-                        "after" => Some(Key::AgentHeardAfter.get(language)),
-                        _ => None,
-                    };
+                    let label = super::agent_transcript::audition_label(&recording.clip.label)
+                        .map(|key| key.get(language));
                     let player = app
                         .update(cx, |this, cx| {
                             this.render_audio_player(

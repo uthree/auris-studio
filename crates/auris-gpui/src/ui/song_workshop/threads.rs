@@ -149,17 +149,18 @@ impl AurisApp {
             .min_h_0()
             .overflow_y_scroll();
         if let Some(snapshot) = &state.snapshot {
-            for thread in snapshot.threads.iter().filter(|t| {
-                !t.archived || state.show_archived_threads || Some(t.id.as_str()) == active
-            }) {
+            for thread in crate::ui::workshop_ui::visible_threads(
+                &snapshot.threads,
+                active,
+                state.show_archived_threads,
+            ) {
                 let id = thread.id.clone();
                 let menu_id = id.clone();
                 let archived = thread.archived;
-                let title = if thread.title.is_empty() {
-                    self.t(Key::WorkshopUntitledThread).to_owned()
-                } else {
-                    thread.title.clone()
-                };
+                let title = crate::ui::workshop_ui::thread_title(
+                    thread,
+                    self.t(Key::WorkshopUntitledThread),
+                );
                 let menu_title = title.clone();
                 let working = snapshot.working.contains(&id);
                 let item = ListItem::new(

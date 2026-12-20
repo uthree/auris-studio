@@ -76,11 +76,15 @@ impl Session {
     /// Sets the key from `at` onwards.
     ///
     /// `at` snaps to the harmony grid, so a key change lands where a person aimed rather than
-    /// where the pointer happened to be. Tick zero is the song's own key and is always there, so
-    /// setting it there changes what the whole song is read in rather than adding a change to it.
+    /// where the pointer happened to be. An existing change keeps its exact position. Tick zero
+    /// is the song's own key and is always there.
     pub fn set_key(&mut self, at: Ticks, key: MusicalKey) {
+        let at = if self.project.harmony.keys.change_at(at) == at {
+            at
+        } else {
+            self.snap_harmony(at)
+        };
         self.record(Edit::SetKey);
-        let at = self.snap_harmony(at);
         self.project.harmony.keys.set_point(at, key);
     }
 
@@ -101,26 +105,40 @@ impl Session {
         self.project.harmony.keys.remove_point(at);
     }
 
-    /// Sets the chord sounding from `at` onwards, until the next change.
+    /// Sets the chord sounding from `at` onwards. New changes snap to the harmony grid.
     pub fn set_chord(&mut self, at: Ticks, chord: Numeral) {
-        self.record(Edit::SetChord);
-        let at = self.snap_harmony(at);
-        self.project.harmony.chords.set_point(at, Some(chord));
+        let at = self.chord_edit_position(at);
+        self.write_chord(at, chord);
     }
 
     /// Reads and sets a roman numeral or absolute chord symbol at `at`.
     ///
-    /// An absolute symbol is interpreted in the key and scale at the snapped destination, then
+    /// An absolute symbol is interpreted in the key and scale at the destination, then
     /// stored as a numeral so it continues to follow later key changes. Returns `false` without
     /// editing the project when `text` is not a chord.
     pub fn set_chord_from_text(&mut self, at: Ticks, text: &str) -> bool {
-        let at = self.snap_harmony(at);
+        let at = self.chord_edit_position(at);
         let key = self.project.harmony.key_at(at);
         let Some(chord) = Numeral::parse_in_key(text, key) else {
             return false;
         };
-        self.set_chord(at, chord);
+        self.write_chord(at, chord);
         true
+    }
+
+    fn chord_edit_position(&self, at: Ticks) -> Ticks {
+        // A saved progression may have written a chord on a third of a bar. Editing that row
+        // changes the chord in place. A press in a new place still goes through the grid.
+        if self.project.harmony.chords.change_at(at) == Some(at) {
+            at
+        } else {
+            self.snap_harmony(at)
+        }
+    }
+
+    fn write_chord(&mut self, at: Ticks, chord: Numeral) {
+        self.record(Edit::SetChord);
+        self.project.harmony.chords.set_point(at, Some(chord));
     }
 
     /// Removes the chord change in force at `at`, letting the chord before it run through.
@@ -580,6 +598,26 @@ mod tests {
             Ticks(auris_core::TICKS_PER_QUARTER / 2),
             "an eighth is the beat in seven eight"
         );
+    }
+
+    #[test]
+    fn editing_a_stamped_chord_keeps_its_off_grid_position() {
+        let mut session = session();
+        let chart = Chart::parse("| I ii V |").unwrap();
+        session.stamp_progression(&chart, Ticks::ZERO, 1);
+        let at = Ticks(1280);
+        assert_eq!(session.harmony().chords.change_at(at), Some(at));
+        assert_ne!(session.snap_harmony(at), at);
+
+        assert!(session.set_chord_from_text(at, "F"));
+        assert_eq!(session.harmony().chords.change_at(at), Some(at));
+        assert_eq!(session.harmony().numeral_at(at), Some(numeral("IVM")));
+        assert_eq!(
+            session.harmony().numeral_at(at - Ticks(1)),
+            Some(numeral("I"))
+        );
+        assert_eq!(session.undo(), Some(Edit::SetChord));
+        assert_eq!(session.harmony().numeral_at(at), Some(numeral("ii")));
     }
 
     #[test]

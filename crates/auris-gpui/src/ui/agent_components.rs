@@ -4,7 +4,7 @@
 //! the same two voices. Keeping those voices in one adapter makes the Atelier design language
 //! visible in both places and prevents a new entry point from inventing a third chat treatment.
 
-use atelier::agent::{AssistantMessage, ChatNotice, UserMessage};
+use atelier::agent::ChatNotice;
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, IntoElement, ParentElement, SharedString, div};
 
@@ -16,24 +16,20 @@ pub(crate) fn conversation_intro(
     description: impl Into<SharedString>,
     theme: &Theme,
 ) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap(theme.atelier.spacing.md)
-        .py(theme.atelier.spacing.xl)
-        .child(
-            div()
-                .text_size(theme.atelier.typography.size_xl)
-                .font_weight(theme.atelier.typography.heading_weight)
-                .child(title.into()),
-        )
-        .child(
-            div()
-                .text_size(theme.atelier.typography.size_md)
-                .text_color(theme.text_muted)
-                .child(description.into()),
-        )
-        .into_any_element()
+    super::agent_transcript::conversation_intro(
+        title.into(),
+        description.into(),
+        div()
+            .gap(theme.atelier.spacing.md)
+            .py(theme.atelier.spacing.xl),
+        div()
+            .text_size(theme.atelier.typography.size_xl)
+            .font_weight(theme.atelier.typography.heading_weight),
+        div()
+            .text_size(theme.atelier.typography.size_md)
+            .text_color(theme.text_muted),
+    )
+    .into_any_element()
 }
 
 /// Read-only text that preserves the source exactly while supporting native selection and copy.
@@ -117,55 +113,7 @@ mod selection_tests {
     }
 }
 
-/// Draws a person's selectable message with Atelier's trailing bubble geometry and tokens.
-///
-/// Neither conversation puts a Copy button under its messages. Each is one `SelectionScope`, so
-/// a drag runs across paragraphs, lists, code and messages and copies the words as shown, and
-/// the agent panel's Copy conversation still takes the whole transcript. A footer row kept a
-/// line of height free under every message even while its button was hidden.
-pub(crate) fn user_message(
-    // atelier: allow — both conversations delegate their person message to UserMessage.
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-) -> AnyElement {
-    UserMessage::new(text.into()).id(id).into_any_element()
-}
-
-/// Draws an agent answer: the prose alone, with no avatar or name above it.
-///
-/// Both conversations have exactly two voices, and the person's own sits in an accent bubble on
-/// the trailing edge; whatever is not in a bubble is the agent, so the identity line is left out.
-/// The message draws the answer as Atelier's `Markdown` under its own id: each block is
-/// `{id}-block-N`, one selection across them all and across the conversation around it, code
-/// blocks carry a copy button, and links open.
-pub(crate) fn assistant_message(
-    // atelier: allow — both conversations delegate their answers to AssistantMessage.
-    id: impl Into<ElementId>,
-    text: impl Into<SharedString>,
-    streaming: bool,
-) -> AnyElement {
-    AssistantMessage::new(text.into())
-        .id(id)
-        .anonymous()
-        .streaming(streaming)
-        .into_any_element()
-}
-
-/// Draws a workshop message through the same shared agent transcript primitives.
-///
-/// The agent's side is Markdown, as the editor's transcript draws it; the person's side is
-/// shown as typed.
-pub(crate) fn workshop_message(
-    id: impl Into<ElementId>,
-    user: bool,
-    text: impl Into<SharedString>,
-) -> AnyElement {
-    if user {
-        user_message(id, text)
-    } else {
-        assistant_message(id, text, false)
-    }
-}
+pub(crate) use super::agent_messages::{assistant_message, user_message, workshop_message};
 
 /// Draws runtime feedback with the same shape in both workflows.
 pub(crate) fn error_notice(text: impl Into<SharedString>) -> AnyElement {

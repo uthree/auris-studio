@@ -11,7 +11,8 @@ use std::sync::Mutex;
 
 use auris_i18n::Language;
 use auris_io::{
-    AudioExportFormat, AudioExportSettings, Mp3Bitrate, WavBitDepth, WavExportSettings,
+    AudioExportFormat, AudioExportSettings, Mp3Bitrate, VorbisQuality, WavBitDepth,
+    WavExportSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -357,6 +358,8 @@ pub struct ExportPreferences {
     pub sample_rate: Option<u32>,
     /// Constant bitrate used for MP3 output.
     pub mp3_bitrate: Mp3Bitrate,
+    /// Variable-bitrate quality used for Ogg Vorbis output.
+    pub vorbis_quality: VorbisQuality,
     /// Cut the silence before the first sound and after the last.
     pub trim_silence: bool,
     /// Fold the file to one channel.
@@ -417,7 +420,7 @@ impl ExportPreferences {
     /// switch is shown greyed rather than hidden, because a control that disappears when a
     /// neighbour moves reads as a bug in the window.
     pub fn dither_applies(&self) -> bool {
-        !self.format.is_lossy() && self.bit_depth.is_integer()
+        self.format.has_bit_depth() && self.bit_depth.is_integer()
     }
 
     /// Makes dependent choices valid after changing the output format.
@@ -452,6 +455,7 @@ impl ExportPreferences {
             sample_rate: rendered_rate.round().max(1.0) as u32,
             dither: self.dither && self.dither_applies(),
             mp3_bitrate: self.mp3_bitrate,
+            vorbis_quality: self.vorbis_quality,
             loop_points: None,
         }
     }

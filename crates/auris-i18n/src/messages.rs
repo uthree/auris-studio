@@ -15,6 +15,24 @@ pub use crate::generated::messages::*;
 
 use crate::Language;
 
+/// Recognize exact interruption diagnostics shared by worker errors and failed tools.
+/// Preserve other output and the original transcript for copying and model replay.
+pub fn agent_interruption(error: &str) -> Option<crate::Key> {
+    use crate::Key;
+    // Only match complete diagnostics. A provider may quote them in a longer message.
+    match error {
+        "The agent disconnected" | "The agent is disconnected" => {
+            Some(Key::AgentWorkerDisconnected)
+        }
+        "The document changed during the agent operation; retry it" => {
+            Some(Key::AgentDocumentChanged)
+        }
+        "Agent operation interrupted by recording." => Some(Key::AgentRecordingInterrupted),
+        "Agent operation interrupted" => Some(Key::AgentConversationInterrupted),
+        _ => None,
+    }
+}
+
 /// Explain an exhausted Auris tool allowance and the recovery action for this surface.
 pub fn agent_tool_call_limit(language: Language, limit: usize, workshop: bool) -> String {
     match (language, workshop) {

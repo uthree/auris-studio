@@ -26,46 +26,6 @@ pub(super) fn build(app: WeakEntity<AurisApp>, id: SharedString, cx: &mut App) -
     .into()
 }
 
-fn dbfs(peak: f32) -> String {
-    if !peak.is_finite() || peak <= 0.0 {
-        return "−∞ dBFS".to_string();
-    }
-    let db = 20.0 * peak.log10();
-    if db.abs() < 0.05 {
-        "0.0 dBFS".to_string()
-    } else if db > 0.0 {
-        format!("+{db:.1} dBFS")
-    } else {
-        format!("{db:.1} dBFS")
-    }
-}
-
-impl AurisApp {
-    fn wire_node_name(&self, node: MixerNode) -> Option<String> {
-        match node.0 {
-            Some(id) => {
-                let track = self.project().track(id)?;
-                Some(format!("{} #{}", track.name, track.id.0))
-            }
-            None => Some(self.t(Key::Master).to_string()),
-        }
-    }
-
-    /// Where a key lands: the strip, then the effect inside it that listens.
-    fn wire_key_name(&self, node: MixerNode, slot: EffectSlotId) -> Option<String> {
-        let name = self.wire_node_name(node)?;
-        let effect = super::strip_of(self.project(), node.0)?
-            .effects
-            .iter()
-            .find(|effect| effect.id == slot)?;
-        Some(format!(
-            "{name} / {} #{}",
-            self.effect_label(slot, &effect.effect_id),
-            slot.0
-        ))
-    }
-}
-
 impl Render for WireTooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else {
@@ -86,27 +46,22 @@ impl Render for WireTooltip {
         else {
             return div().into_any_element();
         };
-        let (Some(source), Some(target)) = (
-            app.wire_node_name(edge.source),
-            match edge.kind {
-                MixerEdgeKind::Sidechain { slot } => app.wire_key_name(edge.target, slot),
-                _ => app.wire_node_name(edge.target),
-            },
-        ) else {
+        let Some(shared::WireDetails {
+            kind,
+            source,
+            target,
+            level,
+        }) = shared::wire_details(
+            app.project(),
+            &edge,
+            app.session.mixer_edge_peak(&edge),
+            app.language(),
+            |effect| app.effect_label(effect.id, &effect.effect_id),
+        )
+        else {
             return div().into_any_element();
         };
-        let kind = match edge.kind {
-            MixerEdgeKind::Output { gain_db, tap, .. } => super::output_wire_label(
-                app.t(Key::OutputShort),
-                app.t(Key::OutputPreFaderMark),
-                gain_db,
-                tap,
-            ),
-            MixerEdgeKind::Sidechain { .. } => app.t(Key::MenuSidechain).to_string(),
-            MixerEdgeKind::Notes => app.t(Key::MixerNotesWire).to_string(),
-        };
         let theme = cx.global::<Theme>();
-        let level = dbfs(app.session.mixer_edge_peak(&edge));
         let mut card = div()
             .id("mixer-wire-tooltip")
             .debug_selector(|| "mixer-wire-tooltip".to_string())
@@ -153,7 +108,7 @@ impl Render for WireTooltip {
 
 #[cfg(test)]
 mod tests {
-    use super::dbfs;
+    use super::shared::dbfs;
 
     #[test]
     fn dbfs_reports_silence_full_scale_clipping_and_very_quiet_signals() {

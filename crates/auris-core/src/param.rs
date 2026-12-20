@@ -302,6 +302,49 @@ impl ParamDescriptor {
         self.clamp(value)
     }
 
+    /// Returns the value of a toggle or choice position, counting from zero.
+    pub fn discrete_value(&self, index: usize) -> f32 {
+        let span = self.max - self.min;
+        if span.abs() < f32::EPSILON {
+            return self.min;
+        }
+        let steps = self.steps.unwrap_or(2).max(2);
+        let quantum = span / (steps - 1) as f32;
+        self.clamp(self.min + index as f32 * quantum)
+    }
+
+    /// The named choice corresponding to the nearest representable value, if it has a label.
+    pub fn choice_index(&self, value: f32) -> Option<usize> {
+        let (min, max) = self.range();
+        let span = max - min;
+        let index = if span.abs() < f32::EPSILON {
+            0
+        } else {
+            let steps = self.steps.unwrap_or(2).max(2);
+            let quantum = span / (steps - 1) as f32;
+            ((self.clamp(value) - min) / quantum).round() as usize
+        };
+        (index < self.choices.len()).then_some(index)
+    }
+
+    /// The label of the nearest named choice.
+    pub fn choice_label(&self, value: f32) -> Option<&str> {
+        self.choice_index(value)
+            .map(|index| self.choices[index].as_ref())
+    }
+
+    /// Advances a toggle or choice by one position, wrapping to the first.
+    pub fn next_discrete_value(&self, current: f32) -> f32 {
+        let span = self.max - self.min;
+        if span.abs() < f32::EPSILON {
+            return self.min;
+        }
+        let steps = self.steps.unwrap_or(2).max(2);
+        let quantum = span / (steps - 1) as f32;
+        let index = ((current - self.min) / quantum).round() as i64;
+        self.discrete_value(index.wrapping_add(1).rem_euclid(i64::from(steps)) as usize)
+    }
+
     /// Formats a value for display, including its unit suffix.
     pub fn format(&self, value: f32) -> String {
         let (min, _) = self.range();
@@ -339,9 +382,8 @@ impl ParamDescriptor {
             ParamUnit::Ratio => format!("{value:.1}:1"),
             ParamUnit::Bpm => format!("{value:.2} BPM"),
             ParamUnit::Choice => self
-                .choices
-                .get(value.round().max(0.0) as usize)
-                .map(|c| c.to_string())
+                .choice_label(value)
+                .map(str::to_owned)
                 .unwrap_or_else(|| format_significant(value)),
             ParamUnit::Toggle => if value >= 0.5 { "On" } else { "Off" }.to_string(),
         }
@@ -532,6 +574,21 @@ mod tests {
         assert_eq!(descriptor.clamp(0.4), 0.0);
         assert_eq!(descriptor.clamp(0.6), 1.0);
         assert_eq!(descriptor.format(1.0), "On");
+    }
+
+    #[test]
+    fn choice_labels_follow_the_range_instead_of_the_raw_value() {
+        let mut descriptor = ParamDescriptor::new(0u32, "mode", "Mode", -2.0, 2.0, 0.0);
+        descriptor.unit = ParamUnit::Choice;
+        descriptor.steps = Some(3);
+        descriptor.choices = Cow::Owned(vec!["Low".into(), "Mid".into(), "High".into()]);
+
+        for (index, label) in ["Low", "Mid", "High"].into_iter().enumerate() {
+            let value = descriptor.discrete_value(index);
+            assert_eq!(descriptor.choice_index(value), Some(index));
+            assert_eq!(descriptor.format(value), label);
+        }
+        assert_eq!(descriptor.choice_label(0.01), Some("Mid"));
     }
 
     #[test]

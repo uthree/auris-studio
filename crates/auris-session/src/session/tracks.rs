@@ -189,6 +189,29 @@ impl Session {
         self.set_track_outputs(id, &outputs)
     }
 
+    /// Adds a new destination or removes every output going there, regardless of its tap.
+    pub fn toggle_track_output(
+        &mut self,
+        id: TrackId,
+        to: Destination,
+    ) -> Result<(), SessionError> {
+        let track = self
+            .project
+            .track(id)
+            .ok_or(SessionError::UnknownTrack(id.0))?;
+        if track.outputs.iter().any(|output| output.to == to) {
+            let kept: Vec<_> = track
+                .outputs
+                .iter()
+                .copied()
+                .filter(|output| output.to != to)
+                .collect();
+            self.set_track_outputs(id, &kept)
+        } else {
+            self.add_track_output(id, to)
+        }
+    }
+
     /// Removes exactly one output, leaving the track disconnected when none remain.
     pub fn remove_track_output(
         &mut self,
@@ -277,6 +300,20 @@ impl Session {
         );
         self.invalidate_graph();
         Ok(())
+    }
+
+    /// Switches one output between taking its signal before and after the fader.
+    pub fn toggle_output_tap(
+        &mut self,
+        id: TrackId,
+        to: Destination,
+        from: Tap,
+    ) -> Result<(), SessionError> {
+        let tap = match from {
+            Tap::PreFader => Tap::PostFader,
+            Tap::PostFader => Tap::PreFader,
+        };
+        self.set_output_tap(id, to, from, tap)
     }
 
     /// Every bus in the project, for a routing picker.

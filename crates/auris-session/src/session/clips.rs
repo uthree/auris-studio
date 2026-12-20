@@ -29,6 +29,70 @@ use crate::history::Edit;
 use super::Session;
 
 impl Session {
+    // A timeline frontend can extend the same transaction to follow the new song length.
+    fn clip_batch<T>(
+        &mut self,
+        edit: Edit,
+        apply: impl FnOnce(&mut Self) -> Result<T, SessionError>,
+    ) -> Result<T, SessionError> {
+        let own = self.transaction.is_none();
+        if own {
+            self.begin_transaction(edit);
+        }
+        let result = apply(self);
+        if own {
+            if result.is_ok() {
+                self.end_transaction();
+            } else {
+                self.revert_transaction();
+            }
+        }
+        result
+    }
+
+    /// Set a selection to the same mute state in one history step.
+    pub fn set_clips_muted(&mut self, ids: &[ClipId], muted: bool) -> Result<(), SessionError> {
+        self.clip_batch(Edit::MuteClip, |session| {
+            for &id in ids {
+                session.set_clip_muted(id, muted)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Invert each selected clip's loop and return the number now looping.
+    pub fn toggle_clip_loops(&mut self, ids: &[ClipId]) -> Result<usize, SessionError> {
+        self.clip_batch(Edit::LoopClip, |session| {
+            let mut looped = 0;
+            for &id in ids {
+                looped += usize::from(session.toggle_clip_loop(id)?);
+            }
+            Ok(looped)
+        })
+    }
+
+    /// Split the clips crossing the cursor and return their right halves in selection order.
+    /// A clip outside the cut is left alone. If none can split, report the last refusal.
+    pub fn split_clips(&mut self, ids: &[ClipId], at: Ticks) -> Result<Vec<ClipId>, SessionError> {
+        self.clip_batch(Edit::SplitClip, |session| {
+            let mut rights = Vec::new();
+            let mut failure = None;
+            for &id in ids {
+                match session.split_clip(id, at) {
+                    Ok(right) => rights.push(right),
+                    Err(error @ SessionError::CannotSplit(_)) => failure = Some(error),
+                    Err(error) => return Err(error),
+                }
+            }
+            if rights.is_empty()
+                && let Some(error) = failure
+            {
+                return Err(error);
+            }
+            Ok(rights)
+        })
+    }
+
     /// Resize a playback window while preserving authored MIDI notes and generation recipes.
     /// Audio windows use the ordinary validated trim command.
     pub fn resize_clip_window(&mut self, clip: ClipId, end: Ticks) -> Result<(), SessionError> {
@@ -245,6 +309,45 @@ impl Session {
         }
     }
 
+    /// Plans a vertical drag without changing track spacing. An empty result
+    /// keeps every clip in its lane if any destination is missing or incompatible.
+    pub fn clip_lane_moves(
+        &self,
+        origin_lanes: &[(ClipId, TrackId)],
+        grab_track: TrackId,
+        under_pointer: TrackId,
+    ) -> Vec<(ClipId, TrackId)> {
+        let Some(target_lane) = self.project().track_index(under_pointer) else {
+            return Vec::new();
+        };
+        let Some(grab_lane) = self.project().track_index(grab_track) else {
+            return Vec::new();
+        };
+        let delta = target_lane as isize - grab_lane as isize;
+        if delta == 0 || origin_lanes.is_empty() {
+            return Vec::new();
+        }
+
+        let mut moves = Vec::with_capacity(origin_lanes.len());
+        for (clip, track) in origin_lanes {
+            let Some(lane) = self.project().track_index(*track) else {
+                return Vec::new();
+            };
+            let Some(destination) = lane
+                .checked_add_signed(delta)
+                .and_then(|lane| self.project().tracks.get(lane))
+                .map(|track| track.id)
+            else {
+                return Vec::new();
+            };
+            if !self.clip_fits_track(*clip, destination) {
+                return Vec::new();
+            }
+            moves.push((*clip, destination));
+        }
+        moves
+    }
+
     /// Moves clips onto another track, keeping their positions.
     ///
     /// Every clip or none: a selection dragged across lanes is one gesture, and landing half of
@@ -275,6 +378,48 @@ impl Session {
         }
         self.invalidate_graph();
         Ok(())
+    }
+
+    /// All note and audio clip ids in track order.
+    pub fn all_clip_ids(&self) -> impl Iterator<Item = ClipId> + '_ {
+        self.project().tracks.iter().flat_map(|track| {
+            let midi = track
+                .kind
+                .note_clips()
+                .into_iter()
+                .flat_map(|clips| clips.iter().map(|clip| clip.id));
+            let audio = track
+                .kind
+                .as_audio()
+                .into_iter()
+                .flat_map(|audio| audio.clips.iter().map(|clip| clip.id));
+            midi.chain(audio)
+        })
+    }
+
+    /// Copies each selected clip immediately after itself, in selection order.
+    /// Successful copies survive a partial failure and undo together. The last
+    /// failure is returned after every source has been tried.
+    pub fn duplicate_clips(&mut self, sources: &[ClipId]) -> Result<Vec<ClipId>, SessionError> {
+        let own_transaction = self.transaction.is_none();
+        if own_transaction {
+            self.begin_transaction(Edit::DuplicateClip);
+        }
+        let mut copies = Vec::with_capacity(sources.len());
+        let mut failure = None;
+        for &source in sources {
+            match self.duplicate_clip(source) {
+                Ok(copy) => copies.push(copy),
+                Err(error) => failure = Some(error),
+            }
+        }
+        if own_transaction {
+            self.end_transaction();
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(copies),
+        }
     }
 
     /// Copies a clip onto its own track, immediately after the original.
@@ -312,11 +457,12 @@ impl Session {
         // The split is attempted before any history is recorded. A position outside the clip
         // leaves the document untouched, and an undo step that undoes nothing visible is worse
         // than no step at all.
-        let before = self.project.clone();
+        // The outer transaction already owns the undo snapshot for a batch.
+        let before = self.transaction.is_none().then(|| self.project.clone());
         let Some(right) = self.project.split_clip(clip, at) else {
             return Err(SessionError::CannotSplit(clip.0));
         };
-        if self.transaction.is_none() {
+        if let Some(before) = before {
             self.history.push(Edit::SplitClip, &before);
         }
         // The halves of a generated clip keep its recipe, and their notes are the machine's own
@@ -481,6 +627,14 @@ impl Session {
         }
         self.invalidate_graph();
         Ok(())
+    }
+
+    /// One keyboard or touch step, using a quarter note when the grid is free.
+    pub fn grid_step(&self) -> Ticks {
+        match self.project.grid {
+            grid if grid.raw() > 1 => grid,
+            _ => Ticks(auris_core::time::TICKS_PER_QUARTER),
+        }
     }
 
     /// Moves several clips by one delta, from positions captured before the gesture began.
@@ -1015,6 +1169,24 @@ impl Session {
             .min_by_key(|(_, overlap)| *overlap)
     }
 
+    /// Crossfades the nearest overlapping neighbour and reports the applied
+    /// duration at the join's position, including any intervening tempo changes.
+    pub fn crossfade_neighbour(&mut self, clip: ClipId) -> Result<Seconds, SessionError> {
+        let (partner, _) = self
+            .crossfade_partner(clip)
+            .ok_or(SessionError::NotOverlapping)?;
+        let start = self
+            .require_audio_clip(clip)?
+            .start
+            .max(self.require_audio_clip(partner)?.start);
+        // The actual fade may be shorter than the overlap for looped clips.
+        let length = self.crossfade_clips(clip, partner)?;
+        let map = &self.project.tempo_map;
+        Ok(Seconds(
+            map.ticks_to_seconds(start + length).0 - map.ticks_to_seconds(start).0,
+        ))
+    }
+
     /// Crossfades two overlapping audio clips into each other, and says how long the join is.
     ///
     /// The earlier clip fades out across the overlap while the later one fades in across the same
@@ -1226,6 +1398,17 @@ impl Session {
         }
         let audio = self.project.audio_clip(clip)?;
         Some(self.project.audio_clip_length_ticks(audio))
+    }
+
+    /// Enables transport cycling over the whole clip, including repeats.
+    /// A clip removed since the menu opened leaves the transport unchanged.
+    pub fn cycle_over_clip(&mut self, clip: ClipId) {
+        if let (Some(start), Some(length)) =
+            (self.clip_start(clip), self.clip_sounding_length(clip))
+        {
+            self.set_loop_region(start, start + length);
+            self.set_loop_enabled(true);
+        }
     }
 
     /// How far a clip of either kind reaches on the timeline, repeats included.
@@ -1886,6 +2069,21 @@ mod tests {
     }
 
     #[test]
+    fn crossfade_neighbour_reports_seconds_at_the_join_and_undoes_once() {
+        let mut session = session();
+        let beat = Ticks::QUARTER;
+        let (left, right) = overlapping(&mut session, 48_000, beat);
+        session.set_tempo_point(beat, 60.0);
+        session.forget_history();
+        for clip in [left, right] {
+            let seconds = session.crossfade_neighbour(clip).unwrap();
+            assert!((seconds.0 - 0.5).abs() < 1e-6, "{seconds:?}");
+            assert_eq!(session.undo(), Some(Edit::Crossfade));
+            assert!(!session.can_undo());
+        }
+    }
+
+    #[test]
     fn a_crossfade_covers_the_overlap_from_both_sides() {
         // Two two-beat clips, the second starting one beat in: they overlap by a beat, which is
         // half of each clip — so half of each clip's frames become its half of the join.
@@ -2493,6 +2691,23 @@ mod tests {
             .add_midi_clip(track, "Riff", Ticks::ZERO, Ticks::QUARTER)
             .unwrap_err();
         assert!(matches!(error, SessionError::WrongTrackKind { .. }));
+    }
+
+    #[test]
+    fn duplicating_a_selection_keeps_valid_copies_on_either_side_of_a_missing_clip() {
+        let (mut session, _, first) = session_with_clip();
+        let second = session.duplicate_clip(first).unwrap();
+        session.forget_history();
+        let before: Vec<_> = session.all_clip_ids().collect();
+        assert!(
+            session
+                .duplicate_clips(&[first, ClipId(9999), second])
+                .is_err()
+        );
+        assert_eq!(session.all_clip_ids().count(), before.len() + 2);
+        assert_eq!(session.undo(), Some(Edit::DuplicateClip));
+        assert!(session.all_clip_ids().eq(before));
+        assert_eq!(session.undo(), None);
     }
 
     #[test]

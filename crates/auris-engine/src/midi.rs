@@ -570,6 +570,46 @@ fn receive(shared: &Mutex<Shared>, log: &Sender<MidiEvent>, bytes: &[u8]) {
     carry_out(&mut shared, performed, log);
 }
 
+/// Frames channel messages from a byte stream, which Android can split or batch across packets.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+struct MidiFramer {
+    bytes: [u8; 3],
+    data_bytes: usize,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl MidiFramer {
+    fn feed(&mut self, packet: &[u8], mut message: impl FnMut(&[u8])) {
+        for &byte in packet {
+            match byte {
+                0xf8..=0xff => {} // Realtime bytes leave a partial message intact.
+                0xf0..=0xf7 => {
+                    self.bytes[0] = 0;
+                    self.data_bytes = 0;
+                }
+                0x80..=0xef => {
+                    self.bytes[0] = byte;
+                    self.data_bytes = 0;
+                }
+                _ if self.bytes[0] != 0 => {
+                    self.data_bytes += 1;
+                    self.bytes[self.data_bytes] = byte;
+                    let expected = match self.bytes[0] & 0xf0 {
+                        0xc0 | 0xd0 => 1,
+                        _ => 2,
+                    };
+                    if self.data_bytes == expected {
+                        message(&self.bytes[..=expected]);
+                        self.data_bytes = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// The MIDI inputs this program is listening to, and what they are playing.
 ///
 /// Opening one is the whole of setting it up: from then on, whatever is played on it sounds on
@@ -641,9 +681,10 @@ impl MidiInputs {
         }
         let mut input = midir::MidiInput::new(CLIENT_NAME)
             .map_err(|error| EngineError::Midi(error.to_string()))?;
-        // Clock and active sensing arrive many times a second and mean nothing to an
-        // instrument; leaving them at the backend saves waking for them.
-        input.ignore(midir::Ignore::TimeAndActiveSense);
+        // Android can put realtime bytes and channel data into the same packet.
+        if !cfg!(target_os = "android") {
+            input.ignore(midir::Ignore::TimeAndActiveSense);
+        }
         let port = input
             .ports()
             .into_iter()
@@ -651,11 +692,18 @@ impl MidiInputs {
             .ok_or_else(|| EngineError::Midi(format!("no MIDI input called `{name}`")))?;
         let shared = Arc::clone(&self.shared);
         let log = self.log.clone();
+        #[cfg(target_os = "android")]
+        let mut framer = MidiFramer::default();
         let connection = input
             .connect(
                 &port,
                 "auris-input",
-                move |_stamp, bytes, _| receive(&shared, &log, bytes),
+                move |_stamp, bytes, _| {
+                    #[cfg(target_os = "android")]
+                    framer.feed(bytes, |message| receive(&shared, &log, message));
+                    #[cfg(not(target_os = "android"))]
+                    receive(&shared, &log, bytes);
+                },
                 (),
             )
             .map_err(|error| EngineError::Midi(error.to_string()))?;
@@ -756,6 +804,29 @@ impl MidiInputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_packets_keep_split_and_batched_messages_in_order() {
+        let mut framer = MidiFramer::default();
+        let mut messages = Vec::new();
+        for packet in [
+            &[0x90, 60][..],
+            &[0xf8, 100, 64, 80, 0xc0, 5, 0xf0, 60, 0xf7],
+            &[70, 0x80, 60, 0, 64, 0],
+        ] {
+            framer.feed(packet, |message| messages.push(message.to_vec()));
+        }
+        assert_eq!(
+            messages,
+            [
+                vec![0x90, 60, 100],
+                vec![0x90, 64, 80],
+                vec![0xc0, 5],
+                vec![0x80, 60, 0],
+                vec![0x80, 64, 0],
+            ],
+        );
+    }
 
     const LEAD: LiveTarget = LiveTarget {
         index: 0,

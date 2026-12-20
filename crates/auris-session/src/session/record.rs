@@ -664,6 +664,26 @@ impl Session {
     /// pin the next one there too, so selecting another track and pressing Record again would
     /// quietly record onto the first — which is the sequence this whole fallback exists to fix.
     pub fn start_recording(&mut self, selected: Option<TrackId>) -> Result<(), SessionError> {
+        self.begin_recording(selected, None)
+    }
+
+    /// Starts a take and playback at a cue, using the count-in for that position.
+    ///
+    /// Like [`Self::start_recording`], explicit audio arms take precedence over the selection.
+    /// A note track takes what is played when no audio track is armed.
+    pub fn start_recording_from(
+        &mut self,
+        selected: Option<TrackId>,
+        cue: Ticks,
+    ) -> Result<(), SessionError> {
+        self.begin_recording(selected, Some(cue.max_zero()))
+    }
+
+    fn begin_recording(
+        &mut self,
+        selected: Option<TrackId>,
+        cue: Option<Ticks>,
+    ) -> Result<(), SessionError> {
         if self.take.is_some() || self.note_take.is_some() {
             return Err(SessionError::AlreadyRecording);
         }
@@ -679,7 +699,7 @@ impl Session {
                     .track(*track)
                     .is_some_and(|found| found.kind.holds_notes())
             }) {
-                return self.start_note_take(track);
+                return self.start_note_take(track, cue);
             }
             return Err(SessionError::NothingToRecordOnto);
         }
@@ -760,12 +780,24 @@ impl Session {
             }
         }
 
+        let count = self.count_in_at(cue.unwrap_or_else(|| self.playhead()));
+        self.engine
+            .expect_count_in(count.map_or(0, |count| count.remaining_frames));
+        if let Some(cue) = cue {
+            self.seek(cue);
+        }
+        // The writer treats an idle, drained pool as the end of a take. Mark it active before
+        // the thread can observe it, even if the caller is preempted as the thread starts.
+        let capture = self.input.as_ref().expect("the input was just opened");
+        capture.begin_take();
         let writer = match std::thread::Builder::new()
             .name("auris-record".to_string())
             .spawn(move || write_take(reader, streams))
         {
             Ok(writer) => writer,
             Err(error) => {
+                capture.end_take();
+                self.engine.expect_count_in(0);
                 let path = files
                     .first()
                     .map(|file| file.path.clone())
@@ -781,25 +813,14 @@ impl Session {
             }
         };
 
-        // The count is written down before it is asked for, and before the take opens, so that a
-        // first block arriving in the gap between the command and the audio thread picking it up
-        // finds a count rather than a zero — see `EngineHandle::expect_count_in`.
-        let count = self.count_in();
-        self.engine
-            .expect_count_in(count.map_or(0, |count| count.remaining_frames));
-
-        // Last, so the callback starts feeding the pool with a writer already draining it.
-        self.input
-            .as_ref()
-            .expect("the input was just opened")
-            .begin_take();
-
         // And the transport after that, because a count-in is a thing the transport does: the
         // file is already open, so what the count occupies at the head of it is trimmed off on
         // the way to becoming a clip rather than missed.
         self.counting = count;
         if let Some(count) = count {
             self.send(EngineCommand::CountIn(count));
+        }
+        if cue.is_some() || count.is_some() {
             self.play();
         }
         self.take = Some(Take {
@@ -820,6 +841,7 @@ impl Session {
             // What the microphone was still deciding belongs in the take, so it is heard out
             // before the take is closed.
             self.finish_voice();
+            self.drain_midi();
             return self.stop_note_take();
         }
         let take = self.take.take().ok_or(SessionError::NotRecording)?;
@@ -994,11 +1016,7 @@ impl Session {
                 outside_punch: punch.is_some(),
             });
         };
-        let buffer = match (head + offset, kept == buffer.frame_count() as u64) {
-            (0, true) => buffer,
-            (from, _) => buffer.slice(from as usize, kept as usize),
-        };
-        let seconds = buffer.frame_count() as f64 / project_rate;
+        let seconds = kept as f64 / project_rate;
         let start = self
             .project
             .tempo_map
@@ -1030,12 +1048,16 @@ impl Session {
             .project
             .add_audio_clip(file.track, source, start)
             .ok_or(SessionError::UnknownTrack(file.track.0))?;
+        // The WAV keeps the whole take. Describe its audible window on the clip so it plays
+        // the same samples now and when the full source is decoded again on reopen.
         // A take knows what tempo it was played at, because the transport was running it. Stamped
         // rather than switched on: a take does not *follow* the tempo by default — a vocal that
         // moved when somebody nudged the tempo would be a surprise — but the day it is asked to,
         // the number it needs is already there and right.
         let played_at = self.project.tempo_map.bpm_at(start);
         if let Some(audio) = self.project.audio_clip_mut(clip) {
+            audio.offset_frames = head + offset;
+            audio.length_frames = kept;
             audio.source_bpm = Some(played_at);
         }
         self.install_source(source, Arc::new(buffer));
@@ -1054,13 +1076,17 @@ impl Session {
     /// `None` for a project that asks for none and for a transport that is already rolling; the
     /// rule, and the reason for it, is the free `count_in_for` at the foot of this module.
     pub fn count_in(&self) -> Option<CountIn> {
+        self.count_in_at(self.playhead())
+    }
+
+    pub(super) fn count_in_at(&self, at: Ticks) -> Option<CountIn> {
         if !self.engine.is_running() {
             return None;
         }
         count_in_for(
             self.project.count_in_bars,
             self.is_playing(),
-            self.playhead(),
+            at,
             &self.project.signatures,
             &self.project.tempo_map,
             self.engine.sample_rate(),
@@ -1375,6 +1401,88 @@ mod tests {
 
     fn session() -> Session {
         Session::new(SessionOptions::headless()).expect("a headless session")
+    }
+
+    #[test]
+    fn a_punched_take_reopens_with_the_same_samples() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut session = session();
+        let track = session.add_audio_track("Take");
+        session.set_tempo_point(Ticks::ZERO, 120.0);
+        let from = Ticks::QUARTER;
+        let to = from * 2;
+        session.set_punch_region(from, to);
+        session.set_punch_enabled(true);
+        let document = session
+            .save_as(&directory.path().join("Punch.auris"))
+            .unwrap()
+            .document;
+        let inside = PathBuf::from("Audio/Raw.wav");
+        let path = document.parent().unwrap().join(&inside);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let rate = session.sample_rate();
+        let frames = rate as usize;
+        let head = frames / 4;
+        let offset = head + frames / 2;
+        let length = frames / 2;
+        let mut buffer = auris_core::AudioBuffer::new(1, 2 * frames, rate);
+        for (index, sample) in buffer.channel_mut(0)[offset..offset + length]
+            .iter_mut()
+            .enumerate()
+        {
+            *sample = (std::f64::consts::TAU * 440.0 * index as f64 / rate).sin() as f32 * 0.4;
+        }
+        auris_io::write_wav(&path, &buffer, &Default::default()).unwrap();
+        let take = session
+            .land_take(
+                &TakeFile {
+                    path,
+                    inside,
+                    track,
+                },
+                0,
+                head as u64,
+                rate,
+            )
+            .unwrap();
+        let clip = session.project.audio_clip(take.clip.unwrap()).unwrap();
+        assert_eq!(
+            (clip.start, clip.offset_frames, clip.length_frames),
+            (from, offset as u64, length as u64)
+        );
+        assert_eq!(
+            session
+                .project
+                .audio_sources
+                .get(&clip.source)
+                .unwrap()
+                .frame_count,
+            2 * frames as u64
+        );
+        session.save(&document).unwrap();
+
+        let render = |session: &mut Session, name: &str| {
+            let path = directory.path().join(name);
+            let options = session.render_range_options(from, to, false).unwrap();
+            session
+                .render_job()
+                .render_to_wav(
+                    &path,
+                    &Default::default(),
+                    &options,
+                    &mut Default::default(),
+                )
+                .unwrap();
+            import_audio_file(&path, rate).unwrap()
+        };
+        let heard = render(&mut session, "Before.wav");
+        let mut reopened = Session::new(SessionOptions::headless()).unwrap();
+        assert!(reopened.open(&document).unwrap().is_empty());
+        let loaded = render(&mut reopened, "After.wav");
+        let live = heard.channel(0);
+        assert_eq!(live.len(), length);
+        assert!(live.iter().any(|sample| sample.abs() > 0.2));
+        assert_eq!(live, loaded.channel(0));
     }
 
     /// A count-in of `bars` at 120 BPM in `signature`, from the start of the song.

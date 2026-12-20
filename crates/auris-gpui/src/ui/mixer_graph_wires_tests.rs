@@ -1,3 +1,4 @@
+use super::shared::{WIRE_LANE_SPACING, output_wire_label};
 use super::*;
 use crate::{
     dock::{Dock, Panel},
@@ -5,12 +6,13 @@ use crate::{
 };
 use gpui::{Modifiers, TestAppContext};
 use gpui_flow::{
-    EdgeType,
+    EdgeType, FlowEdge, HandleDef, HandlePosition,
     edges::{
         EdgePath, compute_edge_label_position, compute_edge_path, flowing_edge_segments,
         hit_test_edges,
     },
 };
+use std::time::Duration;
 
 #[test]
 fn wire_hover_includes_insert_links_and_respects_labels_nodes_bounds_and_gestures() {
