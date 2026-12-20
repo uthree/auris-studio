@@ -35,6 +35,20 @@ mod tests {
         assert!(start.left() >= panel.left());
         assert!(start.right() <= panel.right());
         assert!(start.bottom() <= panel.bottom());
+        for selector in [
+            "agent-cli-picker",
+            "agent-terminal-new",
+            "agent-terminal-workshop",
+            "agent-terminal-popout",
+        ] {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} must remain visible at narrow width"));
+            assert!(
+                bounds.left() >= panel.left() && bounds.right() <= panel.right(),
+                "{selector} ({bounds:?}) overflowed panel ({panel:?})"
+            );
+        }
     }
 
     #[gpui::test]

@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use atelier::{Button, ControlSize, IconName};
 use auris_i18n::Language;
 use auris_session::ExternalAgentApp;
 use auris_session::external_mcp::{
@@ -26,8 +27,8 @@ use auris_session::external_mcp::{
     write_antigravity_live_session_settings,
 };
 use gpui::{
-    AnyElement, Bounds, Context, Entity, IntoElement, MouseButton, Pixels, SharedString, Window,
-    canvas, div, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, IntoElement, MouseButton, Pixels, Point, SharedString,
+    Window, canvas, div, prelude::*, px,
 };
 
 use self::input::format_dropped_path;
@@ -38,6 +39,8 @@ use crate::external_agent::{
     ConfiguredCliPaths, LaunchPlan, build_launch_plan, find_antigravity_cli, find_claude_cli,
     find_codex_launcher, find_opencode_cli,
 };
+use crate::settings_window::SettingsTab;
+use crate::ui::context_menu::{ContextMenu, MenuCommand};
 
 /// Supported CLI coding agents that can run inside the embedded Agent terminal.
 pub(crate) const EMBEDDED_CLI_AGENTS: [ExternalAgentApp; 4] = [
@@ -261,42 +264,37 @@ impl AurisApp {
                 )
                 .child(div().flex_1().min_h_0().child(view));
             if let Some(note) = exited_note {
+                let localized_note = localize_exit_note(&note, is_ja);
                 let restart_label = if is_ja { "再起動" } else { "Restart" };
                 let cli_to_restart = tab.cli;
                 container = container.child(
                     div()
+                        .w_full()
+                        .flex_shrink_0()
                         .px(px(10.0))
                         .py(px(6.0))
                         .bg(self.theme.surface_raised)
                         .border_t_1()
                         .border_color(self.theme.border_subtle)
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(px(11.5))
                                 .text_color(self.theme.text_muted)
-                                .child(note),
+                                .child(localized_note),
                         )
                         .child(
-                            div()
-                                .id("agent-terminal-restart")
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(4.0))
-                                .bg(self.theme.accent)
-                                .text_color(self.theme.text_on_accent)
-                                .text_size(px(11.0))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.agent_terminal_launch(cli_to_restart, window, cx);
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                                .child(restart_label),
+                            Button::new("agent-terminal-restart", restart_label)
+                                .primary()
+                                .size(ControlSize::Small)
+                                .icon(IconName::Refresh)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.agent_terminal_launch(cli_to_restart, window, cx);
+                                })),
                         ),
                 );
             }
@@ -322,6 +320,86 @@ impl AurisApp {
             .into_any_element()
     }
 
+    fn open_agent_cli_menu(&mut self, at: Point<Pixels>, is_ja: bool) {
+        let title = if is_ja {
+            "内蔵 CLI エージェント"
+        } else {
+            "Embedded CLI Agent"
+        };
+        let paths = ConfiguredCliPaths {
+            codex: &self.settings.agent.codex_path,
+            claude: &self.settings.agent.claude_path,
+            antigravity: &self.settings.agent.antigravity_path,
+            opencode: &self.settings.agent.opencode_path,
+            t3: "",
+        };
+        let selected = self.agent_terminal.selected_cli;
+        let mut menu = ContextMenu::new(at, title);
+        for cli in EMBEDDED_CLI_AGENTS {
+            let available = is_cli_available(cli, paths);
+            let label = if available {
+                cli.display_name().to_string()
+            } else if is_ja {
+                format!("{}（未検出）", cli.display_name())
+            } else {
+                format!("{} (not found)", cli.display_name())
+            };
+            menu = menu.toggle(
+                label,
+                MenuCommand::WorkshopSubagentCli(cli),
+                cli == selected,
+            );
+        }
+        self.open_menu(menu);
+    }
+
+    fn open_external_agent_menu(&mut self, at: Point<Pixels>, is_ja: bool) {
+        let title = if is_ja {
+            "外部エージェントで開く"
+        } else {
+            "Open in External Agent"
+        };
+        let menu = ContextMenu::new(at, title)
+            .item(
+                ExternalAgentApp::CodexDesktop.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexDesktop),
+            )
+            .item(
+                ExternalAgentApp::ClaudeDesktop.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeDesktop),
+            )
+            .item(
+                ExternalAgentApp::AntigravityDesktop.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::AntigravityDesktop),
+            )
+            .item(
+                ExternalAgentApp::OpenCodeDesktop.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeDesktop),
+            )
+            .item(
+                ExternalAgentApp::T3Code.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::T3Code),
+            )
+            .separator()
+            .item(
+                ExternalAgentApp::AntigravityCli.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::AntigravityCli),
+            )
+            .item(
+                ExternalAgentApp::ClaudeCodeCli.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeCodeCli),
+            )
+            .item(
+                ExternalAgentApp::CodexCli.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexCli),
+            )
+            .item(
+                ExternalAgentApp::OpenCodeCli.display_name(),
+                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeCli),
+            );
+        self.open_menu(menu);
+    }
+
     fn render_terminal_toolbar(
         &self,
         cli_states: &[(ExternalAgentApp, bool)],
@@ -332,240 +410,161 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
-        let new_label = if is_ja { "+ 起動" } else { "+ Start" };
+        let selected_available = cli_states
+            .iter()
+            .find(|(cli, _)| *cli == selected_cli)
+            .is_some_and(|(_, ok)| *ok);
+        let new_label = if is_ja { "起動" } else { "Start" };
         let send_ctx_label = if is_ja {
             "選択を送信"
         } else {
             "Send Context"
         };
+        let send_ctx_tip = if is_ja {
+            "選択中のトラック・クリップ・再生位置を実行中のターミナルへ送る"
+        } else {
+            "Paste the selected track, clip, and playhead context into the active terminal"
+        };
         let undo_label = if is_ja { "元に戻す" } else { "Undo" };
-        let popout_label = if is_ja { "別窓" } else { "Pop Out" };
-
-        let mut agent_row = div().flex().items_center().flex_wrap().gap(px(4.0));
-        for &(cli, available) in cli_states {
-            let active = cli == selected_cli;
-            let bg = if active {
-                theme.accent_soft
-            } else {
-                theme.surface
-            };
-            let fg = if !available {
-                theme.text_faint
-            } else if active {
-                theme.accent_text
-            } else {
-                theme.text_muted
-            };
-            let label = cli_short_label(cli);
-            agent_row = agent_row.child(
-                div()
-                    .id(SharedString::from(format!("agent-cli-pick-{label}")))
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(if active {
-                        theme.accent
-                    } else {
-                        theme.border_subtle
-                    })
-                    .bg(bg)
-                    .text_color(fg)
-                    .text_size(px(11.0))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _window, cx| {
-                            this.agent_terminal.selected_cli = cli;
-                            this.agent_terminal.last_error = None;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child(label),
-            );
-        }
-
-        let mut actions_row = div().flex().items_center().gap(px(4.0)).child(
-            div()
-                .id("agent-terminal-new")
-                .px(px(8.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .bg(theme.accent)
-                .text_color(theme.text_on_accent)
-                .text_size(px(11.0))
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        let cli = this.agent_terminal.selected_cli;
-                        this.agent_terminal_launch(cli, window, cx);
-                        cx.stop_propagation();
-                    }),
-                )
-                .child(new_label),
-        );
-
-        if has_active_tab {
-            actions_row = actions_row
-                .child(
-                    div()
-                        .id("agent-terminal-send-context")
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.agent_terminal_send_context(window, cx);
-                                cx.stop_propagation();
-                            }),
-                        )
-                        .child(send_ctx_label),
-                )
-                .child(
-                    div()
-                        .id("agent-terminal-undo")
-                        .px(px(7.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .text_size(px(11.0))
-                        .text_color(if can_undo {
-                            theme.text_muted
-                        } else {
-                            theme.text_faint
-                        })
-                        .when(can_undo, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _window, cx| {
-                                        this.undo();
-                                        cx.notify();
-                                        cx.stop_propagation();
-                                    }),
-                                )
-                        })
-                        .child(undo_label),
-                );
-        }
-
-        let in_workshop = self.agent_terminal.workshop.active;
         let workshop_label = if is_ja {
             "ワークショップ"
         } else {
             "Workshop"
         };
-        let mut right_group = div().ml_auto().flex().items_center().gap(px(4.0));
-        if !in_workshop {
-            right_group = right_group.child(
-                div()
-                    .id("agent-terminal-workshop")
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, window, cx| {
-                            this.open_cli_workshop(window, cx);
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(workshop_label),
-            );
-        }
-        right_group = right_group.child(
-            div()
-                .id("agent-terminal-popout")
-                .debug_selector(|| "agent-terminal-popout".to_owned())
-                .px(px(7.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(theme.border_subtle)
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                        use crate::ui::context_menu::{ContextMenu, MenuCommand};
-                        let title = if is_ja {
-                            "外部エージェントで開く"
-                        } else {
-                            "Open in External Agent"
-                        };
-                        let menu = ContextMenu::new(event.position, title)
-                            .item(
-                                ExternalAgentApp::CodexDesktop.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexDesktop),
-                            )
-                            .item(
-                                ExternalAgentApp::ClaudeDesktop.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeDesktop),
-                            )
-                            .item(
-                                ExternalAgentApp::AntigravityDesktop.display_name(),
-                                MenuCommand::OpenExternalAgent(
-                                    ExternalAgentApp::AntigravityDesktop,
-                                ),
-                            )
-                            .item(
-                                ExternalAgentApp::OpenCodeDesktop.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeDesktop),
-                            )
-                            .item(
-                                ExternalAgentApp::T3Code.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::T3Code),
-                            )
-                            .separator()
-                            .item(
-                                ExternalAgentApp::AntigravityCli.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::AntigravityCli),
-                            )
-                            .item(
-                                ExternalAgentApp::ClaudeCodeCli.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeCodeCli),
-                            )
-                            .item(
-                                ExternalAgentApp::CodexCli.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexCli),
-                            )
-                            .item(
-                                ExternalAgentApp::OpenCodeCli.display_name(),
-                                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeCli),
-                            );
-                        this.open_menu(menu);
-                        cx.stop_propagation();
+        let popout_label = if is_ja { "別窓" } else { "External" };
+        let in_workshop = self.agent_terminal.workshop.active;
+
+        let cli_picker = div()
+            .flex_shrink_0()
+            .debug_selector(|| "agent-cli-picker".to_owned())
+            .child(
+                Button::new("agent-cli-picker", cli_short_label(selected_cli))
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .icon_after(IconName::ChevronDown)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.open_agent_cli_menu(event.position(), is_ja);
                         cx.notify();
-                    }),
+                    })),
+            );
+
+        let start_btn = div()
+            .flex_shrink_0()
+            .debug_selector(|| "agent-terminal-new".to_owned())
+            .child(
+                Button::new("agent-terminal-new", new_label)
+                    .primary()
+                    .size(ControlSize::Small)
+                    .icon(IconName::Plus)
+                    .disabled(!selected_available)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let cli = this.agent_terminal.selected_cli;
+                        this.agent_terminal_launch(cli, window, cx);
+                    })),
+            );
+
+        let workshop_btn = (!in_workshop).then(|| {
+            div()
+                .flex_shrink_0()
+                .debug_selector(|| "agent-terminal-workshop".to_owned())
+                .child(
+                    Button::new("agent-terminal-workshop", workshop_label)
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .icon(IconName::Sparkles)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_cli_workshop(window, cx);
+                        })),
                 )
-                .child(format!("{popout_label} ▾")),
-        );
-        actions_row = actions_row.child(right_group);
+        });
+
+        let popout_btn = div()
+            .flex_shrink_0()
+            .debug_selector(|| "agent-terminal-popout".to_owned())
+            .child(
+                Button::new("agent-terminal-popout", popout_label)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .icon_after(IconName::ChevronDown)
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.open_external_agent_menu(event.position(), is_ja);
+                        cx.notify();
+                    })),
+            );
+
+        let header_row = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.0))
+            .child(cli_picker)
+            .child(start_btn)
+            .child(div().flex_1().min_w(px(4.0)))
+            .children(workshop_btn)
+            .child(popout_btn);
+
+        let active_row = has_active_tab.then(|| {
+            div()
+                .w_full()
+                .min_w_0()
+                .pt(px(2.0))
+                .border_t_1()
+                .border_color(theme.border_subtle.opacity(0.6))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.0))
+                .child(
+                    Button::new("agent-terminal-send-context", send_ctx_label)
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .icon(IconName::Notes)
+                        .tooltip(send_ctx_tip)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.agent_terminal_send_context(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("agent-terminal-undo", undo_label)
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .icon(IconName::Undo)
+                        .disabled(!can_undo)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.undo();
+                            cx.notify();
+                        })),
+                )
+                .child(div().flex_1().min_w(px(4.0)))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded_full()
+                        .bg(theme.surface_raised)
+                        .border_1()
+                        .border_color(theme.border_subtle)
+                        .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(theme.accent))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(theme.text_faint)
+                                .child("auris-live"),
+                        ),
+                )
+        });
 
         div()
             .id("agent-terminal-toolbar")
             .debug_selector(|| "agent-terminal-toolbar".to_owned())
             .w_full()
+            .flex_shrink_0()
             .px(px(8.0))
             .py(px(6.0))
             .bg(theme.surface)
@@ -573,14 +572,14 @@ impl AurisApp {
             .border_color(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap(px(5.0))
-            .child(agent_row)
-            .child(actions_row)
+            .gap(px(4.0))
+            .child(header_row)
+            .children(active_row)
     }
 
     fn render_terminal_tabs(
         &self,
-        _is_ja: bool,
+        is_ja: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
@@ -588,13 +587,14 @@ impl AurisApp {
         let mut strip = div()
             .id("agent-terminal-tabs")
             .w_full()
+            .flex_shrink_0()
             .px(px(6.0))
-            .py(px(3.0))
+            .py(px(4.0))
             .bg(theme.surface_raised)
             .border_b_1()
             .border_color(theme.border_subtle)
+            .overflow_x_scroll()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap(px(4.0));
 
@@ -610,17 +610,23 @@ impl AurisApp {
                 .unwrap_or_else(|| tab.label.clone());
             let exited = tab.view.read(cx).session().is_exited();
             let display_title = if exited {
-                format!("{title} (ended)")
+                if is_ja {
+                    format!("{title}（終了）")
+                } else {
+                    format!("{title} (ended)")
+                }
             } else {
                 title
             };
+            let label_width = estimate_tab_label_width(&display_title);
 
             strip = strip.child(
                 div()
                     .id(SharedString::from(format!("agent-term-tab-{tab_id}")))
+                    .flex_shrink_0()
                     .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
+                    .py(px(3.0))
+                    .rounded(px(5.0))
                     .bg(if is_active {
                         theme.surface_sunken
                     } else {
@@ -636,6 +642,13 @@ impl AurisApp {
                     .items_center()
                     .gap(px(6.0))
                     .cursor_pointer()
+                    .hover(|s| {
+                        if is_active {
+                            s
+                        } else {
+                            s.bg(theme.surface_hover)
+                        }
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -653,21 +666,34 @@ impl AurisApp {
                     )
                     .child(
                         div()
-                            .max_w(px(140.0))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(if exited {
+                                theme.text_faint
+                            } else if is_active {
+                                theme.accent
+                            } else {
+                                theme.accent.opacity(0.6)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .w(label_width)
+                            .h(px(16.0))
                             .text_size(px(11.0))
                             .text_color(if is_active {
                                 theme.text
                             } else {
                                 theme.text_muted
                             })
-                            .child(display_title),
+                            .child(crate::ui::picker_label::bounded_picker_label(display_title)),
                     )
                     .child(
                         div()
                             .id(SharedString::from(format!("agent-term-close-{tab_id}")))
+                            .flex_shrink_0()
                             .px(px(3.0))
                             .rounded(px(3.0))
                             .text_size(px(11.0))
@@ -684,6 +710,24 @@ impl AurisApp {
                     ),
             );
         }
+
+        strip = strip.child(
+            div().flex_shrink_0().child(
+                Button::icon_only("agent-term-quick-add", IconName::Plus)
+                    .ghost()
+                    .size(ControlSize::Small)
+                    .tooltip(if is_ja {
+                        "新しいターミナルタブを開く"
+                    } else {
+                        "Open another CLI tab"
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let cli = this.agent_terminal.selected_cli;
+                        this.agent_terminal_launch(cli, window, cx);
+                    })),
+            ),
+        );
+
         strip
     }
 
@@ -696,16 +740,22 @@ impl AurisApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = &self.theme;
+        let spacing = theme.atelier.spacing;
+        let shape = theme.atelier.shape;
         let installed_count = cli_states.iter().filter(|(_, ok)| *ok).count();
+        let selected_available = cli_states
+            .iter()
+            .find(|(cli, _)| *cli == selected_cli)
+            .is_some_and(|(_, ok)| *ok);
         let heading = if is_ja {
             "内蔵 CLI エージェント"
         } else {
             "Embedded CLI Agent"
         };
         let description = if is_ja {
-            "Antigravity CLI / Claude Code / Codex CLI / OpenCode CLI をこのパネル内で起動し、開いているプロジェクトを auris-live MCP 経由でリアルタイム編集できます。可逆な編集は Undo でき、保存や書き出しは許可制のまま維持されます。"
+            "インストール済みの CLI エージェントをこのパネル内で起動し、開いているプロジェクトを auris-live MCP 経由でリアルタイム編集します。可逆な編集は Undo でき、保存や書き出しは許可制のまま維持されます。"
         } else {
-            "Run Antigravity CLI, Claude Code, Codex CLI, or OpenCode CLI right inside this panel to live-edit the open project over auris-live MCP. Document edits stay undoable while saving and exporting remain confirmation-gated."
+            "Run an installed CLI agent right inside this panel to live-edit the open project over auris-live MCP. Document edits stay undoable while saving and exporting remain confirmation-gated."
         };
         let start_btn = if is_ja {
             format!("{} をこのパネルで起動", cli_short_label(selected_cli))
@@ -718,64 +768,219 @@ impl AurisApp {
             "No supported CLI found on PATH. Install `agy`, `claude`, `codex`, or `opencode`, or configure its path in Settings → Agent."
         };
 
+        let mut cli_grid = div().w_full().flex().flex_wrap().gap(px(6.0));
+        for &(cli, available) in cli_states {
+            let active = cli == selected_cli;
+            let label = cli_short_label(cli);
+            let status_text = if available {
+                if is_ja { "利用可" } else { "Ready" }
+            } else if is_ja {
+                "未検出"
+            } else {
+                "Missing"
+            };
+            cli_grid = cli_grid.child(
+                div()
+                    .id(SharedString::from(format!("agent-cli-card-{label}")))
+                    .flex_1()
+                    .min_w(px(120.0))
+                    .px(px(9.0))
+                    .py(px(7.0))
+                    .rounded(shape.radius_md)
+                    .border_1()
+                    .border_color(if active {
+                        theme.accent
+                    } else {
+                        theme.border_subtle
+                    })
+                    .bg(if active {
+                        theme.accent_soft
+                    } else {
+                        theme.surface
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.agent_terminal.selected_cli = cli;
+                            this.agent_terminal.last_error = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    )
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(if available {
+                                        theme.accent
+                                    } else {
+                                        theme.text_faint.opacity(0.45)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(if active {
+                                        theme.accent_text
+                                    } else if available {
+                                        theme.text
+                                    } else {
+                                        theme.text_faint
+                                    })
+                                    .child(label),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(theme.text_faint)
+                            .child(status_text),
+                    ),
+            );
+        }
+
+        let quick_links = div()
+            .w_full()
+            .pt(px(6.0))
+            .border_t_1()
+            .border_color(theme.border_subtle.opacity(0.6))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .child(
+                Button::new(
+                    "agent-empty-open-workshop",
+                    if is_ja {
+                        "AI ワークショップ"
+                    } else {
+                        "AI Workshop"
+                    },
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .icon(IconName::Sparkles)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_cli_workshop(window, cx);
+                })),
+            )
+            .child(
+                Button::new(
+                    "agent-empty-open-external",
+                    if is_ja {
+                        "外部アプリで開く"
+                    } else {
+                        "External Apps"
+                    },
+                )
+                .ghost()
+                .size(ControlSize::Small)
+                .icon_after(IconName::ChevronDown)
+                .on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, _, cx| {
+                        this.open_external_agent_menu(event.position(), is_ja);
+                        cx.notify();
+                    },
+                )),
+            );
+
         let mut card = div()
             .w_full()
             .max_w(px(360.0))
-            .p(px(14.0))
-            .rounded(px(8.0))
+            .flex_shrink_0()
+            .p(spacing.lg)
+            .rounded(shape.radius_lg)
             .bg(theme.surface_raised)
             .border_1()
             .border_color(theme.border_subtle)
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(spacing.md)
             .child(
                 div()
-                    .text_size(px(13.0))
-                    .text_color(theme.text)
-                    .child(heading),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(theme.text_muted)
-                    .child(description),
-            )
-            .child(
-                div()
-                    .id("agent-terminal-empty-start")
-                    .debug_selector(|| "agent-terminal-empty-start".to_owned())
-                    .px(px(12.0))
-                    .py(px(7.0))
-                    .rounded(px(6.0))
-                    .bg(theme.accent)
-                    .text_color(theme.text_on_accent)
-                    .text_size(px(12.0))
-                    .text_center()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.agent_terminal_launch(selected_cli, window, cx);
-                            cx.stop_propagation();
-                        }),
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(theme.atelier.typography.size_md)
+                            .font_weight(theme.atelier.typography.heading_weight)
+                            .text_color(theme.text)
+                            .child(heading),
                     )
-                    .child(start_btn),
-            );
+                    .child(
+                        div()
+                            .text_size(theme.atelier.typography.size_sm)
+                            .text_color(theme.text_muted)
+                            .child(description),
+                    ),
+            )
+            .child(cli_grid)
+            .child(
+                div()
+                    .w_full()
+                    .debug_selector(|| "agent-terminal-empty-start".to_owned())
+                    .child(
+                        Button::new("agent-terminal-empty-start", start_btn)
+                            .primary()
+                            .icon(IconName::Plus)
+                            .disabled(!selected_available)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.agent_terminal_launch(selected_cli, window, cx);
+                            })),
+                    ),
+            )
+            .child(quick_links);
 
         if installed_count == 0 {
             card = card.child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(theme.warning)
-                    .child(none_hint),
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(theme.warning)
+                            .child(none_hint),
+                    )
+                    .child(
+                        Button::new(
+                            "agent-empty-open-settings",
+                            if is_ja {
+                                "エージェント設定を開く"
+                            } else {
+                                "Open Agent Settings"
+                            },
+                        )
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .icon(IconName::Settings)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_settings_tab(SettingsTab::Agent, cx);
+                        })),
+                    ),
             );
         }
         if let Some(err) = last_error {
             card = card.child(
                 div()
                     .p(px(8.0))
-                    .rounded(px(4.0))
+                    .rounded(shape.radius_md)
                     .bg(theme.surface_sunken)
                     .text_size(px(11.0))
                     .text_color(theme.danger)
@@ -786,9 +991,12 @@ impl AurisApp {
         div()
             .id("agent-terminal-empty")
             .flex_1()
-            .size_full()
-            .p(px(16.0))
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .p(spacing.lg)
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
             .child(card)
@@ -1033,10 +1241,50 @@ impl AurisApp {
     }
 }
 
+/// Localizes PTY session-exit notices for the Agent panel footer.
+fn localize_exit_note(note: &str, is_ja: bool) -> String {
+    if !is_ja {
+        return note.to_owned();
+    }
+    if note == "Session ended" {
+        "セッションが終了しました".to_owned()
+    } else if let Some(rest) = note.strip_prefix("Session exited (") {
+        format!("セッション終了 ({rest}")
+    } else if let Some(rest) = note.strip_prefix("Session closed (") {
+        format!("接続が閉じられました ({rest}")
+    } else {
+        note.to_owned()
+    }
+}
+
+/// Computes a bounded width for one tab's `bounded_picker_label` so short tab labels stay compact
+/// while long UTF-8/Japanese titles ellipsize cleanly without widening the strip.
+fn estimate_tab_label_width(title: &str) -> Pixels {
+    let units: f32 = title
+        .chars()
+        .map(|ch| if ch.is_ascii() { 6.6 } else { 11.4 })
+        .sum();
+    px((units + 8.0).clamp(48.0, 148.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn exit_note_and_tab_label_width_behave_cleanly() {
+        assert_eq!(
+            localize_exit_note("Session ended", true),
+            "セッションが終了しました"
+        );
+        assert_eq!(localize_exit_note("Session ended", false), "Session ended");
+        assert!(estimate_tab_label_width("Codex #1") < px(100.0));
+        assert_eq!(
+            estimate_tab_label_width("非常に長い日本語のセッションタイトルが続く場合"),
+            px(148.0)
+        );
+    }
 
     #[gpui::test]
     fn terminal_tab_claims_keys_and_receives_context_and_dropped_paths(
