@@ -409,6 +409,8 @@ impl AurisApp {
     fn project_tab_label(&self) -> String {
         let label = if self.project_chooser.is_some() {
             self.t(Key::ChooseProject).to_string()
+        } else if self.agent_terminal.workshop.active && self.session.path().is_none() {
+            self.t(Key::WorkshopTitle).to_string()
         } else {
             self.opening_project
                 .as_deref()
@@ -510,7 +512,7 @@ mod tests {
         click("chooser-confirm", cx);
         start.read_with(cx, |view, _| {
             assert!(view.project_chooser.is_none());
-            assert!(view.panels.is_open(crate::dock::Panel::Agent));
+            assert!(view.agent_terminal.workshop.active);
             assert_eq!(view.project_window, window_id);
         });
         cx.cx.update(|cx| assert_eq!(project_window_count(cx), 1));

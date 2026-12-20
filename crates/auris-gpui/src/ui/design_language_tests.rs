@@ -81,10 +81,20 @@ mod tests {
             );
             assert!(cx.debug_bounds("chooser-motion").is_none());
         }
+        cx.update(|window, cx| {
+            app.update(cx, |this, cx| this.open_cli_workshop(window, cx));
+        });
+        paint(&app, cx);
+        let title = cx.debug_bounds("song-workshop-title").unwrap();
+        assert!((title.center().x - px(450.0)).abs() <= px(1.0));
+        // Back leads the bar, ahead of the title.
+        let back = cx.debug_bounds("song-back").unwrap();
+        assert!(back.right() <= title.left());
+        assert!(back.bottom() <= crate::titlebar::HEIGHT);
     }
 
     #[gpui::test]
-    fn choosing_ai_opens_the_editor_with_the_agent_panel(cx: &mut gpui::TestAppContext) {
+    fn choosing_ai_opens_the_cli_workshop_and_can_switch_to_editor(cx: &mut gpui::TestAppContext) {
         let (app, cx) = open(cx);
         cx.update(|window, cx| {
             app.update(cx, |this, cx| {
@@ -95,8 +105,15 @@ mod tests {
         paint(&app, cx);
         crate::harness::click("chooser-ai", cx);
         crate::harness::click("chooser-confirm", cx);
+        paint(&app, cx);
         app.read_with(cx, |this, _| {
             assert!(this.project_chooser.is_none());
+            assert!(this.agent_terminal.workshop.active);
+        });
+        crate::harness::click("workshop-open-editor", cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(!this.agent_terminal.workshop.active);
             assert!(this.panels.is_open(crate::dock::Panel::Agent));
         });
     }

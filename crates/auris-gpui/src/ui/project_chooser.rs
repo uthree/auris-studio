@@ -134,13 +134,18 @@ impl AurisApp {
                     self.open_project_window(path, cx);
                 }
             }
+            ChooserPage::New if chooser.ai => {
+                let return_to_editor = chooser.return_to_editor;
+                if return_to_editor {
+                    self.project_chooser = None;
+                    self.new_project_asking();
+                }
+                self.open_cli_workshop(window, cx);
+            }
             ChooserPage::New => {
-                let open_agent = chooser.ai;
                 let return_to_editor = chooser.return_to_editor;
                 self.project_chooser = None;
-                if open_agent {
-                    self.show_panel(crate::dock::Panel::Agent);
-                }
+                self.agent_terminal.workshop.active = false;
                 self.focus_pane(Pane::Arrangement, window);
                 if return_to_editor {
                     self.new_project_asking();

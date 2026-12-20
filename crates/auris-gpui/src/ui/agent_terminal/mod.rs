@@ -8,6 +8,9 @@
 mod input;
 mod pty;
 mod view;
+mod workshop;
+
+pub(crate) use workshop::WorkshopViewState;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -73,6 +76,8 @@ pub(crate) struct AgentTerminalState {
     pub(crate) last_error: Option<String>,
     /// Painted bounds of the terminal drop target for drag-and-drop path insertion.
     pub(crate) drop_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Full-window AI Workshop view state for this project tab.
+    pub(crate) workshop: WorkshopViewState,
 }
 
 impl Default for AgentTerminalState {
@@ -85,6 +90,7 @@ impl Default for AgentTerminalState {
             focused: false,
             last_error: None,
             drop_bounds: Rc::new(Cell::new(None)),
+            workshop: WorkshopViewState::default(),
         }
     }
 }
@@ -452,10 +458,39 @@ impl AurisApp {
                 );
         }
 
-        actions_row = actions_row.child(
+        let in_workshop = self.agent_terminal.workshop.active;
+        let workshop_label = if is_ja {
+            "ワークショップ"
+        } else {
+            "Workshop"
+        };
+        let mut right_group = div().ml_auto().flex().items_center().gap(px(4.0));
+        if !in_workshop {
+            right_group = right_group.child(
+                div()
+                    .id("agent-terminal-workshop")
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(theme.border_subtle)
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.open_cli_workshop(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(workshop_label),
+            );
+        }
+        right_group = right_group.child(
             div()
                 .id("agent-terminal-popout")
-                .ml_auto()
                 .px(px(7.0))
                 .py(px(2.0))
                 .rounded(px(4.0))
@@ -474,6 +509,7 @@ impl AurisApp {
                 )
                 .child(popout_label),
         );
+        actions_row = actions_row.child(right_group);
 
         div()
             .id("agent-terminal-toolbar")

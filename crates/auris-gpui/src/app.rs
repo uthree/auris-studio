@@ -2585,9 +2585,10 @@ impl AurisApp {
                 self.last_pane = Pane::Arrangement;
             }
         }
+        let terminal_visible =
+            self.panels.is_open(Panel::Agent) || self.agent_terminal.workshop.active;
         let terminal_had_focus_before_hide =
-            self.agent_terminal
-                .sync_focus(self.panels.is_open(Panel::Agent), window, cx);
+            self.agent_terminal.sync_focus(terminal_visible, window, cx);
         if terminal_had_focus_before_hide {
             window.focus(self.panes.handle(Pane::Arrangement));
         }
