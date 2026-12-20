@@ -768,11 +768,16 @@ mod tests {
     #[test]
     fn agent_pages_voicevox_styles_before_selecting_a_voice() {
         let root = tempfile::tempdir().unwrap();
-        let shelf = root.path().join("Voices");
+        let folder = if cfg!(target_os = "macos") {
+            root.path().canonicalize().unwrap()
+        } else {
+            root.path().to_owned()
+        };
+        let shelf = folder.join("Voices");
         std::fs::create_dir(&shelf).unwrap();
         let styles=(0..10).map(|i|json!({"name":format!("Style {i}"),"query_style_id":6000,"decode_style_id":3000+i})).collect::<Vec<_>>();
         std::fs::write(shelf.join("lead.voicevox.json"),json!({"format_version":1,"name":"Lead","url":"http://127.0.0.1:50021","styles":styles}).to_string()).unwrap();
-        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        let mut editor = Editor::open(&folder, SessionOptions::headless()).unwrap();
         let before = editor.session.project().clone();
         let active = AtomicBool::new(false);
         let mut list = |request: Value| {
