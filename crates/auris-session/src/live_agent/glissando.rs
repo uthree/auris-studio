@@ -237,6 +237,16 @@ impl Session {
             })
             .collect();
         let notes = line.notes();
+        let struck_pitches = notes.iter().fold(None, |range: Option<[u8; 2]>, note| {
+            Some(match range {
+                Some([low, high]) => [low.min(note.pitch), high.max(note.pitch)],
+                None => [note.pitch, note.pitch],
+            })
+        });
+        let struck_endpoints = notes
+            .first()
+            .zip(notes.last())
+            .map(|(first, last)| [first.pitch, last.pitch]);
         serde_json::json!({
             "glissando": line.id.0,
             "path": path,
@@ -245,7 +255,8 @@ impl Session {
             "velocity_end": line.velocity_end,
             "legato": line.legato,
             "notes": notes.len(),
-            "struck_pitches": notes.first().zip(notes.last()).map(|(first, last)| [first.pitch, last.pitch]),
+            "struck_pitches": struck_pitches,
+            "struck_endpoints": struck_endpoints,
         })
     }
 

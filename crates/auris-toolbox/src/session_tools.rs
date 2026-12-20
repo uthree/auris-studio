@@ -473,6 +473,7 @@ mod tests {
         );
         assert_eq!(line["steps"], json!([0, 2, 4, 5, 7, 9, 11]));
         assert_eq!(line["struck_pitches"], json!([60, 71]));
+        assert_eq!(line["struck_endpoints"], json!([60, 71]));
         assert!((line["velocity"].as_f64().unwrap() - 0.9).abs() < 1e-6);
         assert!((line["velocity_end"].as_f64().unwrap() - 0.5).abs() < 1e-6);
 
@@ -578,6 +579,40 @@ mod tests {
             }
         }));
         assert_eq!(fallback["line"]["steps"], json!([0, 2, 4, 6, 7, 9, 11]));
+
+        // Arched paths report the full struck [min, max] span in `struck_pitches` while
+        // keeping chronological [first, last] in `struck_endpoints`.
+        let arched = call(json!({
+            "project": path,
+            "clip": clip.0,
+            "expected_revision": rev(),
+            "operation": {
+                "kind": "write",
+                "path": [
+                    {"bar": 2, "beat": 1, "pitch": 54},
+                    {"bar": 2, "beat": 2.5, "pitch": 81},
+                    {"bar": 2, "beat": 4, "pitch": 76}
+                ],
+                "steps": "chord"
+            }
+        }));
+        assert_eq!(arched["line"]["struck_pitches"], json!([54, 81]));
+        assert_eq!(arched["line"]["struck_endpoints"], json!([54, 78]));
+
+        // Descending paths also keep `struck_pitches` ordered [low, high] and
+        // `struck_endpoints` in strike order [first, last].
+        let descending = call(json!({
+            "project": path,
+            "clip": clip.0,
+            "expected_revision": rev(),
+            "operation": {
+                "kind": "write",
+                "path": [{"bar": 1, "beat": 1, "pitch": 72}, {"bar": 1, "beat": 3, "pitch": 60}],
+                "steps": "white"
+            }
+        }));
+        assert_eq!(descending["line"]["struck_pitches"], json!([62, 72]));
+        assert_eq!(descending["line"]["struck_endpoints"], json!([72, 62]));
     }
 
     #[test]
