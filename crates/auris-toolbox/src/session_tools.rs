@@ -517,6 +517,70 @@ mod tests {
     }
 
     #[test]
+    fn glissando_chord_steps_follow_minor_dominants_and_fall_back_to_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Nocturne.auris");
+        let mut session = crate::headless().unwrap();
+        session.set_key(
+            Ticks::ZERO,
+            auris_session::prelude::MusicalKey::new(
+                auris_session::prelude::PitchClass::new(4),
+                auris_session::prelude::ScaleId::Minor,
+            ),
+        );
+        // Bar 2 (tick 3840) has V7 (B7: B D# F# A = [3, 6, 9, 11]); bar 1 has no chord written.
+        session.set_chord(
+            Ticks::from_beats(4.0),
+            auris_session::prelude::Numeral::parse("V7").unwrap(),
+        );
+        let track = session.add_default_instrument_track("Harp").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Harp", Ticks::ZERO, Ticks::from_beats(8.0))
+            .unwrap();
+        session.save(&path).unwrap();
+
+        let call = |args: Value| -> Value {
+            serde_json::from_str(
+                &crate::runtime::call_saved(&crate::ToolGroups::default(), "edit_glissando", args)
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let rev = || {
+            call(json!({"project":path,"clip":clip.0,"operation":{"kind":"read"}}))["revision"]
+                .clone()
+        };
+
+        // Over V7 in E minor, `steps: "chord"` strikes B7 chord tones (including D# leading tone).
+        let dominant = call(json!({
+            "project": path,
+            "clip": clip.0,
+            "expected_revision": rev(),
+            "operation": {
+                "kind": "write",
+                "path": [{"bar": 2, "beat": 1, "pitch": 59}, {"bar": 2, "beat": 3, "pitch": 71}],
+                "steps": "chord",
+                "legato": 3.0
+            }
+        }));
+        assert_eq!(dominant["line"]["steps"], json!([3, 6, 9, 11]));
+        assert_eq!(dominant["line"]["notes"], 4);
+
+        // Where no chord is written (bar 1), `steps: "chord"` falls back cleanly to E minor key.
+        let fallback = call(json!({
+            "project": path,
+            "clip": clip.0,
+            "expected_revision": rev(),
+            "operation": {
+                "kind": "write",
+                "path": [{"bar": 1, "beat": 1, "pitch": 60}, {"bar": 1, "beat": 3, "pitch": 72}],
+                "steps": "chord"
+            }
+        }));
+        assert_eq!(fallback["line"]["steps"], json!([0, 2, 4, 6, 7, 9, 11]));
+    }
+
+    #[test]
     fn a_glissando_outside_its_clip_or_on_a_drum_track_changes_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Refused.auris");

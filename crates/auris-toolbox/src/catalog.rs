@@ -411,7 +411,7 @@ pub mod tool_help {
             ]),
             "edit_glissando" => serde_json::json!([
                 {"project":project,"clip":2,"operation":{"kind":"read"}},
-                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","path":[{"bar":4,"beat":3,"pitch":84},{"bar":4,"beat":4.5,"pitch":60}],"steps":"white","velocity":0.8,"velocity_end":0.5}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","path":[{"bar":4,"beat":3,"pitch":84},{"bar":4,"beat":4.5,"pitch":60}],"steps":"chord","velocity":0.8,"velocity_end":0.5,"legato":3.0}},
                 {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","glissando":1,"steps":[0,2,4,7,9],"legato":2.0}},
                 {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"bake","glissando":1}}
             ]),

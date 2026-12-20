@@ -1976,10 +1976,15 @@ impl PianoRoll {
                     }
                 }))
         };
-        let key = line.path.first().map_or(PitchClasses::WHITE, |pt| {
-            PitchClasses::of_key(editor.harmony().key_at(editor.clip_start() + pt.at))
+        let (key, chord) = line.path.first().map_or((PitchClasses::WHITE, None), |pt| {
+            let position = editor.clip_start() + pt.at;
+            let harmony = editor.harmony();
+            (
+                PitchClasses::of_key(harmony.key_at(position)),
+                harmony.chord_at(position).map(PitchClasses::of_chord),
+            )
         });
-        let steps = row().children(step_choices(key).map(|(key, steps)| {
+        let steps = row().children(step_choices(key, chord).into_iter().map(|(key, steps)| {
             option(
                 key,
                 line.steps == steps,
