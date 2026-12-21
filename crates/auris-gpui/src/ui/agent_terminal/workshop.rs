@@ -27,12 +27,6 @@ use auris_agent::workshop::{
     Command as WorkshopCommand, ExternalCandidate, Preview, Snapshot, Workshop,
 };
 use auris_i18n::{Key, Language};
-use auris_session::external_mcp::{
-    default_antigravity_cli_settings_path, ensure_mcp_registered,
-    ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
-    resolve_codex_server_name, resolve_opencode_server_name,
-    write_antigravity_live_session_settings,
-};
 use auris_session::prelude::*;
 use auris_session::workshop::{Feedback, Store};
 use auris_session::{AgentPreferences, ExternalAgentApp, ReasoningEffort, SongIdea, WorkshopDraft};
@@ -41,14 +35,12 @@ use gpui::{
     Point, SharedString, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
+use super::cli_short_label;
 use super::pty::{PtySession, TerminalPalette};
 use super::view::TerminalView;
-use super::{EMBEDDED_CLI_AGENTS, cli_short_label, is_cli_available};
 use crate::app::{AurisApp, Pane};
 use crate::dock::Panel;
-use crate::external_agent::{
-    CliLaunchOptions, ConfiguredCliPaths, build_workshop_subagent_plan, cli_effort_choices,
-};
+use crate::external_agent::{cli_effort_choices, is_cli_available};
 use crate::settings_window::SettingsTab;
 use crate::ui::context_menu::{ContextMenu, MenuCommand, MenuEntry};
 use crate::ui::model_search::{ModelOption, cloud_notice, parse_model_list};
@@ -496,17 +488,11 @@ impl AurisApp {
         } else {
             "Subagent CLI"
         };
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
+        let paths = self.settings.agent.cli_paths();
         let selected = self.agent_terminal.selected_cli;
         let mut menu = ContextMenu::new(at, title);
-        for cli in EMBEDDED_CLI_AGENTS {
-            let available = is_cli_available(cli, paths);
+        for cli in ExternalAgentApp::subagent_apps() {
+            let available = is_cli_available(cli, &paths);
             let label = if available {
                 cli.display_name().to_string()
             } else if is_ja {
@@ -758,19 +744,12 @@ impl AurisApp {
     }
 
     fn resolve_workshop_cli(&self) -> ExternalAgentApp {
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        if is_cli_available(self.agent_terminal.selected_cli, paths) {
+        let paths = self.settings.agent.cli_paths();
+        if is_cli_available(self.agent_terminal.selected_cli, &paths) {
             self.agent_terminal.selected_cli
         } else {
-            EMBEDDED_CLI_AGENTS
-                .into_iter()
-                .find(|&cli| is_cli_available(cli, paths))
+            ExternalAgentApp::subagent_apps()
+                .find(|&cli| is_cli_available(cli, &paths))
                 .unwrap_or(self.agent_terminal.selected_cli)
         }
     }
@@ -789,52 +768,8 @@ impl AurisApp {
         std::fs::create_dir_all(&workspace_dir)
             .map_err(|error| format!("Could not prepare live workspace: {error}"))?;
 
-        let mcp_config_path = ensure_mcp_registered(cli).ok().map(|(path, _)| path);
-        let antigravity_settings = if cli == ExternalAgentApp::AntigravityCli {
-            let server_name = resolve_antigravity_server_name(mcp_config_path.as_deref());
-            let existing = default_antigravity_cli_settings_path();
-            write_antigravity_live_session_settings(
-                &workspace_dir,
-                existing.as_deref(),
-                &server_name,
-            )
-            .ok()
-        } else {
-            None
-        };
-        if cli == ExternalAgentApp::OpenCodeCli
-            && let Some(path) = mcp_config_path.as_deref()
-        {
-            let server_name = resolve_opencode_server_name(Some(path));
-            let _ = ensure_opencode_live_permissions_at(path, &server_name);
-        }
-        let codex_server = (cli == ExternalAgentApp::CodexCli)
-            .then(|| resolve_codex_server_name(mcp_config_path.as_deref()));
-
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        let claude_cfg = (cli == ExternalAgentApp::ClaudeCodeCli)
-            .then_some(mcp_config_path.as_deref())
-            .flatten();
-
         let prompt = build_candidate_cli_prompt(candidate, target_id);
-        let plan = build_workshop_subagent_plan(
-            cli,
-            paths,
-            CliLaunchOptions {
-                claude_mcp_config: claude_cfg,
-                antigravity_settings: antigravity_settings.as_deref(),
-                codex_server_name: codex_server.as_deref(),
-                effort: self.settings.agent.effort,
-            },
-            target_id,
-            prompt,
-        )?;
+        let plan = self.prepare_workshop_subagent_launch(cli, &workspace_dir, target_id, prompt)?;
 
         let session = Arc::new(PtySession::spawn_with_env(
             &plan.program,
@@ -2756,9 +2691,9 @@ impl AurisApp {
         let effort_label = self.composer_effort_button_label(subagent_cli, is_ja);
         let effort_tip = if !effort_supported {
             if is_ja {
-                "OpenCode CLI は独立した effort オプションを持たないため CLI 側の設定が使われます"
+                "この CLI は独立した effort オプションを持たないため CLI 側の設定が使われます"
             } else {
-                "OpenCode CLI uses its own model variant config instead of a standalone effort flag"
+                "This CLI uses its own model config instead of a standalone effort flag"
             }
         } else if is_ja {
             "作曲サブエージェントの推論レベル（ディレクターは中固定）"

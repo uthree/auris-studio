@@ -1,31 +1,30 @@
-//! Launch an external coding agent — either a desktop GUI app (Codex Desktop, Claude Desktop,
-//! Antigravity Desktop, OpenCode Desktop, T3 Code) or a CLI in a fresh terminal window (Codex
-//! CLI, Claude Code, Antigravity CLI, OpenCode CLI) — bound to the currently open Auris Studio
-//! project tab over `auris-mcp --live`.
+//! Launch an external coding agent — either a desktop GUI app or a CLI in a fresh terminal
+//! window — bound to the currently open Auris Studio project tab over `auris-mcp --live`.
+//!
+//! All agent-specific MCP registration, permission setup, CLI discovery, and command construction
+//! are delegated to [`atelier_bridge`] so adding a new coding agent in Atelier requires no code
+//! changes here.
 
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub(crate) use atelier_bridge::launcher::{
-    ConfiguredCliPaths, LaunchPlan, SubagentPlan as WorkshopSubagentPlan, find_antigravity_cli,
-    find_claude_cli, find_codex_launcher, find_opencode_cli, prepare_cli_launcher_files,
-    spawn_t3_code_thread, spawn_terminal_script,
+    ConfiguredCliPaths, InteractiveLaunchOptions, SubagentLaunchOptions,
+    prepare_cli_launcher_files, render_posix_script, render_powershell_script,
 };
-use atelier_bridge::launcher::{InteractiveLaunchOptions, SubagentLaunchOptions};
-#[cfg(test)]
-pub(crate) use atelier_bridge::launcher::{render_posix_script, render_powershell_script};
+pub(crate) use atelier_bridge::launcher::{
+    LaunchPlan, LaunchRequest, PreparedLaunch, SubagentPlan as WorkshopSubagentPlan,
+    SubagentRequest, is_cli_available, prepare_interactive_launch, prepare_subagent_launch,
+};
 use auris_i18n::{Key, Language};
-use auris_session::external_mcp::{
-    AURIS_LIVE_SERVER_NAME, LIVE_TOOL_SAFETY_CATALOG, McpRegistration,
-    default_antigravity_cli_settings_path, ensure_mcp_registered,
-    ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
-    resolve_codex_server_name, resolve_opencode_server_name,
-    write_antigravity_live_session_settings,
-};
 #[cfg(test)]
 use auris_session::external_mcp::{
-    ensure_mcp_registered_at, resolve_antigravity_mcp_config_path,
+    AURIS_LIVE_SERVER_NAME, ensure_mcp_registered_at, resolve_antigravity_mcp_config_path,
     resolve_opencode_mcp_config_path, resolve_t3_code_mcp_config_path,
     resolve_windows_claude_config_path,
+};
+use auris_session::external_mcp::{
+    LIVE_TOOL_SAFETY_CATALOG, McpRegistration, auris_mcp_server_spec, find_mcp_binary,
 };
 use auris_session::{ExternalAgentApp, ReasoningEffort};
 use gpui::{ClipboardItem, Context};
@@ -121,7 +120,7 @@ pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
 
 /// Effort choices exposed for each embedded/external CLI coding agent.
 pub(crate) fn cli_effort_choices(app: ExternalAgentApp) -> Vec<ReasoningEffort> {
-    atelier_bridge::launcher::cli_effort_choices(app.into())
+    atelier_bridge::launcher::cli_effort_choices(app)
         .iter()
         .copied()
         .map(Into::into)
@@ -133,10 +132,11 @@ pub(crate) fn effective_cli_effort(
     app: ExternalAgentApp,
     effort: ReasoningEffort,
 ) -> ReasoningEffort {
-    atelier_bridge::launcher::effective_cli_effort(app.into(), effort.into()).into()
+    atelier_bridge::launcher::effective_cli_effort(app, effort.into()).into()
 }
 
-/// Builds the launch plan for `app` targeting `ctx`.
+/// Builds the launch plan for `app` targeting `ctx` (used by deterministic unit tests).
+#[cfg(test)]
 pub(crate) fn build_launch_plan(
     app: ExternalAgentApp,
     ctx: &ExternalAgentContext,
@@ -156,7 +156,7 @@ pub(crate) fn build_launch_plan(
         window_title_suffix: Some(WINDOW_TITLE_SUFFIX),
     };
     atelier_bridge::launcher::build_launch_plan(
-        app.into(),
+        app,
         &ctx.workspace_dir,
         ctx.project_path.is_some(),
         &ctx.title,
@@ -166,46 +166,7 @@ pub(crate) fn build_launch_plan(
     )
 }
 
-/// Per-CLI MCP and reasoning options shared when constructing a CLI subagent invocation.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct CliLaunchOptions<'a> {
-    /// Path to Claude Code's MCP config file, when launching Claude Code.
-    pub(crate) claude_mcp_config: Option<&'a Path>,
-    /// Path to Antigravity's session-scoped live settings file, when launching Antigravity.
-    pub(crate) antigravity_settings: Option<&'a Path>,
-    /// Codex MCP server name (`auris-live`), when launching Codex.
-    pub(crate) codex_server_name: Option<&'a str>,
-    /// Requested composer reasoning effort (`Default` keeps the CLI's own default).
-    pub(crate) effort: ReasoningEffort,
-}
-
-/// Builds a non-interactive, single-task CLI invocation for an autonomous AI Workshop candidate
-/// subagent pinned to `target_id` (`workshop-c<id>`).
-pub(crate) fn build_workshop_subagent_plan(
-    app: ExternalAgentApp,
-    paths: ConfiguredCliPaths<'_>,
-    options: CliLaunchOptions<'_>,
-    target_id: &str,
-    prompt: String,
-) -> Result<WorkshopSubagentPlan, String> {
-    let subagent_options = SubagentLaunchOptions {
-        server_name: options.codex_server_name.unwrap_or(AURIS_LIVE_SERVER_NAME),
-        claude_mcp_config: options.claude_mcp_config,
-        antigravity_settings: options.antigravity_settings,
-        safety_catalog: LIVE_TOOL_SAFETY_CATALOG,
-        effort: options.effort.into(),
-        target_env_var: Some(WORKSHOP_TARGET_ENV_VAR),
-    };
-    atelier_bridge::launcher::build_subagent_plan(
-        app.into(),
-        paths,
-        subagent_options,
-        Some(target_id),
-        prompt,
-    )
-}
-
-/// Pure argument builder for [`build_workshop_subagent_plan`] (separated for deterministic testing).
+/// Pure argument builder for workshop subagent tests.
 #[cfg(test)]
 pub(crate) fn build_workshop_subagent_args(
     app: ExternalAgentApp,
@@ -224,12 +185,7 @@ pub(crate) fn build_workshop_subagent_args(
         effort: effort.into(),
         target_env_var: Some(WORKSHOP_TARGET_ENV_VAR),
     };
-    atelier_bridge::launcher::build_subagent_args(
-        app.into(),
-        subagent_options,
-        Some(target_id),
-        prompt,
-    )
+    atelier_bridge::launcher::build_subagent_args(app, subagent_options, Some(target_id), prompt)
 }
 
 #[cfg(test)]
@@ -269,6 +225,58 @@ impl AurisApp {
         }
     }
 
+    /// Prepares an interactive launch for `app` using Auris Studio's live MCP spec, tool safety
+    /// catalog, and configured CLI paths.
+    pub(crate) fn prepare_external_agent_launch(
+        &self,
+        app: ExternalAgentApp,
+        ctx: &ExternalAgentContext,
+        launch_dir: &Path,
+    ) -> Result<PreparedLaunch, String> {
+        let spec = auris_mcp_server_spec(find_mcp_binary());
+        let cli_paths = self.settings.agent.cli_paths();
+        prepare_interactive_launch(
+            app,
+            &LaunchRequest {
+                workspace_dir: &ctx.workspace_dir,
+                launch_dir,
+                has_saved_project: ctx.project_path.is_some(),
+                window_title: &ctx.title,
+                window_title_suffix: Some(WINDOW_TITLE_SUFFIX),
+                prompt: handoff_prompt(ctx),
+                server_spec: &spec,
+                safety_catalog: LIVE_TOOL_SAFETY_CATALOG,
+                cli_paths: &cli_paths,
+                effort: self.settings.agent.effort.into(),
+            },
+        )
+    }
+
+    /// Prepares a non-interactive workshop subagent invocation for `app` pinned to `target_id`.
+    pub(crate) fn prepare_workshop_subagent_launch(
+        &self,
+        app: ExternalAgentApp,
+        launch_dir: &Path,
+        target_id: &str,
+        prompt: String,
+    ) -> Result<WorkshopSubagentPlan, String> {
+        let spec = auris_mcp_server_spec(find_mcp_binary());
+        let cli_paths = self.settings.agent.cli_paths();
+        prepare_subagent_launch(
+            app,
+            &SubagentRequest {
+                launch_dir,
+                server_spec: &spec,
+                safety_catalog: LIVE_TOOL_SAFETY_CATALOG,
+                cli_paths: &cli_paths,
+                effort: self.settings.agent.effort.into(),
+                target_env_var: Some(WORKSHOP_TARGET_ENV_VAR),
+                target_id: Some(target_id),
+                prompt,
+            },
+        )
+    }
+
     /// Opens the requested external coding agent (GUI desktop app or CLI terminal window) in a
     /// new thread bound to this open Auris Studio tab over `auris-mcp --live`.
     pub(crate) fn open_in_external_agent(&mut self, app: ExternalAgentApp, cx: &mut Context<Self>) {
@@ -280,70 +288,9 @@ impl AurisApp {
             );
         }
 
-        let (mcp_config_path, mcp_status) = match ensure_mcp_registered(app) {
-            Ok((path, status)) => (Some(path), Some(status)),
-            Err(error) => {
-                log::warn!(
-                    "Could not auto-register auris-live MCP for {}: {error}",
-                    app.display_name()
-                );
-                (None, None)
-            }
-        };
-
         let launch_dir = auris_session::config_dir().join("live-workspace");
-        let antigravity_settings = if app == ExternalAgentApp::AntigravityCli {
-            let server_name = resolve_antigravity_server_name(mcp_config_path.as_deref());
-            let existing = default_antigravity_cli_settings_path();
-            match write_antigravity_live_session_settings(
-                &launch_dir,
-                existing.as_deref(),
-                &server_name,
-            ) {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    log::warn!("Could not write Antigravity CLI session settings: {error}");
-                    None
-                }
-            }
-        } else {
-            None
-        };
-
-        if matches!(
-            app,
-            ExternalAgentApp::OpenCodeDesktop | ExternalAgentApp::OpenCodeCli
-        ) && let Some(path) = mcp_config_path.as_deref()
-        {
-            let server_name = resolve_opencode_server_name(Some(path));
-            if let Err(error) = ensure_opencode_live_permissions_at(path, &server_name) {
-                log::warn!("Could not update OpenCode live permissions: {error}");
-            }
-        }
-
-        let codex_server = (app == ExternalAgentApp::CodexCli)
-            .then(|| resolve_codex_server_name(mcp_config_path.as_deref()));
-
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        let claude_cfg = (app == ExternalAgentApp::ClaudeCodeCli)
-            .then_some(mcp_config_path.as_deref())
-            .flatten();
-        let plan = match build_launch_plan(
-            app,
-            &ctx,
-            paths,
-            claude_cfg,
-            antigravity_settings.as_deref(),
-            codex_server.as_deref(),
-            self.settings.agent.effort,
-        ) {
-            Ok(plan) => plan,
+        let prepared = match self.prepare_external_agent_launch(app, &ctx, &launch_dir) {
+            Ok(prepared) => prepared,
             Err(error) => {
                 self.set_failed_status(
                     self.t(Key::ExternalAgentOpenFailed)
@@ -354,49 +301,25 @@ impl AurisApp {
                 return;
             }
         };
+        for warning in &prepared.warnings {
+            log::warn!("{warning}");
+        }
 
-        let launch_result: Result<(), String> = match plan {
-            LaunchPlan::OpenUrl {
-                url,
-                clipboard_prompt,
-            } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt));
-                cx.open_url(&url);
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            prepared.plan.clipboard_prompt().to_owned(),
+        ));
+        let launch_result: Result<(), String> = match &prepared.plan {
+            LaunchPlan::OpenUrl { url, .. } => {
+                cx.open_url(url);
                 Ok(())
             }
-            LaunchPlan::LaunchT3Code {
-                program,
-                workspace_dir,
-                project_title,
-                clipboard_prompt,
-            } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt.clone()));
-                spawn_t3_code_thread(program, workspace_dir, project_title, clipboard_prompt)
-            }
-            LaunchPlan::SpawnTerminal {
-                slug,
-                program,
-                args_before_prompt,
-                workspace_dir,
-                clipboard_prompt,
-            } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(clipboard_prompt.clone()));
-                prepare_cli_launcher_files(
-                    &launch_dir,
-                    slug,
-                    &workspace_dir,
-                    &program,
-                    &args_before_prompt,
-                    &clipboard_prompt,
-                )
-                .and_then(|script| spawn_terminal_script(&workspace_dir, &script))
-            }
+            _ => prepared.plan.execute(&launch_dir),
         };
 
         match launch_result {
             Ok(()) => {
                 let key = if matches!(
-                    mcp_status,
+                    prepared.mcp_registration,
                     Some(McpRegistration::Registered | McpRegistration::Updated)
                 ) {
                     Key::ExternalAgentOpenedMcpAdded
