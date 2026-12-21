@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use auris_agent::live_bridge::{
     BridgeCommandOutput, BridgeEndpoint, BridgeErrorCode, BridgePayload, BridgeRequest,
-    BridgeResponse, LiveEditorContext, LiveWindowInfo, PROTOCOL_VERSION, ProjectAction,
-    REQUEST_TIMEOUT, TransportAction, WireRequest, constant_time_eq, is_panel_only_tool,
-    read_json_line, write_json_line,
+    BridgeResponse, LiveEditorContext, LiveWindowInfo, PRESENCE_TTL, PROTOCOL_VERSION,
+    ProjectAction, REQUEST_TIMEOUT, TransportAction, WireRequest, constant_time_eq,
+    is_panel_only_tool, read_json_line, write_json_line,
 };
 use auris_i18n::Key;
 use auris_session::agent_policy::{Decision, Operation};
@@ -37,6 +37,27 @@ const DRAG_WAIT_LIMIT: Duration = Duration::from_secs(2);
 /// Idle window after the last external MCP tool call before sealing the grouped agent request
 /// (and recording its single post-agent version in version history).
 const MCP_BURST_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Brief window after any external MCP tool call during which the status bar shows active state.
+const MCP_ACTIVE_INDICATOR_WINDOW: Duration = Duration::from_secs(2);
+
+/// Presence record for one connected `auris-mcp --live` client process.
+struct ConnectedMcpClient {
+    client_name: Option<String>,
+    pid: Option<u32>,
+    pinned_target: Option<String>,
+    last_seen: Instant,
+}
+
+/// Snapshot of external `auris-live` MCP client presence for the status bar indicator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiveMcpIndicator {
+    /// Deduplicated display names of connected external MCP clients.
+    pub(crate) client_names: Vec<String>,
+    /// Total number of connected external MCP client processes.
+    pub(crate) client_count: usize,
+    /// Whether an external MCP request is currently running or recently active.
+    pub(crate) active: bool,
+}
 
 /// Tracks one open external MCP editing burst on a project window so dozens of consecutive tool
 /// calls in one agent turn share a single `BeforeAgent` / `Agent` version pair and Undo group.
@@ -109,6 +130,9 @@ struct LiveBridgeState {
     incoming: Receiver<IncomingCall>,
     pending: Vec<PendingWork>,
     bursts: std::collections::HashMap<EntityId, ActiveMcpBurst>,
+    clients: std::collections::BTreeMap<String, ConnectedMcpClient>,
+    last_tool_activity: Option<Instant>,
+    last_indicator: Option<LiveMcpIndicator>,
     shutdown: Arc<AtomicBool>,
     endpoint: BridgeEndpoint,
     endpoint_path: PathBuf,
@@ -163,6 +187,9 @@ impl LiveBridgeState {
         for work in self.pending.drain(..) {
             work.cancel_and_fail("Auris Studio is shutting down");
         }
+        self.clients.clear();
+        self.last_tool_activity = None;
+        self.last_indicator = None;
         self.endpoint.remove_if_owned(&self.endpoint_path);
     }
 }
@@ -224,6 +251,9 @@ pub(crate) fn install_at(endpoint_path: PathBuf, cx: &mut App) -> Result<BridgeE
         incoming: rx,
         pending: Vec::new(),
         bursts: std::collections::HashMap::new(),
+        clients: std::collections::BTreeMap::new(),
+        last_tool_activity: None,
+        last_indicator: None,
         shutdown,
         endpoint: endpoint.clone(),
         endpoint_path,
@@ -427,6 +457,100 @@ fn poll_mcp_bursts(cx: &mut App) {
     }
 }
 
+/// Returns the current external `auris-live` MCP connection indicator state, or `None` when no
+/// external client is connected or active.
+pub(crate) fn indicator_state(cx: &App) -> Option<LiveMcpIndicator> {
+    if !cx.has_global::<LiveBridgeState>() {
+        return None;
+    }
+    compute_indicator(cx.global::<LiveBridgeState>(), Instant::now())
+}
+
+fn is_workshop_target(target: Option<&str>) -> bool {
+    target
+        .map(str::trim)
+        .is_some_and(|t| t.starts_with("workshop-"))
+}
+
+/// Normalizes an MCP `clientInfo` name into a compact, human-readable label.
+pub(crate) fn friendly_mcp_client_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "claude-ai" | "claude-desktop" | "claude desktop" => "Claude Desktop".to_string(),
+        "claude-code" | "claude code" => "Claude Code".to_string(),
+        "codex" | "codex-desktop" | "codex-cli" | "openai-codex" => "Codex".to_string(),
+        "t3-code" | "t3" | "t3 code" => "T3 Code".to_string(),
+        "antigravity" | "agy" | "antigravity-acp" => "Antigravity".to_string(),
+        "opencode" | "open-code" => "OpenCode".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn compute_indicator(state: &LiveBridgeState, now: Instant) -> Option<LiveMcpIndicator> {
+    let mut client_count = 0usize;
+    let mut client_names = Vec::new();
+    for client in state.clients.values() {
+        if is_workshop_target(client.pinned_target.as_deref()) {
+            continue;
+        }
+        if now.duration_since(client.last_seen) >= PRESENCE_TTL {
+            continue;
+        }
+        client_count += 1;
+        if let Some(raw_name) = client.client_name.as_deref() {
+            let friendly = friendly_mcp_client_name(raw_name);
+            if !friendly.is_empty() && !client_names.contains(&friendly) {
+                client_names.push(friendly);
+            }
+        }
+    }
+    let active = !state.pending.is_empty()
+        || !state.bursts.is_empty()
+        || state
+            .last_tool_activity
+            .is_some_and(|last| now.duration_since(last) < MCP_ACTIVE_INDICATOR_WINDOW);
+    if client_count == 0 && !active {
+        return None;
+    }
+    Some(LiveMcpIndicator {
+        client_names,
+        client_count,
+        active,
+    })
+}
+
+fn record_external_tool_activity(target: Option<&str>, cx: &mut App) {
+    if is_workshop_target(target) || !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    cx.global_mut::<LiveBridgeState>().last_tool_activity = Some(Instant::now());
+}
+
+fn refresh_indicator_and_notify(cx: &mut App) {
+    if !cx.has_global::<LiveBridgeState>() {
+        return;
+    }
+    let now = Instant::now();
+    let changed = {
+        let state = cx.global_mut::<LiveBridgeState>();
+        state
+            .clients
+            .retain(|_, client| now.duration_since(client.last_seen) < PRESENCE_TTL);
+        let next = compute_indicator(state, now);
+        if state.last_indicator != next {
+            state.last_indicator = next;
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        for (entity, _) in crate::project_windows::open_projects_with_active(cx) {
+            entity.update(cx, |_, cx| cx.notify());
+        }
+    }
+}
+
 /// Drains one round of pending worker completions and incoming loopback calls on the GPUI thread.
 pub(crate) fn poll(cx: &mut App) {
     if !cx.has_global::<LiveBridgeState>() {
@@ -460,6 +584,7 @@ pub(crate) fn poll(cx: &mut App) {
             .extend(still_pending);
     }
     poll_mcp_bursts(cx);
+    refresh_indicator_and_notify(cx);
 }
 
 fn accept_loop(
@@ -742,7 +867,51 @@ fn handle_request(
             }));
             None
         }
+        BridgeRequest::Heartbeat {
+            client_id,
+            client_name,
+            pid,
+            pinned_target,
+        } => {
+            if cx.has_global::<LiveBridgeState>() {
+                let state = cx.global_mut::<LiveBridgeState>();
+                let normalized_name = client_name
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let entry = state
+                    .clients
+                    .entry(client_id)
+                    .or_insert_with(|| ConnectedMcpClient {
+                        client_name: None,
+                        pid,
+                        pinned_target: pinned_target.clone(),
+                        last_seen: Instant::now(),
+                    });
+                if normalized_name.is_some() {
+                    entry.client_name = normalized_name;
+                }
+                if pid.is_some() {
+                    entry.pid = pid;
+                }
+                if pinned_target.is_some() {
+                    entry.pinned_target = pinned_target;
+                }
+                entry.last_seen = Instant::now();
+            }
+            let _ = reply.send(BridgeResponse::ok(BridgePayload::Ack));
+            None
+        }
+        BridgeRequest::Disconnect { client_id } => {
+            if cx.has_global::<LiveBridgeState>() {
+                cx.global_mut::<LiveBridgeState>()
+                    .clients
+                    .remove(&client_id);
+            }
+            let _ = reply.send(BridgeResponse::ok(BridgePayload::Ack));
+            None
+        }
         BridgeRequest::ListWindows => {
+            record_external_tool_activity(None, cx);
             let windows = crate::project_windows::open_projects_with_active(cx)
                 .into_iter()
                 .map(|(entity, active)| project_info(&entity, active, cx))
@@ -750,38 +919,46 @@ fn handle_request(
             let _ = reply.send(BridgeResponse::ok(BridgePayload::Windows { windows }));
             None
         }
-        BridgeRequest::FocusWindow { target } => match resolve_target(target.as_deref(), cx) {
-            Ok((entity, _active)) => {
-                crate::project_windows::activate(&entity, cx);
-                let windows = crate::project_windows::open_projects_with_active(cx)
-                    .into_iter()
-                    .map(|(item, active)| project_info(&item, active, cx))
-                    .collect();
-                let _ = reply.send(BridgeResponse::ok(BridgePayload::Windows { windows }));
-                None
+        BridgeRequest::FocusWindow { target } => {
+            record_external_tool_activity(target.as_deref(), cx);
+            match resolve_target(target.as_deref(), cx) {
+                Ok((entity, _active)) => {
+                    crate::project_windows::activate(&entity, cx);
+                    let windows = crate::project_windows::open_projects_with_active(cx)
+                        .into_iter()
+                        .map(|(item, active)| project_info(&item, active, cx))
+                        .collect();
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Windows { windows }));
+                    None
+                }
+                Err((code, message)) => {
+                    let _ = reply.send(BridgeResponse::err(code, message));
+                    None
+                }
             }
-            Err((code, message)) => {
-                let _ = reply.send(BridgeResponse::err(code, message));
-                None
-            }
-        },
+        }
         BridgeRequest::Project { target, action } => {
+            record_external_tool_activity(target.as_deref(), cx);
             let response = handle_project_action(target.as_deref(), action, cx);
             let _ = reply.send(response);
             None
         }
-        BridgeRequest::GetContext { target } => match resolve_target(target.as_deref(), cx) {
-            Ok((entity, active)) => {
-                let context = project_context(&entity, active, cx);
-                let _ = reply.send(BridgeResponse::ok(BridgePayload::Context { context }));
-                None
+        BridgeRequest::GetContext { target } => {
+            record_external_tool_activity(target.as_deref(), cx);
+            match resolve_target(target.as_deref(), cx) {
+                Ok((entity, active)) => {
+                    let context = project_context(&entity, active, cx);
+                    let _ = reply.send(BridgeResponse::ok(BridgePayload::Context { context }));
+                    None
+                }
+                Err((code, message)) => {
+                    let _ = reply.send(BridgeResponse::err(code, message));
+                    None
+                }
             }
-            Err((code, message)) => {
-                let _ = reply.send(BridgeResponse::err(code, message));
-                None
-            }
-        },
+        }
         BridgeRequest::Transport { target, action } => {
+            record_external_tool_activity(target.as_deref(), cx);
             let (entity, active) = match resolve_target(target.as_deref(), cx) {
                 Ok(found) => found,
                 Err((code, message)) => {
@@ -853,6 +1030,7 @@ fn handle_request(
             None
         }
         BridgeRequest::ExecuteCommand { target, command } => {
+            record_external_tool_activity(target.as_deref(), cx);
             dispatch_command(target, command, reply, None, cx)
         }
     }
@@ -2154,6 +2332,94 @@ mod tests {
             ]
         );
         assert_eq!(versions[2].summary.tracks.added, 4);
+
+        cx.update(shutdown);
+        assert!(!endpoint_file.exists());
+    }
+
+    #[gpui::test]
+    fn live_bridge_tracks_external_mcp_presence_and_ignores_workshop_targets(
+        cx: &mut TestAppContext,
+    ) {
+        let (_app, cx_win) = crate::harness::open(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint_file = dir.path().join("live-bridge-presence.json");
+        let _endpoint = cx_win.update(|_, cx| install_at(endpoint_file.clone(), cx).unwrap());
+        let client = BridgeClient::with_endpoint_file(endpoint_file.clone());
+
+        assert_eq!(cx.read(indicator_state), None);
+
+        // Workshop subagents pinned to `workshop-*` should not trigger the external agent badge.
+        let ack = drive_bridge_call(
+            &client,
+            BridgeRequest::Heartbeat {
+                client_id: "workshop-agent".into(),
+                client_name: Some("codex".into()),
+                pid: Some(100),
+                pinned_target: Some("workshop-c1".into()),
+            },
+            cx,
+        )
+        .unwrap();
+        assert_eq!(ack, BridgePayload::Ack);
+        assert_eq!(cx.read(indicator_state), None);
+
+        // An external GUI agent connects via auris-live MCP.
+        drive_bridge_call(
+            &client,
+            BridgeRequest::Heartbeat {
+                client_id: "gui-1".into(),
+                client_name: Some("claude-ai".into()),
+                pid: Some(200),
+                pinned_target: None,
+            },
+            cx,
+        )
+        .unwrap();
+        assert_eq!(
+            cx.read(indicator_state),
+            Some(LiveMcpIndicator {
+                client_names: vec!["Claude Desktop".into()],
+                client_count: 1,
+                active: false,
+            })
+        );
+
+        // A second external client connects.
+        drive_bridge_call(
+            &client,
+            BridgeRequest::Heartbeat {
+                client_id: "gui-2".into(),
+                client_name: Some("t3-code".into()),
+                pid: Some(201),
+                pinned_target: None,
+            },
+            cx,
+        )
+        .unwrap();
+        let two = cx.read(indicator_state).unwrap();
+        assert_eq!(two.client_count, 2);
+        assert_eq!(two.client_names, vec!["Claude Desktop", "T3 Code"]);
+        assert!(!two.active);
+
+        // Disconnecting both clears the indicator immediately.
+        drive_bridge_call(
+            &client,
+            BridgeRequest::Disconnect {
+                client_id: "gui-1".into(),
+            },
+            cx,
+        )
+        .unwrap();
+        drive_bridge_call(
+            &client,
+            BridgeRequest::Disconnect {
+                client_id: "gui-2".into(),
+            },
+            cx,
+        )
+        .unwrap();
+        assert_eq!(cx.read(indicator_state), None);
 
         cx.update(shutdown);
         assert!(!endpoint_file.exists());

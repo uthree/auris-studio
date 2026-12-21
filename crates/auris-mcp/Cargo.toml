@@ -25,7 +25,7 @@ env_logger.workspace = true
 log.workspace = true
 serde_json.workspace = true
 rmcp = { version = "3.5.1", features = ["server", "macros", "transport-io"] }
-tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true
