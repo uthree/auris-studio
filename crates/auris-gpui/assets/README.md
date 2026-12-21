@@ -16,7 +16,7 @@ The native formats are checked in so ordinary builds need no image-conversion to
   at its top-left corner on Windows and Linux (`TitleBar::app_icon`; macOS leaves it out). It is
   Atelier's `assets/app-icons/auris-studio/title-bar.png`, copied unchanged.
 
-The generated source and size-specific exports are kept in the design-language repository. The
+The generated source and size-specific exports are kept in the Atelier repository. The
 release workflow draws the icon again for the tag being released with Atelier's app-icon action and
 puts that `.icns` and `.ico` in place of these committed development files before it builds, so the
 version in the corner is always the release's own. The redistributed canonical files are covered by the upstream Apache-2.0 text in

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Derived from uthree/design-language, revision a3c5f69e1db8d19e7c70bf427250473c77208055 (#57).
-# Source: https://github.com/uthree/design-language/blob/a3c5f69e1db8d19e7c70bf427250473c77208055/skills/atelier-gpui/tools/check-adoption.sh
+# Derived from uthree/atelier, revision a3c5f69e1db8d19e7c70bf427250473c77208055 (#57).
+# Source: https://github.com/uthree/atelier/blob/a3c5f69e1db8d19e7c70bf427250473c77208055/skills/atelier-gpui/tools/check-adoption.sh
 # Find workarounds an application no longer needs once it builds on Atelier, so new code does
 # not copy old code that predates a feature. Run it from the application's repository, or in
 # its CI:

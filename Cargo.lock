@@ -648,7 +648,7 @@ dependencies = [
 [[package]]
 name = "atelier"
 version = "0.4.0"
-source = "git+https://github.com/uthree/design-language?rev=41c500df22d80229067520eb4b0b3e451ab36c95#41c500df22d80229067520eb4b0b3e451ab36c95"
+source = "git+https://github.com/uthree/atelier?rev=41c500df22d80229067520eb4b0b3e451ab36c95#41c500df22d80229067520eb4b0b3e451ab36c95"
 dependencies = [
  "gpui",
  "image",
@@ -663,7 +663,7 @@ dependencies = [
 [[package]]
 name = "atelier-i18n"
 version = "0.4.0"
-source = "git+https://github.com/uthree/design-language?tag=v0.4.0#8b2caa40aa9ef771052d8a72cfaeeed1ddc319f8"
+source = "git+https://github.com/uthree/atelier?tag=v0.4.0#8b2caa40aa9ef771052d8a72cfaeeed1ddc319f8"
 dependencies = [
  "objc2-foundation",
  "toml 0.8.23",

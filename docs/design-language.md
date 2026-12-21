@@ -1,6 +1,6 @@
 # Design language integration
 
-Auris Studio uses the Atelier design language from `uthree/design-language`, pinned in
+Auris Studio uses the Atelier design language from `uthree/atelier`, pinned in
 `crates/auris-gpui/Cargo.toml` to revision
 `b584b128658858fdd7917e003271dd35dadfd279`. The application selects Atelier's Glass direction and
 adapts its existing `Theme` through the `Theme::atelier` field, `Theme::install`, and

@@ -5,13 +5,13 @@
 #
 # The page itself lives in `site/`. The screenshots and the application icon are taken from the
 # places the README and the application already read them, so the site cannot drift from them,
-# and the Atelier web kit is fetched at a pinned revision of uthree/design-language rather than
+# and the Atelier web kit is fetched at a pinned revision of uthree/atelier rather than
 # copied into this repository. Serve the result with any static server:
 #
 #   python3 -m http.server --directory target/site
 set -euo pipefail
 
-# The revision of uthree/design-language whose `web/atelier` kit the page is drawn with. The
+# The revision of uthree/atelier whose `web/atelier` kit the page is drawn with. The
 # application pins an older revision in crates/auris-gpui/Cargo.toml; the web kit is newer than
 # that pin, and the two are moved independently.
 ATELIER_REV="71ca5b3917995dad5a091fa091bc7c78ac133e4f"
@@ -36,7 +36,7 @@ cp "$root"/docs/screenshots/readme/*.png "$out/screenshots/"
 cp "$root/crates/auris-gpui/assets/auris-studio.svg" "$out/icon.svg"
 cp "$root/crates/auris-gpui/assets/auris-studio.png" "$out/icon.png"
 
-base="https://raw.githubusercontent.com/uthree/design-language/$ATELIER_REV"
+base="https://raw.githubusercontent.com/uthree/atelier/$ATELIER_REV"
 for file in "${ATELIER_FILES[@]}"; do
   curl --fail --silent --show-error --location --retry 3 \
     "$base/web/atelier/$file" -o "$out/atelier/$file"
