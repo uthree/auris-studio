@@ -14,10 +14,10 @@ serde = { workspace = true, features = ["derive"] }
 
 # The table itself lives in `locales/`, one TOML file per language; atelier-i18n's generator turns
 # it into Rust at build time and its runtime half asks the system which language to show.
-atelier-i18n = { git = "https://github.com/uthree/design-language", tag = "v0.4.0" }
+atelier-i18n = { git = "https://github.com/uthree/atelier", tag = "v0.4.0" }
 
 [build-dependencies]
-atelier-i18n = { git = "https://github.com/uthree/design-language", tag = "v0.4.0", features = ["build"] }
+atelier-i18n = { git = "https://github.com/uthree/atelier", tag = "v0.4.0", features = ["build"] }
 
 [dev-dependencies]
 serde_json.workspace = true

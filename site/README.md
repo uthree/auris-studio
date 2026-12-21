@@ -2,7 +2,7 @@
 
 The page published at <https://uthree.github.io/auris-studio/> by
 `.github/workflows/pages.yml`. It is plain HTML, CSS and an ES module with no build step, drawn
-with the [Atelier](https://github.com/uthree/design-language) web kit so that it follows the
+with the [Atelier](https://github.com/uthree/atelier) web kit so that it follows the
 application's Glass themes.
 
 `tools/site/build.sh` assembles it: this directory, the README screenshots from

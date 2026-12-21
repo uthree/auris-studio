@@ -49,7 +49,7 @@ jobs:
 
       - name: Draw
         id: draw
-        uses: uthree/design-language/.github/actions/app-icon@a3c5f69e1db8d19e7c70bf427250473c77208055
+        uses: uthree/atelier/.github/actions/app-icon@a3c5f69e1db8d19e7c70bf427250473c77208055
         with:
           slug: auris-studio
           version: ${{ env.RELEASE_NAME }}
