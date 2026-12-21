@@ -277,26 +277,25 @@ impl AurisApp {
         let shortcut = self.keystroke_for(panel.command());
 
         let id = ("panel-switch", panel as usize);
-        let command = atelier::Button::icon_only(id, panel.icon().source());
+        let mut switch =
+            atelier::workspace::DockSwitch::new(id, panel.icon().source(), tooltip_label)
+                .active(open)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if open_problems {
+                        this.lint.tab = crate::ui::lint::LogTab::Problems;
+                    }
+                    this.toggle_panel(panel);
+                    cx.notify();
+                }));
+        if !shortcut.is_empty() {
+            switch = switch.shortcut(shortcut);
+        }
         div()
             .id(("panel-switch-frame", panel as usize))
             .relative()
             .flex()
             .flex_shrink_0()
-            .child(
-                command
-                    .ghost()
-                    .size(atelier::ControlSize::Small)
-                    .radius(theme.atelier.shape.radius_sm)
-                    .selected(open)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if open_problems {
-                            this.lint.tab = crate::ui::lint::LogTab::Problems;
-                        }
-                        this.toggle_panel(panel);
-                        cx.notify();
-                    })),
-            )
+            .child(atelier::workspace::DockSwitches::new().switch(switch))
             .when(agent_running, |switch| {
                 switch.child(
                     div()
@@ -332,7 +331,6 @@ impl AurisApp {
                         .child("!"),
                 )
             })
-            .tooltip(crate::ui::tooltip::tip_with_keys(tooltip_label, shortcut))
             // Where a panel is moved from. The switch is the one part of a hidden panel that is
             // still on screen, so it is the only thing a "put that over there" can be aimed at.
             .on_mouse_down(
