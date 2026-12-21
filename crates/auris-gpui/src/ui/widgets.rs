@@ -47,7 +47,7 @@ pub enum ButtonStyle {
     Ghost,
 }
 
-pub use super::track_latch::Latch;
+pub use atelier::timeline::Latch;
 
 /// Whether a shared button is actionable, including its latched appearance when available.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -5,19 +5,24 @@
 //! random per-instance bearer token to `live-bridge.json`, and drains incoming calls on the
 //! GPUI foreground thread so every edit is an ordinary Undo step with immediate UI redraw.
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use std::net::TcpStream;
+
+use atelier_bridge::presence::{PresenceSnapshot, PresenceTracker};
+use atelier_bridge::wire::{LoopbackServer, LoopbackServerConfig};
 use auris_agent::live_bridge::{
     BridgeCommandOutput, BridgeEndpoint, BridgeErrorCode, BridgePayload, BridgeRequest,
-    BridgeResponse, LiveEditorContext, LiveWindowInfo, PRESENCE_TTL, PROTOCOL_VERSION,
-    ProjectAction, REQUEST_TIMEOUT, TransportAction, WireRequest, constant_time_eq,
-    is_panel_only_tool, read_json_line, write_json_line,
+    BridgeResponse, LiveEditorContext, LiveWindowInfo, ProjectAction, REQUEST_TIMEOUT,
+    TransportAction, default_bridge_path, is_panel_only_tool,
 };
+#[cfg(test)]
+use auris_agent::live_bridge::{WireRequest, read_json_line, write_json_line};
 use auris_i18n::Key;
 use auris_session::agent_policy::{Decision, Operation};
 use auris_session::live_agent::{AgentJob, AgentResult, AgentStep, Command};
@@ -37,27 +42,9 @@ const DRAG_WAIT_LIMIT: Duration = Duration::from_secs(2);
 /// Idle window after the last external MCP tool call before sealing the grouped agent request
 /// (and recording its single post-agent version in version history).
 const MCP_BURST_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Brief window after any external MCP tool call during which the status bar shows active state.
-const MCP_ACTIVE_INDICATOR_WINDOW: Duration = Duration::from_secs(2);
-
-/// Presence record for one connected `auris-mcp --live` client process.
-struct ConnectedMcpClient {
-    client_name: Option<String>,
-    pid: Option<u32>,
-    pinned_target: Option<String>,
-    last_seen: Instant,
-}
 
 /// Snapshot of external `auris-live` MCP client presence for the status bar indicator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct LiveMcpIndicator {
-    /// Deduplicated display names of connected external MCP clients.
-    pub(crate) client_names: Vec<String>,
-    /// Total number of connected external MCP client processes.
-    pub(crate) client_count: usize,
-    /// Whether an external MCP request is currently running or recently active.
-    pub(crate) active: bool,
-}
+pub(crate) type LiveMcpIndicator = PresenceSnapshot;
 
 /// Tracks one open external MCP editing burst on a project window so dozens of consecutive tool
 /// calls in one agent turn share a single `BeforeAgent` / `Agent` version pair and Undo group.
@@ -66,11 +53,6 @@ struct ActiveMcpBurst {
     last_activity: Instant,
     last_revision: u64,
     in_flight_jobs: usize,
-}
-
-struct IncomingCall {
-    request: BridgeRequest,
-    reply: SyncSender<BridgeResponse>,
 }
 
 enum PendingWork {
@@ -127,17 +109,10 @@ impl PendingWork {
 }
 
 struct LiveBridgeState {
-    incoming: Receiver<IncomingCall>,
+    server: LoopbackServer<BridgeRequest, BridgeResponse>,
     pending: Vec<PendingWork>,
     bursts: std::collections::HashMap<EntityId, ActiveMcpBurst>,
-    clients: std::collections::BTreeMap<String, ConnectedMcpClient>,
-    last_tool_activity: Option<Instant>,
-    last_indicator: Option<LiveMcpIndicator>,
-    shutdown: Arc<AtomicBool>,
-    endpoint: BridgeEndpoint,
-    endpoint_path: PathBuf,
-    listener_addr: SocketAddr,
-    listener_thread: Option<std::thread::JoinHandle<()>>,
+    presence: PresenceTracker,
 }
 
 impl Global for LiveBridgeState {}
@@ -176,21 +151,16 @@ pub(crate) fn unregister_workshop_target(target_id: &str, cx: &mut App) {
 }
 
 impl LiveBridgeState {
+    fn has_active_work(&self) -> bool {
+        !self.pending.is_empty() || !self.bursts.is_empty()
+    }
+
     fn stop(&mut self) {
-        if !self.shutdown.swap(true, Ordering::AcqRel) {
-            // Wake the blocking `TcpListener::accept` cleanly.
-            let _ = TcpStream::connect_timeout(&self.listener_addr, Duration::from_millis(200));
-        }
-        if let Some(handle) = self.listener_thread.take() {
-            let _ = handle.join();
-        }
+        self.server.stop();
         for work in self.pending.drain(..) {
             work.cancel_and_fail("Auris Studio is shutting down");
         }
-        self.clients.clear();
-        self.last_tool_activity = None;
-        self.last_indicator = None;
-        self.endpoint.remove_if_owned(&self.endpoint_path);
+        self.presence.clear();
     }
 }
 
@@ -203,7 +173,7 @@ impl Drop for LiveBridgeState {
 /// Starts the persistent desktop live bridge at the default discovery path and attaches its
 /// foreground poll loop to `cx`. Failure is logged and never blocks application startup.
 pub(crate) fn install(cx: &mut App) {
-    let path = BridgeEndpoint::default_path();
+    let path = default_bridge_path();
     match install_at(path, cx) {
         Ok(endpoint) => {
             log::info!(
@@ -220,45 +190,27 @@ pub(crate) fn install(cx: &mut App) {
 /// Starts the persistent desktop live bridge writing its discovery file to `endpoint_path`.
 pub(crate) fn install_at(endpoint_path: PathBuf, cx: &mut App) -> Result<BridgeEndpoint, String> {
     if cx.has_global::<LiveBridgeState>() {
-        return Ok(cx.global::<LiveBridgeState>().endpoint.clone());
+        return Ok(cx.global::<LiveBridgeState>().server.endpoint().clone());
     }
-    let listener = TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|error| format!("bind 127.0.0.1:0 failed: {error}"))?;
-    let listener_addr = listener
-        .local_addr()
-        .map_err(|error| format!("local_addr failed: {error}"))?;
-    let token = auris_agent::live_bridge_token();
-    let endpoint = BridgeEndpoint {
-        version: PROTOCOL_VERSION,
-        pid: std::process::id(),
-        port: listener_addr.port(),
-        token: token.clone(),
+    let config = LoopbackServerConfig {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
+        max_concurrent_clients: MAX_CONCURRENT_CLIENTS,
+        client_read_timeout: CLIENT_READ_TIMEOUT,
+        reply_timeout: REQUEST_TIMEOUT,
+        thread_name: "auris-live-bridge".into(),
     };
-    endpoint
-        .write_to(&endpoint_path)
-        .map_err(|error| format!("write {}: {error}", endpoint_path.display()))?;
-
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::channel::<IncomingCall>();
-    let thread_shutdown = shutdown.clone();
-    let listener_thread = std::thread::Builder::new()
-        .name("auris-live-bridge".into())
-        .spawn(move || accept_loop(listener, token, tx, thread_shutdown))
-        .map_err(|error| format!("spawn bridge thread failed: {error}"))?;
+    let server = LoopbackServer::<BridgeRequest, BridgeResponse>::start(
+        endpoint_path,
+        config,
+        |code, msg| BridgeResponse::err(code.into(), msg),
+    )?;
+    let endpoint = server.endpoint().clone();
 
     cx.set_global(LiveBridgeState {
-        incoming: rx,
+        server,
         pending: Vec::new(),
         bursts: std::collections::HashMap::new(),
-        clients: std::collections::BTreeMap::new(),
-        last_tool_activity: None,
-        last_indicator: None,
-        shutdown,
-        endpoint: endpoint.clone(),
-        endpoint_path,
-        listener_addr,
-        listener_thread: Some(listener_thread),
+        presence: PresenceTracker::new().with_ignored_target_prefix("workshop-"),
     });
 
     cx.spawn(async move |cx| {
@@ -269,9 +221,7 @@ pub(crate) fn install_at(endpoint_path: PathBuf, cx: &mut App) -> Result<BridgeE
                         return false;
                     }
                     poll(cx);
-                    !cx.global::<LiveBridgeState>()
-                        .shutdown
-                        .load(Ordering::Acquire)
+                    !cx.global::<LiveBridgeState>().server.is_stopped()
                 })
                 .unwrap_or(false);
             if !keep_going {
@@ -463,67 +413,19 @@ pub(crate) fn indicator_state(cx: &App) -> Option<LiveMcpIndicator> {
     if !cx.has_global::<LiveBridgeState>() {
         return None;
     }
-    compute_indicator(cx.global::<LiveBridgeState>(), Instant::now())
-}
-
-fn is_workshop_target(target: Option<&str>) -> bool {
-    target
-        .map(str::trim)
-        .is_some_and(|t| t.starts_with("workshop-"))
-}
-
-/// Normalizes an MCP `clientInfo` name into a compact, human-readable label.
-pub(crate) fn friendly_mcp_client_name(raw: &str) -> String {
-    let trimmed = raw.trim();
-    match trimmed.to_ascii_lowercase().as_str() {
-        "claude-ai" | "claude-desktop" | "claude desktop" => "Claude Desktop".to_string(),
-        "claude-code" | "claude code" => "Claude Code".to_string(),
-        "codex" | "codex-desktop" | "codex-cli" | "openai-codex" => "Codex".to_string(),
-        "t3-code" | "t3" | "t3 code" => "T3 Code".to_string(),
-        "antigravity" | "agy" | "antigravity-acp" => "Antigravity".to_string(),
-        "opencode" | "open-code" => "OpenCode".to_string(),
-        _ => trimmed.to_string(),
-    }
-}
-
-fn compute_indicator(state: &LiveBridgeState, now: Instant) -> Option<LiveMcpIndicator> {
-    let mut client_count = 0usize;
-    let mut client_names = Vec::new();
-    for client in state.clients.values() {
-        if is_workshop_target(client.pinned_target.as_deref()) {
-            continue;
-        }
-        if now.duration_since(client.last_seen) >= PRESENCE_TTL {
-            continue;
-        }
-        client_count += 1;
-        if let Some(raw_name) = client.client_name.as_deref() {
-            let friendly = friendly_mcp_client_name(raw_name);
-            if !friendly.is_empty() && !client_names.contains(&friendly) {
-                client_names.push(friendly);
-            }
-        }
-    }
-    let active = !state.pending.is_empty()
-        || !state.bursts.is_empty()
-        || state
-            .last_tool_activity
-            .is_some_and(|last| now.duration_since(last) < MCP_ACTIVE_INDICATOR_WINDOW);
-    if client_count == 0 && !active {
-        return None;
-    }
-    Some(LiveMcpIndicator {
-        client_names,
-        client_count,
-        active,
-    })
+    let state = cx.global::<LiveBridgeState>();
+    state
+        .presence
+        .snapshot(Instant::now(), state.has_active_work())
 }
 
 fn record_external_tool_activity(target: Option<&str>, cx: &mut App) {
-    if is_workshop_target(target) || !cx.has_global::<LiveBridgeState>() {
+    if !cx.has_global::<LiveBridgeState>() {
         return;
     }
-    cx.global_mut::<LiveBridgeState>().last_tool_activity = Some(Instant::now());
+    cx.global_mut::<LiveBridgeState>()
+        .presence
+        .record_tool_activity(target, Instant::now());
 }
 
 fn refresh_indicator_and_notify(cx: &mut App) {
@@ -533,16 +435,8 @@ fn refresh_indicator_and_notify(cx: &mut App) {
     let now = Instant::now();
     let changed = {
         let state = cx.global_mut::<LiveBridgeState>();
-        state
-            .clients
-            .retain(|_, client| now.duration_since(client.last_seen) < PRESENCE_TTL);
-        let next = compute_indicator(state, now);
-        if state.last_indicator != next {
-            state.last_indicator = next;
-            true
-        } else {
-            false
-        }
+        let has_active_work = state.has_active_work();
+        state.presence.poll_change(now, has_active_work).is_some()
     };
     if changed {
         for (entity, _) in crate::project_windows::open_projects_with_active(cx) {
@@ -567,7 +461,7 @@ pub(crate) fn poll(cx: &mut App) {
     let mut incoming = Vec::new();
     {
         let state = cx.global_mut::<LiveBridgeState>();
-        while let Ok(call) = state.incoming.try_recv() {
+        while let Ok(call) = state.server.try_recv() {
             incoming.push(call);
         }
     }
@@ -585,103 +479,6 @@ pub(crate) fn poll(cx: &mut App) {
     }
     poll_mcp_bursts(cx);
     refresh_indicator_and_notify(cx);
-}
-
-fn accept_loop(
-    listener: TcpListener,
-    token: String,
-    tx: mpsc::Sender<IncomingCall>,
-    shutdown: Arc<AtomicBool>,
-) {
-    let active_clients = Arc::new(AtomicUsize::new(0));
-    while !shutdown.load(Ordering::Acquire) {
-        let Ok((stream, _peer)) = listener.accept() else {
-            if shutdown.load(Ordering::Acquire) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        };
-        if shutdown.load(Ordering::Acquire) {
-            break;
-        }
-        if active_clients.load(Ordering::Acquire) >= MAX_CONCURRENT_CLIENTS {
-            let mut stream = stream;
-            let _ = write_json_line(
-                &mut stream,
-                &BridgeResponse::err(
-                    BridgeErrorCode::Busy,
-                    "Too many concurrent Auris live bridge requests",
-                ),
-            );
-            continue;
-        }
-        active_clients.fetch_add(1, Ordering::AcqRel);
-        let token = token.clone();
-        let tx = tx.clone();
-        let active = active_clients.clone();
-        let _ = std::thread::Builder::new()
-            .name("auris-live-bridge-client".into())
-            .spawn(move || {
-                handle_connection(stream, &token, &tx);
-                active.fetch_sub(1, Ordering::AcqRel);
-            });
-    }
-}
-
-fn handle_connection(mut stream: TcpStream, expected_token: &str, tx: &mpsc::Sender<IncomingCall>) {
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CLIENT_READ_TIMEOUT));
-    let wire: WireRequest = match read_json_line(&mut stream) {
-        Ok(wire) => wire,
-        Err(error) => {
-            let _ = write_json_line(
-                &mut stream,
-                &BridgeResponse::err(
-                    BridgeErrorCode::InvalidRequest,
-                    format!("Malformed bridge request: {error}"),
-                ),
-            );
-            return;
-        }
-    };
-    if !constant_time_eq(wire.token.as_bytes(), expected_token.as_bytes()) {
-        let _ = write_json_line(
-            &mut stream,
-            &BridgeResponse::err(BridgeErrorCode::Unauthorized, "Invalid bridge token"),
-        );
-        return;
-    }
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    if tx
-        .send(IncomingCall {
-            request: wire.request,
-            reply: reply_tx,
-        })
-        .is_err()
-    {
-        let _ = write_json_line(
-            &mut stream,
-            &BridgeResponse::err(
-                BridgeErrorCode::Failed,
-                "Auris Studio live bridge is shutting down",
-            ),
-        );
-        return;
-    }
-    let response = match reply_rx.recv_timeout(REQUEST_TIMEOUT) {
-        Ok(response) => response,
-        Err(mpsc::RecvTimeoutError::Timeout) => BridgeResponse::err(
-            BridgeErrorCode::Failed,
-            "Live bridge request timed out waiting for Auris Studio",
-        ),
-        Err(mpsc::RecvTimeoutError::Disconnected) => BridgeResponse::err(
-            BridgeErrorCode::Failed,
-            "Auris Studio closed before completing the request",
-        ),
-    };
-    let _ = write_json_line(&mut stream, &response);
 }
 
 fn set_live_mcp_status(view: &mut AurisApp, key: Key, action: &str) {
@@ -874,29 +671,16 @@ fn handle_request(
             pinned_target,
         } => {
             if cx.has_global::<LiveBridgeState>() {
-                let state = cx.global_mut::<LiveBridgeState>();
                 let normalized_name = client_name
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty());
-                let entry = state
-                    .clients
-                    .entry(client_id)
-                    .or_insert_with(|| ConnectedMcpClient {
-                        client_name: None,
-                        pid,
-                        pinned_target: pinned_target.clone(),
-                        last_seen: Instant::now(),
-                    });
-                if normalized_name.is_some() {
-                    entry.client_name = normalized_name;
-                }
-                if pid.is_some() {
-                    entry.pid = pid;
-                }
-                if pinned_target.is_some() {
-                    entry.pinned_target = pinned_target;
-                }
-                entry.last_seen = Instant::now();
+                cx.global_mut::<LiveBridgeState>().presence.heartbeat(
+                    client_id,
+                    normalized_name,
+                    pid,
+                    pinned_target,
+                    Instant::now(),
+                );
             }
             let _ = reply.send(BridgeResponse::ok(BridgePayload::Ack));
             None
@@ -904,8 +688,8 @@ fn handle_request(
         BridgeRequest::Disconnect { client_id } => {
             if cx.has_global::<LiveBridgeState>() {
                 cx.global_mut::<LiveBridgeState>()
-                    .clients
-                    .remove(&client_id);
+                    .presence
+                    .disconnect(&client_id);
             }
             let _ = reply.send(BridgeResponse::ok(BridgePayload::Ack));
             None

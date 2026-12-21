@@ -6,16 +6,16 @@
 //! clients read that file on every call so Auris Studio can be launched, closed or restarted
 //! without restarting the MCP server.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use atelier_bridge::wire::{
+    BridgeEndpoint, CONNECT_TIMEOUT, MAX_WIRE_BYTES, PRESENCE_HEARTBEAT_INTERVAL, PRESENCE_TIMEOUT,
+    PRESENCE_TTL, PROTOCOL_VERSION, REQUEST_TIMEOUT, WireEnvelope, constant_time_eq,
+    generate_token, read_json_line, send_request, write_json_line,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-/// Wire protocol version for the live desktop bridge.
-pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Environment variable overriding the default `live-bridge.json` discovery file path.
 pub const BRIDGE_FILE_ENV: &str = "AURIS_LIVE_BRIDGE_FILE";
@@ -23,23 +23,19 @@ pub const BRIDGE_FILE_ENV: &str = "AURIS_LIVE_BRIDGE_FILE";
 /// Discovery file name inside [`auris_session::config_dir`].
 pub const BRIDGE_FILE_NAME: &str = "live-bridge.json";
 
-/// Maximum accepted wire message size in bytes (128 MiB, large enough for multi-clip `listen` WAVs).
-pub const MAX_WIRE_BYTES: usize = 128 * 1024 * 1024;
+/// Default discovery file path, honoring [`BRIDGE_FILE_ENV`] when set and non-empty.
+pub fn default_bridge_path() -> PathBuf {
+    BridgeEndpoint::default_path_for(
+        BRIDGE_FILE_ENV,
+        &auris_session::config_dir(),
+        BRIDGE_FILE_NAME,
+    )
+}
 
-/// Default connect timeout for talking to the local desktop bridge.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Default read timeout for a single live tool request (allows offline synthesis, renders and mix passes).
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(900);
-
-/// Interval at which `auris-mcp --live` refreshes its presence with the desktop bridge.
-pub const PRESENCE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(4);
-
-/// How long the desktop bridge keeps a live MCP client marked connected without a heartbeat.
-pub const PRESENCE_TTL: Duration = Duration::from_secs(12);
-
-/// Short socket timeout used for lightweight presence notifications (`Heartbeat` / `Disconnect`).
-pub const PRESENCE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Reads and validates an Auris Studio endpoint discovery file.
+pub fn read_bridge_endpoint(path: &Path) -> Result<BridgeEndpoint, String> {
+    BridgeEndpoint::read_from_for("Auris Studio", path)
+}
 
 /// Concise FreeHand + Auris craft instructions for external MCP clients driving a live desktop window.
 pub const LIVE_MCP_INSTRUCTIONS: &str = "Control the currently open Auris Studio desktop window live over MCP. Respond in the user's language.
@@ -66,97 +62,6 @@ const PANEL_ONLY_TOOLS: &[&str] = &[
     "run_script",
     "list_instruments",
 ];
-
-/// Connection record published by a running Auris Studio desktop instance.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BridgeEndpoint {
-    /// Wire protocol version (must match [`PROTOCOL_VERSION`]).
-    pub version: u32,
-    /// Process ID of the running Auris Studio application.
-    pub pid: u32,
-    /// Ephemeral loopback TCP port on `127.0.0.1`.
-    pub port: u16,
-    /// Random per-instance authentication token.
-    pub token: String,
-    /// Auris Studio application version string.
-    pub app_version: String,
-}
-
-impl BridgeEndpoint {
-    /// Default discovery file path, honoring [`BRIDGE_FILE_ENV`] when set and non-empty.
-    pub fn default_path() -> PathBuf {
-        if let Some(overridden) = std::env::var_os(BRIDGE_FILE_ENV)
-            && !overridden.is_empty()
-        {
-            return PathBuf::from(overridden);
-        }
-        auris_session::config_dir().join(BRIDGE_FILE_NAME)
-    }
-
-    /// Loopback socket address for this endpoint.
-    pub fn addr(&self) -> SocketAddr {
-        SocketAddr::from(([127, 0, 0, 1], self.port))
-    }
-
-    /// Atomically writes the endpoint discovery file with restrictive permissions on Unix.
-    pub fn write_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let bytes = serde_json::to_vec_pretty(self)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
-        let write_result = (|| -> std::io::Result<()> {
-            let mut file = std::fs::File::create(&tmp)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-            }
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            replace_file(&tmp, path)
-        })();
-        if write_result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        write_result
-    }
-
-    /// Reads and validates an endpoint discovery file.
-    pub fn read_from(path: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                "Auris Studio is not running (no active live bridge). Launch Auris Studio with a project open and retry.".to_string()
-            } else {
-                format!("Could not read Auris live bridge discovery file {}: {error}", path.display())
-            }
-        })?;
-        let endpoint: Self = serde_json::from_str(&text)
-            .map_err(|error| format!("Invalid Auris live bridge discovery file: {error}"))?;
-        if endpoint.version != PROTOCOL_VERSION {
-            return Err(format!(
-                "Auris live bridge protocol mismatch: desktop uses v{}, client expects v{}",
-                endpoint.version, PROTOCOL_VERSION
-            ));
-        }
-        if endpoint.port == 0 || endpoint.token.is_empty() {
-            return Err("Invalid Auris live bridge endpoint (missing port or token)".into());
-        }
-        Ok(endpoint)
-    }
-
-    /// Removes the discovery file only if it still points to this exact process and token.
-    pub fn remove_if_owned(&self, path: &Path) {
-        if let Ok(current) = Self::read_from(path)
-            && current.pid == self.pid
-            && constant_time_eq(current.token.as_bytes(), self.token.as_bytes())
-        {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-}
 
 /// Summary of one open project tab in Auris Studio.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -488,13 +393,7 @@ pub enum BridgeRequest {
 }
 
 /// Authenticated envelope written as one JSON line over the loopback TCP socket.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WireRequest {
-    /// Per-instance bearer token from [`BridgeEndpoint`].
-    pub token: String,
-    /// Request body.
-    pub request: BridgeRequest,
-}
+pub type WireRequest = WireEnvelope<BridgeRequest>;
 
 /// Result payload of a canonical live command executed by the desktop window.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -571,6 +470,18 @@ pub enum BridgeErrorCode {
     Failed,
 }
 
+impl From<atelier_bridge::wire::BridgeErrorCode> for BridgeErrorCode {
+    fn from(code: atelier_bridge::wire::BridgeErrorCode) -> Self {
+        match code {
+            atelier_bridge::wire::BridgeErrorCode::Unauthorized => Self::Unauthorized,
+            atelier_bridge::wire::BridgeErrorCode::InvalidRequest => Self::InvalidRequest,
+            atelier_bridge::wire::BridgeErrorCode::NotFound => Self::NoOpenProject,
+            atelier_bridge::wire::BridgeErrorCode::Busy => Self::Busy,
+            atelier_bridge::wire::BridgeErrorCode::Failed => Self::Failed,
+        }
+    }
+}
+
 /// Wire response written back as one JSON line by the desktop bridge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -613,7 +524,7 @@ pub struct BridgeClient {
 }
 
 impl BridgeClient {
-    /// Creates a client using the default discovery path ([`BridgeEndpoint::default_path`]).
+    /// Creates a client using the default discovery path ([`default_bridge_path`]).
     pub fn new() -> Self {
         Self {
             endpoint_file: None,
@@ -631,7 +542,7 @@ impl BridgeClient {
     pub fn endpoint_path(&self) -> PathBuf {
         self.endpoint_file
             .clone()
-            .unwrap_or_else(BridgeEndpoint::default_path)
+            .unwrap_or_else(default_bridge_path)
     }
 
     /// Sends one authenticated request to the currently running Auris Studio desktop instance.
@@ -653,26 +564,9 @@ impl BridgeClient {
         read_timeout: Duration,
     ) -> Result<BridgePayload, String> {
         let path = self.endpoint_path();
-        let endpoint = BridgeEndpoint::read_from(&path)?;
-        let mut stream = TcpStream::connect_timeout(&endpoint.addr(), connect_timeout).map_err(
-            |error| {
-                format!(
-                    "Could not connect to Auris Studio live bridge on 127.0.0.1:{} (pid {}): {error}. Make sure Auris Studio is running.",
-                    endpoint.port, endpoint.pid
-                )
-            },
-        )?;
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(read_timeout));
-        let _ = stream.set_write_timeout(Some(connect_timeout));
-        let wire = WireRequest {
-            token: endpoint.token,
-            request,
-        };
-        write_json_line(&mut stream, &wire)
-            .map_err(|error| format!("Failed to send request to Auris Studio: {error}"))?;
-        let response: BridgeResponse = read_json_line(&mut stream)
-            .map_err(|error| format!("Failed to read response from Auris Studio: {error}"))?;
+        let endpoint = read_bridge_endpoint(&path)?;
+        let response: BridgeResponse =
+            send_request(&endpoint, request, connect_timeout, read_timeout)?;
         match response {
             BridgeResponse::Ok { payload } => Ok(*payload),
             BridgeResponse::Err { message, .. } => Err(message),
@@ -850,56 +744,6 @@ pub fn find_studio_binary() -> Result<PathBuf, String> {
     ))
 }
 
-/// Writes a single newline-terminated JSON message, enforcing [`MAX_WIRE_BYTES`].
-pub fn write_json_line<W: Write, T: Serialize>(writer: &mut W, value: &T) -> std::io::Result<()> {
-    let mut bytes = serde_json::to_vec(value)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    if bytes.len() + 1 > MAX_WIRE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "wire message exceeds maximum size",
-        ));
-    }
-    bytes.push(b'\n');
-    writer.write_all(&bytes)?;
-    writer.flush()
-}
-
-/// Reads a single newline-terminated JSON message with a strict [`MAX_WIRE_BYTES`] cap.
-pub fn read_json_line<R: std::io::Read, T: for<'de> Deserialize<'de>>(
-    reader: &mut R,
-) -> std::io::Result<T> {
-    let mut limited = BufReader::new(std::io::Read::take(reader, MAX_WIRE_BYTES as u64 + 1));
-    let mut line = Vec::new();
-    let n = limited.read_until(b'\n', &mut line)?;
-    if n == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::UnexpectedEof,
-            "connection closed before a complete line arrived",
-        ));
-    }
-    if line.len() > MAX_WIRE_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "wire message exceeded maximum size",
-        ));
-    }
-    serde_json::from_slice(&line)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
-}
-
-/// Constant-time byte slice comparison for bearer token verification.
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 /// Builds the model-facing tool catalog exposed by `auris-mcp --live`.
 ///
 /// Includes the desktop-only live tools (`live_launch`, `live_project`, `live_windows`,
@@ -979,18 +823,6 @@ fn inject_window_parameter(schema: &mut Value) {
             "description": "Optional open Auris Studio tab ID, project path, or title. Omit to use the active tab."
         })
     });
-}
-
-fn replace_file(tmp: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp, dst) {
-        Ok(()) => Ok(()),
-        Err(error) if dst.exists() => {
-            // On Windows, rename fails when the destination already exists.
-            let _ = std::fs::remove_file(dst);
-            std::fs::rename(tmp, dst).map_err(|_| error)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 #[cfg(test)]

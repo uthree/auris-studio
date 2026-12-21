@@ -5,14 +5,11 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
+use atelier::workspace::{PROJECT_TAB_BAR_HEIGHT, ProjectTab, ProjectTabBar};
 use auris_i18n::Key;
 
 use crate::app::{AurisApp, Pane};
-use crate::ui::icons::Icon;
 use crate::ui::prompt::PendingAction;
-use crate::ui::widgets::{
-    ButtonState, ButtonStyle, Latch, button_with_content, icon_button_enabled,
-};
 
 /// The documents open in one native window.
 pub(crate) struct ProjectTabs {
@@ -290,124 +287,80 @@ impl AurisApp {
 
     pub(crate) fn render_project_tabs(
         &mut self,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         self.tab_bar_height = px(0.0);
         let owner = self.project_tabs.as_ref()?.upgrade()?;
         let tabs = owner.read(cx);
-        if tabs.projects.len() <= 1 {
-            return None;
-        }
         let own = cx.entity_id();
         let enabled = !self.modal_blocks_document_actions();
-        self.tab_bar_height = window.rem_size() * 2.0;
-        let theme = &self.theme;
-        let mut row = div()
-            .id("project-tab-list")
-            .flex()
-            .items_center()
-            .gap_1()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_x_scroll()
-            .track_scroll(&tabs.scroll);
-        for (index, project) in tabs.projects.iter().enumerate() {
+        let close_tip = self.t(Key::CmdCloseTab).to_string();
+        let close_shortcut = {
+            let s = self.keystroke_for("file.close_tab");
+            (!s.is_empty()).then(|| s.into())
+        };
+        let new_tip = self.t(Key::CmdNewProject).to_string();
+        let new_shortcut = {
+            let s = self.keystroke_for("file.new");
+            (!s.is_empty()).then(|| s.into())
+        };
+
+        let items = tabs.projects.iter().enumerate().map(|(index, project)| {
             let id = project.entity_id();
-            let label = if id == own {
-                self.project_tab_label()
+            let (title, dirty, tooltip) = if id == own {
+                (
+                    self.project_tab_title(),
+                    self.session.is_dirty(),
+                    self.project_tab_tooltip(),
+                )
             } else {
-                project.read(cx).project_tab_label()
+                let view = project.read(cx);
+                (
+                    view.project_tab_title(),
+                    view.session.is_dirty(),
+                    view.project_tab_tooltip(),
+                )
             };
             let active = index == tabs.active;
             let owner = owner.downgrade();
             let close_owner = owner.clone();
-            row = row.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .gap_1()
-                    .rounded(theme.atelier.shape.radius_sm)
-                    .when(active, |tab| tab.bg(theme.surface_raised))
-                    .child(
-                        button_with_content(
-                            ("project-tab", index),
-                            div().min_w_0().truncate().child(label.clone()),
-                            ButtonStyle::Ghost,
-                            ButtonState::available(Latch::Off, enabled),
-                            theme.accent,
-                            theme,
-                            move |_, _, cx| {
-                                update_window(owner.clone(), cx, move |tabs, window, cx| {
-                                    tabs.select(id, window, cx)
-                                })
-                            },
-                        )
-                        .max_w_48()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(if active { theme.text } else { theme.text_muted })
-                        .tooltip(crate::ui::tooltip::text_tip(if id == own {
-                            self.project_tab_tooltip()
-                        } else {
-                            project.read(cx).project_tab_tooltip()
-                        })),
-                    )
-                    .child(
-                        icon_button_enabled(
-                            ("close-project-tab", index),
-                            Icon::Cross,
-                            false,
-                            enabled,
-                            theme.accent,
-                            theme,
-                            move |_, _, cx| {
-                                update_window(close_owner.clone(), cx, move |tabs, window, cx| {
-                                    tabs.request_close_tab(id, window, cx)
-                                })
-                            },
-                        )
-                        .tooltip(self.t(Key::CmdCloseTab))
-                        .shortcut(self.keystroke_for("file.close_tab")),
-                    ),
-            );
+            ProjectTab::new(("project-tab", index), title)
+                .dirty(dirty)
+                .active(active)
+                .enabled(enabled)
+                .tooltip(tooltip)
+                .close_tooltip(close_tip.clone(), close_shortcut.clone())
+                .on_select(move |_, _, cx| {
+                    update_window(owner.clone(), cx, move |tabs, window, cx| {
+                        tabs.select(id, window, cx)
+                    })
+                })
+                .on_close(move |_, _, cx| {
+                    update_window(close_owner.clone(), cx, move |tabs, window, cx| {
+                        tabs.request_close_tab(id, window, cx)
+                    })
+                })
+        });
+
+        let bar = ProjectTabBar::new("project-tabs")
+            .track_scroll(tabs.scroll.clone())
+            .enabled(enabled)
+            .tabs(items)
+            .new_tooltip(new_tip, new_shortcut)
+            .on_new(cx.listener(|this, _, _, cx| {
+                crate::project_windows::open_in(None, this.project_window, cx)
+            }));
+
+        if !bar.is_visible() {
+            return None;
         }
-        Some(
-            div()
-                .id("project-tabs")
-                .flex()
-                .items_center()
-                .h_8()
-                .flex_shrink_0()
-                .gap_1()
-                .px_2()
-                .bg(theme.surface_sunken)
-                .border_b_1()
-                .border_color(theme.border_subtle)
-                .child(row)
-                .child(
-                    icon_button_enabled(
-                        "new-project-tab",
-                        Icon::Plus,
-                        false,
-                        enabled,
-                        theme.accent,
-                        theme,
-                        cx.listener(|this, _, _, cx| {
-                            crate::project_windows::open_in(None, this.project_window, cx)
-                        }),
-                    )
-                    .tooltip(self.t(Key::CmdNewProject))
-                    .shortcut(self.keystroke_for("file.new")),
-                )
-                .into_any_element(),
-        )
+        self.tab_bar_height = px(PROJECT_TAB_BAR_HEIGHT);
+        Some(bar.into_any_element())
     }
 
-    fn project_tab_label(&self) -> String {
-        let label = if self.project_chooser.is_some() {
+    fn project_tab_title(&self) -> String {
+        if self.project_chooser.is_some() {
             self.t(Key::ChooseProject).to_string()
         } else if self.agent_terminal.workshop.active && self.session.path().is_none() {
             self.t(Key::WorkshopTitle).to_string()
@@ -417,7 +370,11 @@ impl AurisApp {
                 .and_then(|path| path.file_stem())
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| self.session.document_title())
-        };
+        }
+    }
+
+    fn project_tab_label(&self) -> String {
+        let label = self.project_tab_title();
         if self.session.is_dirty() {
             format!("{label} •")
         } else {
@@ -579,8 +536,8 @@ mod tests {
         let (tabs, cx) = crate::harness::open_tabs(cx);
         let first = tabs.read_with(cx, |tabs, _| tabs.active());
         paint(&first, cx);
-        assert!(cx.debug_bounds("close-project-tab-0").is_none());
-        assert!(cx.debug_bounds("new-project-tab").is_none());
+        assert!(cx.debug_bounds("project-tab-0-close").is_none());
+        assert!(cx.debug_bounds("project-tabs-new").is_none());
         assert_eq!(
             first.read_with(cx, |view, _| view.project_tabs_height()),
             gpui::px(0.0)
@@ -589,11 +546,11 @@ mod tests {
         cx.update(|window, cx| tabs.update(cx, |tabs, cx| tabs.add(None, window, cx)));
         let second = tabs.read_with(cx, |tabs, _| tabs.active());
         paint(&second, cx);
-        assert!(cx.debug_bounds("close-project-tab-0").is_some());
-        assert!(cx.debug_bounds("close-project-tab-1").is_some());
+        assert!(cx.debug_bounds("project-tab-0-close").is_some());
+        assert!(cx.debug_bounds("project-tab-1-close").is_some());
         assert!(second.read_with(cx, |view, _| view.project_tabs_height()) > gpui::px(0.0));
 
-        click("close-project-tab-1", cx);
+        click("project-tab-1-close", cx);
         cx.run_until_parked();
         paint(&first, cx);
         assert_eq!(tabs.read_with(cx, |tabs, _| tabs.projects.len()), 1);

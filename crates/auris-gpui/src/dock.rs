@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use atelier::workspace::{Dock as AtelierDock, DockConstraints, DockLayout, DockPanelState};
 use auris_i18n::Key;
 use auris_session::prelude::ClipCurve;
 use gpui::{Pixels, px};
@@ -36,6 +37,26 @@ pub enum Dock {
     Right,
 }
 
+impl From<Dock> for AtelierDock {
+    fn from(dock: Dock) -> Self {
+        match dock {
+            Dock::Left => Self::Left,
+            Dock::Bottom => Self::Bottom,
+            Dock::Right => Self::Right,
+        }
+    }
+}
+
+impl From<AtelierDock> for Dock {
+    fn from(dock: AtelierDock) -> Self {
+        match dock {
+            AtelierDock::Left => Self::Left,
+            AtelierDock::Bottom => Self::Bottom,
+            AtelierDock::Right => Self::Right,
+        }
+    }
+}
+
 impl Dock {
     /// Every dock, in the order the window lays them out.
     pub const ALL: [Dock; 3] = [Dock::Left, Dock::Bottom, Dock::Right];
@@ -45,7 +66,7 @@ impl Dock {
     /// The difference decides what a dock's size *means* — a width or a height — and which way
     /// its divider runs, so it is asked here rather than matched on in a dozen places.
     pub fn is_side(self) -> bool {
-        !matches!(self, Dock::Bottom)
+        AtelierDock::from(self).is_side()
     }
 
     /// The menu row that moves a panel here.
@@ -55,11 +76,6 @@ impl Dock {
             Dock::Bottom => Key::DockBottom,
             Dock::Right => Key::DockRight,
         }
-    }
-
-    /// Where this dock's size sits in [`PanelLayout`].
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|dock| *dock == self).unwrap_or(0)
     }
 }
 
@@ -153,14 +169,6 @@ impl Panel {
             Panel::Agent => Icon::Agent,
             Panel::History => Icon::History,
         }
-    }
-
-    /// Where this panel's placement sits in [`PanelLayout`].
-    fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|panel| *panel == self)
-            .unwrap_or(0)
     }
 }
 
@@ -304,17 +312,8 @@ impl TimelineLanes {
 /// each deriving the geometry from constants and drifting apart.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelLayout {
-    /// Which dock each panel is in, in [`Panel::ALL`] order.
-    docks: [Dock; 7],
-    /// Whether each panel is showing, in [`Panel::ALL`] order.
-    ///
-    /// At most one docked panel is open per dock; detached panels are independent.
-    open: [bool; 7],
-    /// Panels displayed in separate operating-system windows.
-    detached: [bool; 7],
-    /// How large each dock is drawn, in [`Dock::ALL`] order: a width for the sides, a height for
-    /// the bottom.
-    sizes: [Pixels; 3],
+    /// Shared three-dock state machine and splitter dimensions from [`atelier::workspace`].
+    layout: DockLayout<Panel>,
     /// Width of the track header column.
     pub header_width: Pixels,
     /// Which strips above the clip lanes are drawn.
@@ -386,39 +385,43 @@ impl PanelLayout {
 
 impl Default for PanelLayout {
     fn default() -> Self {
+        let layout = DockLayout::new(
+            [
+                // Library on the left, inspector on the right, the two editors sharing the strip
+                // along the bottom: Logic's arrangement, and the one this window was laid out at.
+                (
+                    Panel::Library,
+                    DockPanelState::docked(AtelierDock::Left, true),
+                ),
+                (
+                    Panel::PianoRoll,
+                    DockPanelState::docked(AtelierDock::Bottom, true),
+                ),
+                (
+                    Panel::Mixer,
+                    DockPanelState::docked(AtelierDock::Bottom, false),
+                ),
+                (
+                    Panel::Inspector,
+                    DockPanelState::docked(AtelierDock::Right, true),
+                ),
+                (
+                    Panel::Log,
+                    DockPanelState::docked(AtelierDock::Bottom, false),
+                ),
+                (
+                    Panel::Agent,
+                    DockPanelState::docked(AtelierDock::Right, false),
+                ),
+                (
+                    Panel::History,
+                    DockPanelState::docked(AtelierDock::Left, false),
+                ),
+            ],
+            Self::CONSTRAINTS,
+        );
         Self {
-            // Library on the left, inspector on the right, the two editors sharing the strip along
-            // the bottom: Logic's arrangement, and the one this window was laid out at.
-            // The log shares the bottom with the two editors: it is read in the same posture as a
-            // mixer — glanced at and dismissed — and what it wants is width rather than height.
-            docks: [
-                Dock::Left,
-                Dock::Bottom,
-                Dock::Bottom,
-                Dock::Right,
-                Dock::Bottom,
-                Dock::Right,
-                Dock::Left,
-            ],
-            // The mixer starts closed because the piano roll has the dock they share. The library
-            // starts open, unlike Logic, which defaults its Library closed: there, a channel
-            // strip's instrument slot is a second way to load one; here the library is the only
-            // one, so starting closed would leave a new project with no visible way to choose an
-            // instrument at all.
-            // The log starts closed and stays closed until somebody wants it: it is the panel
-            // that is interesting on the day something goes wrong and noise on every other one.
-            // The agent shares the right dock with the inspector and starts closed, like the
-            // log: the panel is interesting on the day somebody wants a conversation, and a
-            // model nobody has configured yet has nothing to say.
-            // The history shares the left dock with the library, closed: it is read beside the
-            // song, when somebody wants to go back, and is nothing to look at on every other day.
-            open: [true, true, false, true, false, false, false],
-            detached: [false; 7],
-            sizes: [
-                Metrics::LEFT_DOCK_WIDTH,
-                Metrics::BOTTOM_DOCK_HEIGHT,
-                Metrics::RIGHT_DOCK_WIDTH,
-            ],
+            layout,
             header_width: Metrics::TRACK_HEADER_WIDTH,
             lanes: TimelineLanes::default(),
             bend_lane: false,
@@ -448,161 +451,96 @@ impl PanelLayout {
     /// Width the arrangement must keep, for the same reason horizontally.
     pub const MIN_ARRANGEMENT_WIDTH: Pixels = px(240.0);
 
+    /// Dock dimension constraints shared with [`atelier::workspace::DockLayout`].
+    const CONSTRAINTS: DockConstraints = DockConstraints {
+        min_side: Self::MIN_SIDE,
+        max_side: Self::MAX_SIDE,
+        min_bottom: Self::MIN_BOTTOM,
+        max_bottom: Self::MAX_BOTTOM,
+        min_center_width: Self::MIN_ARRANGEMENT_WIDTH,
+        min_center_height: Self::MIN_ARRANGEMENT,
+        default_left: Metrics::LEFT_DOCK_WIDTH,
+        default_bottom: Metrics::BOTTOM_DOCK_HEIGHT,
+        default_right: Metrics::RIGHT_DOCK_WIDTH,
+    };
+
     /// Which dock `panel` is in.
     pub fn dock(&self, panel: Panel) -> Dock {
-        self.docks[panel.index()]
+        self.layout.dock(panel).into()
     }
 
     /// Whether `panel` is showing.
     pub fn is_open(&self, panel: Panel) -> bool {
-        self.open[panel.index()]
+        self.layout.is_open(panel)
     }
 
     /// Whether this panel uses a separate window.
     pub fn is_detached(&self, panel: Panel) -> bool {
-        self.detached[panel.index()]
+        self.layout.is_detached(panel)
     }
 
     /// Switches presentation while retaining the panel's return dock.
     pub fn set_detached(&mut self, panel: Panel, detached: bool) {
-        self.detached[panel.index()] = detached;
-        self.show(panel);
+        self.layout.set_detached(panel, detached);
     }
 
     /// The panel `dock` is showing, if it is showing one.
     pub fn showing(&self, dock: Dock) -> Option<Panel> {
-        Panel::ALL.into_iter().find(|panel| {
-            self.dock(*panel) == dock && self.is_open(*panel) && !self.is_detached(*panel)
-        })
+        self.layout.showing(dock.into())
     }
 
     /// Every panel that lives in `dock`, open or not, in [`Panel::ALL`] order.
-    ///
-    /// What the window chrome draws an icon for: a panel with no icon anywhere is a panel with no way
-    /// back, and a dock that is shut has to keep saying what is in it.
     pub fn panels_in(&self, dock: Dock) -> impl Iterator<Item = Panel> + use<'_> {
-        Panel::ALL
-            .into_iter()
-            .filter(move |panel| self.dock(*panel) == dock)
+        self.layout.panels_in(dock.into())
     }
 
     /// How large `dock` is drawn: a width for the sides, a height for the bottom.
     pub fn size(&self, dock: Dock) -> Pixels {
-        self.sizes[dock.index()]
+        self.layout.size(dock.into())
     }
 
     /// Sets how large `dock` is drawn.
     pub fn set_size(&mut self, dock: Dock, size: Pixels) {
-        self.sizes[dock.index()] = size;
+        self.layout.set_size(dock.into(), size);
     }
 
     /// Shows `panel`, in place of whatever its dock was showing.
-    ///
-    /// One at a time is the whole reason a dock can hold several panels without any of them
-    /// becoming unusable — two stacked in a 240-pixel column would be two half-panels.
     pub fn show(&mut self, panel: Panel) {
-        if self.is_detached(panel) {
-            self.open[panel.index()] = true;
-            return;
-        }
-        let dock = self.dock(panel);
-        for other in Panel::ALL {
-            if self.dock(other) == dock && !self.is_detached(other) {
-                self.open[other.index()] = other == panel;
-            }
-        }
+        self.layout.show(panel);
     }
 
     /// Hides `panel`, closing its dock if it was the one showing.
     pub fn hide(&mut self, panel: Panel) {
-        self.open[panel.index()] = false;
+        self.layout.hide(panel);
     }
 
     /// Shows `panel` when it is hidden, and hides it when it is the one its dock is showing.
     pub fn toggle(&mut self, panel: Panel) {
-        if self.is_open(panel) {
-            self.hide(panel);
-        } else {
-            self.show(panel);
-        }
+        self.layout.toggle(panel);
     }
 
     /// Moves `panel` into `dock`, and shows it there.
-    ///
-    /// Shown rather than merely moved: choosing where a panel should live and then seeing nothing
-    /// happen reads as the choice not having taken.
     pub fn move_to(&mut self, panel: Panel, dock: Dock) {
-        self.detached[panel.index()] = false;
-        self.docks[panel.index()] = dock;
-        self.show(panel);
+        self.layout.move_to(panel, dock.into());
     }
 
     /// A dock's size after dragging its divider by `delta`.
-    ///
-    /// Which way the delta counts is a property of the dock. The left dock's divider sits on its
-    /// *right* edge, so dragging right widens it and the delta is added; the right dock's and the
-    /// bottom dock's sit on the near side, and theirs is subtracted. The sign is the whole
-    /// difference between them, and getting it wrong makes a dock run away from the pointer.
-    ///
-    /// `available` is what is left of the window once the arrangement's own minimum is accounted
-    /// for. It is clamped up to the dock's minimum, so a window already too small for the
-    /// arrangement still yields a usable panel rather than a negative one.
     pub fn resized(dock: Dock, start_size: Pixels, delta: Pixels, available: Pixels) -> Pixels {
-        let wanted = match dock {
-            Dock::Left => start_size + delta,
-            Dock::Bottom | Dock::Right => start_size - delta,
-        };
-        let floor = Self::smallest(dock);
-        let ceiling = match dock.is_side() {
-            true => Self::MAX_SIDE.min(available),
-            false => available,
-        };
-        wanted.max(floor).min(ceiling.max(floor))
+        Self::CONSTRAINTS.resized(dock.into(), start_size, delta, available)
     }
 
     /// The widths the two side docks are actually drawn at, in a window `viewport` wide.
-    ///
-    /// [`Self::MIN_ARRANGEMENT_WIDTH`] was held in one direction only. Dragging a splitter until
-    /// the arrangement was too narrow is refused — see [`Self::resized`] — but nothing held the
-    /// other way round, so a window narrowed below the two docks plus that minimum took the whole
-    /// difference out of the arrangement. Below roughly seven hundred and eighty pixels the clip
-    /// lanes had no width left at all: not a small arrangement but one nothing could be clicked
-    /// in, and 640 is a width the application will open itself at — see `fitted_size`.
-    ///
-    /// The stored widths are left alone; only what is *drawn* gives way, so a window dragged
-    /// narrow and back returns the docks to the widths their splitters were put at. They give way
-    /// together and in proportion, because a rule that emptied one first would make which panel
-    /// disappears depend on which dock the constant happened to name.
-    ///
-    /// `asked` is what each would like, which is zero for a dock that is shut. `keep` is what the
-    /// column between them must be left with — the lane minimum *and* the track header column,
-    /// which shares that column and is the user's width too. [`Self::MIN_ARRANGEMENT_WIDTH`]
-    /// alone would be measuring the pane while meaning the lanes, and leave the lanes at nothing
-    /// with the headers still full width.
     pub fn side_widths(
         asked: (Pixels, Pixels),
         viewport: Pixels,
         keep: Pixels,
     ) -> (Pixels, Pixels) {
-        let total = asked.0 + asked.1;
-        let room = (viewport - keep).max(px(0.0));
-        if total <= room {
-            return asked;
-        }
-        // Shared out by flooring the first and giving the remainder to the second, so the two
-        // always add up to exactly the room there is rather than to a pixel more.
-        let left = px((f32::from(room) * f32::from(asked.0) / f32::from(total)).floor());
-        (left, room - left)
+        DockConstraints::side_widths(asked, viewport, keep)
     }
 
     /// The height the bottom dock is actually drawn at, in a window `viewport` tall.
-    ///
-    /// The horizontal rule's other half, and broken the same way: the drag keeps
-    /// [`Self::MIN_ARRANGEMENT`] for the lanes and a shortening window kept nothing.
-    ///
-    /// `chrome` is what the title bar, menu, transport and status bar have already taken.
     pub fn bottom_height(asked: Pixels, viewport: Pixels, chrome: Pixels) -> Pixels {
-        asked.min((viewport - chrome - Self::MIN_ARRANGEMENT).max(px(0.0)))
+        Self::CONSTRAINTS.bottom_height(asked, viewport, chrome)
     }
 
     /// Track-header column width after dragging its divider by `delta`.
@@ -612,24 +550,9 @@ impl PanelLayout {
             .min(Self::MAX_HEADERS)
     }
 
-    /// Smallest `dock` may be drawn at.
-    fn smallest(dock: Dock) -> Pixels {
-        match dock.is_side() {
-            true => Self::MIN_SIDE,
-            false => Self::MIN_BOTTOM,
-        }
-    }
-
     /// `size` brought inside the range a drag could have produced for `dock`.
-    ///
-    /// For the file, which is hand-editable text: a side dock two thousand pixels wide is a window
-    /// with no arrangement in it.
     fn clamped(dock: Dock, size: Pixels) -> Pixels {
-        let ceiling = match dock.is_side() {
-            true => Self::MAX_SIDE,
-            false => Self::MAX_BOTTOM,
-        };
-        size.max(Self::smallest(dock)).min(ceiling)
+        Self::CONSTRAINTS.clamped(dock.into(), size)
     }
 
     /// Where the file lives.
@@ -741,9 +664,14 @@ impl From<StoredLayout> for PanelLayout {
     fn from(stored: StoredLayout) -> Self {
         let mut layout = Self::default();
         for (panel, placement) in stored.panels {
-            layout.detached[panel.index()] = placement.detached;
-            layout.docks[panel.index()] = placement.dock;
-            layout.open[panel.index()] = placement.open;
+            layout.layout.set_panel_state(
+                panel,
+                DockPanelState {
+                    dock: placement.dock.into(),
+                    open: placement.open,
+                    detached: placement.detached,
+                },
+            );
         }
         for (dock, size) in stored.sizes {
             layout.set_size(dock, PanelLayout::clamped(dock, px(size)));
@@ -760,18 +688,7 @@ impl From<StoredLayout> for PanelLayout {
         for number in stored.controller_lanes {
             layout.set_curve_lane(ClipCurve::Controller(number), true);
         }
-        // A dock shows one panel at a time, which nothing in the file is obliged to respect. The
-        // first one named wins, and the rest are shut: two open panels in one dock would draw over
-        // each other, and only one of them could be hidden again from the window chrome.
-        for dock in Dock::ALL {
-            let crowd: Vec<Panel> = layout
-                .panels_in(dock)
-                .filter(|panel| layout.is_open(*panel) && !layout.is_detached(*panel))
-                .collect();
-            for extra in crowd.into_iter().skip(1) {
-                layout.hide(extra);
-            }
-        }
+        layout.layout.normalize_single_open_per_dock();
         layout
     }
 }
@@ -873,14 +790,10 @@ mod tests {
     }
 
     #[test]
-    fn every_panel_and_dock_indexes_itself() {
-        // The placements are arrays indexed by these, so an index that did not agree with `ALL`
-        // would silently give one panel another's dock.
-        for panel in Panel::ALL {
-            assert_eq!(Panel::ALL[panel.index()], panel);
-        }
+    fn every_dock_round_trips_through_atelier_dock() {
         for dock in Dock::ALL {
-            assert_eq!(Dock::ALL[dock.index()], dock);
+            let atelier: AtelierDock = dock.into();
+            assert_eq!(Dock::from(atelier), dock);
         }
     }
 

@@ -648,8 +648,9 @@ dependencies = [
 [[package]]
 name = "atelier"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=41c500df22d80229067520eb4b0b3e451ab36c95#41c500df22d80229067520eb4b0b3e451ab36c95"
+source = "git+https://github.com/uthree/atelier?rev=b3140ee12fadfb711cc90a93f3dbe5cf380c5431#b3140ee12fadfb711cc90a93f3dbe5cf380c5431"
 dependencies = [
+ "atelier-tokens",
  "gpui",
  "image",
  "objc2",
@@ -661,6 +662,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "atelier-bridge"
+version = "0.4.0"
+source = "git+https://github.com/uthree/atelier?rev=b3140ee12fadfb711cc90a93f3dbe5cf380c5431#b3140ee12fadfb711cc90a93f3dbe5cf380c5431"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "atelier-i18n"
 version = "0.4.0"
 source = "git+https://github.com/uthree/atelier?tag=v0.4.0#8b2caa40aa9ef771052d8a72cfaeeed1ddc319f8"
@@ -669,6 +680,11 @@ dependencies = [
  "toml 0.8.23",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "atelier-tokens"
+version = "0.4.0"
+source = "git+https://github.com/uthree/atelier?rev=b3140ee12fadfb711cc90a93f3dbe5cf380c5431#b3140ee12fadfb711cc90a93f3dbe5cf380c5431"
 
 [[package]]
 name = "atomic"
@@ -865,6 +881,7 @@ version = "0.29.0"
 dependencies = [
  "alacritty_terminal",
  "atelier",
+ "atelier-bridge",
  "auris-agent",
  "auris-i18n",
  "auris-session",
@@ -988,6 +1005,7 @@ dependencies = [
 name = "auris-session"
 version = "0.29.0"
 dependencies = [
+ "atelier-bridge",
  "auris-analysis",
  "auris-clap",
  "auris-compose",
@@ -1065,6 +1083,7 @@ dependencies = [
 name = "auris-toolbox"
 version = "0.29.0"
 dependencies = [
+ "atelier-bridge",
  "auris-session",
  "base64 0.23.1",
  "hex",

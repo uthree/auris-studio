@@ -36,7 +36,7 @@ const STACKED_TRACK_HEADER_FROM: f32 = 96.0;
 
 /// How a track's arm button is latched.
 ///
-use crate::ui::track_latch::arm_latch;
+use atelier::timeline::arm_latch;
 
 impl AurisApp {
     /// The left column: one header per track, plus the spacer opposite the ruler.

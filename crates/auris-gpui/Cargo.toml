@@ -31,7 +31,8 @@ gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
 # Atelier's adopted Glass language, pinned to its main after v0.4.0 for the selection that runs
 # across a conversation's messages and blocks (atelier#56); back to a tag at the next
 # release.
-atelier = { git = "https://github.com/uthree/atelier", rev = "41c500df22d80229067520eb4b0b3e451ab36c95" }
+atelier = { git = "https://github.com/uthree/atelier", rev = "b3140ee12fadfb711cc90a93f3dbe5cf380c5431" }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "b3140ee12fadfb711cc90a93f3dbe5cf380c5431" }
 gpui-flow = { path = "../../vendor/gpui-flow" }
 # Menus, the rhythm grid and a few setup surfaces still draw with it; the agent transcript's
 # Markdown is Atelier's now. It shares gpui's version and stays wholly inside this crate.
