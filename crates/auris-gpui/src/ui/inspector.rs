@@ -355,10 +355,11 @@ impl AurisApp {
             }
             _ => self.t(Key::ValueOff).to_string(),
         };
-        crate::ui::widgets::picker_row(
+        crate::ui::widgets::picker_row_with_tooltip(
             "inspector-clip-loop",
             self.t(Key::InspectorLoop),
             value,
+            Some(self.t(Key::InspectorLoopTip)),
             crate::ui::widgets::RowColumn::Equal,
             crate::ui::widgets::PickerBehavior::Toggle(looped),
             &self.theme,
@@ -1793,6 +1794,7 @@ impl AurisApp {
                     .unwrap_or(descriptor.default);
                 let label = self.performance_param_label(kind, descriptor);
                 let value_text = self.format_performance_param(kind, descriptor, value);
+                let tip = self.performance_param_description(kind, descriptor);
                 let element_key =
                     ((clip.0 as usize) << 24) ^ ((slot.0 as usize) << 8) ^ (param.0 as usize);
                 let element_id = ("perf-inline-param", element_key);
@@ -1834,16 +1836,18 @@ impl AurisApp {
                             },
                         ),
                     )
+                    .when_some(tip, |el, tip| el.tooltip(crate::ui::tooltip::text_tip(tip)))
                     .debug_selector(move || format!("perf-slot-{}-param-{}", slot.0, param.0))
                     .into_any_element(),
                     ParamControl::Toggle => {
                         let owned = descriptor.clone();
-                        button_row(
+                        crate::ui::plugin_editor::button_row_with_tooltip(
                             element_id,
                             descriptor,
                             label,
                             value_text,
                             value,
+                            tip,
                             &theme,
                             cx.listener(move |this, _, _, cx| {
                                 let current = this
@@ -1860,12 +1864,13 @@ impl AurisApp {
                     }
                     ParamControl::Choice => {
                         let owned = descriptor.clone();
-                        button_row(
+                        crate::ui::plugin_editor::button_row_with_tooltip(
                             element_id,
                             descriptor,
                             label,
                             value_text,
                             value,
+                            tip,
                             &theme,
                             Self::opens_menu(cx, move |this, at| {
                                 this.performance_param_choice_menu(at, clip, slot, kind, &owned)

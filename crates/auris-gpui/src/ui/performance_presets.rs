@@ -48,10 +48,14 @@ impl AurisApp {
             None if stack.is_empty() => self.t(Key::PerformPresetNone).to_string(),
             None => self.t(Key::PerformPresetCustom).to_string(),
         };
-        self.picker_row(
+        crate::ui::widgets::picker_row_with_tooltip(
             "perform-preset",
-            Key::PerformPreset,
+            self.t(Key::PerformPreset),
             value,
+            Some(self.t(Key::PerformPresetTip)),
+            crate::ui::widgets::RowColumn::Equal,
+            crate::ui::widgets::PickerBehavior::Menu,
+            &self.theme,
             Self::opens_menu(cx, move |this, at| this.perform_preset_menu(at, clip)),
         )
         .into_any_element()

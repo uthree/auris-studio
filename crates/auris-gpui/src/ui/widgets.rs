@@ -423,7 +423,7 @@ pub fn icon_label<I, L, F>(
     label: L,
     _theme: &Theme,
     on_click: F,
-) -> impl IntoElement + use<I, L, F>
+) -> atelier::Button
 where
     I: Into<ElementId>,
     L: Into<SharedString>,
@@ -545,8 +545,6 @@ where
     V: Into<SharedString>,
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
-    // Truncating rather than wrapping or pushing: the row is one control high, and a label long
-    // enough to need a second line would take the button off the end of it.
     let caption = div()
         .text_xs()
         .text_color(theme.text_muted)
@@ -554,7 +552,65 @@ where
         .child(label.into());
     let value = value.into();
     let content = bounded_picker_label(value.clone());
-    let control = match behavior {
+    let control = picker_row_control(id, content, behavior, theme, on_click)
+        .tooltip(crate::ui::tooltip::text_tip(value));
+    picker_row_layout(div(), caption, control, column)
+}
+
+/// Like [`picker_row`], but displays an explanatory `tooltip` whenever the user hovers anywhere
+/// on the row (both label and value control).
+#[allow(clippy::too_many_arguments)]
+pub fn picker_row_with_tooltip<I, L, V, T, F>(
+    id: I,
+    label: L,
+    value: V,
+    tooltip: Option<T>,
+    column: RowColumn,
+    behavior: PickerBehavior,
+    theme: &Theme,
+    on_click: F,
+) -> gpui::Stateful<gpui::Div>
+where
+    I: Into<ElementId>,
+    L: Into<SharedString>,
+    V: Into<SharedString>,
+    T: Into<SharedString>,
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let id: ElementId = id.into();
+    let row_id = ElementId::NamedChild(Box::new(id.clone()), "row".into());
+    let caption = div()
+        .text_xs()
+        .text_color(theme.text_muted)
+        .truncate()
+        .child(label.into());
+    let value = value.into();
+    let content = bounded_picker_label(value.clone());
+    let tooltip = tooltip.map(Into::into);
+    let mut control = picker_row_control(id, content, behavior, theme, on_click);
+    if tooltip.is_none() {
+        control = control.tooltip(crate::ui::tooltip::text_tip(value));
+    }
+    let row = picker_row_layout(div(), caption, control, column).id(row_id);
+    match tooltip {
+        Some(tip) => row.tooltip(crate::ui::tooltip::text_tip(tip)),
+        None => row,
+    }
+}
+
+fn picker_row_control<I, L, F>(
+    id: I,
+    content: L,
+    behavior: PickerBehavior,
+    theme: &Theme,
+    on_click: F,
+) -> gpui::Stateful<gpui::Div>
+where
+    I: Into<ElementId>,
+    L: IntoElement,
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    match behavior {
         PickerBehavior::Menu => menu_picker(id, content, theme, on_click),
         PickerBehavior::Command => button_with_content(
             id,
@@ -577,13 +633,15 @@ where
     }
     .w_full()
     .min_w_0()
-    .tooltip(crate::ui::tooltip::text_tip(value));
+}
 
-    let row = div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(Metrics::CONTROL_HEIGHT);
+fn picker_row_layout(
+    row: gpui::Div,
+    caption: gpui::Div,
+    control: gpui::Stateful<gpui::Div>,
+    column: RowColumn,
+) -> gpui::Div {
+    let row = row.flex().items_center().gap_2().h(Metrics::CONTROL_HEIGHT);
     match column {
         RowColumn::Equal => row
             .gap_1p5()

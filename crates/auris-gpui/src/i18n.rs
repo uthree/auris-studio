@@ -117,6 +117,20 @@ impl AurisApp {
         }
     }
 
+    /// Hover description for one built-in performance processor kind.
+    pub(crate) fn performance_kind_description(&self, kind: PerformanceKind) -> &'static str {
+        self.t(performance_kind_description_key(kind))
+    }
+
+    /// Hover description for one parameter of a performance processor.
+    pub(crate) fn performance_param_description(
+        &self,
+        kind: PerformanceKind,
+        descriptor: &ParamDescriptor,
+    ) -> Option<&'static str> {
+        performance_param_description_key(kind, &descriptor.key).map(|key| self.t(key))
+    }
+
     /// Display label for one parameter of a performance processor.
     pub(crate) fn performance_param_label(
         &self,
@@ -245,6 +259,66 @@ impl AurisApp {
     pub(crate) fn format_param(&self, descriptor: &ParamDescriptor, value: f32) -> String {
         crate::ui::param_widget::format_param(descriptor, value, self.language)
     }
+}
+
+/// The localized description key for one built-in performance processor kind.
+pub(crate) fn performance_kind_description_key(kind: PerformanceKind) -> Key {
+    match kind {
+        PerformanceKind::Swing => Key::PerformKindSwingTip,
+        PerformanceKind::Gate => Key::PerformKindGateTip,
+        PerformanceKind::Pedal => Key::PerformKindPedalTip,
+        PerformanceKind::Expression => Key::PerformKindExpressionTip,
+        PerformanceKind::Interpretation => Key::PerformKindInterpretationTip,
+        PerformanceKind::Strum => Key::PerformKindStrumTip,
+        PerformanceKind::Ghost => Key::PerformKindGhostTip,
+        PerformanceKind::Pitch => Key::PerformKindPitchTip,
+    }
+}
+
+/// The localized description key for one parameter of a built-in performance processor.
+pub(crate) fn performance_param_description_key(kind: PerformanceKind, key: &str) -> Option<Key> {
+    Some(match (kind, key) {
+        (PerformanceKind::Swing, "percent") => Key::PerformSwingPercentTip,
+        (PerformanceKind::Swing, "subdivision") => Key::PerformSwingSubdivisionTip,
+        (PerformanceKind::Gate, "amount") => Key::PerformGateAmountTip,
+        (PerformanceKind::Pedal, "amount") => Key::PerformPedalAmountTip,
+        (PerformanceKind::Expression, "timing") => Key::PerformExpressionTimingTip,
+        (PerformanceKind::Expression, "velocity") => Key::PerformExpressionVelocityTip,
+        (PerformanceKind::Expression, "swell") => Key::PerformExpressionSwellTip,
+        (PerformanceKind::Expression, "accent") => Key::PerformExpressionAccentTip,
+        (PerformanceKind::Expression, "delay_ms") => Key::PerformExpressionDelayTip,
+        (PerformanceKind::Expression, "shared") => Key::PerformExpressionSharedTip,
+        (PerformanceKind::Interpretation, "contour") => Key::PerformInterpretationContourTip,
+        (PerformanceKind::Interpretation, "voicing") => Key::PerformInterpretationVoicingTip,
+        (PerformanceKind::Interpretation, "articulate") => Key::PerformInterpretationArticulateTip,
+        (PerformanceKind::Strum, "spread_ms") => Key::PerformStrumSpreadTip,
+        (PerformanceKind::Strum, "direction") => Key::PerformStrumDirectionTip,
+        (PerformanceKind::Strum, "up_velocity") => Key::PerformStrumUpVelocityTip,
+        (PerformanceKind::Strum, "low_accent") => Key::PerformStrumLowAccentTip,
+        (PerformanceKind::Strum, "string_ms") => Key::PerformStrumStringTimeTip,
+        (PerformanceKind::Strum, "variation") => Key::PerformStrumVariationTip,
+        (PerformanceKind::Strum, "clock") => Key::PerformStrumClockTip,
+        (PerformanceKind::Strum, "up_notes") => Key::PerformStrumUpNotesTip,
+        (PerformanceKind::Ghost, "density") => Key::PerformGhostDensityTip,
+        (PerformanceKind::Ghost, "velocity") => Key::PerformGhostVelocityTip,
+        (PerformanceKind::Ghost, "length_ms") => Key::PerformGhostLengthTip,
+        (PerformanceKind::Ghost, "pattern") => Key::PerformGhostPatternTip,
+        (PerformanceKind::Ghost, "variation") => Key::PerformGhostVariationTip,
+        (PerformanceKind::Ghost, "preserve_rests") => Key::PerformGhostPreserveRestsTip,
+        (PerformanceKind::Ghost, "max_gap_beats") => Key::PerformGhostMaxGapTip,
+        (PerformanceKind::Pitch, "scoop") => Key::PerformPitchScoopTip,
+        (PerformanceKind::Pitch, "scoop_ms") => Key::PerformPitchScoopTimeTip,
+        (PerformanceKind::Pitch, "vibrato") => Key::PerformPitchVibratoTip,
+        (PerformanceKind::Pitch, "vibrato_hz") => Key::PerformPitchVibratoRateTip,
+        (PerformanceKind::Pitch, "vibrato_delay_ms") => Key::PerformPitchVibratoDelayTip,
+        (PerformanceKind::Pitch, "vibrato_variation") => Key::PerformPitchVibratoVariationTip,
+        (PerformanceKind::Pitch, "fall") => Key::PerformPitchFallTip,
+        (PerformanceKind::Pitch, "fall_ms") => Key::PerformPitchFallTimeTip,
+        (PerformanceKind::Pitch, "glide_ms") => Key::PerformPitchGlideTip,
+        (PerformanceKind::Pitch, "brightness") => Key::PerformPitchBrightnessTip,
+        (PerformanceKind::Pitch, "intonation") => Key::PerformPitchIntonationTip,
+        _ => return None,
+    })
 }
 
 pub use crate::ui::history_ui::edit_key;
@@ -492,6 +566,32 @@ mod tests {
         // slow way to find out there were nine.
         assert!(missing.is_empty(), "untranslated: {missing:?}");
         assert!(checked > 40, "only {checked} parameters were checked");
+    }
+
+    #[test]
+    fn every_performance_kind_and_parameter_has_a_hover_description() {
+        for &kind in PerformanceKind::ALL {
+            let kind_key = performance_kind_description_key(kind);
+            for language in Language::ALL {
+                assert!(
+                    !kind_key.get(language).trim().is_empty(),
+                    "{kind:?} description is blank in {language:?}"
+                );
+            }
+            for descriptor in kind.descriptors() {
+                let param_key = performance_param_description_key(kind, &descriptor.key)
+                    .unwrap_or_else(|| {
+                        panic!("{kind:?}.{} is missing a hover description", descriptor.key)
+                    });
+                for language in Language::ALL {
+                    assert!(
+                        !param_key.get(language).trim().is_empty(),
+                        "{kind:?}.{} description is blank in {language:?}",
+                        descriptor.key
+                    );
+                }
+            }
+        }
     }
 
     #[test]

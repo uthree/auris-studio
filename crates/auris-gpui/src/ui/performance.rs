@@ -399,7 +399,10 @@ impl AurisApp {
                         .truncate()
                         .text_xs()
                         .child(name.clone())
-                        .tooltip(crate::ui::tooltip::text_tip(name)),
+                        .tooltip(crate::ui::tooltip::text_tip(
+                            kind.map(|kind| self.performance_kind_description(kind).to_string())
+                                .unwrap_or(name),
+                        )),
                 )
                 .child(
                     div()
@@ -457,13 +460,18 @@ impl AurisApp {
                 .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _, cx| {
                     this.drag_performance_onto(clip, None, cx);
                 }))
-                .child(crate::ui::widgets::icon_label(
-                    ("perf-empty", clip.0 as usize),
-                    crate::ui::icons::Icon::Plus,
-                    self.t(Key::PerformHeading),
-                    &theme,
-                    Self::opens_menu(cx, move |this, at| this.performance_picker_menu(at, clip)),
-                ))
+                .child(
+                    crate::ui::widgets::icon_label(
+                        ("perf-empty", clip.0 as usize),
+                        crate::ui::icons::Icon::Plus,
+                        self.t(Key::PerformHeading),
+                        &theme,
+                        Self::opens_menu(cx, move |this, at| {
+                            this.performance_picker_menu(at, clip)
+                        }),
+                    )
+                    .tooltip(self.t(Key::PerformAddTip)),
+                )
                 .into_any_element(),
         );
 
@@ -471,18 +479,23 @@ impl AurisApp {
             rows.push(
                 div()
                     .flex()
-                    .child(div().flex_1().child(button(
-                        "perform-freeze",
-                        self.t(Key::PerformFreeze),
-                        ButtonStyle::Normal,
-                        false,
-                        theme.accent,
-                        &theme,
-                        cx.listener(move |this, _, _, cx| {
-                            let _ = this.session.freeze_clip_transforms(clip);
-                            cx.notify();
-                        }),
-                    )))
+                    .child(
+                        div().flex_1().child(
+                            button(
+                                "perform-freeze",
+                                self.t(Key::PerformFreeze),
+                                ButtonStyle::Normal,
+                                false,
+                                theme.accent,
+                                &theme,
+                                cx.listener(move |this, _, _, cx| {
+                                    let _ = this.session.freeze_clip_transforms(clip);
+                                    cx.notify();
+                                }),
+                            )
+                            .tooltip(self.tip(Key::PerformFreezeTip, "")),
+                        ),
+                    )
                     .into_any_element(),
             );
         }

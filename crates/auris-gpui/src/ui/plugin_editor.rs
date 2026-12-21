@@ -13,7 +13,7 @@ use gpui::{
 use crate::theme::Theme;
 use crate::ui::widgets::{
     ButtonStyle, FINE_DRAG_SCALE, PickerBehavior, RowColumn, SLIDER_PERCENT_STEP, SliderFill,
-    SliderKeyboardEvent, button, dragged, picker_row, value_slider,
+    SliderKeyboardEvent, button, dragged, picker_row, picker_row_with_tooltip, value_slider,
 };
 
 pub use super::param_widget::{ParamControl, control_for, slider_fill_for};
@@ -147,6 +147,40 @@ where
         id,
         label,
         value_text,
+        RowColumn::Value(VALUE_WIDTH),
+        behavior,
+        theme,
+        on_click,
+    )
+}
+
+/// Like [`button_row`], with an optional hover tooltip explaining the parameter.
+#[allow(clippy::too_many_arguments)]
+pub fn button_row_with_tooltip<I, T, F>(
+    id: I,
+    descriptor: &ParamDescriptor,
+    label: String,
+    value_text: String,
+    value: f32,
+    tooltip: Option<T>,
+    theme: &Theme,
+    on_click: F,
+) -> gpui::Stateful<gpui::Div>
+where
+    I: Into<ElementId>,
+    T: Into<SharedString>,
+    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+{
+    let behavior = match control_for(descriptor) {
+        ParamControl::Toggle => PickerBehavior::Toggle(value >= 0.5),
+        ParamControl::Choice => PickerBehavior::Menu,
+        ParamControl::Slider => PickerBehavior::Command,
+    };
+    picker_row_with_tooltip(
+        id,
+        label,
+        value_text,
+        tooltip,
         RowColumn::Value(VALUE_WIDTH),
         behavior,
         theme,
