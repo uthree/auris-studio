@@ -517,6 +517,16 @@ pub mod tool_help {
                 {"project":project,"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"ornament","clip":1,"figure":"trill","indices":[0],"step_ticks":120,"interval":2}]}},
                 {"project":project,"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"shape","clip":1,"settings":{"preview":true,"select":{"bars":[1,4]},"ramp":[0.45,0.9]}}]}}
             ]),
+            "edit_lyrics" => serde_json::json!([
+                {"project":project,"operation":{"kind":"write","lines":[{"text":"夜空に咲く光","start_bar":1,"start_beat":1,"end_bar":3,"end_beat":1}]}},
+                {"project":project,"operation":{"kind":"clear","start_bar":1,"bars":4}}
+            ]),
+            "write_lyrics" => serde_json::json!([
+                {"project":project,"clip":2,"text":"桜咲いた","reading":"さくらさいた"}
+            ]),
+            "write_lyrics_batch" => serde_json::json!([
+                {"project":project,"writes":[{"clip":2,"text":"桜咲いた","reading":"さくらさいた"},{"clip":3,"text":"風が吹く","reading":"かぜがふく"}]}
+            ]),
             _ => serde_json::json!([]),
         };
         if live {

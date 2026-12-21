@@ -782,7 +782,7 @@ pub enum Command {
         #[serde(default)]
         clear_section: bool,
     },
-    /// Write the song-wide lyrics annotation: the line sung at each moment, shown as video captions and read back by inspect_project. Required for every song with words, beside the clip lyrics: write_lyrics annotates the lines it fills automatically, and from_vocals rebuilds it from a singer's notes after note edits. Use write for explicit lines in original spelling, placed by 1-based bar/beat from the first sung word to where the line ends. Never changes notes. One Undo.
+    /// Write the song-wide lyrics lane used for video export subtitles and lyric sheets (read back by inspect_project): always write the original lyric expression (kanji/mixed script/original spelling, never hiragana-only readings). Required for every song with words, beside the clip notes: use kind 'write' with explicit lines in original spelling placed by 1-based bar/beat (first sung word to line end). Note: from_vocals only copies kana from sung notes, so never use it for final Japanese display lyrics; write_lyrics populates the lane automatically from its text field. Never changes notes. One Undo.
     EditLyrics {
         /// from_vocals, write or clear.
         operation: lyric_annotation::Operation,
@@ -845,7 +845,7 @@ pub enum Command {
         /// Exact speaker name; omit for the voice's default. Unknown names are refused with available names.
         speaker: Option<String>,
     },
-    /// Write original lyrics (graphemes, not readings) across a singer clip's notes in time order. Keep original kanji/kana spelling in text for display; supply optional kana reading separately for pronunciation, including without a dictionary. The clip name becomes its complete written lyrics without abbreviation. Optional from is a zero-based storage index from read_notes; omit to start at the earliest note. Without reading, kana is split into moras and other text requires the installed Japanese dictionary. Kana is read as a phrase: particles は/へ sing wa/e where they end a space-separated word or the dictionary identifies them, so separate words with spaces (きみは わらう); write わ/え in reading only to force it. Insufficient note slots are refused without editing; later unfilled notes keep their words. Also writes the filled notes' span into the song-wide lyrics annotation in original spelling, one line per text line when each line's moras fill its notes; edit_lyrics refines it. Returns filled count, available notes, full clip name and annotated lines; one transaction. Use read_notes to verify before sing.
+    /// Write original lyrics (kanji/mixed script/original expression, never hiragana readings) across a singer clip's notes in time order; text also populates the song-wide lyrics lane used for video export captions, while optional reading carries kana pronunciation. Keep original kanji/kana spelling in text for display; supply optional kana reading separately for pronunciation, including without a dictionary. The clip name becomes its complete written lyrics without abbreviation. Optional from is a zero-based storage index from read_notes; omit to start at the earliest note. Without reading, kana is split into moras and other text requires the installed Japanese dictionary. Kana is read as a phrase: particles は/へ sing wa/e where they end a space-separated word or the dictionary identifies them, so separate words with spaces (きみは わらう); write わ/え in reading only to force it. Insufficient note slots are refused without editing; later unfilled notes keep their words. Also writes the filled notes' span into the song-wide lyrics annotation in original spelling, one line per text line when each line's moras fill its notes; edit_lyrics refines it. Returns filled count, available notes, full clip name and annotated lines; one transaction. Use read_notes to verify before sing.
     WriteLyrics {
         /// Stable singer clip ID.
         clip: u64,
@@ -1196,7 +1196,7 @@ pub enum Command {
         operations: Vec<BatchClipEdit>,
     },
 
-    /// Write lyrics across 1..16 singer clips atomically: {clip, text, reading?, from?}.
+    /// Write lyrics across 1..16 singer clips atomically ({clip, text, reading?, from?}): put original lyric expression (kanji/mixed script, never hiragana-only readings) in text because it populates the song-wide lyrics lane used for video export, and put kana pronunciation in reading.
     WriteLyricsBatch {
         /// Lyric writes, 1..16.
         #[schemars(
