@@ -5,9 +5,17 @@
 
 use std::path::{Path, PathBuf};
 
+pub(crate) use atelier_bridge::launcher::{
+    ConfiguredCliPaths, LaunchPlan, SubagentPlan as WorkshopSubagentPlan, find_antigravity_cli,
+    find_claude_cli, find_codex_launcher, find_opencode_cli, prepare_cli_launcher_files,
+    spawn_t3_code_thread, spawn_terminal_script,
+};
+use atelier_bridge::launcher::{InteractiveLaunchOptions, SubagentLaunchOptions};
+#[cfg(test)]
+pub(crate) use atelier_bridge::launcher::{render_posix_script, render_powershell_script};
 use auris_i18n::{Key, Language};
 use auris_session::external_mcp::{
-    McpRegistration, claude_code_live_allowed_tools, codex_live_approval_config_args,
+    AURIS_LIVE_SERVER_NAME, LIVE_TOOL_SAFETY_CATALOG, McpRegistration,
     default_antigravity_cli_settings_path, ensure_mcp_registered,
     ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
     resolve_codex_server_name, resolve_opencode_server_name,
@@ -24,15 +32,11 @@ use gpui::{ClipboardItem, Context};
 
 use crate::app::AurisApp;
 
-/// Configured executable path overrides from `Settings → Agent`.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ConfiguredCliPaths<'a> {
-    pub(crate) codex: &'a str,
-    pub(crate) claude: &'a str,
-    pub(crate) antigravity: &'a str,
-    pub(crate) opencode: &'a str,
-    pub(crate) t3: &'a str,
-}
+/// Window title suffix stripped when registering a project title in T3 Code.
+const WINDOW_TITLE_SUFFIX: &str = "— Auris Studio";
+
+/// Environment variable pinning isolated workshop subagent MCP calls to one target ID.
+const WORKSHOP_TARGET_ENV_VAR: &str = "AURIS_LIVE_DEFAULT_WINDOW";
 
 /// Snapshot of the open Auris Studio tab handed off to an external coding agent.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,45 +58,6 @@ pub(crate) struct ExternalAgentContext {
     pub(crate) playhead_bar: f64,
     /// Total tracks in the open project.
     pub(crate) track_count: usize,
-}
-
-/// Pure, testable launch plan produced for one external coding agent (GUI or CLI).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum LaunchPlan {
-    /// Open a custom URI scheme (`codex://...`, `claude://...`, `antigravity://...`, or
-    /// `opencode://...`).
-    OpenUrl {
-        /// Deep-link URL to hand to the OS.
-        url: String,
-        /// Handoff prompt copied to clipboard as a backup.
-        clipboard_prompt: String,
-    },
-    /// Open a project and start a new thread in T3 Code via its bundled `t3` CLI
-    /// (`t3 project add` → `t3 app` → `t3 thread start --generate-title <dir> -`).
-    LaunchT3Code {
-        /// Path to the `t3` CLI launcher (`t3.cmd` / `t3.exe` / `t3`).
-        program: PathBuf,
-        /// Workspace directory to register and open as a T3 Code project.
-        workspace_dir: PathBuf,
-        /// Clean project title used when registering a new T3 Code project.
-        project_title: String,
-        /// Handoff prompt fed via stdin to `t3 thread start` and copied to clipboard as backup.
-        clipboard_prompt: String,
-    },
-    /// Open a fresh OS terminal window in `workspace_dir` and start an interactive CLI session
-    /// with the handoff prompt pre-supplied.
-    SpawnTerminal {
-        /// Stable filename slug (`codex`, `claude`, `antigravity`).
-        slug: &'static str,
-        /// CLI executable path.
-        program: PathBuf,
-        /// Arguments placed before the initial interactive prompt argument.
-        args_before_prompt: Vec<String>,
-        /// Working directory for the terminal session.
-        workspace_dir: PathBuf,
-        /// Handoff prompt passed to the CLI and copied to clipboard as backup.
-        clipboard_prompt: String,
-    },
 }
 
 /// Builds the starter handoff prompt telling the external agent which open Auris Studio tab to
@@ -155,39 +120,12 @@ pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
 }
 
 /// Effort choices exposed for each embedded/external CLI coding agent.
-///
-/// OpenCode has no standalone `--effort` flag (effort is baked into `provider/model#variant`),
-/// so it returns an empty slice and keeps the CLI's configured default.
-pub(crate) fn cli_effort_choices(app: ExternalAgentApp) -> &'static [ReasoningEffort] {
-    match app {
-        ExternalAgentApp::AntigravityCli => &[
-            ReasoningEffort::Default,
-            ReasoningEffort::None,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Xhigh,
-            ReasoningEffort::Max,
-        ],
-        ExternalAgentApp::ClaudeCodeCli => &[
-            ReasoningEffort::Default,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Xhigh,
-            ReasoningEffort::Max,
-        ],
-        ExternalAgentApp::CodexCli => &[
-            ReasoningEffort::Default,
-            ReasoningEffort::None,
-            ReasoningEffort::Minimal,
-            ReasoningEffort::Low,
-            ReasoningEffort::Medium,
-            ReasoningEffort::High,
-            ReasoningEffort::Xhigh,
-        ],
-        _ => &[],
-    }
+pub(crate) fn cli_effort_choices(app: ExternalAgentApp) -> Vec<ReasoningEffort> {
+    atelier_bridge::launcher::cli_effort_choices(app.into())
+        .iter()
+        .copied()
+        .map(Into::into)
+        .collect()
 }
 
 /// Maps a saved `ReasoningEffort` to the nearest level supported by `app`.
@@ -195,39 +133,7 @@ pub(crate) fn effective_cli_effort(
     app: ExternalAgentApp,
     effort: ReasoningEffort,
 ) -> ReasoningEffort {
-    match app {
-        ExternalAgentApp::AntigravityCli => match effort {
-            ReasoningEffort::Minimal => ReasoningEffort::Low,
-            other => other,
-        },
-        ExternalAgentApp::ClaudeCodeCli => match effort {
-            ReasoningEffort::None | ReasoningEffort::Minimal => ReasoningEffort::Low,
-            other => other,
-        },
-        ExternalAgentApp::CodexCli => match effort {
-            ReasoningEffort::Max => ReasoningEffort::Xhigh,
-            other => other,
-        },
-        _ => ReasoningEffort::Default,
-    }
-}
-
-/// Returns the CLI flags that request `effort` for `app`, or empty when `Default` / unsupported.
-pub(crate) fn cli_effort_args(app: ExternalAgentApp, effort: ReasoningEffort) -> Vec<String> {
-    let effective = effective_cli_effort(app, effort);
-    if effective == ReasoningEffort::Default {
-        return Vec::new();
-    }
-    let level = effective.as_str();
-    match app {
-        ExternalAgentApp::AntigravityCli | ExternalAgentApp::ClaudeCodeCli => {
-            vec!["--effort".into(), level.into()]
-        }
-        ExternalAgentApp::CodexCli => {
-            vec!["-c".into(), format!("model_reasoning_effort=\"{level}\"")]
-        }
-        _ => Vec::new(),
-    }
+    atelier_bridge::launcher::effective_cli_effort(app.into(), effort.into()).into()
 }
 
 /// Builds the launch plan for `app` targeting `ctx`.
@@ -241,136 +147,23 @@ pub(crate) fn build_launch_plan(
     effort: ReasoningEffort,
 ) -> Result<LaunchPlan, String> {
     let prompt = handoff_prompt(ctx);
-    match app {
-        ExternalAgentApp::CodexDesktop => {
-            let url = format!("codex://new?prompt={}", encode_query_component(&prompt));
-            Ok(LaunchPlan::OpenUrl {
-                url,
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::ClaudeDesktop => {
-            let url = if ctx.project_path.is_some() {
-                format!(
-                    "claude://code/new?q={}&folder={}",
-                    encode_query_component(&prompt),
-                    encode_query_component(&ctx.workspace_dir.to_string_lossy())
-                )
-            } else {
-                format!(
-                    "claude://claude.ai/new?q={}",
-                    encode_query_component(&prompt)
-                )
-            };
-            Ok(LaunchPlan::OpenUrl {
-                url,
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::AntigravityDesktop => {
-            let url = format!(
-                "antigravity://open?prompt={}",
-                encode_query_component(&prompt)
-            );
-            Ok(LaunchPlan::OpenUrl {
-                url,
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::OpenCodeDesktop => {
-            let url = format!(
-                "opencode://open-project?directory={}",
-                encode_query_component(&ctx.workspace_dir.to_string_lossy())
-            );
-            Ok(LaunchPlan::OpenUrl {
-                url,
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::T3Code => {
-            let program = find_t3_cli(paths.t3)?;
-            let project_title = sanitize_t3_project_title(&ctx.title);
-            Ok(LaunchPlan::LaunchT3Code {
-                program,
-                workspace_dir: ctx.workspace_dir.clone(),
-                project_title,
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::CodexCli => {
-            let program = find_codex_launcher(paths.codex)?;
-            let server_name = codex_server_name.unwrap_or("auris-live");
-            let mut args_before_prompt = codex_live_approval_config_args(server_name);
-            args_before_prompt.extend(cli_effort_args(app, effort));
-            Ok(LaunchPlan::SpawnTerminal {
-                slug: "codex",
-                program,
-                args_before_prompt,
-                workspace_dir: ctx.workspace_dir.clone(),
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::ClaudeCodeCli => {
-            let program = find_claude_cli(paths.claude)?;
-            let mut args_before_prompt = Vec::new();
-            if let Some(mcp_cfg) = claude_mcp_config {
-                args_before_prompt.push("--mcp-config".into());
-                args_before_prompt.push(mcp_cfg.to_string_lossy().into_owned());
-            }
-            args_before_prompt.extend(cli_effort_args(app, effort));
-            let allowed = claude_code_live_allowed_tools("auris-live");
-            if !allowed.is_empty() {
-                args_before_prompt.push("--allowedTools".into());
-                args_before_prompt.push(allowed.join(","));
-                // `--allowedTools` is variadic in Claude Code; terminate option parsing with `--`
-                // so the trailing starter prompt is never consumed as another tool name.
-                args_before_prompt.push("--".into());
-            }
-            Ok(LaunchPlan::SpawnTerminal {
-                slug: "claude",
-                program,
-                args_before_prompt,
-                workspace_dir: ctx.workspace_dir.clone(),
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::AntigravityCli => {
-            let program = find_antigravity_cli(paths.antigravity)?;
-            let mut args_before_prompt = Vec::new();
-            if let Some(settings_path) = antigravity_settings {
-                args_before_prompt.push("--settings".into());
-                args_before_prompt.push(settings_path.to_string_lossy().into_owned());
-            }
-            args_before_prompt.extend(cli_effort_args(app, effort));
-            args_before_prompt.push("-i".into());
-            Ok(LaunchPlan::SpawnTerminal {
-                slug: "antigravity",
-                program,
-                args_before_prompt,
-                workspace_dir: ctx.workspace_dir.clone(),
-                clipboard_prompt: prompt,
-            })
-        }
-        ExternalAgentApp::OpenCodeCli => {
-            let program = find_opencode_cli(paths.opencode)?;
-            Ok(LaunchPlan::SpawnTerminal {
-                slug: "opencode",
-                program,
-                args_before_prompt: vec!["--prompt".into()],
-                workspace_dir: ctx.workspace_dir.clone(),
-                clipboard_prompt: prompt,
-            })
-        }
-    }
-}
-
-/// Non-interactive CLI launch specification for one autonomous AI Workshop candidate subagent.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct WorkshopSubagentPlan {
-    /// Executable path for the chosen CLI agent.
-    pub(crate) program: PathBuf,
-    /// Full argument list including the trailing prompt (passed directly to `PtySession`).
-    pub(crate) args: Vec<String>,
+    let options = InteractiveLaunchOptions {
+        server_name: codex_server_name.unwrap_or(AURIS_LIVE_SERVER_NAME),
+        claude_mcp_config,
+        antigravity_settings,
+        safety_catalog: LIVE_TOOL_SAFETY_CATALOG,
+        effort: effort.into(),
+        window_title_suffix: Some(WINDOW_TITLE_SUFFIX),
+    };
+    atelier_bridge::launcher::build_launch_plan(
+        app.into(),
+        &ctx.workspace_dir,
+        ctx.project_path.is_some(),
+        &ctx.title,
+        prompt,
+        paths,
+        options,
+    )
 }
 
 /// Per-CLI MCP and reasoning options shared when constructing a CLI subagent invocation.
@@ -388,15 +181,6 @@ pub(crate) struct CliLaunchOptions<'a> {
 
 /// Builds a non-interactive, single-task CLI invocation for an autonomous AI Workshop candidate
 /// subagent pinned to `target_id` (`workshop-c<id>`).
-///
-/// Unlike [`build_launch_plan`] (which launches interactive TUI sessions for human chat), every
-/// supported CLI here runs in its documented non-interactive mode so that:
-/// - Interactive workspace/folder trust dialogs never stall parallel candidates.
-/// - Reversible `auris-live` MCP tools stay auto-approved while irreversible tools stay gated.
-/// - Each candidate receives its isolated `AURIS_LIVE_DEFAULT_WINDOW` routing (including Codex's
-///   explicit MCP `env` override and Antigravity's `--no-server` isolation).
-/// - Each process exits cleanly on completion so the workshop automatically saves and renders the
-///   finished candidate.
 pub(crate) fn build_workshop_subagent_plan(
     app: ExternalAgentApp,
     paths: ConfiguredCliPaths<'_>,
@@ -404,26 +188,25 @@ pub(crate) fn build_workshop_subagent_plan(
     target_id: &str,
     prompt: String,
 ) -> Result<WorkshopSubagentPlan, String> {
-    let program = match app {
-        ExternalAgentApp::AntigravityCli => find_antigravity_cli(paths.antigravity)?,
-        ExternalAgentApp::ClaudeCodeCli => find_claude_cli(paths.claude)?,
-        ExternalAgentApp::CodexCli => find_codex_launcher(paths.codex)?,
-        ExternalAgentApp::OpenCodeCli => find_opencode_cli(paths.opencode)?,
-        other => return Err(format!("{} is not a CLI agent", other.display_name())),
+    let subagent_options = SubagentLaunchOptions {
+        server_name: options.codex_server_name.unwrap_or(AURIS_LIVE_SERVER_NAME),
+        claude_mcp_config: options.claude_mcp_config,
+        antigravity_settings: options.antigravity_settings,
+        safety_catalog: LIVE_TOOL_SAFETY_CATALOG,
+        effort: options.effort.into(),
+        target_env_var: Some(WORKSHOP_TARGET_ENV_VAR),
     };
-    let args = build_workshop_subagent_args(
-        app,
-        options.claude_mcp_config,
-        options.antigravity_settings,
-        options.codex_server_name,
-        options.effort,
-        target_id,
+    atelier_bridge::launcher::build_subagent_plan(
+        app.into(),
+        paths,
+        subagent_options,
+        Some(target_id),
         prompt,
-    )?;
-    Ok(WorkshopSubagentPlan { program, args })
+    )
 }
 
 /// Pure argument builder for [`build_workshop_subagent_plan`] (separated for deterministic testing).
+#[cfg(test)]
 pub(crate) fn build_workshop_subagent_args(
     app: ExternalAgentApp,
     claude_mcp_config: Option<&Path>,
@@ -433,634 +216,25 @@ pub(crate) fn build_workshop_subagent_args(
     target_id: &str,
     prompt: String,
 ) -> Result<Vec<String>, String> {
-    match app {
-        ExternalAgentApp::AntigravityCli => {
-            let mut args = vec!["--no-server".to_string()];
-            if let Some(settings_path) = antigravity_settings {
-                args.push("--settings".into());
-                args.push(settings_path.to_string_lossy().into_owned());
-            }
-            args.extend(cli_effort_args(app, effort));
-            args.push("-p".into());
-            args.push(prompt);
-            Ok(args)
-        }
-        ExternalAgentApp::ClaudeCodeCli => {
-            let mut args = vec!["-p".to_string(), "--no-session-persistence".to_string()];
-            if let Some(mcp_cfg) = claude_mcp_config {
-                args.push("--mcp-config".into());
-                args.push(mcp_cfg.to_string_lossy().into_owned());
-            }
-            args.extend(cli_effort_args(app, effort));
-            let allowed = claude_code_live_allowed_tools("auris-live");
-            if !allowed.is_empty() {
-                args.push("--allowedTools".into());
-                args.push(allowed.join(","));
-                // `--allowedTools` is variadic in Claude Code; terminate option parsing with `--`.
-                args.push("--".into());
-            }
-            args.push(prompt);
-            Ok(args)
-        }
-        ExternalAgentApp::CodexCli => {
-            let server_name = codex_server_name.unwrap_or("auris-live");
-            let quoted_target = target_id.replace('\\', "\\\\").replace('"', "\\\"");
-            let mut args = vec![
-                "exec".to_string(),
-                "--skip-git-repo-check".to_string(),
-                "--ephemeral".to_string(),
-                "--color".to_string(),
-                "always".to_string(),
-                "-c".to_string(),
-                format!(
-                    "mcp_servers.{server_name}.env.AURIS_LIVE_DEFAULT_WINDOW=\"{quoted_target}\""
-                ),
-            ];
-            args.extend(codex_live_approval_config_args(server_name));
-            args.extend(cli_effort_args(app, effort));
-            args.push(prompt);
-            Ok(args)
-        }
-        ExternalAgentApp::OpenCodeCli => {
-            Ok(vec!["run".to_string(), "--archived".to_string(), prompt])
-        }
-        other => Err(format!("{} is not a CLI agent", other.display_name())),
-    }
-}
-
-/// Renders a PowerShell launcher script that reads the UTF-8 handoff prompt file and launches
-/// `program` interactively inside `workspace_dir`.
-pub(crate) fn render_powershell_script(
-    workspace_dir: &Path,
-    prompt_file: &Path,
-    program: &Path,
-    args_before_prompt: &[String],
-) -> String {
-    let ps_quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
-    let mut call_args = String::new();
-    for arg in args_before_prompt {
-        call_args.push(' ');
-        call_args.push_str(&ps_quote(arg));
-    }
-    format!(
-        "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n\
-         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\r\n\
-         Set-Location -LiteralPath {}\r\n\
-         $prompt = [System.IO.File]::ReadAllText({}, [System.Text.UTF8Encoding]::new($false))\r\n\
-         & {}{} $prompt\r\n",
-        ps_quote(&workspace_dir.to_string_lossy()),
-        ps_quote(&prompt_file.to_string_lossy()),
-        ps_quote(&program.to_string_lossy()),
-        call_args,
-    )
-}
-
-/// Renders a POSIX shell launcher script (`.command` on macOS, `.sh` on Linux) that reads the
-/// UTF-8 handoff prompt file and replaces the shell with `program` inside `workspace_dir`.
-pub(crate) fn render_posix_script(
-    workspace_dir: &Path,
-    prompt_file: &Path,
-    program: &Path,
-    args_before_prompt: &[String],
-) -> String {
-    let sh_quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
-    let mut call_args = String::new();
-    for arg in args_before_prompt {
-        call_args.push(' ');
-        call_args.push_str(&sh_quote(arg));
-    }
-    format!(
-        "#!/bin/sh\n\
-         cd {} || exit 1\n\
-         prompt=\"$(cat {})\"\n\
-         exec {}{} \"$prompt\"\n",
-        sh_quote(&workspace_dir.to_string_lossy()),
-        sh_quote(&prompt_file.to_string_lossy()),
-        sh_quote(&program.to_string_lossy()),
-        call_args,
-    )
-}
-
-/// Writes the UTF-8 handoff prompt file and platform launcher script under `launch_dir`, returning
-/// the path to the generated script.
-pub(crate) fn prepare_cli_launcher_files(
-    launch_dir: &Path,
-    slug: &str,
-    workspace_dir: &Path,
-    program: &Path,
-    args_before_prompt: &[String],
-    prompt: &str,
-) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(launch_dir)
-        .map_err(|error| format!("Could not create {}: {error}", launch_dir.display()))?;
-    let prompt_file = launch_dir.join(format!("prompt-{slug}.txt"));
-    write_atomic(&prompt_file, prompt.as_bytes())?;
-
-    if cfg!(windows) {
-        let script_path = launch_dir.join(format!("launch-{slug}.ps1"));
-        let script =
-            render_powershell_script(workspace_dir, &prompt_file, program, args_before_prompt);
-        // UTF-8 with BOM ensures Windows PowerShell 5.1 parses non-ASCII paths cleanly.
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(script.as_bytes());
-        write_atomic(&script_path, &bytes)?;
-        Ok(script_path)
-    } else {
-        let ext = if cfg!(target_os = "macos") {
-            "command"
-        } else {
-            "sh"
-        };
-        let script_path = launch_dir.join(format!("launch-{slug}.{ext}"));
-        let script = render_posix_script(workspace_dir, &prompt_file, program, args_before_prompt);
-        write_atomic(&script_path, script.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o700));
-        }
-        Ok(script_path)
-    }
-}
-
-fn spawn_terminal_script(workspace_dir: &Path, script_path: &Path) -> Result<(), String> {
-    if cfg!(windows) {
-        let shell = find_on_path("pwsh.exe")
-            .or_else(|| find_on_path("powershell.exe"))
-            .unwrap_or_else(|| PathBuf::from("powershell.exe"));
-        if let Some(wt) = find_on_path("wt.exe") {
-            let mut cmd = std::process::Command::new(&wt);
-            cmd.arg("-d")
-                .arg(workspace_dir)
-                .arg(&shell)
-                .arg("-NoExit")
-                .arg("-ExecutionPolicy")
-                .arg("Bypass")
-                .arg("-File")
-                .arg(script_path)
-                .env_remove("ELECTRON_RUN_AS_NODE")
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-            return cmd
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("{} ({error})", wt.display()));
-        }
-        let mut cmd = std::process::Command::new(&shell);
-        cmd.arg("-NoExit")
-            .arg("-ExecutionPolicy")
-            .arg("Bypass")
-            .arg("-File")
-            .arg(script_path)
-            .env_remove("ELECTRON_RUN_AS_NODE")
-            .current_dir(workspace_dir);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-            cmd.creation_flags(CREATE_NEW_CONSOLE);
-        }
-        return cmd
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("{} ({error})", shell.display()));
-    }
-
-    if cfg!(target_os = "macos") {
-        return std::process::Command::new("open")
-            .arg("-a")
-            .arg("Terminal")
-            .arg(script_path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|_| ())
-            .map_err(|error| format!("open -a Terminal ({error})"));
-    }
-
-    for (term, flag) in [
-        ("x-terminal-emulator", "-e"),
-        ("gnome-terminal", "--"),
-        ("konsole", "-e"),
-        ("alacritty", "-e"),
-        ("kitty", "--"),
-        ("xterm", "-e"),
-    ] {
-        if let Some(bin) = find_on_path(term) {
-            return std::process::Command::new(&bin)
-                .arg(flag)
-                .arg(script_path)
-                .current_dir(workspace_dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map(|_| ())
-                .map_err(|error| format!("{} ({error})", bin.display()));
-        }
-    }
-    Err("Could not find a terminal emulator to launch the external CLI".into())
-}
-
-fn find_on_path(bin_name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&paths) {
-        let candidate = dir.join(bin_name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-pub(crate) fn find_codex_launcher(configured: &str) -> Result<PathBuf, String> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(format!(
-            "Configured Codex path '{}' does not exist",
-            path.display()
-        ));
-    }
-    let bin_name = if cfg!(windows) { "codex.exe" } else { "codex" };
-    if let Some(found) = find_on_path(bin_name) {
-        return Ok(found);
-    }
-    if cfg!(windows)
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        let candidate = PathBuf::from(local)
-            .join("Programs")
-            .join("OpenAI")
-            .join("Codex")
-            .join("bin")
-            .join("codex.exe");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    if cfg!(target_os = "macos") {
-        for candidate in [
-            PathBuf::from("/opt/homebrew/bin/codex"),
-            PathBuf::from("/usr/local/bin/codex"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(
-        "Could not find `codex` CLI. Install Codex or set the Codex path in Settings → Agent."
-            .into(),
-    )
-}
-
-pub(crate) fn find_claude_cli(configured: &str) -> Result<PathBuf, String> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(format!(
-            "Configured Claude Code path '{}' does not exist",
-            path.display()
-        ));
-    }
-    let bin_name = if cfg!(windows) {
-        "claude.exe"
-    } else {
-        "claude"
+    let subagent_options = SubagentLaunchOptions {
+        server_name: codex_server_name.unwrap_or(AURIS_LIVE_SERVER_NAME),
+        claude_mcp_config,
+        antigravity_settings,
+        safety_catalog: LIVE_TOOL_SAFETY_CATALOG,
+        effort: effort.into(),
+        target_env_var: Some(WORKSHOP_TARGET_ENV_VAR),
     };
-    if let Some(found) = find_on_path(bin_name) {
-        return Ok(found);
-    }
-    if let Some(home) = user_home_dir() {
-        let candidate = home.join(".local").join("bin").join(bin_name);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    if cfg!(target_os = "macos") {
-        for candidate in [
-            PathBuf::from("/opt/homebrew/bin/claude"),
-            PathBuf::from("/usr/local/bin/claude"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("Could not find `claude` CLI. Install Claude Code or set the Claude path in Settings → Agent.".into())
-}
-
-pub(crate) fn find_antigravity_cli(configured: &str) -> Result<PathBuf, String> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(format!(
-            "Configured Antigravity CLI path '{}' does not exist",
-            path.display()
-        ));
-    }
-    let bin_name = if cfg!(windows) { "agy.exe" } else { "agy" };
-    if let Some(found) = find_on_path(bin_name) {
-        return Ok(found);
-    }
-    if cfg!(windows)
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        let candidate = PathBuf::from(local).join("agy").join("bin").join("agy.exe");
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    if let Some(home) = user_home_dir() {
-        let candidate = home.join(".local").join("bin").join(bin_name);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    if cfg!(target_os = "macos") {
-        for candidate in [
-            PathBuf::from("/opt/homebrew/bin/agy"),
-            PathBuf::from("/usr/local/bin/agy"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("Could not find `agy` CLI. Install Antigravity CLI or set the Antigravity path in Settings → Agent.".into())
-}
-
-pub(crate) fn find_opencode_cli(configured: &str) -> Result<PathBuf, String> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(format!(
-            "Configured OpenCode CLI path '{}' does not exist",
-            path.display()
-        ));
-    }
-    let bin_name = if cfg!(windows) {
-        "opencode.exe"
-    } else {
-        "opencode"
-    };
-    if let Some(found) = find_on_path(bin_name) {
-        return Ok(found);
-    }
-    if cfg!(windows)
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        let desktop_cli = PathBuf::from(local)
-            .join("Programs")
-            .join("ai.opencode.desktop")
-            .join("opencode-cli.exe");
-        if desktop_cli.is_file() {
-            return Ok(desktop_cli);
-        }
-    }
-    if let Some(home) = user_home_dir() {
-        for candidate in [
-            home.join(".opencode").join("bin").join(bin_name),
-            home.join(".local").join("bin").join(bin_name),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    if cfg!(target_os = "macos") {
-        for candidate in [
-            PathBuf::from("/opt/homebrew/bin/opencode"),
-            PathBuf::from("/usr/local/bin/opencode"),
-        ] {
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err("Could not find `opencode` CLI. Install OpenCode or set the OpenCode path in Settings → Agent.".into())
-}
-
-fn find_t3_cli(configured: &str) -> Result<PathBuf, String> {
-    let configured = configured.trim();
-    if !configured.is_empty() {
-        let path = PathBuf::from(configured);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(format!(
-            "Configured T3 Code CLI path '{}' does not exist",
-            path.display()
-        ));
-    }
-    if let Some(env_cli) = std::env::var_os("T3CODE_CLI_PATH") {
-        let candidate = PathBuf::from(env_cli);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-    }
-    let bin_names: &[&str] = if cfg!(windows) {
-        &["t3.cmd", "t3.exe"]
-    } else {
-        &["t3"]
-    };
-    for bin_name in bin_names {
-        if let Some(found) = find_on_path(bin_name) {
-            return Ok(found);
-        }
-    }
-    if let Some(t3_home) = std::env::var_os("T3CODE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-    {
-        for bin_name in bin_names {
-            let candidate = t3_home.join("bin").join(bin_name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    if let Some(home) = user_home_dir() {
-        for bin_name in bin_names {
-            let candidate = home.join(".t3").join("bin").join(bin_name);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    Err(
-        "Could not find `t3` CLI. Install T3 Code and open it once to install the `t3` command."
-            .into(),
+    atelier_bridge::launcher::build_subagent_args(
+        app.into(),
+        subagent_options,
+        Some(target_id),
+        prompt,
     )
-}
-
-/// Strips the `" — Auris Studio"` window suffix and shell-hostile characters from a window title
-/// before passing it to `t3 project add --title`.
-fn sanitize_t3_project_title(window_title: &str) -> String {
-    let stripped = window_title
-        .trim()
-        .strip_suffix("— Auris Studio")
-        .unwrap_or(window_title)
-        .trim();
-    stripped
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%'))
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-fn configure_hidden_command(cmd: &mut std::process::Command) {
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-}
-
-/// Runs `t3 project add` → `t3 app` → `t3 thread start --generate-title <dir> -` on a background
-/// thread so Auris Studio's UI never blocks while T3 Code boots or starts the thread.
-fn spawn_t3_code_thread(
-    program: PathBuf,
-    workspace_dir: PathBuf,
-    project_title: String,
-    prompt: String,
-) -> Result<(), String> {
-    std::thread::Builder::new()
-        .name("auris-t3-launch".into())
-        .spawn(move || {
-            use std::io::Write;
-
-            // 1. Register the project directory if T3 Code does not know it yet (idempotent).
-            let mut add = std::process::Command::new(&program);
-            add.arg("project").arg("add");
-            if !project_title.is_empty() {
-                add.arg("--title").arg(&project_title);
-            }
-            add.arg(&workspace_dir);
-            configure_hidden_command(&mut add);
-            let _ = add.output();
-
-            // 2. Open / focus the project in the T3 Code desktop app (starts T3 Code if closed).
-            let mut app = std::process::Command::new(&program);
-            app.arg("app").arg(&workspace_dir);
-            configure_hidden_command(&mut app);
-            if let Err(error) = app.output() {
-                log::warn!("T3 Code `t3 app` failed: {error}");
-            }
-
-            // 3. Start a new thread with the UTF-8 handoff prompt delivered via stdin (`-`).
-            // Retry briefly in case T3 Code's local server is still cold-starting.
-            let mut last_error = String::new();
-            for attempt in 0..8 {
-                let mut start = std::process::Command::new(&program);
-                start
-                    .arg("thread")
-                    .arg("start")
-                    .arg("--generate-title")
-                    .arg(&workspace_dir)
-                    .arg("-");
-                configure_hidden_command(&mut start);
-                start.stdin(std::process::Stdio::piped());
-                match start.spawn() {
-                    Ok(mut child) => {
-                        if let Some(mut stdin) = child.stdin.take() {
-                            let _ = stdin.write_all(prompt.as_bytes());
-                        }
-                        match child.wait_with_output() {
-                            Ok(output) if output.status.success() => return,
-                            Ok(output) => {
-                                last_error =
-                                    String::from_utf8_lossy(&output.stderr).trim().to_string();
-                            }
-                            Err(error) => last_error = error.to_string(),
-                        }
-                    }
-                    Err(error) => last_error = error.to_string(),
-                }
-                if attempt < 7 {
-                    std::thread::sleep(std::time::Duration::from_millis(600));
-                }
-            }
-            if !last_error.is_empty() {
-                log::warn!("T3 Code `t3 thread start` failed: {last_error}");
-            }
-        })
-        .map(|_| ())
-        .map_err(|error| format!("Could not start T3 Code launcher thread ({error})"))
-}
-
-fn user_home_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-    } else {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
 }
 
 #[cfg(test)]
 fn toml_basic_string(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// RFC 3986 percent-encoding (`%20` for spaces rather than `+`), compatible with both
-/// `URLSearchParams` and `decodeURIComponent` deep-link handlers.
-fn encode_query_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() * 2);
-    for &byte in input.as_bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, bytes)
-        .map_err(|error| format!("Could not write {}: {error}", tmp.display()))?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(error) if path.exists() => {
-            let _ = std::fs::remove_file(path);
-            std::fs::rename(&tmp, path).map_err(|_| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("Could not replace {}: {error}", path.display())
-            })
-        }
-        Err(error) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(format!("Could not write {}: {error}", path.display()))
-        }
-    }
 }
 
 impl AurisApp {

@@ -500,6 +500,36 @@ pub enum ReasoningEffort {
     Max,
 }
 
+impl From<ReasoningEffort> for atelier_bridge::ReasoningEffort {
+    fn from(value: ReasoningEffort) -> Self {
+        match value {
+            ReasoningEffort::Default => Self::Default,
+            ReasoningEffort::None => Self::None,
+            ReasoningEffort::Minimal => Self::Minimal,
+            ReasoningEffort::Low => Self::Low,
+            ReasoningEffort::Medium => Self::Medium,
+            ReasoningEffort::High => Self::High,
+            ReasoningEffort::Xhigh => Self::Xhigh,
+            ReasoningEffort::Max => Self::Max,
+        }
+    }
+}
+
+impl From<atelier_bridge::ReasoningEffort> for ReasoningEffort {
+    fn from(value: atelier_bridge::ReasoningEffort) -> Self {
+        match value {
+            atelier_bridge::ReasoningEffort::Default => Self::Default,
+            atelier_bridge::ReasoningEffort::None => Self::None,
+            atelier_bridge::ReasoningEffort::Minimal => Self::Minimal,
+            atelier_bridge::ReasoningEffort::Low => Self::Low,
+            atelier_bridge::ReasoningEffort::Medium => Self::Medium,
+            atelier_bridge::ReasoningEffort::High => Self::High,
+            atelier_bridge::ReasoningEffort::Xhigh => Self::Xhigh,
+            atelier_bridge::ReasoningEffort::Max => Self::Max,
+        }
+    }
+}
+
 impl ReasoningEffort {
     /// The lowercase value used by provider APIs and command-line flags.
     pub const fn as_str(self) -> &'static str {
@@ -668,6 +698,38 @@ pub enum ExternalAgentApp {
     AntigravityCli,
     /// OpenCode CLI opened in a fresh terminal window (`opencode --prompt <prompt>`).
     OpenCodeCli,
+}
+
+impl From<ExternalAgentApp> for atelier_bridge::ExternalAgentApp {
+    fn from(value: ExternalAgentApp) -> Self {
+        match value {
+            ExternalAgentApp::CodexDesktop => Self::CodexDesktop,
+            ExternalAgentApp::ClaudeDesktop => Self::ClaudeDesktop,
+            ExternalAgentApp::AntigravityDesktop => Self::AntigravityDesktop,
+            ExternalAgentApp::OpenCodeDesktop => Self::OpenCodeDesktop,
+            ExternalAgentApp::T3Code => Self::T3Code,
+            ExternalAgentApp::CodexCli => Self::CodexCli,
+            ExternalAgentApp::ClaudeCodeCli => Self::ClaudeCodeCli,
+            ExternalAgentApp::AntigravityCli => Self::AntigravityCli,
+            ExternalAgentApp::OpenCodeCli => Self::OpenCodeCli,
+        }
+    }
+}
+
+impl From<atelier_bridge::ExternalAgentApp> for ExternalAgentApp {
+    fn from(value: atelier_bridge::ExternalAgentApp) -> Self {
+        match value {
+            atelier_bridge::ExternalAgentApp::CodexDesktop => Self::CodexDesktop,
+            atelier_bridge::ExternalAgentApp::ClaudeDesktop => Self::ClaudeDesktop,
+            atelier_bridge::ExternalAgentApp::AntigravityDesktop => Self::AntigravityDesktop,
+            atelier_bridge::ExternalAgentApp::OpenCodeDesktop => Self::OpenCodeDesktop,
+            atelier_bridge::ExternalAgentApp::T3Code => Self::T3Code,
+            atelier_bridge::ExternalAgentApp::CodexCli => Self::CodexCli,
+            atelier_bridge::ExternalAgentApp::ClaudeCodeCli => Self::ClaudeCodeCli,
+            atelier_bridge::ExternalAgentApp::AntigravityCli => Self::AntigravityCli,
+            atelier_bridge::ExternalAgentApp::OpenCodeCli => Self::OpenCodeCli,
+        }
+    }
 }
 
 impl ExternalAgentApp {

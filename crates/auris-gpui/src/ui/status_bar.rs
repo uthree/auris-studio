@@ -155,7 +155,7 @@ impl AurisApp {
                 ))
             })
             .children(self.typing_readout(&theme))
-            .children(self.live_mcp_readout(&theme, cx))
+            .children(self.live_mcp_readout(cx))
             .child(engine)
             // The bottom dock's switches before the right dock's, which is the order they sit in
             // going clockwise from the middle of the window.
@@ -204,7 +204,7 @@ impl AurisApp {
     ///
     /// Hidden when no external client is connected so the status bar stays quiet during normal
     /// offline editing.
-    fn live_mcp_readout(&self, theme: &Theme, cx: &gpui::App) -> Option<impl IntoElement + use<>> {
+    fn live_mcp_readout(&self, cx: &gpui::App) -> Option<impl IntoElement + use<>> {
         let indicator = crate::live_bridge::indicator_state(cx)?;
         let label = if indicator.client_count > 1 {
             format!("MCP ({})", indicator.client_count)
@@ -224,36 +224,10 @@ impl AurisApp {
             Key::LiveMcpConnectedTooltip
         };
         let tooltip = self.t(tooltip_key).replace("{clients}", &clients_text);
-        let marker = if indicator.active {
-            activity_indicator("live-mcp-activity", theme.accent_text)
-        } else {
-            div()
-                .flex_shrink_0()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(theme.playing)
-                .into_any_element()
-        };
         Some(
-            div()
-                .id("live-mcp-indicator")
-                .debug_selector(|| "live-mcp-indicator".to_owned())
-                .flex()
-                .items_center()
-                .gap_1()
-                .flex_shrink_0()
-                .max_w(px(180.0))
-                .px_1p5()
-                .rounded_sm()
-                .bg(theme.surface_sunken)
-                .text_color(if indicator.active {
-                    theme.accent_text
-                } else {
-                    theme.text_muted
-                })
-                .child(marker)
-                .child(div().truncate().child(label))
-                .tooltip(crate::ui::tooltip::text_tip(tooltip)),
+            atelier::LiveIndicator::new("live-mcp-indicator", label)
+                .active(indicator.active)
+                .tooltip(tooltip),
         )
     }
 

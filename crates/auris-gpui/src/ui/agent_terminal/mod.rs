@@ -340,7 +340,7 @@ impl AurisApp {
         }
         let current = effective_cli_effort(cli, self.settings.agent.effort);
         let mut menu = ContextMenu::new(at, self.t(Key::AgentEffort));
-        for &effort in choices {
+        for effort in choices {
             menu = menu.toggle(
                 self.t(reasoning_options::effort_key(effort)),
                 MenuCommand::ComposerEffort(effort),
