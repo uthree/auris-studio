@@ -365,6 +365,9 @@ pub mod prelude {
         loop_passes, sounding_length,
     };
     pub use auris_core::{Comment, CommentId, JoinRefusal};
+    pub use auris_core::{
+        DynamicKind, DynamicLevel, DynamicMark, DynamicMarkId, Dynamics, dynamic_level_at,
+    };
     pub use auris_core::{Expression, Interpretation, PitchPerformance, Strum, StrumClock};
     pub use auris_core::{Glissando, GlissandoId, PitchClasses};
     pub use auris_core::{

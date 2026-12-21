@@ -149,6 +149,7 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
             contour,
             voicing,
             articulate,
+            register: 0.0,
         },
     };
     let roll = |spread_ms: f32, direction: StrokeDirection| T::Strum {

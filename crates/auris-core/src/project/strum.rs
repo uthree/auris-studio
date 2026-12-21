@@ -310,6 +310,7 @@ mod tests {
                 start: Ticks::ZERO,
                 length: Ticks(960),
                 signatures: &SignatureMap::default(),
+                dynamics: &[],
             },
         );
         assert!(slots[0].is_none() && slots[1].is_none());

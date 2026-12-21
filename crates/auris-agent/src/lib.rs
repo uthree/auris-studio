@@ -640,6 +640,9 @@ fn armed(
             "edit_clip_curve" => Some(
                 "Read, edit, generate shaped curves (ramp/ease/sine/walk), or apply reusable patterns (list_patterns/apply_pattern) on clip bend and CC lanes. Use tool_help with operation for arguments and revision rules.",
             ),
+            "edit_dynamics" => Some(
+                "Read, add, update, or remove clip dynamic markings (ppp..fff, sfz, fp, crescendo/decrescendo hairpins) by song bar/beat. Use tool_help with operation for arguments.",
+            ),
             "automation" => Some(
                 "Read, edit, or generate shaped curves (ramp/ease/sine/walk) and gain_ride for parameter automation in native units. Use tool_help with operation for exact arguments.",
             ),

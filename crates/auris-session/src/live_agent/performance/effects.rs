@@ -176,6 +176,7 @@ fn pitch_report(
         start: clip.start,
         length: clip.length,
         signatures: &project.signatures,
+        dynamics: &clip.dynamics,
     };
     let mut final_notes: Vec<_> = clip.playable_notes().collect();
     for stage in stack {
@@ -339,6 +340,7 @@ pub(super) fn measure(
         start: clip.start,
         length: clip.length,
         signatures: &project.signatures,
+        dynamics: &clip.dynamics,
     };
     let mut stages = Vec::new();
     let mut pitch_effects = Vec::new();

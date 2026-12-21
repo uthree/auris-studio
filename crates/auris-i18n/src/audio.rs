@@ -1093,8 +1093,12 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "和音ごとに音を伸ばし、コードが変わるタイミングでサステインペダル（CC64）を踏み替えます。",
     ),
     (
-        "Reads the written score deterministically to add melodic contour, chord voicing balance, and contextual articulation.",
-        "楽譜の並びから旋律の抑揚・和音の声部バランス・音のつながりを自動的に読み取って演奏します。",
+        "Reads the written score deterministically to add melodic contour, chord voicing balance, pitch-register tilt, and contextual articulation.",
+        "楽譜の並びから旋律の抑揚・和音の声部バランス・音域バランス・音のつながりを自動的に読み取って演奏します。",
+    ),
+    (
+        "Applies score dynamic markings (pp to ff, sfz, fp, and crescendo/decrescendo hairpins) placed on the piano roll.",
+        "ピアノロール上に配置した強弱記号（pp〜ff・sfz・fp・クレッシェンド／デクレッシェンド）に従って強弱をつけます。",
     ),
     (
         "Adds human timing and velocity wander, phrase swell, beat accents, push/lay-back, and ensemble sync.",
@@ -1164,6 +1168,22 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Adjusts note connections by context: stepwise legato overlaps slightly, leaps breathe, and repeated notes lift cleanly.",
         "音のつながりを文脈に応じて調整します。順次進行は滑らかに重ね、跳躍は息継ぎを入れ、同音連打は歯切れよく切ります。",
+    ),
+    (
+        "Tilts velocity by pitch relative to the clip's median note: positive (+) plays higher pitches stronger and lower pitches softer; negative (−) emphasizes lower pitches.",
+        "クリップの中央音高を基準に音高ごとの強さを傾けます。プラスで高い音ほど強く・低い音ほど弱く、マイナスで低い音を強調して弾きます。",
+    ),
+    (
+        "How strongly the clip's dynamic markings (pp..ff, sfz, fp, hairpins) shape note velocity and expression.",
+        "クリップ上の強弱記号（pp〜ff・sfz・fp・松葉）をベロシティや表情にどれだけ反映するかを調整します。",
+    ),
+    (
+        "Dynamic range between softest (ppp) and loudest (fff) markings. 60% matches standard notation steps.",
+        "最弱（ppp）から最強（fff）までの強弱差の広さです。60% が標準的な楽譜の段階幅になります。",
+    ),
+    (
+        "Also derives a smooth MIDI Expression (CC11) curve so sustained instruments swell and fade across hairpins during held notes.",
+        "オンにすると MIDI Expression（CC11）カーブも自動生成し、弦楽器や管楽器の伸ばした音の途中でも滑らかにクレッシェンド／デクレッシェンドさせます。",
     ),
     (
         "Total time from the first to the last note in a chord stroke. Higher values create a slower roll.",

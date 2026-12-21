@@ -221,12 +221,13 @@ pub(super) fn rank(transform: &NoteTransform) -> usize {
         NoteTransform::Swing { .. } => 0,
         NoteTransform::Gate { .. } => 1,
         NoteTransform::Interpretation { .. } => 2,
-        NoteTransform::Ghost { .. } => 3,
-        NoteTransform::Strum { .. } => 4,
-        NoteTransform::ForDrumVoice { .. } => 5,
-        NoteTransform::Expression { .. } => 6,
-        NoteTransform::Pedal { .. } => 7,
-        NoteTransform::Pitch { .. } => 8,
+        NoteTransform::Dynamics { .. } => 3,
+        NoteTransform::Ghost { .. } => 4,
+        NoteTransform::Strum { .. } => 5,
+        NoteTransform::ForDrumVoice { .. } => 6,
+        NoteTransform::Expression { .. } => 7,
+        NoteTransform::Pedal { .. } => 8,
+        NoteTransform::Pitch { .. } => 9,
     }
 }
 

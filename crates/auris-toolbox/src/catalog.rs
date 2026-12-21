@@ -298,6 +298,7 @@ pub mod tool_help {
             ],
             "edit_clip_curve" => &["curve-generation", "curve-patterns", "independent-voices"],
             "edit_glissando" => &["piano-roll"],
+            "edit_dynamics" => &["performance", "piano-roll"],
             "mixer_graph" => &["mixer-graph"],
             "automation" => &["curve-generation", "mixer-graph"],
             "write_lyrics" | "write_lyrics_batch" | "edit_lyrics" | "analyze_lyrics"
@@ -471,6 +472,12 @@ pub mod tool_help {
                 {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","path":[{"bar":4,"beat":3,"pitch":84},{"bar":4,"beat":4.5,"pitch":60}],"steps":"chord","velocity":0.8,"velocity_end":0.5,"legato":3.0}},
                 {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","glissando":1,"steps":[0,2,4,7,9],"legato":2.0}},
                 {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"bake","glissando":1}}
+            ]),
+            "edit_dynamics" => serde_json::json!([
+                {"project":project,"clip":2,"operation":{"kind":"read"}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","bar":1,"beat":1,"mark_kind":"level","level":"p"}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"write","bar":2,"beat":1,"mark_kind":"crescendo","end_bar":4,"end_beat":1,"target":"f"}},
+                {"project":project,"clip":2,"expected_revision":"copy-from-read","operation":{"kind":"remove","mark":1}}
             ]),
             "preview" => serde_json::json!([
                 {"project":project,"range":{"start_bar":1,"bars":4}}

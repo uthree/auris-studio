@@ -309,6 +309,8 @@ pub enum Edit {
     SetGlissando,
     /// A glissando was written into its clip as notes.
     BakeGlissando,
+    /// A score dynamic marking was written, moved or taken off.
+    SetDynamics,
     /// A named progression was written across a range of bars.
     StampProgression,
     /// A clip was written from the harmony under it.

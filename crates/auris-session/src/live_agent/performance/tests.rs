@@ -518,6 +518,7 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
             start: actual.start,
             length: actual.length,
             signatures: &session.project().signatures,
+            dynamics: &actual.dynamics,
         },
     );
     assert_eq!(performed[0].pitch, 60);

@@ -126,6 +126,7 @@ pub fn tool_group(name: &str) -> &'static str {
         | "edit_clip"
         | "read_notes"
         | "edit_clip_curve"
+        | "edit_dynamics"
         | "edit_glissando"
         | "edit_timeline"
         | "inspect_performance"

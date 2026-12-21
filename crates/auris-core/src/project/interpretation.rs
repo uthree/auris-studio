@@ -30,8 +30,9 @@ use serde::{Deserialize, Serialize};
 /// Longest time the harmonic pedal holds past a written release: one whole note.
 const PEDAL_MAX_TICKS: i64 = 4 * crate::time::TICKS_PER_QUARTER;
 
-/// Deterministic score-reading performance: melodic contour, chord voicing and contextual
-/// articulation, evaluated in that order (articulation -> contour -> voicing).
+/// Deterministic score-reading performance: melodic contour, chord voicing, contextual
+/// articulation and pitch-register balance, evaluated in that order
+/// (articulation -> contour -> voicing -> register).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Interpretation {
@@ -42,15 +43,18 @@ pub struct Interpretation {
     pub voicing: f32,
     /// Contextual articulation strength, in 0..=1: steps overlap, leaps breathe, repeated keys lift.
     pub articulate: f32,
+    /// Pitch-register velocity tilt, in -1..=1: positive plays higher pitches stronger and lower
+    /// pitches softer relative to the clip's median pitch; negative emphasizes lower pitches.
+    pub register: f32,
 }
 
 impl Interpretation {
     /// Whether any score-reading stage is active.
     pub fn is_active(&self) -> bool {
-        self.contour > 0.0 || self.voicing > 0.0 || self.articulate > 0.0
+        self.contour > 0.0 || self.voicing > 0.0 || self.articulate > 0.0 || self.register != 0.0
     }
 
-    /// Applies articulation, contour and voicing in canonical order.
+    /// Applies articulation, contour, voicing and register balance in canonical order.
     pub(super) fn apply(&self, notes: &mut [Note], context: PerformanceContext<'_>) {
         if self.articulate > 0.0 {
             articulate(notes, self.articulate, context);
@@ -61,8 +65,20 @@ impl Interpretation {
         if self.voicing > 0.0 {
             voicing(notes, self.voicing, context);
         }
+        if self.register != 0.0 {
+            register(notes, self.register);
+        }
     }
 }
+
+/// Exponential velocity slope per octave relative to the clip's median pitch, at full register tilt.
+///
+/// At +1.0, notes an octave above the median play about 27% stronger (`e^0.24`) and an octave
+/// below about 21% softer (`e^-0.24`), clamped to two octaves either side so extreme registers
+/// remain audible and distinct.
+const REGISTER_LOG_SLOPE_PER_OCTAVE: f32 = 0.24;
+/// Furthest distance from the median pitch read by [`register`], in octaves.
+const REGISTER_MAX_OCTAVES: f32 = 2.0;
 
 /// Velocity gained per octave above the phrase's mean top pitch, at full contour.
 ///
@@ -234,6 +250,35 @@ pub(super) fn voicing(notes: &mut [Note], amount: f32, context: PerformanceConte
     }
 }
 
+/// Tilts every note's velocity smoothly by its pitch relative to the clip's median pitch.
+///
+/// Unlike [`voicing`], this acts on single notes, broken chords, arpeggios and independent hands
+/// alike: positive values bring higher pitches forward and keep lower accompaniment lighter;
+/// negative values emphasize lower pitches.
+pub(super) fn register(notes: &mut [Note], amount: f32) {
+    let amount = amount.clamp(-1.0, 1.0);
+    if amount == 0.0 || notes.len() < 2 {
+        return;
+    }
+    let mut pitches: Vec<u8> = notes.iter().map(|n| n.pitch).collect();
+    pitches.sort_unstable();
+    if pitches[0] == *pitches.last().unwrap() {
+        return;
+    }
+    let mid = pitches.len() / 2;
+    let pivot = if pitches.len().is_multiple_of(2) {
+        (f32::from(pitches[mid - 1]) + f32::from(pitches[mid])) * 0.5
+    } else {
+        f32::from(pitches[mid])
+    };
+    for note in notes {
+        let octaves = ((f32::from(note.pitch) - pivot) / 12.0)
+            .clamp(-REGISTER_MAX_OCTAVES, REGISTER_MAX_OCTAVES);
+        let factor = (octaves * amount * REGISTER_LOG_SLOPE_PER_OCTAVE).exp();
+        note.velocity = (note.velocity * factor).clamp(0.0, 1.0);
+    }
+}
+
 /// Plays each written-legato connection by what it connects to.
 pub(super) fn articulate(notes: &mut [Note], amount: f32, context: PerformanceContext<'_>) {
     let amount = amount.clamp(0.0, 1.0);
@@ -309,6 +354,7 @@ mod tests {
             start: Ticks::ZERO,
             length: Ticks(3840 * 4),
             signatures,
+            dynamics: &[],
         }
     }
 
@@ -627,6 +673,7 @@ mod pedal_tests {
             start: Ticks::ZERO,
             length: Ticks(3840 * 4),
             signatures,
+            dynamics: &[],
         }
     }
 
@@ -723,5 +770,32 @@ mod pedal_tests {
         pedal(&mut notes, 0.5, with(&signatures));
         // Half of the 1440 + 58 ticks between the release and the lift, rounded.
         assert_eq!(notes[0].end(), Ticks(480 + 749));
+    }
+
+    #[test]
+    fn register_tilts_velocity_across_non_simultaneous_pitches_around_clip_median() {
+        let note_half = |pitch, start| Note {
+            velocity: 0.5,
+            ..n(pitch, start, 480)
+        };
+        let mut notes = vec![
+            note_half(48, 0),   // C3 (-1 oct from median C4)
+            note_half(60, 480), // C4 (median)
+            note_half(72, 960), // C5 (+1 oct from median C4)
+        ];
+        register(&mut notes, 1.0);
+        assert!(notes[2].velocity > 0.60 && notes[2].velocity < 0.66);
+        assert!((notes[1].velocity - 0.5).abs() < 1e-5);
+        assert!(notes[0].velocity > 0.37 && notes[0].velocity < 0.42);
+        // Negative register tilts the opposite direction (lower stronger, higher softer).
+        let mut bass_heavy = vec![note_half(48, 0), note_half(60, 480), note_half(72, 960)];
+        register(&mut bass_heavy, -1.0);
+        assert!(bass_heavy[0].velocity > bass_heavy[1].velocity);
+        assert!(bass_heavy[1].velocity > bass_heavy[2].velocity);
+        // Zero and single-pitch clips are exact no-ops.
+        let flat = vec![note_half(60, 0), note_half(60, 480)];
+        let mut unchanged = flat.clone();
+        register(&mut unchanged, 1.0);
+        assert_eq!(unchanged, flat);
     }
 }

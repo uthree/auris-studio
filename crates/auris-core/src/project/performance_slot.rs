@@ -12,8 +12,8 @@ use crate::param::{ParamDescriptor, ParamId, ParamUnit};
 
 use super::strum::MAX_STRING_MS;
 use super::{
-    Expression, GhostNotes, GhostPattern, Interpretation, NoteTransform, PitchPerformance,
-    StrokeDirection, Strum, StrumClock, Subdivision,
+    Dynamics, Expression, GhostNotes, GhostPattern, Interpretation, NoteTransform,
+    PitchPerformance, StrokeDirection, Strum, StrumClock, Subdivision,
 };
 
 /// Identifies one slot in a MIDI clip's performance chain.
@@ -89,8 +89,10 @@ pub enum PerformanceKind {
     Pedal,
     /// Timing/velocity wander, phrase swell, accent, push/lay-back and ensemble motion.
     Expression,
-    /// Deterministic melodic contour, chord voicing and contextual articulation.
+    /// Deterministic melodic contour, chord voicing, register balance and contextual articulation.
     Interpretation,
+    /// Dynamic performance following score markings (`pp`..`ff`, `sfz`, `fp`, hairpins).
+    Dynamics,
     /// Chord strokes and metrical strumming.
     Strum,
     /// Seeded ghost notes and brushes.
@@ -105,6 +107,7 @@ impl PerformanceKind {
         Self::Swing,
         Self::Gate,
         Self::Interpretation,
+        Self::Dynamics,
         Self::Ghost,
         Self::Strum,
         Self::Expression,
@@ -120,6 +123,7 @@ impl PerformanceKind {
             Self::Pedal => "pedal",
             Self::Expression => "expression",
             Self::Interpretation => "interpretation",
+            Self::Dynamics => "dynamics",
             Self::Strum => "strum",
             Self::Ghost => "ghost",
             Self::Pitch => "pitch",
@@ -134,6 +138,7 @@ impl PerformanceKind {
             NoteTransform::Pedal { .. } => Some(Self::Pedal),
             NoteTransform::Expression { .. } => Some(Self::Expression),
             NoteTransform::Interpretation { .. } => Some(Self::Interpretation),
+            NoteTransform::Dynamics { .. } => Some(Self::Dynamics),
             NoteTransform::Strum { .. } => Some(Self::Strum),
             NoteTransform::Ghost { .. } => Some(Self::Ghost),
             NoteTransform::Pitch { .. } => Some(Self::Pitch),
@@ -163,7 +168,11 @@ impl PerformanceKind {
                     contour: 0.5,
                     voicing: 0.4,
                     articulate: 0.5,
+                    register: 0.0,
                 },
+            },
+            Self::Dynamics => NoteTransform::Dynamics {
+                settings: Dynamics::default(),
             },
             Self::Strum => NoteTransform::Strum {
                 settings: Strum::default(),
@@ -197,7 +206,10 @@ impl PerformanceKind {
                 "Adds human timing and velocity wander, phrase swell, beat accents, push/lay-back, and ensemble sync."
             }
             Self::Interpretation => {
-                "Reads the written score deterministically to add melodic contour, chord voicing balance, and contextual articulation."
+                "Reads the written score deterministically to add melodic contour, chord voicing balance, pitch-register tilt, and contextual articulation."
+            }
+            Self::Dynamics => {
+                "Applies score dynamic markings (pp to ff, sfz, fp, and crescendo/decrescendo hairpins) placed on the piano roll."
             }
             Self::Strum => {
                 "Spreads chord notes across strings like a strumming hand, with up/down direction and rhythmic hand motion."
@@ -255,6 +267,17 @@ impl PerformanceKind {
                     .with_description("Balances chords so the top melody note stands out slightly ahead while inner and bass voices step back."),
                 ParamDescriptor::percent(2, "articulate", "Articulation", 0.5)
                     .with_description("Adjusts note connections by context: stepwise legato overlaps slightly, leaps breathe, and repeated notes lift cleanly."),
+                ParamDescriptor::new(3, "register", "Register", -1.0, 1.0, 0.0)
+                    .with_unit(ParamUnit::Percent)
+                    .with_description("Tilts velocity by pitch relative to the clip's median note: positive (+) plays higher pitches stronger and lower pitches softer; negative (−) emphasizes lower pitches."),
+            ],
+            Self::Dynamics => vec![
+                ParamDescriptor::percent(0, "amount", "Amount", 1.0)
+                    .with_description("How strongly the clip's dynamic markings (pp..ff, sfz, fp, hairpins) shape note velocity and expression."),
+                ParamDescriptor::percent(1, "contrast", "Contrast", 0.6)
+                    .with_description("Dynamic range between softest (ppp) and loudest (fff) markings. 60% matches standard notation steps."),
+                ParamDescriptor::toggle(2, "continuous", "Continuous CC11", false)
+                    .with_description("Also derives a smooth MIDI Expression (CC11) curve so sustained instruments swell and fade across hairpins during held notes."),
             ],
             Self::Strum => vec![
                 ParamDescriptor::new(0, "spread_ms", "Spread", 0.0, 100.0, 20.0)
@@ -388,6 +411,16 @@ fn transform_param_value(transform: &NoteTransform, param: ParamId) -> f32 {
         (NoteTransform::Interpretation { settings }, 0) => settings.contour,
         (NoteTransform::Interpretation { settings }, 1) => settings.voicing,
         (NoteTransform::Interpretation { settings }, 2) => settings.articulate,
+        (NoteTransform::Interpretation { settings }, 3) => settings.register,
+        (NoteTransform::Dynamics { settings }, 0) => settings.amount,
+        (NoteTransform::Dynamics { settings }, 1) => settings.contrast,
+        (NoteTransform::Dynamics { settings }, 2) => {
+            if settings.continuous {
+                1.0
+            } else {
+                0.0
+            }
+        }
         (NoteTransform::Strum { settings }, 0) => settings.spread_ms,
         (NoteTransform::Strum { settings }, 1) => match settings.direction {
             StrokeDirection::LowToHigh => 0.0,
@@ -468,6 +501,10 @@ fn set_transform_param(transform: &mut NoteTransform, param: ParamId, value: f32
         (NoteTransform::Interpretation { settings }, 0) => settings.contour = value,
         (NoteTransform::Interpretation { settings }, 1) => settings.voicing = value,
         (NoteTransform::Interpretation { settings }, 2) => settings.articulate = value,
+        (NoteTransform::Interpretation { settings }, 3) => settings.register = value,
+        (NoteTransform::Dynamics { settings }, 0) => settings.amount = value,
+        (NoteTransform::Dynamics { settings }, 1) => settings.contrast = value,
+        (NoteTransform::Dynamics { settings }, 2) => settings.continuous = value >= 0.5,
         (NoteTransform::Strum { settings }, 0) => settings.spread_ms = value,
         (NoteTransform::Strum { settings }, 1) => {
             settings.direction = match value.round() as u32 {

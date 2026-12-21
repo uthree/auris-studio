@@ -17,6 +17,8 @@ pub struct PerformanceContext<'a> {
     pub length: Ticks,
     /// The project's meter, including changes within the clip.
     pub signatures: &'a SignatureMap,
+    /// Clip-relative dynamic markings (`pp`..`ff`, `sfz`, `fp`, hairpins) read by `Dynamics`.
+    pub dynamics: &'a [super::DynamicMark],
 }
 
 /// Applies the stack in order to a private copy of a phrase.
@@ -79,6 +81,9 @@ pub fn performed_note_slots(
                 super::expression::express(&mut notes, settings, context)
             }
             NoteTransform::Interpretation { settings } => settings.apply(&mut notes, context),
+            NoteTransform::Dynamics { settings } => {
+                super::dynamics::apply_dynamics(&mut notes, context.dynamics, settings)
+            }
             NoteTransform::Strum { settings } => {
                 suppressed.extend(super::strum::strum(&mut notes, settings, context))
             }

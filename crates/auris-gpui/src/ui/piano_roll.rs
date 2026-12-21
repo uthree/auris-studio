@@ -304,7 +304,10 @@ impl AurisApp {
                 .into_any_element();
         };
 
+        let clip_id = clip.id;
         let clip_start = clip.start;
+        let clip_dynamics = clip.dynamics.clone();
+        let clip_source_length = clip.length;
         // Comments are text over the score, shown whichever view of it is open.
         let comment_tags = self.roll_comment_tags(cx);
         let source = self.source_score();
@@ -408,6 +411,8 @@ impl AurisApp {
             .collect();
 
         let ruler = self.render_roll_ruler(cx);
+        let dynamics_strip =
+            self.render_dynamics_strip(clip_id, clip_start, clip_source_length, clip_dynamics, cx);
         let layer_tabs = (!self.reference_editor).then(|| self.score_layer_tabs(cx));
         let event_list = (editable && !self.reference_editor && self.panels.event_list)
             .then_some(self.selected_clip)
@@ -573,6 +578,7 @@ impl AurisApp {
                         .min_w_0()
                         .min_h_0()
                         .child(ruler)
+                        .child(dynamics_strip)
                         .child(
                             div()
                                 .flex()

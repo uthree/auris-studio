@@ -691,6 +691,17 @@ pub enum Drag {
         /// How far right of the comment's pin the pointer took hold.
         grab_offset: Ticks,
     },
+    /// Dragging a score dynamic marking or resizing a hairpin along the piano roll.
+    DynamicMark {
+        /// The clip carrying the marking.
+        clip: ClipId,
+        /// Which marking.
+        id: DynamicMarkId,
+        /// Move body or resize hairpin start/end edge.
+        edge: crate::ui::dynamics::DynamicDragEdge,
+        /// Offset from the marking's start when dragging the body.
+        grab_offset: Ticks,
+    },
     /// Dragging the start of a lyric line along the lyrics lane.
     LyricLine {
         /// The change being moved, by where it currently sits.
@@ -928,6 +939,7 @@ impl Drag {
             Drag::SectionLabel { .. } => Some(Edit::MoveSection),
             Drag::LyricLine { .. } => Some(Edit::MoveLyricLine),
             Drag::Comment { .. } => Some(Edit::MoveComment),
+            Drag::DynamicMark { .. } => Some(Edit::SetDynamics),
             // How far in the view is zoomed is a property of the window, like a panel's width.
             Drag::TimeZoom { .. } | Drag::TrackGridZoom { .. } => None,
             // Panel and window geometry is a property of the window, not the document: resizing

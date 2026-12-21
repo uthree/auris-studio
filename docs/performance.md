@@ -77,7 +77,8 @@ The private component retains its millisecond scale.
 | --- | --- |
 | Swing | Delays offbeats on an eighth- or sixteenth-note grid. |
 | Gate | Shortens held notes, opening space for subsequent articulations. |
-| Interpretation | Combines melodic contour, chord voicing balance and phrase articulation on the written score. |
+| Interpretation | Combines melodic contour, chord voicing balance, pitch-register tilt (`register`: higher notes louder / lower notes softer around the clip median, or reversed when negative), and phrase articulation on the written score. |
+| Dynamics | Performs score dynamic markings (`ppp`..`fff`, `sfz`, `fp`, and `<` / `>` hairpins) placed on the piano roll's dynamics strip (or via `edit_dynamics`), with `amount`, `contrast`, and optional `continuous` CC11 generation for sustained instruments. |
 | Ghost notes | Inserts quiet notes on silent grid positions according to pattern, density, velocity and length. |
 | Strum | Spreads simultaneous notes across 0–100 ms (or per string) in low-to-high, high-to-low or alternating directions. |
 | Expression | Adds smooth timing and velocity wander, phrase swell, beat accent, millisecond pocket delay and shared ensemble motion. |

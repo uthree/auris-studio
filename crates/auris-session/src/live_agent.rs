@@ -5,6 +5,7 @@ pub mod automation;
 pub mod comments;
 pub mod curve_generator;
 pub mod document_editing;
+pub mod dynamics;
 pub mod file_jobs;
 pub mod glissando;
 pub mod harmony_suggestions;
@@ -680,6 +681,15 @@ pub enum Command {
         /// Required for writes, returned by the latest read or write.
         expected_revision: Option<String>,
     },
+    /// Read, add, update, or remove score dynamic markings (ppp..fff, sfz, fp, crescendo/decrescendo hairpins) on a MIDI clip by song bar/beat. Adding a marking automatically installs the non-destructive Dynamics performance stage; tune amount, contrast, or continuous CC11 in set_performance. One Undo per write.
+    EditDynamics {
+        /// Stable MIDI clip ID.
+        clip: u64,
+        /// read, write, or remove.
+        operation: dynamics::Operation,
+        /// Required for writes, returned by the latest read, write, or inspect_project.
+        expected_revision: Option<String>,
+    },
     /// Discover instrument parameter keys, value_domain, units, steps, read_only flags, values and automation overrides. VST3 values are normalized 0..1, not display units such as Hz/dB. Follow next_offset.
     InspectInstrument {
         /// Stable instrument or drum track ID.
@@ -1269,6 +1279,7 @@ impl Command {
             Self::MixerGraph { operation } => !operation.is_read_only(),
             Self::EditClipCurve { operation, .. } => !operation.is_read_only(),
             Self::EditGlissando { operation, .. } => operation.is_mutating(),
+            Self::EditDynamics { operation, .. } => operation.is_mutating(),
             Self::EditTimeline { operation } => !operation.is_read_only(),
             Self::Layer { operation } => !operation.is_read_only(),
             Self::SetPerformance { .. } => true,
@@ -1734,6 +1745,11 @@ impl Session {
                 operation,
                 expected_revision,
             } => self.agent_edit_glissando(clip, operation, expected_revision),
+            Command::EditDynamics {
+                clip,
+                operation,
+                expected_revision,
+            } => self.agent_edit_dynamics(clip, operation, expected_revision),
             Command::InspectInstrument { track, offset } => {
                 let track = TrackId(track);
                 if self
