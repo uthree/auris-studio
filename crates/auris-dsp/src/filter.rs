@@ -61,10 +61,15 @@ impl Filter {
     /// A new filter at its default settings: a gentle low-pass at 2 kHz.
     pub fn new() -> Self {
         let descriptors = vec![
-            ParamDescriptor::new(P_MODE, "mode", "Mode", 0.0, 3.0, 0.0).with_choices(&MODE_CHOICES),
-            ParamDescriptor::hertz(P_CUTOFF, "cutoff", "Cutoff", 20.0, 20_000.0, 2_000.0),
-            ParamDescriptor::new(P_RESONANCE, "resonance", "Resonance", 0.5, 12.0, 0.707),
-            ParamDescriptor::decibels(P_OUTPUT_DB, "output_db", "Output", -24.0, 12.0, 0.0),
+            ParamDescriptor::new(P_MODE, "mode", "Mode", 0.0, 3.0, 0.0)
+                .with_choices(&MODE_CHOICES)
+                .with_description("Filter response type: Low-Pass, High-Pass, Band-Pass, or Notch."),
+            ParamDescriptor::hertz(P_CUTOFF, "cutoff", "Cutoff", 20.0, 20_000.0, 2_000.0)
+                .with_description("Filter cutoff or centre frequency in Hz; smoothed for clean automation sweeps."),
+            ParamDescriptor::new(P_RESONANCE, "resonance", "Resonance", 0.5, 12.0, 0.707)
+                .with_description("Emphasis peak around the cutoff frequency; 0.707 is flat Butterworth response."),
+            ParamDescriptor::decibels(P_OUTPUT_DB, "output_db", "Output", -24.0, 12.0, 0.0)
+                .with_description("Post-filter output gain in dB."),
         ];
         let sample_rate = 48_000.0;
         let mut filter = Self {

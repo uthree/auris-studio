@@ -52,8 +52,10 @@ impl PitchShifter {
     pub fn new() -> Self {
         let descriptors = vec![
             ParamDescriptor::new(P_SEMITONES, "semitones", "Semitones", -24.0, 24.0, 12.0)
-                .with_steps(49),
-            ParamDescriptor::new(P_CENTS, "cents", "Cents", -100.0, 100.0, 0.0),
+                .with_steps(49)
+                .with_description("Coarse pitch shift in whole semitones (−24 to +24) without changing timing."),
+            ParamDescriptor::new(P_CENTS, "cents", "Cents", -100.0, 100.0, 0.0)
+                .with_description("Fine pitch shift in cents (100 cents = 1 semitone); small values create thick detuned doubling."),
             ParamDescriptor::new(
                 P_WINDOW_MS,
                 "window_ms",
@@ -61,8 +63,10 @@ impl PitchShifter {
                 20.0,
                 MAX_WINDOW_MS,
                 50.0,
-            ),
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0),
+            )
+            .with_description("Crossfade grain window length in milliseconds; shorter preserves transients, longer smooths sustained tones."),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0)
+                .with_description("Dry/wet balance between the original pitch (0%) and shifted voice (100%)."),
         ];
         let sample_rate = 48_000.0;
         let mut plugin = Self {

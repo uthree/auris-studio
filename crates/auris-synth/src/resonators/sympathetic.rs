@@ -180,10 +180,14 @@ impl SympatheticStrings {
     pub fn new() -> Self {
         let params = ParamBank::new(vec![
             ParamDescriptor::new(TUNING, "tuning", "Tuning", 0.0, 2.0, 0.0)
-                .with_choices(&TUNING_CHOICES),
-            ParamDescriptor::new(ROOT, "root", "Root", 0.0, 11.0, 2.0).with_choices(&ROOT_CHOICES),
+                .with_choices(&TUNING_CHOICES)
+                .with_description("How the unplayed strings are tuned: following Song Chords, Song Key, or Fixed root and scale."),
+            ParamDescriptor::new(ROOT, "root", "Root", 0.0, 11.0, 2.0)
+                .with_choices(&ROOT_CHOICES)
+                .with_description("Root pitch class used when Tuning is set to Fixed (or when no song harmony is present)."),
             ParamDescriptor::new(SCALE, "scale", "Scale", 0.0, 3.0, 0.0)
-                .with_choices(&SCALE_CHOICES),
+                .with_choices(&SCALE_CHOICES)
+                .with_description("Scale or drone intervals used when Tuning is set to Fixed."),
             ParamDescriptor::new(
                 STRINGS,
                 "strings",
@@ -192,14 +196,21 @@ impl SympatheticStrings {
                 RESONANCE_STRINGS as f32,
                 11.0,
             )
-            .with_steps(RESONANCE_STRINGS as u32 - 3),
-            ParamDescriptor::new(OCTAVE, "octave", "Lowest Octave", 1.0, 5.0, 3.0).with_steps(5),
+            .with_steps(RESONANCE_STRINGS as u32 - 3)
+            .with_description("Number of sympathetic strings vibrating in parallel."),
+            ParamDescriptor::new(OCTAVE, "octave", "Lowest Octave", 1.0, 5.0, 3.0)
+                .with_steps(5)
+                .with_description("Starting octave of the lowest sympathetic string."),
             ParamDescriptor::new(DECAY, "decay", "String Decay", 0.5, 12.0, 5.0)
                 .with_unit(ParamUnit::Seconds)
-                .with_curve(ParamValueCurve::Logarithmic),
-            ParamDescriptor::percent(BRIGHTNESS, "brightness", "Brightness", 0.5),
-            ParamDescriptor::percent(MIX, "mix", "Mix", 0.5),
-            ParamDescriptor::percent(WIDTH, "width", "Width", 0.7),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Ring-out time of excited sympathetic strings in seconds."),
+            ParamDescriptor::percent(BRIGHTNESS, "brightness", "Brightness", 0.5)
+                .with_description("Upper-harmonic shimmer and persistence of the resonating strings."),
+            ParamDescriptor::percent(MIX, "mix", "Mix", 0.5)
+                .with_description("Dry/wet balance between the direct input (0%) and the sympathetic string bloom (100%)."),
+            ParamDescriptor::percent(WIDTH, "width", "Width", 0.7)
+                .with_description("Stereo spread of the sympathetic string array across the stereo field."),
         ]);
         Self {
             params,

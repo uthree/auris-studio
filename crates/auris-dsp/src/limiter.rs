@@ -98,11 +98,14 @@ impl Limiter {
     /// A new limiter at its default settings.
     pub fn new() -> Self {
         let descriptors = vec![
-            ParamDescriptor::decibels(P_INPUT_DB, "input_db", "Input", 0.0, 24.0, 0.0),
-            ParamDescriptor::decibels(P_CEILING_DB, "ceiling_db", "Ceiling", -24.0, 0.0, -0.3),
+            ParamDescriptor::decibels(P_INPUT_DB, "input_db", "Input", 0.0, 24.0, 0.0)
+                .with_description("Input gain pushing the signal into the limiter ceiling."),
+            ParamDescriptor::decibels(P_CEILING_DB, "ceiling_db", "Ceiling", -24.0, 0.0, -0.3)
+                .with_description("Maximum true-peak output level allowed through the limiter."),
             ParamDescriptor::new(P_RELEASE_MS, "release_ms", "Release", 1.0, 1_000.0, 100.0)
                 .with_unit(ParamUnit::Milliseconds)
-                .with_curve(ParamValueCurve::Logarithmic),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("How quickly gain recovers after a peak is limited."),
         ];
         Self {
             params: ParamBank::new(descriptors),

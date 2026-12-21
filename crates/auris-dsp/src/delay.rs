@@ -111,10 +111,12 @@ impl Delay {
                 350.0,
             )
             .with_unit(ParamUnit::Milliseconds)
-            .with_curve(ParamValueCurve::Logarithmic),
+            .with_curve(ParamValueCurve::Logarithmic)
+            .with_description("Delay time in milliseconds when Sync is set to Free."),
             // 0.95 is the highest feedback that still decays; above it the loop runs away.
             ParamDescriptor::new(P_FEEDBACK, "feedback", "Feedback", 0.0, 0.95, 0.35)
-                .with_unit(ParamUnit::Percent),
+                .with_unit(ParamUnit::Percent)
+                .with_description("Fraction of each echo fed back into the delay line; higher values create longer repeat trails."),
             ParamDescriptor::hertz(
                 P_DAMPING_HZ,
                 "damping_hz",
@@ -122,10 +124,15 @@ impl Delay {
                 200.0,
                 20_000.0,
                 6_000.0,
-            ),
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 0.3),
-            ParamDescriptor::toggle(P_PING_PONG, "ping_pong", "Ping-Pong", false),
-            ParamDescriptor::new(P_SYNC, "sync", "Sync", 0.0, 0.0, 0.0).with_choices(&SYNC_CHOICES),
+            )
+            .with_description("Low-pass cutoff inside the feedback loop; lower frequencies make each repeat darker."),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 0.3)
+                .with_description("Dry/wet balance; set to 100% when using the delay on a dedicated return bus."),
+            ParamDescriptor::toggle(P_PING_PONG, "ping_pong", "Ping-Pong", false)
+                .with_description("Alternates echoes between the left and right stereo channels."),
+            ParamDescriptor::new(P_SYNC, "sync", "Sync", 0.0, 0.0, 0.0)
+                .with_choices(&SYNC_CHOICES)
+                .with_description("Locks the delay time to a rhythmic note division of the song tempo, or Free for milliseconds."),
         ];
         let mut plugin = Self {
             params: ParamBank::new(descriptors),

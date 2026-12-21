@@ -1330,6 +1330,435 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "Left-hand finger tap and string contact noise on slurred note changes.",
         "スラーで音程が変わる際の左指の押弦ノイズの音量です。",
     ),
+    // Built-in effects (auris-dsp and auris-synth/resonators)
+    (
+        "Speed of the chorus modulation LFO in cycles per second (Hz).",
+        "コーラスの揺れを生み出す LFO の速さ（1秒あたりの回数・Hz）です。",
+    ),
+    (
+        "Delay sweep width in milliseconds; higher values create richer pitch movement.",
+        "ディレイ時間の揺れ幅（ミリ秒）です。大きいほど豊かな音程の揺らぎと厚みが出ます。",
+    ),
+    (
+        "Dry/wet balance between the original signal (0%) and the modulated chorus voices (100%).",
+        "原音（0%）とコーラス音（100%）の混ぜ具合です。",
+    ),
+    (
+        "Input level in dBFS above which gain reduction begins (also applies to the sidechain key when connected).",
+        "圧縮（ゲインリダクション）が始まる入力レベル（dBFS）です。サイドチェイン接続時はキー信号に適用されます。",
+    ),
+    (
+        "Amount of compression above threshold; 4:1 reduces 4 dB of excess input to 1 dB.",
+        "スレッショルドを超えた音量をどれだけ圧縮するかの比率です。4:1 なら超過分 4 dB を 1 dB に抑えます。",
+    ),
+    (
+        "How quickly gain reduction engages after the signal crosses the threshold.",
+        "スレッショルドを超えてから圧縮がかかるまでの速さ（ミリ秒）です。",
+    ),
+    (
+        "How quickly gain recovers once the signal falls back below the threshold.",
+        "スレッショルドを下回ってから圧縮が解除されるまでの速さ（ミリ秒）です。",
+    ),
+    (
+        "Transition width around the threshold; 0 dB is a hard knee, higher values smooth the onset.",
+        "スレッショルド付近の圧縮のかかり始めの滑らかさです。0 dB でハードニー、上げるほど自然なソフトニーになります。",
+    ),
+    (
+        "Output gain applied after compression to compensate for loudness reduction.",
+        "圧縮で下がった音量を補うための出力ゲイン（dB）です。",
+    ),
+    (
+        "Dry/wet blend; lower values create parallel compression while keeping dry transients.",
+        "原音と圧縮音のミックス比率です。下げると原音のアタックを残したパラレルコンプレッションになります。",
+    ),
+    (
+        "Delay time in milliseconds when Sync is set to Free.",
+        "同期（Sync）が「フリー」のときのディレイ時間（ミリ秒）です。",
+    ),
+    (
+        "Fraction of each echo fed back into the delay line; higher values create longer repeat trails.",
+        "やまびこを再び入力へ戻す割合です。上げるほど繰り返しが長く続きます。",
+    ),
+    (
+        "Low-pass cutoff inside the feedback loop; lower frequencies make each repeat darker.",
+        "フィードバック経路内のローパス周波数です。下げるほど繰り返すたびに高域が丸く暗くなります。",
+    ),
+    (
+        "Dry/wet balance; set to 100% when using the delay on a dedicated return bus.",
+        "原音とディレイ音のバランスです。センド先の専用バスに挿す場合は 100% にします。",
+    ),
+    (
+        "Alternates echoes between the left and right stereo channels.",
+        "やまびこを左右チャンネル交互に跳ね返らせるピンポンディレイを切り替えます。",
+    ),
+    (
+        "Locks the delay time to a rhythmic note division of the song tempo, or Free for milliseconds.",
+        "曲のテンポの音価（4分・付点8分など）にディレイ時間を同期させるか、ミリ秒指定（フリー）を選びます。",
+    ),
+    (
+        "Pre-shaper input gain in dB; higher drive pushes the signal harder into saturation or clipping.",
+        "歪み回路の手前の入力ゲイン（dB）です。上げるほど強く歪みます。",
+    ),
+    (
+        "Waveshaping circuit: Soft Clip, Hard Clip, Wavefold, or Bitcrush.",
+        "歪み方の種類（ソフトクリップ・ハードクリップ・ウェーブフォールド・ビットクラッシュ）を選びます。",
+    ),
+    (
+        "Quantisation resolution used in Bitcrush mode; lower values add lo-fi digital grit.",
+        "ビットクラッシュ時の量子化ビット深度です。下げるほどローファイなデジタル歪みになります。",
+    ),
+    (
+        "Post-distortion output trim in dB.",
+        "歪み処理後の出力音量調整（dB）です。",
+    ),
+    (
+        "Dry/wet balance between the clean signal (0%) and distorted output (100%).",
+        "クリーンな原音（0%）と歪ませた音（100%）の混ぜ具合です。",
+    ),
+    (
+        "Enables or bypasses this EQ band.",
+        "この EQ バンドの有効／バイパスを切り替えます。",
+    ),
+    (
+        "Centre or cutoff frequency of this EQ band in Hz.",
+        "この EQ バンドの中心周波数またはカットオフ周波数（Hz）です。",
+    ),
+    (
+        "Boost (+) or cut (−) in dB for shelf and bell bands (unused on high-pass/low-pass).",
+        "シェルフ／ベル帯域のブースト（+）またはカット（−）量（dB）です（ハイパス／ローパスでは使用しません）。",
+    ),
+    (
+        "Bandwidth or resonance Q; higher Q narrows bell bands and sharpens filter knees.",
+        "帯域幅や共振の鋭さ（Q）です。高いほどベルが狭く、フィルターの肩が鋭くなります。",
+    ),
+    (
+        "Filter response type: Low-Pass, High-Pass, Band-Pass, or Notch.",
+        "フィルターの特性（ローパス・ハイパス・バンドパス・ノッチ）を選びます。",
+    ),
+    (
+        "Filter cutoff or centre frequency in Hz; smoothed for clean automation sweeps.",
+        "カットオフまたは中心周波数（Hz）です。滑らかに補間されるためオートメーションのスイープに適しています。",
+    ),
+    (
+        "Emphasis peak around the cutoff frequency; 0.707 is flat Butterworth response.",
+        "カットオフ付近の共振ピーク（レゾナンス）です。0.707 で癖のない平坦な特性になります。",
+    ),
+    (
+        "Post-filter output gain in dB.",
+        "フィルター通過後の出力ゲイン（dB）です。",
+    ),
+    (
+        "Output level adjustment in dB; useful for trim automation without moving the main fader.",
+        "出力音量の調整（dB）です。トラックのメインフェーダーを動かさずに音量オートメーションを書く用途にも使えます。",
+    ),
+    (
+        "Stereo balance from hard left (−1) through centre (0) to hard right (+1).",
+        "左右の定位バランスです。−1 で左端、0 で中央、+1 で右端になります。",
+    ),
+    (
+        "Stereo spread: 0% collapses to mono, 100% is unchanged, up to 200% widens the sides.",
+        "ステレオの広がり幅です。0% でモノラル、100% で変化なし、200% までサイド成分を広げられます。",
+    ),
+    (
+        "Flips signal polarity by 180 degrees to resolve phase cancellation between layered tracks.",
+        "信号の位相を 180 度反転します。重ねたトラック同士の位相打ち消しを直すときに使います。",
+    ),
+    (
+        "Input level in dBFS above which the gate opens to let audio through.",
+        "ゲートが開いて音を通す入力レベル（dBFS）です。これを下回ると減衰します。",
+    ),
+    (
+        "How quickly the gate opens once the signal exceeds the threshold (ms).",
+        "スレッショルドを超えてからゲートが開ききるまでの時間（ミリ秒）です。",
+    ),
+    (
+        "Minimum time in milliseconds the gate stays open after falling below threshold.",
+        "スレッショルドを下回ったあともゲートを開いたまま保つ最小時間（ミリ秒）です。",
+    ),
+    (
+        "How smoothly the gate closes back down after the hold time expires (ms).",
+        "ホールド時間経過後にゲートが閉じていく速さ（ミリ秒）です。",
+    ),
+    (
+        "Maximum attenuation applied when closed; −80 dB silences completely, gentler values act as an expander.",
+        "ゲートが閉じたときの最大減衰量（dB）です。−80 dB で完全無音、浅めなら自然なエキスパンダーになります。",
+    ),
+    (
+        "Preamp input gain driving tube-style saturation (0-6 clean, 18-24 rhythm, 28-34 lead).",
+        "プリアンプ入力ゲインです。0〜6 でクリーン、18〜24 でバッキング歪み、28〜34 でリード向けハイゲインになります。",
+    ),
+    (
+        "Low-shelf tone control around 150 Hz.",
+        "150 Hz 付近を調整する低域トーン（ローシェルフ）です。",
+    ),
+    (
+        "Midrange peaking tone control around 750 Hz.",
+        "750 Hz 付近を調整する中域トーン（ピーキング）です。",
+    ),
+    (
+        "High-shelf tone control around 3 kHz.",
+        "3 kHz 付近を調整する高域トーン（ハイシェルフ）です。",
+    ),
+    (
+        "Speaker cabinet filter: Off (direct), Open (brighter), or Closed (tighter low end).",
+        "スピーカーキャビネット特性です。バイパス（直結）、開放型（明るめ）、密閉型（締まった低域）を選びます。",
+    ),
+    (
+        "Post-cabinet output level trim.",
+        "キャビネット処理後の最終出力レベル調整（dB）です。",
+    ),
+    (
+        "Input gain pushing the signal into the limiter ceiling.",
+        "リミッターの上限に向けて信号を押し上げる入力ゲイン（dB）です。",
+    ),
+    (
+        "Maximum true-peak output level allowed through the limiter.",
+        "リミッターが出力を許可する最大トゥルーピーク上限（dBFS）です。",
+    ),
+    (
+        "How quickly gain recovers after a peak is limited.",
+        "ピークを抑え込んだあとに音量が元へ戻るまでの時間（ミリ秒）です。",
+    ),
+    (
+        "Coarse pitch shift in whole semitones (−24 to +24) without changing timing.",
+        "再生速度を変えずに音程を半音単位（−24〜+24）で上下させます。",
+    ),
+    (
+        "Fine pitch shift in cents (100 cents = 1 semitone); small values create thick detuned doubling.",
+        "セント単位（100 セント＝半音）の微細な音程調整です。わずかにずらして混ぜると厚いダブリングになります。",
+    ),
+    (
+        "Crossfade grain window length in milliseconds; shorter preserves transients, longer smooths sustained tones.",
+        "クロスフェードするグレイン窓の長さ（ミリ秒）です。短いとアタックを保ち、長いと伸びる音が滑らかになります。",
+    ),
+    (
+        "Dry/wet balance between the original pitch (0%) and shifted voice (100%).",
+        "元の音程（0%）とピッチシフト音（100%）のバランスです。",
+    ),
+    (
+        "Length and scale of the simulated space; higher values produce longer reverb decay.",
+        "仮想空間の広さと残響の長さです。上げるほど長いリバーブテイルになります。",
+    ),
+    (
+        "High-frequency absorption in the reverb tail; higher damping yields a warmer, darker decay.",
+        "残響の高域吸収（ダンピング）です。上げるほど高域が早く減衰し、温かく落ち着いた響きになります。",
+    ),
+    (
+        "Stereo spread of the reverb tail from mono (0%) to full stereo (100%).",
+        "残響のステレオ広がりです。0% でモノラル、100% で最大限のステレオ感になります。",
+    ),
+    (
+        "Dry/wet balance; set to 100% when placing the reverb on a shared return bus.",
+        "原音と残響のバランスです。共有リバーブバスに挿すときは 100% にします。",
+    ),
+    (
+        "Gap in milliseconds before the reverb tail enters, keeping dry attacks clear and upfront.",
+        "原音から残響が始まるまでのわずかな間（ミリ秒）です。設定するとボーカルや楽器の輪郭が前に残ります。",
+    ),
+    (
+        "Sine carrier frequency in Hz; low rates give tremolo, audio rates create metallic sidebands.",
+        "掛け合わせるサイン波キャリアの周波数（Hz）です。低速でトレモロ風、可聴域で金属的な倍音になります。",
+    ),
+    (
+        "Dry/wet balance between the original signal (0%) and ring-modulated output (100%).",
+        "原音（0%）とリング変調音（100%）のバランスです。",
+    ),
+    (
+        "Boosts (+) or softens (−) the initial percussive transient of each hit in dB.",
+        "一打ごとの立ち上がり（アタック）を強調（+）または和らげる（−）量（dB）です。",
+    ),
+    (
+        "Boosts (+) or tightens (−) the body and decay tail following each transient in dB.",
+        "アタックに続く余韻（サステイン）を伸ばす（+）または引き締める（−）量（dB）です。",
+    ),
+    (
+        "Post-shaper output trim in dB.",
+        "トランジェント処理後の出力音量調整（dB）です。",
+    ),
+    (
+        "Resonant enclosure model: guitar, violin, cello, piano soundboard, dulcimer, or speaker cabinet.",
+        "共鳴させる胴・箱のモデル（ギター・バイオリン・チェロ・ピアノ響板・ダルシマー・スピーカーキャビネット）を選びます。",
+    ),
+    (
+        "Scales the enclosure size; larger values shift resonant body modes lower in pitch.",
+        "胴の大きさの倍率です。大きくするほど共鳴周波数が低い音域へ下がります。",
+    ),
+    (
+        "Dry/wet balance between the direct input (0%) and the resonant body output (100%).",
+        "入力原音（0%）と胴共鳴音（100%）のバランスです。",
+    ),
+    (
+        "Stereo spread of the radiated body modes from mono (0%) to wide stereo (100%).",
+        "胴から放射される共鳴音のステレオ幅です（0% モノラル〜100% ワイド）。",
+    ),
+    (
+        "Post-resonance output level trim in dB.",
+        "共鳴処理後の出力レベル調整（dB）です。",
+    ),
+    (
+        "Reverb tail decay time (RT60) of the vibrating steel plate in seconds.",
+        "鋼板リバーブの残響減衰時間（RT60・秒）です。",
+    ),
+    (
+        "High-frequency absorption across the plate; higher values tame bright shimmer.",
+        "鋼板上の高域減衰です。上げるほど明るいシマー感を抑えて丸みを出します。",
+    ),
+    (
+        "Relative dimensions of the steel plate; larger values lengthen and deepen the reflection field.",
+        "鋼板の相対サイズです。大きくするほど反射が長く深い響きになります。",
+    ),
+    (
+        "Gap in milliseconds before the plate splash enters, keeping dry attacks clear.",
+        "原音からプレート残響が立ち上がるまでの待ち時間（ミリ秒）です。アタックの明瞭さを保ちます。",
+    ),
+    (
+        "Dry/wet balance; set to 100% when using the plate reverb on a shared return bus.",
+        "原音とプレート残響のバランスです。共有リターンバスでは 100% にします。",
+    ),
+    (
+        "Stereo spread of the plate reverb tail from mono (0%) to full stereo (100%).",
+        "プレート残響のステレオ広がりです（0% モノラル〜100% フルステレオ）。",
+    ),
+    (
+        "Rotor speed target: Stop (brake), Chorale (slow), or Tremolo (fast), with mechanical ramp inertia.",
+        "ローターの目標回転速度です。停止・コラール（低速）・トレモロ（高速）を慣性つきで切り替えます。",
+    ),
+    (
+        "Level balance between the low-frequency drum rotor (−1) and the high-frequency horn (+1).",
+        "低域ドラムローター（−1）と高域ホーン（+1）の音量バランスです。",
+    ),
+    (
+        "Distance of the virtual microphones from the cabinet; closer mics intensify Doppler and sweep.",
+        "キャビネットと仮想マイクの距離です。近づけるほどドップラー効果とうねりが強くなります。",
+    ),
+    (
+        "Angle in degrees between the left and right microphones around the cabinet.",
+        "キャビネット周囲の左右マイクの開き角度（度）です。",
+    ),
+    (
+        "Cabinet amplifier overdrive feeding the horn and drum rotors.",
+        "ホーンとドラムを駆動するキャビネットアンプのオーバードライブ量です。",
+    ),
+    (
+        "Dry/wet balance between the direct signal (0%) and the rotary cabinet (100%).",
+        "原音（0%）とロータリーキャビネット音（100%）のバランスです。",
+    ),
+    (
+        "Reverb tail decay time of the three coiled springs in seconds.",
+        "3本のコイルばねによる残響の減衰時間（秒）です。",
+    ),
+    (
+        "Relative spring length; longer springs widen reflection spacing and deepen the tank tone.",
+        "ばねの相対的な長さです。長いほど反射の間隔が広がり、深いタンクの響きになります。",
+    ),
+    (
+        "Amount of dispersive chirp on each spring reflection, producing classic amp-reverb drip.",
+        "ばね特有のチャープ分散の強さです。上げるほどアンプのリバーブらしい「ピチャン」とした跳ね返りが増します。",
+    ),
+    (
+        "Input gain driving the spring tank into warm saturation.",
+        "スプリングタンクへ送る入力ゲインです。上げると温かく飽和したドライブ感が加わります。",
+    ),
+    (
+        "Low-pass cutoff shaping the brightness of the spring tank output in Hz.",
+        "スプリングタンク出力の明るさを整えるローパス周波数（Hz）です。",
+    ),
+    (
+        "Dry/wet balance; set to 100% when using the spring reverb on a shared return bus.",
+        "原音とスプリング残響のバランスです。共有リターンバスでは 100% にします。",
+    ),
+    (
+        "Stereo spread of the spring reflections from mono (0%) to wide stereo (100%).",
+        "スプリング反射音のステレオ幅です（0% モノラル〜100% ワイド）。",
+    ),
+    (
+        "How the unplayed strings are tuned: following Song Chords, Song Key, or Fixed root and scale.",
+        "共鳴弦の調弦方式です。曲のコード追従・曲のキー追従・固定ルート＆スケールから選びます。",
+    ),
+    (
+        "Root pitch class used when Tuning is set to Fixed (or when no song harmony is present).",
+        "調弦が「固定」のとき（または曲のハーモニー未設定時）のルート音です。",
+    ),
+    (
+        "Scale or drone intervals used when Tuning is set to Fixed.",
+        "調弦が「固定」のときに共鳴弦へ割り当てるスケールまたはドローン音程です。",
+    ),
+    (
+        "Number of sympathetic strings vibrating in parallel.",
+        "同時に張られて共鳴する弦の本数です。",
+    ),
+    (
+        "Starting octave of the lowest sympathetic string.",
+        "最も低い共鳴弦を張り始めるオクターブです。",
+    ),
+    (
+        "Ring-out time of excited sympathetic strings in seconds.",
+        "共鳴して鳴り出した弦が減衰するまでの時間（秒）です。",
+    ),
+    (
+        "Upper-harmonic shimmer and persistence of the resonating strings.",
+        "共鳴弦の高次倍音のきらめきと伸びやすさを調整します。",
+    ),
+    (
+        "Dry/wet balance between the direct input (0%) and the sympathetic string bloom (100%).",
+        "原音（0%）と共鳴弦の響き（100%）のバランスです。",
+    ),
+    (
+        "Stereo spread of the sympathetic string array across the stereo field.",
+        "共鳴弦の配列をステレオ空間へ広げる幅です。",
+    ),
+    (
+        "Base tape delay time in milliseconds, setting tape speed and low-end head bump.",
+        "基本テープディレイ時間（ミリ秒）です。テープ速度と低域のヘッドバンプ特性も連動します。",
+    ),
+    (
+        "Active playback head combination, creating single or multi-tap rhythmic echoes.",
+        "使用する再生ヘッドの組み合わせです。単発またはマルチタップのリズミカルなエコーを作れます。",
+    ),
+    (
+        "Amount of delayed tape signal fed back into the record head; above 100% self-oscillates.",
+        "再生ヘッドから録音ヘッドへ戻すフィードバック量です。100% を超えると自己発振します。",
+    ),
+    (
+        "Slow pitch drift from mechanical tape-transport speed variation.",
+        "テープ走行系のゆっくりした速度ムラによる音程のうねり（ワウ）です。",
+    ),
+    (
+        "Faster pitch warble from capstan and tape-tension irregularities.",
+        "キャプスタンや張力変動による細かい音程の揺れ（フラッター）です。",
+    ),
+    (
+        "Record-head input gain in dB pushing the magnetic oxide into warm hysteresis saturation.",
+        "録音ヘッドへの入力ゲイン（dB）です。磁性体のヒステリシスによる温かいテープ飽和を生み出します。",
+    ),
+    (
+        "Tape wear and head-gap loss; higher values roll off high frequencies and soften repeats.",
+        "テープの経年劣化とヘッドギャップ損失です。上げるほど高域が落ちて柔らかいリピートになります。",
+    ),
+    (
+        "Dry/wet balance; set to 100% when using the tape echo on a shared return bus.",
+        "原音とテープエコーのバランスです。共有リターンバスでは 100% にします。",
+    ),
+    (
+        "Triode tube model: 12AX7 (highest gain), 12AT7 (medium), or 12AU7 (warmest low gain).",
+        "三極管のモデルを選びます。12AX7（高ゲイン）、12AT7（中ゲイン）、12AU7（温かく低ゲイン）。",
+    ),
+    (
+        "Input gain in dB pushing the triode stage into asymmetric harmonic saturation.",
+        "三極管ステージを非対称な倍音飽和へ押し込む入力ゲイン（dB）です。",
+    ),
+    (
+        "Cathode bias operating point, shifting symmetry and even-order harmonic warmth.",
+        "カソードバイアスの動作点です。波形の対称性と偶数次倍音の温かみを変化させます。",
+    ),
+    (
+        "Output transformer core saturation adding low-frequency weight and gentle rounding.",
+        "出力トランスの鉄心飽和です。低域の重みと高域の穏やかな丸みを加えます。",
+    ),
+    (
+        "Post-tube output level trim in dB.",
+        "真空管ステージ通過後の出力レベル調整（dB）です。",
+    ),
 ];
 
 #[cfg(test)]
@@ -1372,6 +1801,7 @@ mod tests {
             PLUGIN_NAMES,
             PLUGIN_DESCRIPTIONS,
             PARAMETERS,
+            PARAMETER_DESCRIPTIONS,
             CHOICES,
             CATEGORIES,
         ] {
@@ -1404,6 +1834,7 @@ mod tests {
             PLUGIN_NAMES,
             PLUGIN_DESCRIPTIONS,
             PARAMETERS,
+            PARAMETER_DESCRIPTIONS,
             CHOICES,
             CATEGORIES,
         ] {

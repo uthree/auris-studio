@@ -45,10 +45,15 @@ impl GainPan {
     pub fn new() -> Self {
         let sample_rate = 48_000.0;
         let descriptors = vec![
-            ParamDescriptor::decibels(P_GAIN_DB, "gain_db", "Gain", -60.0, 12.0, 0.0),
-            ParamDescriptor::new(P_PAN, "pan", "Pan", -1.0, 1.0, 0.0).with_unit(ParamUnit::Pan),
-            ParamDescriptor::new(P_WIDTH, "width", "Width", 0.0, 2.0, 1.0),
-            ParamDescriptor::toggle(P_INVERT, "invert", "Phase Invert", false),
+            ParamDescriptor::decibels(P_GAIN_DB, "gain_db", "Gain", -60.0, 12.0, 0.0)
+                .with_description("Output level adjustment in dB; useful for trim automation without moving the main fader."),
+            ParamDescriptor::new(P_PAN, "pan", "Pan", -1.0, 1.0, 0.0)
+                .with_unit(ParamUnit::Pan)
+                .with_description("Stereo balance from hard left (−1) through centre (0) to hard right (+1)."),
+            ParamDescriptor::new(P_WIDTH, "width", "Width", 0.0, 2.0, 1.0)
+                .with_description("Stereo spread: 0% collapses to mono, 100% is unchanged, up to 200% widens the sides."),
+            ParamDescriptor::toggle(P_INVERT, "invert", "Phase Invert", false)
+                .with_description("Flips signal polarity by 180 degrees to resolve phase cancellation between layered tracks."),
         ];
         let mut plugin = Self {
             params: ParamBank::new(descriptors),

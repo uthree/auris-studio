@@ -545,17 +545,37 @@ mod tests {
                 );
             }
         }
-        // Any built-in instrument or effect parameter that carries a description must also be
-        // translated so UI hover tooltips stay localized from the same SSOT.
+        // Every built-in effect parameter must carry a hover description and Japanese translation;
+        // any built-in instrument parameter with a description must also be translated so UI hover
+        // tooltips stay localized from the same SSOT.
         let registry = plugin_catalogue();
-        for descriptor in registry.instruments().chain(registry.effects()) {
-            let params = match registry.create_instrument(&descriptor.id) {
-                Ok(plugin) => plugin.parameters().to_vec(),
-                Err(_) => registry
-                    .create_effect(&descriptor.id)
-                    .map(|plugin| plugin.parameters().to_vec())
-                    .unwrap_or_default(),
-            };
+        for descriptor in registry.effects() {
+            let params = registry
+                .create_effect(&descriptor.id)
+                .map(|plugin| plugin.parameters().to_vec())
+                .unwrap_or_default();
+            for param in params {
+                assert!(
+                    !param.description.trim().is_empty(),
+                    "effect parameter `{}.{}` is missing a description",
+                    descriptor.id,
+                    param.key
+                );
+                assert_ne!(
+                    audio::parameter_description(&param.description, Language::Japanese),
+                    param.description.as_ref(),
+                    "effect parameter description `{}` ({}.{}) is untranslated in Japanese",
+                    param.description,
+                    descriptor.id,
+                    param.key
+                );
+            }
+        }
+        for descriptor in registry.instruments() {
+            let params = registry
+                .create_instrument(&descriptor.id)
+                .map(|plugin| plugin.parameters().to_vec())
+                .unwrap_or_default();
             for param in params {
                 if !param.description.is_empty() {
                     assert_ne!(

@@ -229,10 +229,14 @@ impl Reverb {
     /// A new reverb at its default settings.
     pub fn new() -> Self {
         let descriptors = vec![
-            ParamDescriptor::percent(P_ROOM_SIZE, "room_size", "Room Size", 0.5),
-            ParamDescriptor::percent(P_DAMPING, "damping", "Damping", 0.5),
-            ParamDescriptor::percent(P_WIDTH, "width", "Width", 1.0),
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 0.3),
+            ParamDescriptor::percent(P_ROOM_SIZE, "room_size", "Room Size", 0.5)
+                .with_description("Length and scale of the simulated space; higher values produce longer reverb decay."),
+            ParamDescriptor::percent(P_DAMPING, "damping", "Damping", 0.5)
+                .with_description("High-frequency absorption in the reverb tail; higher damping yields a warmer, darker decay."),
+            ParamDescriptor::percent(P_WIDTH, "width", "Width", 1.0)
+                .with_description("Stereo spread of the reverb tail from mono (0%) to full stereo (100%)."),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 0.3)
+                .with_description("Dry/wet balance; set to 100% when placing the reverb on a shared return bus."),
             ParamDescriptor::new(
                 P_PRE_DELAY_MS,
                 "pre_delay_ms",
@@ -241,7 +245,8 @@ impl Reverb {
                 MAX_PRE_DELAY_MS,
                 0.0,
             )
-            .with_unit(ParamUnit::Milliseconds),
+            .with_unit(ParamUnit::Milliseconds)
+            .with_description("Gap in milliseconds before the reverb tail enters, keeping dry attacks clear and upfront."),
         ];
         Self {
             params: ParamBank::new(descriptors),

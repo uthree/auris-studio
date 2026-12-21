@@ -341,3 +341,46 @@ fn disconnect_removes_only_the_named_output_and_allows_no_outputs() {
         vec![Output::master()]
     );
 }
+
+#[test]
+fn add_effect_returns_full_builtin_controls_with_choices_and_descriptions() {
+    let mut session = session();
+    let track = session.add_bus_track("Guitar");
+    let input = MixerNode(Some(track)).key();
+
+    let eq = apply(
+        &mut session,
+        json!({"action":"add_effect","input":input,"effect":"auris.fx.eq"}),
+    )
+    .unwrap();
+    let eq_params = eq["result"]["parameters"].as_array().unwrap();
+    assert_eq!(eq_params.len(), 24, "6-band EQ must not be truncated");
+    assert!(eq_params.iter().any(|p| p["key"] == "hs_gain"));
+    assert!(eq_params.iter().any(|p| p["key"] == "lp_freq"));
+    assert!(
+        eq_params
+            .iter()
+            .all(|p| p["description"].as_str().is_some_and(|s| !s.is_empty()))
+    );
+
+    let amp = apply(
+        &mut session,
+        json!({"action":"add_effect","input":input,"effect":"auris.fx.guitar_amp"}),
+    )
+    .unwrap();
+    let amp_params = amp["result"]["parameters"].as_array().unwrap();
+    let cabinet = amp_params
+        .iter()
+        .find(|p| p["key"] == "cabinet")
+        .expect("guitar amp must report cabinet control");
+    assert_eq!(
+        cabinet["choices"].as_array().unwrap().len(),
+        3,
+        "choice controls must expose their labels on add_effect"
+    );
+    assert!(
+        amp_params
+            .iter()
+            .all(|p| p["description"].as_str().is_some_and(|s| !s.is_empty()))
+    );
+}

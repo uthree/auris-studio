@@ -137,9 +137,47 @@ pub fn tool_group(name: &str) -> &'static str {
         _ => "common",
     }
 }
+/// Splits prose on sentence boundaries (`. `) without breaking after common abbreviations
+/// such as `e.g.` or `i.e.`.
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        if bytes[index] == b'.' && bytes[index + 1] == b' ' {
+            let prefix = &text[start..=index];
+            let lower = prefix.to_ascii_lowercase();
+            let is_abbrev = ["e.g.", "i.e.", "etc.", "vs."].iter().any(|abbr| {
+                lower.ends_with(abbr)
+                    && lower.len().checked_sub(abbr.len()).is_none_or(|pos| {
+                        pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphabetic()
+                    })
+            });
+            if !is_abbrev {
+                sentences.push(&text[start..index]);
+                start = index + 2;
+                index = start;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    if start <= text.len() {
+        sentences.push(&text[start..]);
+    }
+    sentences
+}
+
+/// Returns the first sentence of `text` without splitting after abbreviations such as `e.g.`.
+pub fn first_sentence(text: &str) -> &str {
+    split_sentences(text).into_iter().next().unwrap_or_default()
+}
+
 /// Shortens explanatory prose while retaining sentences with units, limits and cautions.
 pub fn concise_description(text: &str) -> String {
-    text.split(". ")
+    split_sentences(text)
+        .into_iter()
         .enumerate()
         .filter(|(index, sentence)| {
             *index == 0
@@ -574,6 +612,16 @@ mod tests {
                 "Edit notes. Starts are beats. Maximum 256 notes. Do not repeat errors."
             ),
             "Edit notes. Starts are beats. Maximum 256 notes. Do not repeat errors."
+        );
+        assert_eq!(
+            first_sentence("Write song key (e.g. C major) and chords. Extra details."),
+            "Write song key (e.g. C major) and chords"
+        );
+        assert_eq!(
+            concise_description(
+                "Solo tracks (e.g. [vocal, guitar]) without changing switches. Optional prose. Requires 1..16 tracks."
+            ),
+            "Solo tracks (e.g. [vocal, guitar]) without changing switches. Requires 1..16 tracks."
         );
         assert!(ToolGroups::parse("typo").is_err());
         let manual = ToolGroups::parse("manual").unwrap();

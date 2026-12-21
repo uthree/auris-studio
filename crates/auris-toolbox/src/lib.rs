@@ -42,7 +42,7 @@ pub mod styles;
 mod tool_exposure;
 pub mod workshop;
 pub use tool_exposure::{
-    ToolGroups, compact_parameters, concise_description, discover_tools, tool_group,
+    ToolGroups, compact_parameters, concise_description, discover_tools, first_sentence, tool_group,
 };
 mod project_handles;
 pub mod setup_tracks;

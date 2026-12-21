@@ -85,7 +85,7 @@ impl ToolHost {
                 // Full contracts stay available through tool_help; schema growth must not
                 // crowd ordinary requests out of the default native-model context.
                 let concise = toolbox::concise_description(&tool.description);
-                let sentence = concise.split(". ").next().unwrap_or_default();
+                let sentence = toolbox::first_sentence(&concise);
                 tool.description = sentence.to_owned();
                 if tool.name=="edit_notes" {
                     // Keep patch/replace discoverable in full. Shape has a separate detailed help page.

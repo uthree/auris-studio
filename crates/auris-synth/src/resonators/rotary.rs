@@ -193,12 +193,18 @@ impl RotarySpeaker {
     pub fn new() -> Self {
         let params = ParamBank::new(vec![
             ParamDescriptor::new(SPEED, "speed", "Speed", 0.0, 2.0, 1.0)
-                .with_choices(&SPEED_CHOICES),
-            ParamDescriptor::new(BALANCE, "balance", "Horn/Drum", -1.0, 1.0, 0.0),
-            ParamDescriptor::percent(DISTANCE, "distance", "Mic Distance", 0.35),
-            ParamDescriptor::new(SPREAD, "spread", "Mic Spread", 20.0, 180.0, 120.0),
-            ParamDescriptor::percent(DRIVE, "drive", "Drive", 0.2),
-            ParamDescriptor::percent(MIX, "mix", "Mix", 1.0),
+                .with_choices(&SPEED_CHOICES)
+                .with_description("Rotor speed target: Stop (brake), Chorale (slow), or Tremolo (fast), with mechanical ramp inertia."),
+            ParamDescriptor::new(BALANCE, "balance", "Horn/Drum", -1.0, 1.0, 0.0)
+                .with_description("Level balance between the low-frequency drum rotor (−1) and the high-frequency horn (+1)."),
+            ParamDescriptor::percent(DISTANCE, "distance", "Mic Distance", 0.35)
+                .with_description("Distance of the virtual microphones from the cabinet; closer mics intensify Doppler and sweep."),
+            ParamDescriptor::new(SPREAD, "spread", "Mic Spread", 20.0, 180.0, 120.0)
+                .with_description("Angle in degrees between the left and right microphones around the cabinet."),
+            ParamDescriptor::percent(DRIVE, "drive", "Drive", 0.2)
+                .with_description("Cabinet amplifier overdrive feeding the horn and drum rotors."),
+            ParamDescriptor::percent(MIX, "mix", "Mix", 1.0)
+                .with_description("Dry/wet balance between the direct signal (0%) and the rotary cabinet (100%)."),
         ]);
         Self {
             params,

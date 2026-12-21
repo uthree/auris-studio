@@ -47,11 +47,16 @@ impl Gate {
                 -80.0,
                 0.0,
                 -40.0,
-            ),
-            ParamDescriptor::new(P_ATTACK_MS, "attack_ms", "Attack", 0.1, 50.0, 1.0),
-            ParamDescriptor::new(P_HOLD_MS, "hold_ms", "Hold", 0.0, 500.0, 20.0),
-            ParamDescriptor::new(P_RELEASE_MS, "release_ms", "Release", 5.0, 2_000.0, 100.0),
-            ParamDescriptor::decibels(P_RANGE_DB, "range_db", "Range", -80.0, 0.0, -80.0),
+            )
+            .with_description("Input level in dBFS above which the gate opens to let audio through."),
+            ParamDescriptor::new(P_ATTACK_MS, "attack_ms", "Attack", 0.1, 50.0, 1.0)
+                .with_description("How quickly the gate opens once the signal exceeds the threshold (ms)."),
+            ParamDescriptor::new(P_HOLD_MS, "hold_ms", "Hold", 0.0, 500.0, 20.0)
+                .with_description("Minimum time in milliseconds the gate stays open after falling below threshold."),
+            ParamDescriptor::new(P_RELEASE_MS, "release_ms", "Release", 5.0, 2_000.0, 100.0)
+                .with_description("How smoothly the gate closes back down after the hold time expires (ms)."),
+            ParamDescriptor::decibels(P_RANGE_DB, "range_db", "Range", -80.0, 0.0, -80.0)
+                .with_description("Maximum attenuation applied when closed; −80 dB silences completely, gentler values act as an expander."),
         ];
         Self {
             params: ParamBank::new(descriptors),

@@ -434,8 +434,10 @@ pub mod tool_help {
                 {"project":project,"operation":{"action":"read"}},
                 {"project":project,"operation":{"action":"set_strip","node":"track:1","gain_db":-6.0,"pan":0.25}},
                 {"project":project,"operation":{"action":"add_output","source":"track:1","target":"track:2","gain_db":-12.0,"pre_fader":false}},
+                {"project":project,"operation":{"action":"add_effect","input":"track:1","effect":"auris.fx.eq","params":{"hp_on":1.0,"hp_freq":90.0}}},
                 {"project":project,"operation":{"action":"set_sidechain","effect":"effect:3","source":"track:2"}},
-                {"project":project,"operation":{"action":"parameters","node":"effect:3"}}
+                {"project":project,"operation":{"action":"parameters","node":"effect:3"}},
+                {"project":project,"operation":{"action":"set_parameters","node":"effect:3","params":{"threshold_db":-18.0,"ratio":4.0}}}
             ]),
             "set_instrument_params" => serde_json::json!([
                 {"project":project,"edits":[{"track":1,"param":"technique","value":"Pizzicato"},{"track":2,"param":"finger_noise","value":0}]}

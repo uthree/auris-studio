@@ -99,11 +99,18 @@ impl Distortion {
     /// A new distortion at its default settings.
     pub fn new() -> Self {
         let descriptors = vec![
-            ParamDescriptor::decibels(P_DRIVE_DB, "drive_db", "Drive", 0.0, 48.0, 12.0),
-            ParamDescriptor::new(P_MODE, "mode", "Mode", 0.0, 3.0, 0.0).with_choices(&MODE_CHOICES),
-            ParamDescriptor::new(P_BITS, "bits", "Bit Depth", 1.0, 16.0, 8.0).with_steps(16),
-            ParamDescriptor::decibels(P_OUTPUT_DB, "output_db", "Output", -24.0, 12.0, 0.0),
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0),
+            ParamDescriptor::decibels(P_DRIVE_DB, "drive_db", "Drive", 0.0, 48.0, 12.0)
+                .with_description("Pre-shaper input gain in dB; higher drive pushes the signal harder into saturation or clipping."),
+            ParamDescriptor::new(P_MODE, "mode", "Mode", 0.0, 3.0, 0.0)
+                .with_choices(&MODE_CHOICES)
+                .with_description("Waveshaping circuit: Soft Clip, Hard Clip, Wavefold, or Bitcrush."),
+            ParamDescriptor::new(P_BITS, "bits", "Bit Depth", 1.0, 16.0, 8.0)
+                .with_steps(16)
+                .with_description("Quantisation resolution used in Bitcrush mode; lower values add lo-fi digital grit."),
+            ParamDescriptor::decibels(P_OUTPUT_DB, "output_db", "Output", -24.0, 12.0, 0.0)
+                .with_description("Post-distortion output trim in dB."),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0)
+                .with_description("Dry/wet balance between the clean signal (0%) and distorted output (100%)."),
         ];
         let sample_rate = 48_000.0;
         let mut plugin = Self {

@@ -411,7 +411,7 @@ pub enum Command {
         /// Generate configured backing clips or explicitly regenerate selected recipes.
         operation: crate::session::accompaniment::Operation,
     },
-    /// Analyze Japanese lyrics into source-located phrases, readings and moras without editing. Each mora's slot is note, hold (a long vowel, ー or the second あ of さあ, that may end the previous note) or rest (っ, sung as a rest after the previous note). Each phrase reports min_notes..max_notes and note_reading, the reading cut into notes with '|' for write_lyrics. Pass fit to check phrases against the note count of their melody (字余り/字足らず). With the dictionary each phrase also reports its Tokyo pitch accent in kana with ＼ after the nucleus (は＼し 箸, はし＼ 橋, はし 端), the speech lyric_accent measures a melody against. readings and fit number phrases from 1: the first line is phrase 1. Explicit kana readings are diagnostic-only; use repair_lyrics to apply a pronunciation to existing note slots.
+    /// Analyze Japanese lyrics into source-located phrases, moras, '|'-delimited note_reading for write_lyrics, optional melody fit checks (字余り/字足らず), and Tokyo pitch accent (＼) without editing. Each mora's slot is note, hold (a long vowel, ー or the second あ of さあ, that may end the previous note) or rest (っ, sung as a rest after the previous note). Each phrase reports min_notes..max_notes and note_reading, the reading cut into notes with '|' for write_lyrics. Pass fit to check phrases against the note count of their melody (字余り/字足らず). With the dictionary each phrase also reports its Tokyo pitch accent in kana with ＼ after the nucleus (は＼し 箸, はし＼ 橋, はし 端), the speech lyric_accent measures a melody against. readings and fit number phrases from 1: the first line is phrase 1. Explicit kana readings are diagnostic-only; use repair_lyrics to apply a pronunciation to existing note slots.
     AnalyzeLyrics {
         /// Original Japanese lyric, up to 65536 UTF-8 bytes.
         text: String,
@@ -502,7 +502,7 @@ pub enum Command {
         /// Optional track and clip name, up to 256 bytes; otherwise the source stem.
         name: Option<String>,
     },
-    /// Load local audio files into an instrument track's sampler (auris.sampler) as a multisample: each recording is a zone pitched by equal temperament from its root_note, so vocal chops, hits, textures or notes of a real instrument become a playable part. Each note plays the zone whose root is nearest, inside the velocity layer holding the note's velocity (low_velocity..high_velocity, normalized 0..1); give low_key/high_key only for a split other than nearest-root, e.g. one drum hit per key. Zones with the same root and layer alternate note by note (round robin). Pitching a recording far from its root sounds unnatural, so for a real instrument load one recording every few semitones. Each path is relative to the project workspace (samples/kick.wav, no permission prompt) or an absolute local path (asks first). Files are copied into the project's Audio folder, so they survive save and reopen; nothing is placed on the timeline, so write notes with add_clip and edit_notes. Each recording's pitch is measured (YIN): root_note omitted uses a note name in the file name such as Piano_C3, else the nearest key to the measured pitch, else 60, and tune corrects the measured offset so off-key, sung or microtonal recordings play in tune; each zone reports measured_hz. append keeps the current zones; otherwise they are replaced. loop repeats each sample between loop_start and loop_end while held (pads, drones). Afterwards edit_sample_map changes zones, and set_instrument_params reaches tune, key_tracking (off plays every key at the recorded pitch), attack/decay/sustain/release, loop, loop_start and loop_end. A track arriving from another instrument loses that instrument's settings and automation; a track already on the sampler playing a SoundFont keeps its level, tune and envelope, and the recordings replace the font. A drum track goes on the drum sampler (auris.sampler.drums) instead: its drum lanes are kept as pads, every key plays unpitched and nothing loops, so a kit is one hit per lane: give each sample root_note, low_key and high_key all equal to its lane's key and one_shot true (a short drum note then still plays the whole hit), and put the closed and open hats in choke_group 1. A drum track the user put on the sampler with recordings stays there. One Undo removes it.
+    /// Load local audio files into an instrument or drum track's sampler zones (copies into Audio/ without placing timeline clips; write notes with add_clip and edit_notes). Each recording becomes a zone pitched by equal temperament from its root_note, so vocal chops, hits, textures or notes of a real instrument become a playable part. Each note plays the zone whose root is nearest, inside the velocity layer holding the note's velocity (low_velocity..high_velocity, normalized 0..1); give low_key/high_key only for a split other than nearest-root, e.g. one drum hit per key. Zones with the same root and layer alternate note by note (round robin). Pitching a recording far from its root sounds unnatural, so for a real instrument load one recording every few semitones. Each path is relative to the project workspace (samples/kick.wav, no permission prompt) or an absolute local path (asks first). Files are copied into the project's Audio folder, so they survive save and reopen; nothing is placed on the timeline, so write notes with add_clip and edit_notes. Each recording's pitch is measured (YIN): root_note omitted uses a note name in the file name such as Piano_C3, else the nearest key to the measured pitch, else 60, and tune corrects the measured offset so off-key, sung or microtonal recordings play in tune; each zone reports measured_hz. append keeps the current zones; otherwise they are replaced. loop repeats each sample between loop_start and loop_end while held (pads, drones). Afterwards edit_sample_map changes zones, and set_instrument_params reaches tune, key_tracking (off plays every key at the recorded pitch), attack/decay/sustain/release, loop, loop_start and loop_end. A track arriving from another instrument loses that instrument's settings and automation; a track already on the sampler playing a SoundFont keeps its level, tune and envelope, and the recordings replace the font. A drum track goes on the drum sampler (auris.sampler.drums) instead: its drum lanes are kept as pads, every key plays unpitched and nothing loops, so a kit is one hit per lane: give each sample root_note, low_key and high_key all equal to its lane's key and one_shot true (a short drum note then still plays the whole hit), and put the closed and open hats in choke_group 1. A drum track the user put on the sampler with recordings stays there. One Undo removes it.
     LoadSample {
         /// Stable instrument or drum track ID; audio, singer and bus tracks are refused.
         track: u64,
@@ -532,7 +532,7 @@ pub enum Command {
         /// Nonnegative absolute insertion tick, added to all source positions.
         at_tick: i64,
     },
-    /// Correct singer-note lyrics, supported IPA/duration pins and pitch ornaments in one atomic edit. Read inspect_singer capabilities and read_notes first. Unsupported controls are refused; stale revisions and failed batches leave all notes unchanged. Rerender stale takes with sing.
+    /// Correct singer-note lyrics, supported IPA/duration pins and pitch ornaments in one atomic edit (run sing afterwards to update stale takes). Read inspect_singer capabilities and read_notes first. Unsupported controls are refused; stale revisions and failed batches leave all notes unchanged. Rerender stale takes with sing.
     EditVocalNotes {
         /// Stable singer clip ID.
         clip: u64,
@@ -621,7 +621,7 @@ pub enum Command {
         /// New workspace-relative (midi/song.mid) or absolute local MIDI file path.
         output: String,
     },
-    /// Write where sections, bars, beats, tempo, meter and sung lyrics fall in seconds, for cutting a music video. A .json output holds everything with the document revision, and cuts: moments a picture could change at (sections, parts entering or leaving, breaks, fills, key and tempo changes), ranked by strength, drum hits, mouth shapes for lip sync and the comments; .srt and .lrc hold the lyric lines; .csv, .edl (DaVinci Resolve) and .xml (Premiere Pro) hold markers for the sections, strong cuts and directions, the last two formats needing fps. A track or clip comment that begins with MV: is a direction for the video. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, SHA-256, level curves, its shift from the score, and where sections and cuts are heard. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, the strongest cuts, directions, ends and warnings.
+    /// Write section, bar, beat, tempo, meter and lyric timing for video editing as .json (cuts, lip sync, MV: comments), .srt/.lrc (from the song-wide edit_lyrics lane), or .csv/.edl/.xml markers. A .json output holds everything with the document revision, and cuts: moments a picture could change at (sections, parts entering or leaving, breaks, fills, key and tempo changes), ranked by strength, drum hits, mouth shapes for lip sync and the comments; .srt and .lrc hold the lyric lines; .csv, .edl (DaVinci Resolve) and .xml (Premiere Pro) hold markers for the sections, strong cuts and directions, the last two formats needing fps. A track or clip comment that begins with MV: is a direction for the video. Name fps for frame numbers and audio for the rendered whole-song file, which adds its end, SHA-256, level curves, its shift from the score, and where sections and cuts are heard. Times are the score's, from the start of a whole-song render. Uses the unsaved score. Never overwrites or saves the project. Returns sections, the strongest cuts, directions, ends and warnings.
     ExportTimeline {
         /// New workspace-relative (video/timeline.json) or absolute .json, .srt, .lrc, .csv, .edl or .xml path.
         output: String,
@@ -660,7 +660,7 @@ pub enum Command {
         /// Requested operation in absolute timeline ticks.
         operation: document_editing::ClipOperation,
     },
-    /// Read, edit, generate shaped curves (ramp/ease/sine/walk), or apply reusable gesture patterns (list_patterns/apply_pattern) on authored pitch bend or normalized MIDI controllers, including sustain CC64. Derived performance curves are preserved. Read the lane first; mutations require its revision. Every read also returns authored_curves: exactly the lanes this clip carries, with their point counts, so one read tells you which controllers exist. read_notes reports the same inventory.
+    /// Read, edit, generate shaped curves (ramp/ease/sine/walk), or apply reusable gesture patterns (list_patterns/apply_pattern) on authored pitch bend or normalized MIDI controllers (CC64 sustain, CC11 expression); pitch bend is channel-wide (use edit_clip isolate_voice for single-note bends in chords). Derived performance curves are preserved. Read the lane first; mutations require its revision. Every read also returns authored_curves: exactly the lanes this clip carries, with their point counts, so one read tells you which controllers exist. read_notes reports the same inventory.
     /// For repeated gestures use edit_clip_curve operation kind list_patterns then apply_pattern with name bend_hold, notes `[0,3]`, depth 2. Omit notes for all, optionally filter with min_ticks. Channel-wide: avoid chords. save_pattern keeps a named local pattern with description, normalized points `[[0,0],[0.5,-1],[1,0]]` and optional controllers keyed by CC number.
     EditClipCurve {
         /// Stable MIDI clip ID.
@@ -732,7 +732,7 @@ pub enum Command {
         /// Exact drum writer name from the clip's notes or recipe; omit for the whole clip.
         drum_voice: Option<String>,
     },
-    /// Apply performance presets and/or tune non-destructive playing controls across one or many tracks/clips in one atomic Undo step.
+    /// Apply built-in performance presets (19 presets; see tool_help) and/or tune non-destructive playing controls (expression, interpretation including pitch-register tilt, dynamics, strum, ghost, melody) across one or many tracks/clips in one atomic Undo step.
     /// Single-target mode: supply one of clip/track/clips with preset and/or settings.
     /// Batch mode: supply `edits` (1..64 items) to set multiple tracks/clips in one call.
     /// Built-in presets (none swings): piano_ballad, piano_pop_comp, electric_piano_soul, acoustic_strum, rock_rhythm_guitar, funk_cutting_guitar, lead_guitar, finger_bass, funk_bass, synth_bass_tight, pop_drums, funk_drums, machine_drums, string_legato, brass_section, woodwind_solo, synth_lead, synth_pad, chiptune.
@@ -881,7 +881,7 @@ pub enum Command {
         /// Digest returned by preview; required when applying multitrack drafts.
         preview_digest: Option<String>,
     },
-    /// Read or edit the live mixer DAG through stable node identities.
+    /// Read or edit the live mixer DAG (read, set_strip, add_output for sends, set_sidechain, add_effect, parameters, set_parameters, batch) using track:N, track:master and effect:N IDs.
     MixerGraph {
         /// The validated graph operation; persistence belongs to the frontend.
         operation: crate::mixer_graph::commands::GraphAction,
@@ -1163,7 +1163,7 @@ pub enum Command {
         tracks: Vec<LiveSetupTrack>,
     },
 
-    /// Write song key and 1..32 section harmony entries: {start_bar, bars, key?, chords?, section?, clear_*?}.
+    /// Write song key (e.g. C major, A minor) and 1..32 section harmony entries using Roman-numeral chords (e.g. ["I","vi","IV","V7"]): {start_bar, bars, key?, chords?, section?, clear_*?}.
     SetHarmony {
         /// Optional song starting key at bar 1.
         #[serde(default)]
