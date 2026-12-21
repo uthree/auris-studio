@@ -19,12 +19,6 @@ use std::sync::Arc;
 
 use atelier::{Button, ControlSize, IconName};
 use auris_i18n::{Key, Language};
-use auris_session::external_mcp::{
-    default_antigravity_cli_settings_path, ensure_mcp_registered,
-    ensure_opencode_live_permissions_at, resolve_antigravity_server_name,
-    resolve_codex_server_name, resolve_opencode_server_name,
-    write_antigravity_live_session_settings,
-};
 use auris_session::{ExternalAgentApp, ReasoningEffort};
 use gpui::{
     AnyElement, Bounds, Context, Entity, IntoElement, MouseButton, Pixels, Point, SharedString,
@@ -36,20 +30,11 @@ use self::pty::{PtySession, TerminalPalette};
 use self::view::TerminalView;
 use crate::app::AurisApp;
 use crate::external_agent::{
-    ConfiguredCliPaths, LaunchPlan, build_launch_plan, cli_effort_choices, effective_cli_effort,
-    find_antigravity_cli, find_claude_cli, find_codex_launcher, find_opencode_cli,
+    LaunchPlan, cli_effort_choices, effective_cli_effort, is_cli_available,
 };
 use crate::settings_window::SettingsTab;
 use crate::ui::context_menu::{ContextMenu, MenuCommand};
 use crate::ui::reasoning_options;
-
-/// Supported CLI coding agents that can run inside the embedded Agent terminal.
-pub(crate) const EMBEDDED_CLI_AGENTS: [ExternalAgentApp; 4] = [
-    ExternalAgentApp::AntigravityCli,
-    ExternalAgentApp::ClaudeCodeCli,
-    ExternalAgentApp::CodexCli,
-    ExternalAgentApp::OpenCodeCli,
-];
 
 /// One active embedded CLI terminal session inside the Agent panel.
 pub(crate) struct TerminalSession {
@@ -126,39 +111,15 @@ impl AgentTerminalState {
 
 /// Short button label for each embedded CLI agent.
 fn cli_short_label(cli: ExternalAgentApp) -> &'static str {
-    match cli {
-        ExternalAgentApp::AntigravityCli => "Antigravity",
-        ExternalAgentApp::ClaudeCodeCli => "Claude",
-        ExternalAgentApp::CodexCli => "Codex",
-        ExternalAgentApp::OpenCodeCli => "OpenCode",
-        _ => cli.display_name(),
-    }
-}
-
-/// Checks whether a CLI agent binary is currently resolvable with the user's configured paths.
-fn is_cli_available(cli: ExternalAgentApp, paths: ConfiguredCliPaths<'_>) -> bool {
-    match cli {
-        ExternalAgentApp::AntigravityCli => find_antigravity_cli(paths.antigravity).is_ok(),
-        ExternalAgentApp::ClaudeCodeCli => find_claude_cli(paths.claude).is_ok(),
-        ExternalAgentApp::CodexCli => find_codex_launcher(paths.codex).is_ok(),
-        ExternalAgentApp::OpenCodeCli => find_opencode_cli(paths.opencode).is_ok(),
-        _ => false,
-    }
+    let name = cli.display_name();
+    name.strip_suffix(" CLI").unwrap_or(name)
 }
 
 impl AurisApp {
     /// Returns whether at least one supported CLI coding agent is installed/configured.
     pub(crate) fn any_cli_agent_available(&self) -> bool {
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        EMBEDDED_CLI_AGENTS
-            .into_iter()
-            .any(|cli| is_cli_available(cli, paths))
+        let paths = self.settings.agent.cli_paths();
+        ExternalAgentApp::cli_apps().any(|cli| is_cli_available(cli, &paths))
     }
 
     /// Renders the desktop Agent dock panel hosting the embedded CLI coding-agent terminal.
@@ -190,16 +151,9 @@ impl AurisApp {
         }
 
         let is_ja = self.language() == Language::Japanese;
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        let cli_states: Vec<(ExternalAgentApp, bool)> = EMBEDDED_CLI_AGENTS
-            .into_iter()
-            .map(|cli| (cli, is_cli_available(cli, paths)))
+        let paths = self.settings.agent.cli_paths();
+        let cli_states: Vec<(ExternalAgentApp, bool)> = ExternalAgentApp::cli_apps()
+            .map(|cli| (cli, is_cli_available(cli, &paths)))
             .collect();
         let selected_cli = self.agent_terminal.selected_cli;
         let active_session = self
@@ -356,17 +310,11 @@ impl AurisApp {
         } else {
             "Embedded CLI Agent"
         };
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
+        let paths = self.settings.agent.cli_paths();
         let selected = self.agent_terminal.selected_cli;
         let mut menu = ContextMenu::new(at, title);
-        for cli in EMBEDDED_CLI_AGENTS {
-            let available = is_cli_available(cli, paths);
+        for cli in ExternalAgentApp::cli_apps() {
+            let available = is_cli_available(cli, &paths);
             let label = if available {
                 cli.display_name().to_string()
             } else if is_ja {
@@ -389,44 +337,14 @@ impl AurisApp {
         } else {
             "Open in External Agent"
         };
-        let menu = ContextMenu::new(at, title)
-            .item(
-                ExternalAgentApp::CodexDesktop.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexDesktop),
-            )
-            .item(
-                ExternalAgentApp::ClaudeDesktop.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeDesktop),
-            )
-            .item(
-                ExternalAgentApp::AntigravityDesktop.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::AntigravityDesktop),
-            )
-            .item(
-                ExternalAgentApp::OpenCodeDesktop.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeDesktop),
-            )
-            .item(
-                ExternalAgentApp::T3Code.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::T3Code),
-            )
-            .separator()
-            .item(
-                ExternalAgentApp::AntigravityCli.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::AntigravityCli),
-            )
-            .item(
-                ExternalAgentApp::ClaudeCodeCli.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::ClaudeCodeCli),
-            )
-            .item(
-                ExternalAgentApp::CodexCli.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::CodexCli),
-            )
-            .item(
-                ExternalAgentApp::OpenCodeCli.display_name(),
-                MenuCommand::OpenExternalAgent(ExternalAgentApp::OpenCodeCli),
-            );
+        let mut menu = ContextMenu::new(at, title);
+        for app in ExternalAgentApp::desktop_apps() {
+            menu = menu.item(app.display_name(), MenuCommand::OpenExternalAgent(app));
+        }
+        menu = menu.separator();
+        for app in ExternalAgentApp::cli_apps() {
+            menu = menu.item(app.display_name(), MenuCommand::OpenExternalAgent(app));
+        }
         self.open_menu(menu);
     }
 
@@ -478,9 +396,9 @@ impl AurisApp {
         let effort_label = self.composer_effort_button_label(selected_cli, is_ja);
         let effort_tip = if !effort_supported {
             if is_ja {
-                "OpenCode CLI は独立した effort オプションを持たないため CLI 側の設定が使われます"
+                "この CLI は独立した effort オプションを持たないため CLI 側の設定が使われます"
             } else {
-                "OpenCode CLI uses its own model variant config instead of a standalone effort flag"
+                "This CLI uses its own model config instead of a standalone effort flag"
             }
         } else if is_ja {
             "コンポーザー CLI の推論レベル（起動・再起動時に適用）"
@@ -723,10 +641,19 @@ impl AurisApp {
         } else {
             format!("Start {} Here", cli_short_label(selected_cli))
         };
+        let cli_hints = ExternalAgentApp::cli_apps()
+            .filter_map(ExternalAgentApp::executable_hint)
+            .map(|hint| format!("`{hint}`"))
+            .collect::<Vec<_>>()
+            .join(" / ");
         let none_hint = if is_ja {
-            "対応する CLI が見つかりません。`agy` / `claude` / `codex` / `opencode` のいずれかをインストールするか、設定 → エージェントでパスを指定してください。"
+            format!(
+                "対応する CLI が見つかりません。{cli_hints} のいずれかをインストールするか、設定 → エージェントでパスを指定してください。"
+            )
         } else {
-            "No supported CLI found on PATH. Install `agy`, `claude`, `codex`, or `opencode`, or configure its path in Settings → Agent."
+            format!(
+                "No supported CLI found on PATH. Install one of {cli_hints}, or configure its path in Settings → Agent."
+            )
         };
 
         let mut cli_grid = div().w_full().flex().flex_wrap().gap(px(6.0));
@@ -976,59 +903,9 @@ impl AurisApp {
             );
         }
 
-        let mcp_config_path = match ensure_mcp_registered(cli) {
-            Ok((path, _status)) => Some(path),
-            Err(error) => {
-                log::warn!(
-                    "Could not auto-register auris-live MCP for {}: {error}",
-                    cli.display_name()
-                );
-                None
-            }
-        };
-
         let launch_dir = auris_session::config_dir().join("live-workspace");
-        let antigravity_settings = if cli == ExternalAgentApp::AntigravityCli {
-            let server_name = resolve_antigravity_server_name(mcp_config_path.as_deref());
-            let existing = default_antigravity_cli_settings_path();
-            write_antigravity_live_session_settings(&launch_dir, existing.as_deref(), &server_name)
-                .ok()
-        } else {
-            None
-        };
-
-        if cli == ExternalAgentApp::OpenCodeCli
-            && let Some(path) = mcp_config_path.as_deref()
-        {
-            let server_name = resolve_opencode_server_name(Some(path));
-            if let Err(error) = ensure_opencode_live_permissions_at(path, &server_name) {
-                log::warn!("Could not update OpenCode live permissions: {error}");
-            }
-        }
-        let codex_server = (cli == ExternalAgentApp::CodexCli)
-            .then(|| resolve_codex_server_name(mcp_config_path.as_deref()));
-
-        let paths = ConfiguredCliPaths {
-            codex: &self.settings.agent.codex_path,
-            claude: &self.settings.agent.claude_path,
-            antigravity: &self.settings.agent.antigravity_path,
-            opencode: &self.settings.agent.opencode_path,
-            t3: "",
-        };
-        let claude_cfg = (cli == ExternalAgentApp::ClaudeCodeCli)
-            .then_some(mcp_config_path.as_deref())
-            .flatten();
-
-        let plan = match build_launch_plan(
-            cli,
-            &ctx,
-            paths,
-            claude_cfg,
-            antigravity_settings.as_deref(),
-            codex_server.as_deref(),
-            self.settings.agent.effort,
-        ) {
-            Ok(plan) => plan,
+        let prepared = match self.prepare_external_agent_launch(cli, &ctx, &launch_dir) {
+            Ok(prepared) => prepared,
             Err(error) => {
                 self.set_status(&error);
                 self.agent_terminal.last_error = Some(error);
@@ -1036,6 +913,9 @@ impl AurisApp {
                 return;
             }
         };
+        for warning in &prepared.warnings {
+            log::warn!("{warning}");
+        }
 
         let LaunchPlan::SpawnTerminal {
             program,
@@ -1043,7 +923,7 @@ impl AurisApp {
             workspace_dir,
             clipboard_prompt,
             ..
-        } = plan
+        } = prepared.plan
         else {
             let error = format!("{} is not a CLI agent", cli.display_name());
             self.set_status(&error);

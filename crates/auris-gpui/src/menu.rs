@@ -814,53 +814,36 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                             "view.previous_tab",
                         ),
                         MenuRow::Separator,
+                    ])
+                    .chain(auris_session::ExternalAgentApp::desktop_apps().map(|app| {
                         command(
-                            t(Key::CmdOpenInCodexDesktop),
-                            actions::OpenInCodexDesktop,
-                            "window.open_codex_desktop",
-                        ),
+                            match language {
+                                Language::Japanese => {
+                                    format!("{} で開く", app.display_name()).into()
+                                }
+                                Language::English => {
+                                    format!("Open in {}", app.display_name()).into()
+                                }
+                            },
+                            actions::OpenExternalAgent::for_app(app),
+                            "",
+                        )
+                    }))
+                    .chain(std::iter::once(MenuRow::Separator))
+                    .chain(auris_session::ExternalAgentApp::cli_apps().map(|app| {
                         command(
-                            t(Key::CmdOpenInClaudeDesktop),
-                            actions::OpenInClaudeDesktop,
-                            "window.open_claude_desktop",
-                        ),
-                        command(
-                            t(Key::CmdOpenInAntigravityDesktop),
-                            actions::OpenInAntigravityDesktop,
-                            "window.open_antigravity_desktop",
-                        ),
-                        command(
-                            t(Key::CmdOpenInOpenCodeDesktop),
-                            actions::OpenInOpenCodeDesktop,
-                            "window.open_opencode_desktop",
-                        ),
-                        command(
-                            t(Key::CmdOpenInT3Code),
-                            actions::OpenInT3Code,
-                            "window.open_t3_code",
-                        ),
-                        MenuRow::Separator,
-                        command(
-                            t(Key::CmdOpenInCodexCli),
-                            actions::OpenInCodexCli,
-                            "window.open_codex_cli",
-                        ),
-                        command(
-                            t(Key::CmdOpenInClaudeCodeCli),
-                            actions::OpenInClaudeCodeCli,
-                            "window.open_claude_code_cli",
-                        ),
-                        command(
-                            t(Key::CmdOpenInAntigravityCli),
-                            actions::OpenInAntigravityCli,
-                            "window.open_antigravity_cli",
-                        ),
-                        command(
-                            t(Key::CmdOpenInOpenCodeCli),
-                            actions::OpenInOpenCodeCli,
-                            "window.open_opencode_cli",
-                        ),
-                    ]),
+                            match language {
+                                Language::Japanese => {
+                                    format!("{} で開く", app.display_name()).into()
+                                }
+                                Language::English => {
+                                    format!("Open in {}", app.display_name()).into()
+                                }
+                            },
+                            actions::OpenExternalAgent::for_app(app),
+                            "",
+                        )
+                    })),
             )
             .collect(),
     });

@@ -214,6 +214,38 @@ pub(crate) fn provider_logo(provider: &str, color: Hsla) -> impl IntoElement + u
         })
 }
 
+/// Renders an icon for an [`auris_session::AgentVendor`], falling back to a generic terminal icon
+/// for unknown or newly added vendors.
+pub(crate) fn vendor_logo(
+    vendor: auris_session::AgentVendor,
+    color: Hsla,
+) -> impl IntoElement + use<> {
+    let path = match vendor {
+        auris_session::AgentVendor::OpenAi => Some("providers/openai.svg"),
+        auris_session::AgentVendor::Anthropic => Some("providers/claude.svg"),
+        auris_session::AgentVendor::Google => Some("providers/antigravity.svg"),
+        auris_session::AgentVendor::OpenSource => Some("providers/opencode.svg"),
+        _ => None,
+    };
+    div()
+        .size_5()
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(color)
+        .when_some(path, |view, path| {
+            view.child(svg().path(path).size_full().text_color(color))
+        })
+        .when(path.is_none(), |view| {
+            view.child(
+                atelier::Icon::new(atelier::IconName::Terminal)
+                    .size(gpui::px(16.0))
+                    .color(color),
+            )
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

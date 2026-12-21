@@ -168,7 +168,7 @@ pub fn find_mcp_binary() -> String {
 /// instead of editing the user's global Claude Code configuration.
 pub fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> {
     let claude_path = claude_cli_mcp_config_path();
-    atelier_bridge::mcp_setup::default_mcp_config_path(app.into(), Some(&claude_path))
+    atelier_bridge::mcp_setup::default_mcp_config_path(app, Some(&claude_path))
 }
 
 /// Ensures `auris-live` (`auris-mcp --live`) is registered in `app`'s MCP config file without
@@ -176,7 +176,7 @@ pub fn default_mcp_config_path(app: ExternalAgentApp) -> Option<PathBuf> {
 pub fn ensure_mcp_registered(app: ExternalAgentApp) -> Result<(PathBuf, McpRegistration), String> {
     let spec = auris_mcp_server_spec(find_mcp_binary());
     let claude_path = claude_cli_mcp_config_path();
-    atelier_bridge::mcp_setup::ensure_mcp_registered(app.into(), &spec, Some(&claude_path))
+    atelier_bridge::mcp_setup::ensure_mcp_registered(app, &spec, Some(&claude_path))
 }
 
 /// Testable core of [`ensure_mcp_registered`] operating on an explicit config file path.
@@ -186,7 +186,7 @@ pub fn ensure_mcp_registered_at(
     mcp_bin: &str,
 ) -> Result<McpRegistration, String> {
     let spec = auris_mcp_server_spec(mcp_bin);
-    atelier_bridge::mcp_setup::ensure_mcp_registered_at(app.into(), path, &spec)
+    atelier_bridge::mcp_setup::ensure_mcp_registered_at(app, path, &spec)
 }
 
 /// Inspects the current `auris-live` MCP registration at `path` without writing any file.
@@ -196,7 +196,7 @@ pub fn inspect_mcp_registration_at(
     mcp_bin: &str,
 ) -> McpInspectStatus {
     let spec = auris_mcp_server_spec(mcp_bin);
-    atelier_bridge::mcp_setup::inspect_mcp_registration_at(app.into(), path, &spec)
+    atelier_bridge::mcp_setup::inspect_mcp_registration_at(app, path, &spec)
 }
 
 /// Registers, repairs, or inspects `auris-live` across the requested [`McpSetupTarget`] list.
@@ -361,8 +361,8 @@ mod tests {
         let real_s = real_mcp.to_string_lossy().into_owned();
         let broken_s = broken_mcp.to_string_lossy().into_owned();
 
-        for target in McpSetupTarget::ALL {
-            let app: ExternalAgentApp = target.representative_app().into();
+        for &target in McpSetupTarget::ALL {
+            let app = target.representative_app();
             let cfg = dir.path().join(format!("{}.cfg", target.slug()));
             assert_eq!(
                 inspect_mcp_registration_at(app, &cfg, &real_s),

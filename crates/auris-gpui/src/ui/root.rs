@@ -657,18 +657,7 @@ impl AurisApp {
                         |this, _: &actions::OpenLogFolder, _, cx| this.open_log_folder(cx),
                     ))
                     .on_action(Self::window_listener(cx, Self::on_toggle_agent))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_codex_desktop))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_claude_desktop))
-                    .on_action(Self::window_listener(
-                        cx,
-                        Self::on_open_in_antigravity_desktop,
-                    ))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_opencode_desktop))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_t3_code))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_codex_cli))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_claude_code_cli))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_antigravity_cli))
-                    .on_action(Self::window_listener(cx, Self::on_open_in_opencode_cli))
+                    .on_action(Self::window_listener(cx, Self::on_open_external_agent))
                     .on_action(Self::window_listener(cx, Self::on_toggle_history))
                     .on_action(Self::window_listener(cx, Self::on_toggle_structure_lane))
                     .on_action(Self::window_listener(cx, Self::on_toggle_key_lane))
@@ -3994,85 +3983,15 @@ impl AurisApp {
         cx.notify();
     }
 
-    fn on_open_in_codex_desktop(
+    fn on_open_external_agent(
         &mut self,
-        _: &actions::OpenInCodexDesktop,
+        action: &actions::OpenExternalAgent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::CodexDesktop, cx);
-    }
-
-    fn on_open_in_claude_desktop(
-        &mut self,
-        _: &actions::OpenInClaudeDesktop,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::ClaudeDesktop, cx);
-    }
-
-    fn on_open_in_antigravity_desktop(
-        &mut self,
-        _: &actions::OpenInAntigravityDesktop,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityDesktop, cx);
-    }
-
-    fn on_open_in_opencode_desktop(
-        &mut self,
-        _: &actions::OpenInOpenCodeDesktop,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeDesktop, cx);
-    }
-
-    fn on_open_in_t3_code(
-        &mut self,
-        _: &actions::OpenInT3Code,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::T3Code, cx);
-    }
-
-    fn on_open_in_codex_cli(
-        &mut self,
-        _: &actions::OpenInCodexCli,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::CodexCli, cx);
-    }
-
-    fn on_open_in_claude_code_cli(
-        &mut self,
-        _: &actions::OpenInClaudeCodeCli,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::ClaudeCodeCli, cx);
-    }
-
-    fn on_open_in_antigravity_cli(
-        &mut self,
-        _: &actions::OpenInAntigravityCli,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::AntigravityCli, cx);
-    }
-
-    fn on_open_in_opencode_cli(
-        &mut self,
-        _: &actions::OpenInOpenCodeCli,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_in_external_agent(auris_session::ExternalAgentApp::OpenCodeCli, cx);
+        if let Some(app) = auris_session::ExternalAgentApp::parse(&action.slug) {
+            self.open_in_external_agent(app, cx);
+        }
     }
 
     fn on_toggle_history(

@@ -241,10 +241,10 @@ mod sound_character;
 mod sound_icons;
 pub use session::{TrackConversion, TrackConversionJob};
 pub use settings::{
-    AgentEndpoint, AgentPreferences, AudioPreferences, CONFIG_DIR_VAR, ExportNormalize,
-    ExportPreferences, ExternalAgentApp, InputCalibration, MidiPreferences, PianoRollGrid,
-    ReasoningEffort, Settings, ToolbarEntry, ToolbarItem, ToolbarPreferences, TypingCalibration,
-    VelocityCurve, WindowPlacement, config_dir,
+    AgentEndpoint, AgentPreferences, AgentVendor, AudioPreferences, CLI_PATH_SPECS, CONFIG_DIR_VAR,
+    CliPathSpec, CliPaths, ExportNormalize, ExportPreferences, ExternalAgentApp, InputCalibration,
+    MidiPreferences, PianoRollGrid, ReasoningEffort, Settings, ToolbarEntry, ToolbarItem,
+    ToolbarPreferences, TypingCalibration, VelocityCurve, WindowPlacement, config_dir,
 };
 pub use singer_portrait::{
     SingerPortraitError, SingerPortraitSource, load_singer_icon, load_singer_portrait,

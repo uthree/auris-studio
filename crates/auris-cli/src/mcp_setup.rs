@@ -54,19 +54,21 @@ fn parse_setup_args(args: &[String]) -> Result<SetupOptions, String> {
                 index += 1;
             }
             "--target" => {
-                let value = args.get(index + 1).ok_or_else(|| {
-                    "--target requires one or more names (codex, claude, antigravity, opencode, t3)"
-                        .to_string()
-                })?;
+                let valid = McpSetupTarget::ALL
+                    .iter()
+                    .map(|target| target.slug())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("--target requires one or more names ({valid})"))?;
                 for raw in value.split(',') {
                     let trimmed = raw.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
                     let parsed = McpSetupTarget::parse(trimmed).ok_or_else(|| {
-                        format!(
-                            "unknown MCP target '{trimmed}' (expected one of: codex, claude, antigravity, opencode, t3)"
-                        )
+                        format!("unknown MCP target '{trimmed}' (expected one of: {valid})")
                     })?;
                     if !opts.targets.contains(&parsed) {
                         opts.targets.push(parsed);
