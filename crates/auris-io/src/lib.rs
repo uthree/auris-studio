@@ -47,8 +47,8 @@ pub use import::{
     supported_extensions,
 };
 pub use midi::{
-    MidiImport, MidiTrack, StagedMidi, midi_extensions, read_midi_bytes, read_midi_file,
-    stage_midi_file, write_midi_bytes, write_midi_file,
+    MidiImport, MidiProgramChange, MidiTrack, StagedMidi, midi_extensions, read_midi_bytes,
+    read_midi_file, stage_midi_file, write_midi_bytes, write_midi_file,
 };
 pub use project_file::{
     AUDIO_DIR, MAX_PROJECT_FILE_BYTES, PROJECT_EXTENSION, StagedFile, StagedProject, WORKSPACE_DIR,

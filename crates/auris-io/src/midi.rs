@@ -209,6 +209,22 @@ pub fn midi_extensions() -> &'static [&'static str] {
     &["mid", "midi"]
 }
 
+/// One program change observed on a MIDI channel, together with the bank select active when it
+/// arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MidiProgramChange {
+    /// Position in song ticks (`TICKS_PER_QUARTER` resolution).
+    pub tick: Ticks,
+    /// Zero-based MIDI program number (`0..=127`).
+    pub program: u8,
+    /// Bank Select MSB (`CC#0`, `0..=127`), if set on the channel at or before this program
+    /// change.
+    pub bank_msb: Option<u8>,
+    /// Bank Select LSB (`CC#32`, `0..=127`), if set on the channel at or before this program
+    /// change.
+    pub bank_lsb: Option<u8>,
+}
+
 /// One track's worth of what a MIDI file held.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MidiTrack {
@@ -222,10 +238,13 @@ pub struct MidiTrack {
     /// One value per track is already more than a MIDI channel can hold — a channel may change
     /// program part way through — and the first note is where the choice can still be honoured:
     /// the notes after a later change were written for a timbre this model has no second track
-    /// for. Bank selects are deliberately not kept: a General MIDI file writes bank 0, a GS
-    /// variation bank recolours the family the program number already names, and a kit lives on
-    /// channel 9 rather than at an address.
+    /// for. Bank selects are deliberately not used for track instrument import: a General MIDI
+    /// file writes bank 0, a GS variation bank recolours the family the program number already
+    /// names, and a kit lives on channel 9 rather than at an address.
     pub program: Option<u8>,
+    /// Program changes (and their active bank selects) observed for this track's channel, ordered
+    /// by tick.
+    pub program_changes: Vec<MidiProgramChange>,
     /// Every note, positioned from the start of the song rather than from a clip.
     pub notes: Vec<Note>,
     /// The pitch bend, positioned the same way.
@@ -366,6 +385,9 @@ fn read_smf_with_limits(smf: &Smf, limits: ImportLimits) -> Result<MidiImport> {
     // A channel's program belongs to the channel, so a part whose own track never selects one
     // may still have been given one from another track.
     let mut selections: Vec<(u64, u8, usize, u8)> = Vec::new();
+    // Bank select (CC#0/CC#32) and program change events kept in wire order so reference exports
+    // can report the exact timbre selections without turning bank selects into editable CC lanes.
+    let mut timbre_events: Vec<(u64, usize, usize, u8, TimbreEvent)> = Vec::new();
 
     for (index, track) in smf.tracks.iter().enumerate() {
         let mut at: u64 = 0;
@@ -494,6 +516,13 @@ fn read_smf_with_limits(smf: &Smf, limits: ImportLimits) -> Result<MidiImport> {
                         MidiMessage::ProgramChange { program } => {
                             budget.automation_point(limits)?;
                             selections.push((at, channel, index, program.as_int()));
+                            timbre_events.push((
+                                at,
+                                index,
+                                track_events,
+                                channel,
+                                TimbreEvent::Program(program.as_int()),
+                            ));
                             if let Some(part) = parts.get_mut(&key)
                                 && !part.started
                             {
@@ -526,6 +555,23 @@ fn read_smf_with_limits(smf: &Smf, limits: ImportLimits) -> Result<MidiImport> {
                             }
                         }
                         MidiMessage::Controller { controller, value } => {
+                            match controller.as_int() {
+                                0 => timbre_events.push((
+                                    at,
+                                    index,
+                                    track_events,
+                                    channel,
+                                    TimbreEvent::BankMsb(value.as_int()),
+                                )),
+                                32 => timbre_events.push((
+                                    at,
+                                    index,
+                                    track_events,
+                                    channel,
+                                    TimbreEvent::BankLsb(value.as_int()),
+                                )),
+                                _ => {}
+                            }
                             if let Some(part) = parts.get_mut(&key) {
                                 part.bend_state.receive(controller.as_int(), value.as_int());
                             }
@@ -589,6 +635,9 @@ fn read_smf_with_limits(smf: &Smf, limits: ImportLimits) -> Result<MidiImport> {
         }
     }
 
+    let (channel_program_changes, track_program_changes) =
+        resolve_program_changes(smf.header.format, timbre_events, per_quarter);
+
     let tracks = order
         .into_iter()
         .filter_map(|key| {
@@ -602,10 +651,19 @@ fn read_smf_with_limits(smf: &Smf, limits: ImportLimits) -> Result<MidiImport> {
                 for points in controllers.values_mut() {
                     points.sort_by_key(|point| point.at);
                 }
+                let program_changes = if smf.header.format == Format::Sequential {
+                    track_program_changes.get(&key).cloned().unwrap_or_default()
+                } else {
+                    channel_program_changes
+                        .get(&key.1)
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 MidiTrack {
                     name: part.name.unwrap_or_else(|| default_name(key.1)),
                     channel: key.1,
                     program: part.program,
+                    program_changes,
                     notes,
                     bend,
                     controllers,
@@ -1483,6 +1541,70 @@ const DEFAULT_BPM: f64 = 120.0;
 /// nothing can tell from a meter the file really wrote.
 const MAX_DENOMINATOR_POWER: u32 = 4;
 
+#[derive(Clone, Copy)]
+enum TimbreEvent {
+    BankMsb(u8),
+    BankLsb(u8),
+    Program(u8),
+}
+
+type ChannelProgramChanges = HashMap<u8, Vec<MidiProgramChange>>;
+type TrackProgramChanges = HashMap<(usize, u8), Vec<MidiProgramChange>>;
+
+/// Pairs each Program Change with the Bank Select MSB (CC#0) and LSB (CC#32) active on its
+/// channel at that instant, following wire order.
+fn resolve_program_changes(
+    format: Format,
+    mut events: Vec<(u64, usize, usize, u8, TimbreEvent)>,
+    per_quarter: u32,
+) -> (ChannelProgramChanges, TrackProgramChanges) {
+    events.sort_by_key(|(at, track, seq, _, _)| (*at, *track, *seq));
+    let mut by_channel: ChannelProgramChanges = HashMap::new();
+    let mut by_track: TrackProgramChanges = HashMap::new();
+    if format == Format::Sequential {
+        let mut banks: HashMap<(usize, u8), (Option<u8>, Option<u8>)> = HashMap::new();
+        for (at, track, _, channel, kind) in events {
+            let state = banks.entry((track, channel)).or_default();
+            match kind {
+                TimbreEvent::BankMsb(value) => state.0 = Some(value),
+                TimbreEvent::BankLsb(value) => state.1 = Some(value),
+                TimbreEvent::Program(program) => {
+                    by_track
+                        .entry((track, channel))
+                        .or_default()
+                        .push(MidiProgramChange {
+                            tick: scale(at, per_quarter),
+                            program,
+                            bank_msb: state.0,
+                            bank_lsb: state.1,
+                        });
+                }
+            }
+        }
+    } else {
+        let mut banks: HashMap<u8, (Option<u8>, Option<u8>)> = HashMap::new();
+        for (at, _, _, channel, kind) in events {
+            let state = banks.entry(channel).or_default();
+            match kind {
+                TimbreEvent::BankMsb(value) => state.0 = Some(value),
+                TimbreEvent::BankLsb(value) => state.1 = Some(value),
+                TimbreEvent::Program(program) => {
+                    by_channel
+                        .entry(channel)
+                        .or_default()
+                        .push(MidiProgramChange {
+                            tick: scale(at, per_quarter),
+                            program,
+                            bank_msb: state.0,
+                            bank_lsb: state.1,
+                        });
+                }
+            }
+        }
+    }
+    (by_channel, by_track)
+}
+
 /// One track-and-channel's notes as they are gathered.
 #[derive(Default)]
 struct Part {
@@ -1819,6 +1941,69 @@ mod tests {
             program_change(0, 40),
         ]]);
         assert_eq!(imported.tracks[0].program, None);
+    }
+
+    #[test]
+    fn program_change_history_pairs_bank_selects_across_tracks_and_mid_piece() {
+        let cc = |delta: u32, channel: u8, number: u8, value: u8| {
+            event(
+                delta,
+                TrackEventKind::Midi {
+                    channel: u4::new(channel),
+                    message: MidiMessage::Controller {
+                        controller: u7::new(number),
+                        value: u7::new(value),
+                    },
+                },
+            )
+        };
+        let pc = |delta: u32, channel: u8, program: u8| {
+            event(
+                delta,
+                TrackEventKind::Midi {
+                    channel: u4::new(channel),
+                    message: MidiMessage::ProgramChange {
+                        program: u7::new(program),
+                    },
+                },
+            )
+        };
+
+        // Format 1: setup track sends Bank Select MSB/LSB and initial Program Change;
+        // note track later switches MSB and Program Change while keeping LSB.
+        let imported = metrical(vec![
+            vec![cc(0, 0, 0, 8), cc(0, 0, 32, 2), pc(0, 0, 40)],
+            vec![
+                note_on(0, 60, 100),
+                note_off(480, 60),
+                cc(0, 0, 0, 16),
+                pc(0, 0, 48),
+                note_on(0, 64, 100),
+                note_off(480, 64),
+            ],
+        ]);
+        assert_eq!(imported.tracks.len(), 1);
+        assert_eq!(imported.tracks[0].program, Some(40));
+        assert_eq!(
+            imported.tracks[0].program_changes,
+            vec![
+                MidiProgramChange {
+                    tick: Ticks(0),
+                    program: 40,
+                    bank_msb: Some(8),
+                    bank_lsb: Some(2),
+                },
+                MidiProgramChange {
+                    tick: Ticks(960),
+                    program: 48,
+                    bank_msb: Some(16),
+                    bank_lsb: Some(2),
+                },
+            ]
+        );
+        // Bank Select CCs still do not leak into editable performance controller lanes.
+        assert!(!imported.tracks[0].controllers.contains_key(&0));
+        assert!(!imported.tracks[0].controllers.contains_key(&32));
     }
 
     #[test]
