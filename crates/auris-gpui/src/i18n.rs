@@ -94,6 +94,8 @@ impl AurisApp {
             (PerformanceKind::Expression, Language::English) => "Expression",
             (PerformanceKind::Interpretation, Language::Japanese) => "解釈",
             (PerformanceKind::Interpretation, Language::English) => "Interpretation",
+            (PerformanceKind::Dynamics, Language::Japanese) => "ダイナミクス",
+            (PerformanceKind::Dynamics, Language::English) => "Dynamics",
             (PerformanceKind::Strum, Language::Japanese) => "ストローク",
             (PerformanceKind::Strum, Language::English) => "Strum",
             (PerformanceKind::Ghost, Language::Japanese) => "ゴーストノート",
@@ -115,6 +117,27 @@ impl AurisApp {
             },
             _ => String::new(),
         }
+    }
+
+    /// Hover description for one built-in performance processor kind, sourced from `auris-core`.
+    pub(crate) fn performance_kind_description(&self, kind: PerformanceKind) -> String {
+        audio::parameter_description(kind.description(), self.language).to_string()
+    }
+
+    /// Hover description for any parameter carrying a descriptor description.
+    pub(crate) fn param_description(&self, descriptor: &ParamDescriptor) -> Option<String> {
+        (!descriptor.description.is_empty()).then(|| {
+            audio::parameter_description(&descriptor.description, self.language).to_string()
+        })
+    }
+
+    /// Hover description for one parameter of a performance processor.
+    pub(crate) fn performance_param_description(
+        &self,
+        _kind: PerformanceKind,
+        descriptor: &ParamDescriptor,
+    ) -> Option<String> {
+        self.param_description(descriptor)
     }
 
     /// Display label for one parameter of a performance processor.
@@ -140,6 +163,10 @@ impl AurisApp {
             (PerformanceKind::Interpretation, "contour") => "旋律の抑揚",
             (PerformanceKind::Interpretation, "voicing") => "和音のバランス",
             (PerformanceKind::Interpretation, "articulate") => "アーティキュレーション",
+            (PerformanceKind::Interpretation, "register") => "音域バランス",
+            (PerformanceKind::Dynamics, "amount") => "効き具合",
+            (PerformanceKind::Dynamics, "contrast") => "強弱の幅",
+            (PerformanceKind::Dynamics, "continuous") => "持続音 (CC11)",
             (PerformanceKind::Strum, "spread_ms") => "ストローク幅",
             (PerformanceKind::Strum, "direction") => "方向",
             (PerformanceKind::Strum, "up_velocity") => "アップの強さ",
@@ -495,6 +522,75 @@ mod tests {
     }
 
     #[test]
+    fn every_performance_kind_and_parameter_has_a_hover_description() {
+        for &kind in PerformanceKind::ALL {
+            let desc = kind.description();
+            assert!(!desc.trim().is_empty(), "{kind:?} description is blank");
+            assert_ne!(
+                audio::parameter_description(desc, Language::Japanese),
+                desc,
+                "{kind:?} description is untranslated in Japanese"
+            );
+            for descriptor in kind.descriptors() {
+                assert!(
+                    !descriptor.description.trim().is_empty(),
+                    "{kind:?}.{} is missing a description",
+                    descriptor.key
+                );
+                assert_ne!(
+                    audio::parameter_description(&descriptor.description, Language::Japanese),
+                    descriptor.description.as_ref(),
+                    "{kind:?}.{} description is untranslated in Japanese",
+                    descriptor.key
+                );
+            }
+        }
+        // Every built-in effect parameter must carry a hover description and Japanese translation;
+        // any built-in instrument parameter with a description must also be translated so UI hover
+        // tooltips stay localized from the same SSOT.
+        let registry = plugin_catalogue();
+        for descriptor in registry.effects() {
+            let params = registry
+                .create_effect(&descriptor.id)
+                .map(|plugin| plugin.parameters().to_vec())
+                .unwrap_or_default();
+            for param in params {
+                assert!(
+                    !param.description.trim().is_empty(),
+                    "effect parameter `{}.{}` is missing a description",
+                    descriptor.id,
+                    param.key
+                );
+                assert_ne!(
+                    audio::parameter_description(&param.description, Language::Japanese),
+                    param.description.as_ref(),
+                    "effect parameter description `{}` ({}.{}) is untranslated in Japanese",
+                    param.description,
+                    descriptor.id,
+                    param.key
+                );
+            }
+        }
+        for descriptor in registry.instruments() {
+            let params = registry
+                .create_instrument(&descriptor.id)
+                .map(|plugin| plugin.parameters().to_vec())
+                .unwrap_or_default();
+            for param in params {
+                if !param.description.is_empty() {
+                    assert_ne!(
+                        audio::parameter_description(&param.description, Language::Japanese),
+                        param.description.as_ref(),
+                        "parameter description `{}` ({}) is untranslated in Japanese",
+                        param.description,
+                        param.key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn every_error_says_something_in_both_languages() {
         let errors = [
             SessionError::UnknownPlugin("auris.fx.nope".into()),
@@ -514,6 +610,8 @@ mod tests {
             SessionError::EmptyComment,
             SessionError::UnknownGlissando(3),
             SessionError::Glissando("flat".into()),
+            SessionError::UnknownDynamicMark(6),
+            SessionError::Dynamics("inverted".into()),
             SessionError::NotANoteClip(5),
             SessionError::CannotSplit(3),
             SessionError::GenerationPositionOccupied,

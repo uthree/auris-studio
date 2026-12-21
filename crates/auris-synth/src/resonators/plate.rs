@@ -157,15 +157,21 @@ impl PlateReverb {
         let params = ParamBank::new(vec![
             ParamDescriptor::new(DECAY, "decay", "Decay", 0.4, 8.0, 2.5)
                 .with_unit(ParamUnit::Seconds)
-                .with_curve(ParamValueCurve::Logarithmic),
-            ParamDescriptor::percent(DAMPING, "damping", "Damping", 0.45),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Reverb tail decay time (RT60) of the vibrating steel plate in seconds."),
+            ParamDescriptor::percent(DAMPING, "damping", "Damping", 0.45)
+                .with_description("High-frequency absorption across the plate; higher values tame bright shimmer."),
             ParamDescriptor::new(SIZE, "size", "Size", 0.5, MAX_SIZE, 1.0)
                 .with_unit(ParamUnit::Ratio)
-                .with_curve(ParamValueCurve::Logarithmic),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Relative dimensions of the steel plate; larger values lengthen and deepen the reflection field."),
             ParamDescriptor::new(PREDELAY, "predelay", "Pre-Delay", 0.0, MAX_PREDELAY_MS, 8.0)
-                .with_unit(ParamUnit::Milliseconds),
-            ParamDescriptor::percent(MIX, "mix", "Mix", 0.3),
-            ParamDescriptor::percent(WIDTH, "width", "Width", 1.0),
+                .with_unit(ParamUnit::Milliseconds)
+                .with_description("Gap in milliseconds before the plate splash enters, keeping dry attacks clear."),
+            ParamDescriptor::percent(MIX, "mix", "Mix", 0.3)
+                .with_description("Dry/wet balance; set to 100% when using the plate reverb on a shared return bus."),
+            ParamDescriptor::percent(WIDTH, "width", "Width", 1.0)
+                .with_description("Stereo spread of the plate reverb tail from mono (0%) to full stereo (100%)."),
         ]);
         Self {
             params,

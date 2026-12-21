@@ -1779,6 +1779,7 @@ fn describe_parameters(raw: &[Parameter]) -> (Vec<ParamDescriptor>, Vec<u32>) {
             steps: (parameter.step_count > 0).then_some(parameter.step_count as u32 + 1),
             choices: Cow::Owned(Vec::new()),
             read_only: parameter.is_read_only,
+            description: Cow::Borrowed(""),
         };
         if parameter.is_boolean() {
             descriptor.unit = ParamUnit::Toggle;

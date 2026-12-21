@@ -197,6 +197,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         }
         "edit_project.edit_clip_curve" => matches!(kind, Some("replace" | "clear")),
         "edit_project.edit_glissando" => matches!(kind, Some("remove" | "bake")),
+        "edit_project.edit_dynamics" => kind == Some("remove"),
         "edit_project.edit_timeline" => {
             matches!(kind, Some("remove_meter" | "remove_tempo" | "set_style"))
         }

@@ -70,10 +70,13 @@ impl Chorus {
     pub fn new() -> Self {
         let sample_rate = 48_000.0;
         let descriptors = vec![
-            ParamDescriptor::hertz(P_RATE_HZ, "rate_hz", "Rate", 0.05, 8.0, 0.8),
+            ParamDescriptor::hertz(P_RATE_HZ, "rate_hz", "Rate", 0.05, 8.0, 0.8)
+                .with_description("Speed of the chorus modulation LFO in cycles per second (Hz)."),
             ParamDescriptor::new(P_DEPTH_MS, "depth_ms", "Depth", 0.0, MAX_DEPTH_MS, 2.0)
-                .with_unit(ParamUnit::Milliseconds),
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 0.5),
+                .with_unit(ParamUnit::Milliseconds)
+                .with_description("Delay sweep width in milliseconds; higher values create richer pitch movement."),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 0.5)
+                .with_description("Dry/wet balance between the original signal (0%) and the modulated chorus voices (100%)."),
         ];
         let mut plugin = Self {
             params: ParamBank::new(descriptors),

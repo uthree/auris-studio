@@ -283,6 +283,7 @@ pub fn edit_key(edit: Edit) -> Key {
         Edit::MoveComment => Key::EditMoveComment,
         Edit::SetGlissando => Key::EditSetGlissando,
         Edit::BakeGlissando => Key::EditBakeGlissando,
+        Edit::SetDynamics => Key::EditSetDynamics,
         Edit::StampProgression => Key::EditStampProgression,
         Edit::ComposeCue => Key::EditComposeCue,
         Edit::GenerateClip => Key::EditGenerateClip,

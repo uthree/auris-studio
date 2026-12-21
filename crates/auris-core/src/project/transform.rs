@@ -63,10 +63,16 @@ pub enum NoteTransform {
         /// The performance settings; the score stays unchanged.
         settings: super::Expression,
     },
-    /// Deterministic score-reading performance: melodic contour, chord voicing and articulation.
+    /// Deterministic score-reading performance: melodic contour, chord voicing, articulation
+    /// and pitch-register velocity balance.
     Interpretation {
         /// Score-reading performance strengths.
         settings: super::Interpretation,
+    },
+    /// Applies the clip's score dynamic markings (`pp`..`ff`, `sfz`, `fp`, hairpins).
+    Dynamics {
+        /// How strongly dynamic markings shape note velocity and optional continuous CC11.
+        settings: super::Dynamics,
     },
     /// Chord strokes and metrical strumming, including rolled chords, air strokes and accents.
     Strum {
@@ -114,6 +120,7 @@ pub fn performed(mut note: Note, transforms: &[NoteTransform], _pass: u64, _bpm:
             NoteTransform::Pitch { .. }
             | NoteTransform::Expression { .. }
             | NoteTransform::Interpretation { .. }
+            | NoteTransform::Dynamics { .. }
             | NoteTransform::Strum { .. }
             | NoteTransform::Ghost { .. }
             | NoteTransform::Pedal { .. } => note,
@@ -446,6 +453,7 @@ mod tests {
                 start: Ticks::ZERO,
                 length: Ticks(200_000),
                 signatures: &signatures,
+                dynamics: &[],
             },
         )
         .into_iter()

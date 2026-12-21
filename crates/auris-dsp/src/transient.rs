@@ -59,9 +59,12 @@ impl TransientShaper {
     /// A new shaper: six decibels more attack, sustain unchanged.
     pub fn new() -> Self {
         let descriptors = vec![
-            ParamDescriptor::decibels(P_ATTACK_DB, "attack_db", "Attack", -24.0, 24.0, 6.0),
-            ParamDescriptor::decibels(P_SUSTAIN_DB, "sustain_db", "Sustain", -24.0, 24.0, 0.0),
-            ParamDescriptor::decibels(P_OUTPUT_DB, "output_db", "Output", -24.0, 12.0, 0.0),
+            ParamDescriptor::decibels(P_ATTACK_DB, "attack_db", "Attack", -24.0, 24.0, 6.0)
+                .with_description("Boosts (+) or softens (−) the initial percussive transient of each hit in dB."),
+            ParamDescriptor::decibels(P_SUSTAIN_DB, "sustain_db", "Sustain", -24.0, 24.0, 0.0)
+                .with_description("Boosts (+) or tightens (−) the body and decay tail following each transient in dB."),
+            ParamDescriptor::decibels(P_OUTPUT_DB, "output_db", "Output", -24.0, 12.0, 0.0)
+                .with_description("Post-shaper output trim in dB."),
         ];
         let mut plugin = Self {
             params: ParamBank::new(descriptors),

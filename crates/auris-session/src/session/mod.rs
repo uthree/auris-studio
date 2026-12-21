@@ -76,6 +76,7 @@ pub use event_list::{ClipEvent, ClipEventKind, EventEdit, EventRef, clip_events}
 pub mod arrangement_shape;
 mod drum_assignments;
 mod drum_samples;
+mod dynamics;
 mod files;
 mod generated;
 mod glissando;

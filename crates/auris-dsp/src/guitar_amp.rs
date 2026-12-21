@@ -143,13 +143,19 @@ impl GuitarAmp {
     pub fn new() -> Self {
         Self {
             params: ParamBank::new(vec![
-                ParamDescriptor::decibels(0u32, "drive_db", "Drive", 0.0, 48.0, 12.0),
-                ParamDescriptor::decibels(1u32, "bass_db", "Bass", -12.0, 12.0, 0.0),
-                ParamDescriptor::decibels(2u32, "mid_db", "Middle", -12.0, 12.0, 0.0),
-                ParamDescriptor::decibels(3u32, "treble_db", "Treble", -12.0, 12.0, 0.0),
+                ParamDescriptor::decibels(0u32, "drive_db", "Drive", 0.0, 48.0, 12.0)
+                    .with_description("Preamp input gain driving tube-style saturation (0-6 clean, 18-24 rhythm, 28-34 lead)."),
+                ParamDescriptor::decibels(1u32, "bass_db", "Bass", -12.0, 12.0, 0.0)
+                    .with_description("Low-shelf tone control around 150 Hz."),
+                ParamDescriptor::decibels(2u32, "mid_db", "Middle", -12.0, 12.0, 0.0)
+                    .with_description("Midrange peaking tone control around 750 Hz."),
+                ParamDescriptor::decibels(3u32, "treble_db", "Treble", -12.0, 12.0, 0.0)
+                    .with_description("High-shelf tone control around 3 kHz."),
                 ParamDescriptor::new(4u32, "cabinet", "Cabinet", 0.0, 2.0, 1.0)
-                    .with_choices(&CABINET_CHOICES),
-                ParamDescriptor::decibels(5u32, "output_db", "Output", -30.0, 12.0, -6.0),
+                    .with_choices(&CABINET_CHOICES)
+                    .with_description("Speaker cabinet filter: Off (direct), Open (brighter), or Closed (tighter low end)."),
+                ParamDescriptor::decibels(5u32, "output_db", "Output", -30.0, 12.0, -6.0)
+                    .with_description("Post-cabinet output level trim."),
             ]),
             channels: Vec::new(),
             taps: kernel(),

@@ -408,6 +408,7 @@ impl AurisApp {
                 cx.notify();
             }),
         )
+        .tooltip(self.tip(dial.description(), ""))
         .debug_selector(move || format!("part-dial-{}", dial_element_key(dial)))
         .into_any_element()
     }
@@ -696,6 +697,7 @@ impl AurisApp {
                             cx.notify();
                         }),
                     )
+                    .tooltip(self.tip(dial.description(), ""))
                     .debug_selector(move || {
                         format!("drummer-voice-dial-{index}-{}", dial_element_key(dial))
                     })

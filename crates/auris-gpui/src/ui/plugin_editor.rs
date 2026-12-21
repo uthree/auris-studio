@@ -13,7 +13,7 @@ use gpui::{
 use crate::theme::Theme;
 use crate::ui::widgets::{
     ButtonStyle, FINE_DRAG_SCALE, PickerBehavior, RowColumn, SLIDER_PERCENT_STEP, SliderFill,
-    SliderKeyboardEvent, button, dragged, picker_row, value_slider,
+    SliderKeyboardEvent, button, dragged, picker_row_with_tooltip, value_slider,
 };
 
 pub use super::param_widget::{ParamControl, control_for, slider_fill_for};
@@ -119,23 +119,26 @@ pub fn slider_keyboard_step(descriptor: &ParamDescriptor) -> f32 {
 /// A column, so a plugin's rows line up down the panel however long their names are.
 const VALUE_WIDTH: Pixels = px(104.0);
 
-/// A control row for a toggle or choice parameter.
+/// A control row for a toggle or choice parameter with an optional hover tooltip explaining the
+/// parameter.
 ///
-/// The shared [`picker_row`], plus the one thing that is the parameter's rather than the row's:
-/// a toggle in its on position is latched and lights up, where a choice merely names where it
-/// stands.
+/// The shared [`picker_row_with_tooltip`], plus the one thing that is the parameter's rather than
+/// the row's: a toggle in its on position is latched and lights up, where a choice merely names
+/// where it stands.
 #[allow(clippy::too_many_arguments)]
-pub fn button_row<I, F>(
+pub fn button_row_with_tooltip<I, T, F>(
     id: I,
     descriptor: &ParamDescriptor,
     label: String,
     value_text: String,
     value: f32,
+    tooltip: Option<T>,
     theme: &Theme,
     on_click: F,
-) -> gpui::Div
+) -> gpui::Stateful<gpui::Div>
 where
     I: Into<ElementId>,
+    T: Into<SharedString>,
     F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 {
     let behavior = match control_for(descriptor) {
@@ -143,10 +146,11 @@ where
         ParamControl::Choice => PickerBehavior::Menu,
         ParamControl::Slider => PickerBehavior::Command,
     };
-    picker_row(
+    picker_row_with_tooltip(
         id,
         label,
         value_text,
+        tooltip,
         RowColumn::Value(VALUE_WIDTH),
         behavior,
         theme,

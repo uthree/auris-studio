@@ -107,6 +107,9 @@ pub struct ParamDescriptor {
     /// Whether the plugin reports this control as an output that the host cannot edit.
     #[serde(default)]
     pub read_only: bool,
+    /// Optional concise English description shared by UI hover tooltips and agent metadata.
+    #[serde(default)]
+    pub description: Cow<'static, str>,
 }
 
 impl ParamDescriptor {
@@ -131,7 +134,14 @@ impl ParamDescriptor {
             steps: None,
             choices: Cow::Borrowed(&[]),
             read_only: false,
+            description: Cow::Borrowed(""),
         }
+    }
+
+    /// Sets the concise English description shared by UI tooltips and agent inspection metadata.
+    pub fn with_description(mut self, description: &'static str) -> Self {
+        self.description = Cow::Borrowed(description);
+        self
     }
 
     /// Sets the display unit.

@@ -5,7 +5,7 @@ use super::*;
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LineInput {
-    /// The line as written for a reader: original kanji/kana spelling, never the reading.
+    /// The display lyric line used for video export captions and lyric sheets: always original lyric expression (kanji/mixed script/original spelling), never hiragana-only readings.
     #[schemars(length(min = 1, max = 1024))]
     pub text: String,
     /// 1-based song bar where the line's first word is sung.
@@ -30,7 +30,7 @@ fn first_beat() -> f64 {
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
-    /// Read every sung phrase back off a singer track's notes (a rest of a beat or more ends a line) and replace the annotation over the sung stretch. Omit track for the first singer with lyrics.
+    /// Read every sung phrase back off a singer track's notes (a rest of a beat or more ends a line) and replace the annotation over the sung stretch. Singer notes only store kana, so from_vocals produces kana-only text — never use it for final Japanese display lyrics; use kind 'write' with original kanji/written spelling for video export captions. Omit track for the first singer with lyrics.
     FromVocals {
         /// Stable singer track ID; omit for the lead.
         track: Option<u64>,

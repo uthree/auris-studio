@@ -122,6 +122,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "edit_timeline",
     "edit_clip",
     "edit_clip_curve",
+    "edit_dynamics",
     "edit_glissando",
     "suggest_harmony",
     "edit_harmony",

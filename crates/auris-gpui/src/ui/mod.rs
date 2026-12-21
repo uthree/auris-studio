@@ -49,6 +49,7 @@ mod drum_map_label;
 mod drum_pad_ui;
 pub mod drum_pads;
 pub mod drums;
+pub(crate) mod dynamics;
 pub mod envelope;
 mod envelope_ui;
 pub mod event_list;

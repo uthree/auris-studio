@@ -42,7 +42,7 @@ pub mod styles;
 mod tool_exposure;
 pub mod workshop;
 pub use tool_exposure::{
-    ToolGroups, compact_parameters, concise_description, discover_tools, tool_group,
+    ToolGroups, compact_parameters, concise_description, discover_tools, first_sentence, tool_group,
 };
 mod project_handles;
 pub mod setup_tracks;
@@ -219,75 +219,275 @@ Read compact clip/recipe summaries and inspect_audio on the same bars; structura
 /// Canonical session tools for live and saved execution.
 pub mod live_agent;
 
-/// Full-text search over the documentation shipped with this build.
+/// Full-text search, topic catalog, and full-page reading over the documentation shipped with
+/// this build.
 pub mod search_documentation {
     /// The tool's name at every door.
     pub const NAME: &str = "search_documentation";
     /// The tool's model-facing description.
-    pub const DESCRIPTION: &str = "Searches the Auris Studio documentation embedded in this \
-        build. Use it for questions about features, workflows, composition, development, \
-        evaluation, and singing backends. Returns the most relevant passages with their \
-        document paths and section headings.";
+    pub const DESCRIPTION: &str = "Reads or searches embedded Auris Studio feature guides \
+        (pass list=true for topics, topic=\"<name>\" to read a full guide, or query=\"...\" to \
+        search).";
 
-    /// A documentation search.
-    #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+    /// A documentation lookup: list topics, read one topic page, or run a keyword search.
+    #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
     pub struct Args {
-        /// Non-blank words or a short phrase to find in the Auris Studio documentation.
-        #[schemars(length(min = 1))]
-        pub query: String,
-        /// Maximum passages to return. Omitted or null defaults to 5; supplied values are clamped to 1..10.
+        /// Non-blank words or a short phrase to search across all embedded documentation.
+        pub query: Option<String>,
+        /// Set true to list all embedded documentation topics with one-line summaries.
+        #[serde(default)]
+        pub list: bool,
+        /// Exact topic name (from `list` or `tool_help`'s `related_docs`) to read directly.
+        pub topic: Option<String>,
+        /// Zero-based line offset when paging a long `topic` document.
+        #[serde(default)]
+        pub offset: usize,
+        /// Maximum passages for `query` (1..10, default 5) or lines for `topic` (10..200, default 120).
         pub limit: Option<usize>,
     }
 
-    const DOCUMENTS: &[(&str, &str)] = &[
-        (
-            "docs/agent-audio-assets.md",
-            include_str!("../../../docs/agent-audio-assets.md"),
-        ),
-        (
-            "docs/mixer-graph.md",
-            include_str!("../../../docs/mixer-graph.md"),
-        ),
-        (
-            "docs/music-analysis.md",
-            include_str!("../../../docs/music-analysis.md"),
-        ),
-        (
-            "docs/agent-workflows.md",
-            include_str!("../../../docs/agent-workflows.md"),
-        ),
-        (
-            "docs/agent-accompaniment.md",
-            include_str!("../../../docs/agent-accompaniment.md"),
-        ),
-        ("README.md", include_str!("../../../README.md")),
-        ("CHANGELOG.md", include_str!("../../../CHANGELOG.md")),
-        (
-            "docs/features.md",
-            include_str!("../../../docs/features.md"),
-        ),
-        (
-            "docs/composition.md",
-            include_str!("../../../docs/composition.md"),
-        ),
-        (
-            "docs/composition-techniques.md",
-            include_str!("../../../docs/composition-techniques.md"),
-        ),
-        (
-            "docs/sound-design-techniques.md",
-            include_str!("../../../docs/sound-design-techniques.md"),
-        ),
-        (
-            "docs/development.md",
-            include_str!("../../../docs/development.md"),
-        ),
-        (
-            "docs/evaluation.md",
-            include_str!("../../../docs/evaluation.md"),
-        ),
+    struct Document {
+        topic: &'static str,
+        path: &'static str,
+        summary: &'static str,
+        text: &'static str,
+        /// Non-feature documents (changelog, readme, development, evaluation) rank below feature
+        /// guides on keyword search so release notes never crowd out actionable how-to guides.
+        is_guide: bool,
+    }
+
+    const DOCUMENTS: &[Document] = &[
+        Document {
+            topic: "performance",
+            path: "docs/performance.md",
+            summary: "Non-destructive performance stages (swing, gate, pedal, interpretation, expression, strum, ghost notes, melodic pitch gestures) and presets.",
+            text: include_str!("../../../docs/performance.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "named-techniques",
+            path: "docs/named-techniques.md",
+            summary: "Switching instrument techniques by name (Pizzicato, Slap, Harmonics, Arco, Tremolo) via inspect_instrument and set_instrument_params.",
+            text: include_str!("../../../docs/named-techniques.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "note-ornaments",
+            path: "docs/note-ornaments.md",
+            summary: "Writing trills, tremolo, drum rolls, grace notes, and flams in edit_notes.",
+            text: include_str!("../../../docs/note-ornaments.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "shaping-notes",
+            path: "docs/shaping-notes.md",
+            summary: "Shaping note velocity, gate, timing, ramps, arches, and grooves via edit_notes shape with preview.",
+            text: include_str!("../../../docs/shaping-notes.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "independent-voices",
+            path: "docs/independent-voices.md",
+            summary: "Separating selected chord tones with edit_clip isolate_voice for single-voice / per-note pitch bends and CC expression.",
+            text: include_str!("../../../docs/independent-voices.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "curve-generation",
+            path: "docs/curve-generation.md",
+            summary: "Generating smooth bend, CC, and automation curves with shared mathematical shapes (ramp, ease_in, ease_out, sine, triangle, square, walk).",
+            text: include_str!("../../../docs/curve-generation.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "curve-patterns",
+            path: "docs/curve-patterns.md",
+            summary: "Listing, saving, and applying reusable pitch-bend and CC gesture patterns in edit_clip_curve.",
+            text: include_str!("../../../docs/curve-patterns.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "mixer-graph",
+            path: "docs/mixer-graph.md",
+            summary: "Mixer strip routing, insert chains, shared return buses, sends, and sidechain compression.",
+            text: include_str!("../../../docs/mixer-graph.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "electric-guitar",
+            path: "docs/electric-guitar.md",
+            summary: "Physical electric guitar dry pickup, auris.fx.guitar_amp, finger_noise, palm mutes, and cutting techniques.",
+            text: include_str!("../../../docs/electric-guitar.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "physical-instruments",
+            path: "docs/physical-instruments.md",
+            summary: "Physical modeling instruments (strings, winds, brass, guitar, bass, harp, piano, mallet), parameters, and registers.",
+            text: include_str!("../../../docs/physical-instruments.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "physical-choir",
+            path: "docs/physical-choir.md",
+            summary: "Physical choir vowels, voice counts, and expressive controls.",
+            text: include_str!("../../../docs/physical-choir.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "drums",
+            path: "docs/drums.md",
+            summary: "Drum kits, roles, grooves, fills, and per-voice drum assignments.",
+            text: include_str!("../../../docs/drums.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "piano-roll",
+            path: "docs/piano-roll.md",
+            summary: "Score notes, glissandos (including chord-tone steps), and piano-roll editing semantics.",
+            text: include_str!("../../../docs/piano-roll.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "song-timeline",
+            path: "docs/song-timeline.md",
+            summary: "Tempo maps, time signatures, named sections, and song style settings.",
+            text: include_str!("../../../docs/song-timeline.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "lyric-harness",
+            path: "docs/lyric-harness.md",
+            summary: "Japanese lyric alignment, mora counting, pitch accent, rhythm checks, and vocal workflow.",
+            text: include_str!("../../../docs/lyric-harness.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "voicevox-pronunciation",
+            path: "docs/voicevox-pronunciation.md",
+            summary: "Japanese singing pronunciation, readings, long vowels, and VOICEVOX tips.",
+            text: include_str!("../../../docs/voicevox-pronunciation.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "singing-backends",
+            path: "docs/singing-backends.md",
+            summary: "VOICEVOX, DiffSinger, and LeapSinger voice backends and range measurement.",
+            text: include_str!("../../../docs/singing-backends.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "composition",
+            path: "docs/composition.md",
+            summary: "Built-in phrase composition presets, recipes, and harmony rules.",
+            text: include_str!("../../../docs/composition.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "composition-techniques",
+            path: "docs/composition-techniques.md",
+            summary: "Musical phrasing, section contrast, arrangement, and mixing craft notes.",
+            text: include_str!("../../../docs/composition-techniques.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "sound-design-techniques",
+            path: "docs/sound-design-techniques.md",
+            summary: "Physical reasoning and measurement workflow for sound effects and ambiences.",
+            text: include_str!("../../../docs/sound-design-techniques.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "agent-accompaniment",
+            path: "docs/agent-accompaniment.md",
+            summary: "Generating accompaniment parts from a melody or harmony map.",
+            text: include_str!("../../../docs/agent-accompaniment.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "agent-audio-assets",
+            path: "docs/agent-audio-assets.md",
+            summary: "Finding, measuring, importing, and cropping project audio assets.",
+            text: include_str!("../../../docs/agent-audio-assets.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "agent-audio-delivery",
+            path: "docs/agent-audio-delivery.md",
+            summary: "Rendering mixes and stems, loudness verification, and delivery checks.",
+            text: include_str!("../../../docs/agent-audio-delivery.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "agent-listening",
+            path: "docs/agent-listening.md",
+            summary: "Auditioning sections with listen and comparing revisions with compare_to.",
+            text: include_str!("../../../docs/agent-listening.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "agent-script-tools",
+            path: "docs/agent-script-tools.md",
+            summary: "Registering and running reusable Python/JS script tools.",
+            text: include_str!("../../../docs/agent-script-tools.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "music-analysis",
+            path: "docs/music-analysis.md",
+            summary: "Chord recognition, audio transcription, and structural analysis tools.",
+            text: include_str!("../../../docs/music-analysis.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "agent-workflows",
+            path: "docs/agent-workflows.md",
+            summary: "End-to-end agent tool workflows and contracts.",
+            text: include_str!("../../../docs/agent-workflows.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "features",
+            path: "docs/features.md",
+            summary: "Overview of Auris Studio desktop and audio features.",
+            text: include_str!("../../../docs/features.md"),
+            is_guide: true,
+        },
+        Document {
+            topic: "development",
+            path: "docs/development.md",
+            summary: "Architecture and development conventions.",
+            text: include_str!("../../../docs/development.md"),
+            is_guide: false,
+        },
+        Document {
+            topic: "evaluation",
+            path: "docs/evaluation.md",
+            summary: "Audio measurement and evaluation tooling.",
+            text: include_str!("../../../docs/evaluation.md"),
+            is_guide: false,
+        },
+        Document {
+            topic: "readme",
+            path: "README.md",
+            summary: "Project overview and installation.",
+            text: include_str!("../../../README.md"),
+            is_guide: false,
+        },
+        Document {
+            topic: "changelog",
+            path: "CHANGELOG.md",
+            summary: "Release history.",
+            text: include_str!("../../../CHANGELOG.md"),
+            is_guide: false,
+        },
     ];
+
+    /// Whether `topic` is a known embedded documentation topic name.
+    pub fn has_topic(topic: &str) -> bool {
+        DOCUMENTS.iter().any(|doc| doc.topic == topic)
+    }
 
     const STOP_WORDS: &[&str] = &[
         "a", "an", "and", "are", "can", "do", "does", "for", "how", "i", "in", "is", "it", "of",
@@ -297,14 +497,69 @@ pub mod search_documentation {
     #[derive(Debug)]
     struct Match<'a> {
         score: usize,
+        topic: Option<&'a str>,
         path: &'a str,
         heading: &'a str,
         passage: String,
     }
 
-    /// Searches the built-in documentation and formats model-readable passages.
+    /// Lists topics, reads a full topic page, or searches embedded documentation.
     pub fn run(args: &Args) -> Result<String, String> {
-        let query = args.query.trim();
+        if let Some(raw_topic) = args.topic.as_deref() {
+            let needle = raw_topic.trim().to_lowercase();
+            if needle.is_empty() {
+                return Err(
+                    "topic must be non-empty; pass list=true to see available topics".into(),
+                );
+            }
+            let doc = DOCUMENTS
+                .iter()
+                .find(|doc| {
+                    doc.topic == needle
+                        || doc.path.eq_ignore_ascii_case(&needle)
+                        || doc.path.trim_start_matches("docs/").trim_end_matches(".md") == needle
+                })
+                .ok_or_else(|| {
+                    let available: Vec<&str> = DOCUMENTS.iter().map(|d| d.topic).collect();
+                    format!(
+                        "Unknown documentation topic `{raw_topic}`. Available topics: {}",
+                        available.join(", ")
+                    )
+                })?;
+            let lines: Vec<&str> = doc.text.lines().collect();
+            let limit = args.limit.unwrap_or(120).clamp(10, 200);
+            let start = args.offset.min(lines.len());
+            let end = (start + limit).min(lines.len());
+            let body = lines[start..end].join("\n");
+            let mut answer = format!(
+                "Topic: {} ({})\nLines {}-{} of {}:\n\n{}",
+                doc.topic,
+                doc.path,
+                start + 1,
+                end,
+                lines.len(),
+                body
+            );
+            if end < lines.len() {
+                answer.push_str(&format!(
+                    "\n\n(More available: call search_documentation with topic=\"{}\" and offset={})",
+                    doc.topic, end
+                ));
+            }
+            return Ok(answer);
+        }
+
+        if args.list || args.query.is_none() {
+            let mut answer = String::from(
+                "Available Auris Studio documentation topics (pass topic=\"<name>\" to read in full):\n",
+            );
+            for doc in DOCUMENTS {
+                answer.push_str(&format!("- {}: {}\n", doc.topic, doc.summary));
+            }
+            return Ok(answer);
+        }
+
+        let query = args.query.as_deref().unwrap_or("").trim();
         if query.is_empty() {
             return Err("the documentation search needs a non-empty query".to_string());
         }
@@ -330,21 +585,59 @@ pub mod search_documentation {
         let profiles = crate::styles::GENRES
             .iter()
             .chain(crate::styles::USAGES)
-            .map(|(_, path, text)| (path, text));
-        for (path, document) in DOCUMENTS
+            .map(|(_, path, text)| (None, *path, None, *text, true));
+        for (topic, path, summary, document, is_guide) in DOCUMENTS
             .iter()
-            .map(|(path, text)| (path, text))
+            .map(|doc| {
+                (
+                    Some(doc.topic),
+                    doc.path,
+                    Some(doc.summary),
+                    doc.text,
+                    doc.is_guide,
+                )
+            })
             .chain(profiles)
         {
+            if let (Some(topic_name), Some(summary_text)) = (topic, summary) {
+                collect(
+                    Some(topic_name),
+                    path,
+                    topic_name,
+                    summary_text,
+                    &phrase,
+                    &terms,
+                    is_guide,
+                    &mut matches,
+                );
+            }
             let mut heading = "Overview";
             let mut paragraph = String::new();
             for line in document.lines().chain(std::iter::once("")) {
                 if let Some(title) = line.trim_start().strip_prefix('#') {
-                    collect(path, heading, &paragraph, &phrase, &terms, &mut matches);
+                    collect(
+                        topic,
+                        path,
+                        heading,
+                        &paragraph,
+                        &phrase,
+                        &terms,
+                        is_guide,
+                        &mut matches,
+                    );
                     paragraph.clear();
                     heading = title.trim_start_matches('#').trim();
                 } else if line.trim().is_empty() {
-                    collect(path, heading, &paragraph, &phrase, &terms, &mut matches);
+                    collect(
+                        topic,
+                        path,
+                        heading,
+                        &paragraph,
+                        &phrase,
+                        &terms,
+                        is_guide,
+                        &mut matches,
+                    );
                     paragraph.clear();
                 } else {
                     if !paragraph.is_empty() {
@@ -371,28 +664,36 @@ pub mod search_documentation {
 
         if matches.is_empty() {
             return Ok(format!(
-                "No Auris Studio documentation matched `{query}`. Try fewer or more specific terms."
+                "No Auris Studio documentation matched `{query}`. Try fewer terms or pass list=true to browse all topics."
             ));
         }
         let mut answer = format!("Auris Studio documentation matches for `{query}`:\n");
         for (index, found) in matches.iter().enumerate() {
+            let topic_note = found
+                .topic
+                .map(|t| format!(" [topic: {t}]"))
+                .unwrap_or_default();
             answer.push_str(&format!(
-                "\n{}. {} — {}\n{}\n",
+                "\n{}. {} — {}{}\n{}\n",
                 index + 1,
                 found.path,
                 found.heading,
+                topic_note,
                 found.passage
             ));
         }
         Ok(answer)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect<'a>(
+        topic: Option<&'a str>,
         path: &'a str,
         heading: &'a str,
         paragraph: &str,
         phrase: &str,
         terms: &[String],
+        is_guide: bool,
         matches: &mut Vec<Match<'a>>,
     ) {
         let passage = paragraph.trim();
@@ -401,7 +702,8 @@ pub mod search_documentation {
         }
         let heading_lower = heading.to_lowercase();
         let passage_lower = passage.to_lowercase();
-        let mut score = usize::from(heading_lower.contains(phrase)) * 120
+        let mut score = usize::from(heading_lower == phrase) * 200
+            + usize::from(heading_lower.contains(phrase)) * 120
             + usize::from(passage_lower.contains(phrase)) * 80;
         let mut matched_terms = 0;
         for term in terms {
@@ -416,9 +718,15 @@ pub mod search_documentation {
         if matched_terms < needed {
             return;
         }
-        score += matched_terms * 10;
+        score += matched_terms * 25 + usize::from(matched_terms == terms.len()) * 40;
+        if is_guide {
+            score += 40;
+        } else {
+            score /= 3;
+        }
         matches.push(Match {
             score,
+            topic,
             path,
             heading,
             passage: shorten(passage, 900),
@@ -989,8 +1297,9 @@ mod tests {
     #[test]
     fn documentation_search_finds_a_named_feature_and_limits_its_answer() {
         let answer = search_documentation::run(&search_documentation::Args {
-            query: "Dragging files in".to_string(),
+            query: Some("Dragging files in".to_string()),
             limit: Some(2),
+            ..Default::default()
         })
         .unwrap();
         assert!(answer.contains("docs/features.md"), "{answer}");
@@ -999,6 +1308,51 @@ mod tests {
             !answer.contains("\n3. "),
             "the requested limit is observed: {answer}"
         );
+    }
+
+    #[test]
+    fn documentation_lists_topics_and_reads_a_full_feature_guide() {
+        let listing = search_documentation::run(&search_documentation::Args {
+            list: true,
+            ..Default::default()
+        })
+        .unwrap();
+        for topic in [
+            "performance",
+            "named-techniques",
+            "note-ornaments",
+            "shaping-notes",
+            "independent-voices",
+            "curve-generation",
+            "curve-patterns",
+        ] {
+            assert!(listing.contains(&format!("- {topic}:")), "{listing}");
+        }
+        let guide = search_documentation::run(&search_documentation::Args {
+            topic: Some("note-ornaments".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(guide.contains("\"kind\":\"ornament\""), "{guide}");
+        assert!(guide.contains("flam"), "{guide}");
+
+        // Feature guides must outrank CHANGELOG.md on practical agent queries.
+        let bend = search_documentation::run(&search_documentation::Args {
+            query: Some("per-note bend".into()),
+            limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(bend.contains("docs/independent-voices.md"), "{bend}");
+
+        let pizz = search_documentation::run(&search_documentation::Args {
+            query: Some("pizzicato".into()),
+            limit: Some(3),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(pizz.contains("docs/named-techniques.md"), "{pizz}");
+        assert!(!pizz.contains("CHANGELOG.md"), "{pizz}");
     }
 
     #[test]
@@ -1029,8 +1383,9 @@ mod tests {
                 "{source} names {name:?}, not a heading"
             );
             let answer = search_documentation::run(&search_documentation::Args {
-                query: (*name).to_string(),
+                query: Some((*name).to_string()),
                 limit: Some(1),
+                ..Default::default()
             })
             .unwrap();
             if !answer.contains(&format!("docs/sound-design-techniques.md — {name}")) {
@@ -1052,8 +1407,8 @@ mod tests {
     #[test]
     fn documentation_search_refuses_an_empty_query() {
         let error = search_documentation::run(&search_documentation::Args {
-            query: "  ".to_string(),
-            limit: None,
+            query: Some("  ".to_string()),
+            ..Default::default()
         })
         .unwrap_err();
         assert!(error.contains("non-empty"), "{error}");

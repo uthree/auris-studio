@@ -70,7 +70,7 @@ impl ToolHost {
                 // Full contracts stay available through tool_help; schema growth must not
                 // crowd ordinary requests out of the default native-model context.
                 let concise = toolbox::concise_description(&tool.description);
-                let sentence = concise.split(". ").next().unwrap_or_default();
+                let sentence = toolbox::first_sentence(&concise);
                 tool.description = sentence.to_owned();
                 if tool.name=="edit_notes" {
                     // Keep patch/replace discoverable in full. Shape has a separate detailed help page.
@@ -78,7 +78,7 @@ impl ToolHost {
                         for edit in edits{
                             if edit["properties"]["kind"]["const"]=="shape"{
                                 edit["properties"]["settings"]=serde_json::json!({"type":"object"});
-                                tool.description="Edit notes by bar/beat or shape velocity, gate, timing and groove. Use tool_help operation shape for filters and preview.".into();
+                                tool.description="Edit notes by bar/beat, write ornaments (trill/tremolo/roll/grace/flam), or shape velocity/gate/timing/groove (ramp/arch; use tool_help operation shape for filters and preview).".into();
                             }
                         }
                     }

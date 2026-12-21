@@ -172,7 +172,7 @@ fn attack_at(signatures: &SignatureMap, bar: u32, beat: f64) -> Result<Ticks, St
             beat_number((offset / step as f64).round() as i64 * step, per_beat)
         };
         return Err(format!(
-            "bar {bar} beat {beat} is between subdivisions; the nearest straight beat is {} and the nearest triplet {}. Use swing or humanize performance for feel, not offset attacks",
+            "bar {bar} beat {beat} is between subdivisions; the nearest straight beat is {} and the nearest triplet {}. Use swing or humanize performance for feel, or edit_notes kind:\"ornament\" (grace, flam, trill, roll, tremolo) for ornaments instead of offset attacks",
             nearest(8),
             nearest(6)
         ));

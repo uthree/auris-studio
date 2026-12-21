@@ -331,7 +331,7 @@ pub fn stage_suits(family: PresetFamily, stage: ResetStage) -> bool {
         return true;
     }
     match stage {
-        S::Swing | S::Expression => true,
+        S::Swing | S::Expression | S::Dynamics => true,
         // A one-shot drum ignores its note-off and has no melodic line to interpret.
         S::Gate | S::Interpretation => family != F::Drums,
         // Held releases are a damper pedal's.

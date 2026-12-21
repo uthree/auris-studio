@@ -255,6 +255,14 @@ pub enum SessionError {
     #[error("glissando: {0}")]
     Glissando(String),
 
+    /// The clip holds no dynamic marking with that id.
+    #[error("no dynamic marking with id {0} on that clip")]
+    UnknownDynamicMark(u64),
+
+    /// A dynamic marking was refused (negative position or inverted hairpin).
+    #[error("dynamics: {0}")]
+    Dynamics(String),
+
     /// Comments are pinned inside note clips only; an audio clip has no piano roll to hold one.
     #[error(
         "clip {0} is not a note clip, so it cannot hold comments; pin the comment on its track"

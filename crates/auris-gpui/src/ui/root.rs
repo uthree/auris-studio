@@ -1843,6 +1843,12 @@ impl AurisApp {
                 id,
                 grab_offset,
             } => self.drag_comment(host, id, grab_offset, event),
+            Drag::DynamicMark {
+                clip,
+                id,
+                edge,
+                grab_offset,
+            } => self.drag_dynamic_mark(clip, id, edge, grab_offset, event),
             Drag::PanelScroll {
                 panel,
                 start,

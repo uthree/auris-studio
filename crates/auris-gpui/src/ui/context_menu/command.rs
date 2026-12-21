@@ -321,6 +321,31 @@ pub enum MenuCommand {
         /// The line.
         id: GlissandoId,
     },
+    /// Places a new score dynamic marking on a clip.
+    AddDynamicMark {
+        /// The clip.
+        clip: ClipId,
+        /// Clip-relative start tick.
+        at: Ticks,
+        /// Marking kind (level, accent, or hairpin).
+        kind: DynamicKind,
+    },
+    /// Changes the kind/level of an existing dynamic marking.
+    SetDynamicMarkKind {
+        /// The clip.
+        clip: ClipId,
+        /// Which marking.
+        id: DynamicMarkId,
+        /// New kind/level.
+        kind: DynamicKind,
+    },
+    /// Removes a dynamic marking from a clip.
+    RemoveDynamicMark {
+        /// The clip.
+        clip: ClipId,
+        /// Which marking.
+        id: DynamicMarkId,
+    },
     /// Put a default scoop on one note, or take the one it wears off.
     SetScoop {
         /// The clip the note is in.
@@ -1006,6 +1031,9 @@ impl AurisApp {
                     | MenuCommand::GlissandoVelocity { .. }
                     | MenuCommand::BakeGlissando { .. }
                     | MenuCommand::RemoveGlissando { .. }
+                    | MenuCommand::AddDynamicMark { .. }
+                    | MenuCommand::SetDynamicMarkKind { .. }
+                    | MenuCommand::RemoveDynamicMark { .. }
                     | MenuCommand::SetFall { .. }
                     | MenuCommand::SetVibrato { .. }
                     | MenuCommand::ResetOrnaments { .. }
@@ -1269,6 +1297,24 @@ impl AurisApp {
             }
             MenuCommand::RemoveGlissando { clip, id } => {
                 if let Err(error) = self.session.remove_glissando(clip, id) {
+                    self.report_session_error(&error);
+                }
+            }
+            MenuCommand::AddDynamicMark { clip, at, kind } => {
+                if let Err(error) = self.session.add_dynamic_mark(clip, at, kind) {
+                    self.report_session_error(&error);
+                }
+            }
+            MenuCommand::SetDynamicMarkKind { clip, id, kind } => {
+                if let Some(mark) = self.session.dynamic_mark(clip, id).copied() {
+                    let updated = DynamicMark::new(mark.id, mark.at, kind);
+                    if let Err(error) = self.session.set_dynamic_mark(clip, updated) {
+                        self.report_session_error(&error);
+                    }
+                }
+            }
+            MenuCommand::RemoveDynamicMark { clip, id } => {
+                if let Err(error) = self.session.remove_dynamic_mark(clip, id) {
                     self.report_session_error(&error);
                 }
             }

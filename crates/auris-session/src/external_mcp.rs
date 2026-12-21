@@ -1054,6 +1054,7 @@ pub const LIVE_REVERSIBLE_EDIT_TOOLS: &[&str] = &[
     "edit_clip",
     "edit_clips",
     "edit_clip_curve",
+    "edit_dynamics",
     "edit_glissando",
     "edit_notes",
     "edit_vocal_notes",

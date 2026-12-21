@@ -252,28 +252,37 @@ impl Equalizer {
         let mut descriptors = Vec::with_capacity(BAND_COUNT * PARAMS_PER_BAND as usize);
         for (index, spec) in BANDS.iter().enumerate() {
             let base = index as u32 * PARAMS_PER_BAND;
-            descriptors.push(ParamDescriptor::toggle(
-                base + OFFSET_ENABLED,
-                spec.keys[0],
-                spec.names[0],
-                spec.enabled,
-            ));
-            descriptors.push(ParamDescriptor::hertz(
-                base + OFFSET_FREQUENCY,
-                spec.keys[1],
-                spec.names[1],
-                MIN_FREQUENCY,
-                MAX_FREQUENCY,
-                spec.frequency,
-            ));
-            descriptors.push(ParamDescriptor::decibels(
-                base + OFFSET_GAIN,
-                spec.keys[2],
-                spec.names[2],
-                -MAX_GAIN_DB,
-                MAX_GAIN_DB,
-                0.0,
-            ));
+            descriptors.push(
+                ParamDescriptor::toggle(
+                    base + OFFSET_ENABLED,
+                    spec.keys[0],
+                    spec.names[0],
+                    spec.enabled,
+                )
+                .with_description("Enables or bypasses this EQ band."),
+            );
+            descriptors.push(
+                ParamDescriptor::hertz(
+                    base + OFFSET_FREQUENCY,
+                    spec.keys[1],
+                    spec.names[1],
+                    MIN_FREQUENCY,
+                    MAX_FREQUENCY,
+                    spec.frequency,
+                )
+                .with_description("Centre or cutoff frequency of this EQ band in Hz."),
+            );
+            descriptors.push(
+                ParamDescriptor::decibels(
+                    base + OFFSET_GAIN,
+                    spec.keys[2],
+                    spec.names[2],
+                    -MAX_GAIN_DB,
+                    MAX_GAIN_DB,
+                    0.0,
+                )
+                .with_description("Boost (+) or cut (−) in dB for shelf and bell bands (unused on high-pass/low-pass)."),
+            );
             descriptors.push(
                 ParamDescriptor::new(
                     base + OFFSET_Q,
@@ -283,7 +292,8 @@ impl Equalizer {
                     MAX_Q,
                     spec.q,
                 )
-                .with_curve(ParamValueCurve::Logarithmic),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Bandwidth or resonance Q; higher Q narrows bell bands and sharpens filter knees."),
             );
         }
 

@@ -78,7 +78,7 @@ pub enum GraphAction {
         /// Which output to remove by its tap.
         pre_fader: Option<bool>,
     },
-    /// Append an effect to a strip's inserts, before its fader. input is the strip's track node ID; effect is an exact available_effects ID. Optional params sets initial native parameter values atomically on insert. Returns the new effect ID and its parameter keys/ranges. Use a bus for parallel effects.
+    /// Append an effect to a strip's inserts, before its fader. input is the strip's track node ID; effect is an exact available_effects ID. Optional params sets initial native parameter values atomically on insert. Returns the new effect ID and its parameter keys, ranges, choices and descriptions. Use a bus for parallel effects.
     AddEffect {
         /// Input node ID, including track:master for the master strip.
         input: String,
@@ -743,17 +743,25 @@ impl Session {
         Ok((changed, entries))
     }
 
-    /// Compact parameter summary (up to 16 writable controls) attached to `add_effect` so models
-    /// can configure built-in EQ/compressor/reverb/amp without an extra `parameters` round-trip.
+    /// Compact parameter summary (up to 24 writable controls) attached to `add_effect` so models
+    /// can configure every built-in effect (including 6-band EQ) without an extra `parameters`
+    /// round-trip.
     fn compact_effect_parameters(&mut self, node: &str) -> Result<Vec<Value>, String> {
         let targets = self.graph_parameter_targets(node)?;
         Ok(targets
             .into_iter()
             .filter(|(_, d)| !d.read_only)
-            .take(16)
+            .take(24)
             .map(|(target, d)| {
                 let value = self.param_value(target, &d);
-                json!({"key":d.key,"min":d.min,"max":d.max,"value":value})
+                let mut entry = json!({"key":d.key,"min":d.min,"max":d.max,"value":value});
+                if !d.choices.is_empty() {
+                    entry["choices"] = json!(d.choices);
+                }
+                if !d.description.is_empty() {
+                    entry["description"] = json!(d.description);
+                }
+                entry
             })
             .collect())
     }

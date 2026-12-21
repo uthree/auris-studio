@@ -67,22 +67,29 @@ impl Compressor {
                 -60.0,
                 0.0,
                 -18.0,
-            ),
+            )
+            .with_description("Input level in dBFS above which gain reduction begins (also applies to the sidechain key when connected)."),
             // A power curve gives the musically interesting 1:1..4:1 region most of the knob.
             ParamDescriptor::new(P_RATIO, "ratio", "Ratio", 1.0, 20.0, 4.0)
                 .with_unit(ParamUnit::Ratio)
-                .with_curve(ParamValueCurve::Power(2.0)),
+                .with_curve(ParamValueCurve::Power(2.0))
+                .with_description("Amount of compression above threshold; 4:1 reduces 4 dB of excess input to 1 dB."),
             ParamDescriptor::new(P_ATTACK_MS, "attack_ms", "Attack", 0.1, 100.0, 10.0)
                 .with_unit(ParamUnit::Milliseconds)
-                .with_curve(ParamValueCurve::Logarithmic),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("How quickly gain reduction engages after the signal crosses the threshold."),
             ParamDescriptor::new(P_RELEASE_MS, "release_ms", "Release", 5.0, 2_000.0, 120.0)
                 .with_unit(ParamUnit::Milliseconds)
-                .with_curve(ParamValueCurve::Logarithmic),
-            ParamDescriptor::decibels(P_KNEE_DB, "knee_db", "Knee", 0.0, 24.0, 6.0),
-            ParamDescriptor::decibels(P_MAKEUP_DB, "makeup_db", "Makeup", -12.0, 24.0, 0.0),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("How quickly gain recovers once the signal falls back below the threshold."),
+            ParamDescriptor::decibels(P_KNEE_DB, "knee_db", "Knee", 0.0, 24.0, 6.0)
+                .with_description("Transition width around the threshold; 0 dB is a hard knee, higher values smooth the onset."),
+            ParamDescriptor::decibels(P_MAKEUP_DB, "makeup_db", "Makeup", -12.0, 24.0, 0.0)
+                .with_description("Output gain applied after compression to compensate for loudness reduction."),
             // Fully wet by default: a compressor is expected to compress, and every project
             // saved before the knob existed loads to exactly the sound it had.
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0)
+                .with_description("Dry/wet blend; lower values create parallel compression while keeping dry transients."),
         ];
         let sample_rate = 48_000.0;
         let mut plugin = Self {

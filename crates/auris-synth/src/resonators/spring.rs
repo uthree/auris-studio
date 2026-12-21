@@ -170,15 +170,22 @@ impl SpringReverb {
         let params = ParamBank::new(vec![
             ParamDescriptor::new(DECAY, "decay", "Decay", 0.5, 6.0, 2.2)
                 .with_unit(ParamUnit::Seconds)
-                .with_curve(ParamValueCurve::Logarithmic),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Reverb tail decay time of the three coiled springs in seconds."),
             ParamDescriptor::new(LENGTH, "length", "Length", 0.6, MAX_LENGTH, 1.0)
                 .with_unit(ParamUnit::Ratio)
-                .with_curve(ParamValueCurve::Logarithmic),
-            ParamDescriptor::percent(DISPERSION, "dispersion", "Dispersion", 0.6),
-            ParamDescriptor::decibels(DRIVE, "drive_db", "Drive", 0.0, 24.0, 3.0),
-            ParamDescriptor::hertz(TONE, "tone", "Tone", 1_500.0, 8_000.0, 4_000.0),
-            ParamDescriptor::percent(MIX, "mix", "Mix", 0.3),
-            ParamDescriptor::percent(WIDTH, "width", "Width", 0.8),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Relative spring length; longer springs widen reflection spacing and deepen the tank tone."),
+            ParamDescriptor::percent(DISPERSION, "dispersion", "Dispersion", 0.6)
+                .with_description("Amount of dispersive chirp on each spring reflection, producing classic amp-reverb drip."),
+            ParamDescriptor::decibels(DRIVE, "drive_db", "Drive", 0.0, 24.0, 3.0)
+                .with_description("Input gain driving the spring tank into warm saturation."),
+            ParamDescriptor::hertz(TONE, "tone", "Tone", 1_500.0, 8_000.0, 4_000.0)
+                .with_description("Low-pass cutoff shaping the brightness of the spring tank output in Hz."),
+            ParamDescriptor::percent(MIX, "mix", "Mix", 0.3)
+                .with_description("Dry/wet balance; set to 100% when using the spring reverb on a shared return bus."),
+            ParamDescriptor::percent(WIDTH, "width", "Width", 0.8)
+                .with_description("Stereo spread of the spring reflections from mono (0%) to wide stereo (100%)."),
         ]);
         Self {
             params,

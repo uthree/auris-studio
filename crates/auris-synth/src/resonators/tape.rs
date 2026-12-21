@@ -241,16 +241,24 @@ impl TapeEcho {
         let params = ParamBank::new(vec![
             ParamDescriptor::new(TIME, "time", "Time", 60.0, MAX_TIME_MS, 320.0)
                 .with_unit(ParamUnit::Milliseconds)
-                .with_curve(ParamValueCurve::Logarithmic),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Base tape delay time in milliseconds, setting tape speed and low-end head bump."),
             ParamDescriptor::new(HEAD_CHOICE, "heads", "Heads", 0.0, 3.0, 0.0)
-                .with_choices(&HEAD_CHOICES),
+                .with_choices(&HEAD_CHOICES)
+                .with_description("Active playback head combination, creating single or multi-tap rhythmic echoes."),
             ParamDescriptor::new(FEEDBACK, "feedback", "Feedback", 0.0, 1.1, 0.45)
-                .with_unit(ParamUnit::Percent),
-            ParamDescriptor::percent(WOW, "wow", "Wow", 0.3),
-            ParamDescriptor::percent(FLUTTER, "flutter", "Flutter", 0.3),
-            ParamDescriptor::decibels(DRIVE, "drive_db", "Drive", -12.0, 18.0, 0.0),
-            ParamDescriptor::percent(AGE, "age", "Age", 0.3),
-            ParamDescriptor::percent(MIX, "mix", "Mix", 0.35),
+                .with_unit(ParamUnit::Percent)
+                .with_description("Amount of delayed tape signal fed back into the record head; above 100% self-oscillates."),
+            ParamDescriptor::percent(WOW, "wow", "Wow", 0.3)
+                .with_description("Slow pitch drift from mechanical tape-transport speed variation."),
+            ParamDescriptor::percent(FLUTTER, "flutter", "Flutter", 0.3)
+                .with_description("Faster pitch warble from capstan and tape-tension irregularities."),
+            ParamDescriptor::decibels(DRIVE, "drive_db", "Drive", -12.0, 18.0, 0.0)
+                .with_description("Record-head input gain in dB pushing the magnetic oxide into warm hysteresis saturation."),
+            ParamDescriptor::percent(AGE, "age", "Age", 0.3)
+                .with_description("Tape wear and head-gap loss; higher values roll off high frequencies and soften repeats."),
+            ParamDescriptor::percent(MIX, "mix", "Mix", 0.35)
+                .with_description("Dry/wet balance; set to 100% when using the tape echo on a shared return bus."),
         ]);
         Self {
             params,

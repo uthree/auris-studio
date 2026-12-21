@@ -138,13 +138,19 @@ impl BodyResonance {
     /// A body effect on the guitar's box. Lays nothing out until `prepare`.
     pub fn new() -> Self {
         let params = ParamBank::new(vec![
-            ParamDescriptor::new(BODY, "body", "Body", 0.0, 5.0, 0.0).with_choices(&BODY_CHOICES),
+            ParamDescriptor::new(BODY, "body", "Body", 0.0, 5.0, 0.0)
+                .with_choices(&BODY_CHOICES)
+                .with_description("Resonant enclosure model: guitar, violin, cello, piano soundboard, dulcimer, or speaker cabinet."),
             ParamDescriptor::new(SIZE, "size", "Size", 0.5, 2.0, 1.0)
                 .with_unit(ParamUnit::Ratio)
-                .with_curve(ParamValueCurve::Logarithmic),
-            ParamDescriptor::percent(MIX, "mix", "Mix", 0.8),
-            ParamDescriptor::percent(WIDTH, "width", "Width", 0.6),
-            ParamDescriptor::decibels(OUTPUT, "output_db", "Output", -24.0, 12.0, 0.0),
+                .with_curve(ParamValueCurve::Logarithmic)
+                .with_description("Scales the enclosure size; larger values shift resonant body modes lower in pitch."),
+            ParamDescriptor::percent(MIX, "mix", "Mix", 0.8)
+                .with_description("Dry/wet balance between the direct input (0%) and the resonant body output (100%)."),
+            ParamDescriptor::percent(WIDTH, "width", "Width", 0.6)
+                .with_description("Stereo spread of the radiated body modes from mono (0%) to wide stereo (100%)."),
+            ParamDescriptor::decibels(OUTPUT, "output_db", "Output", -24.0, 12.0, 0.0)
+                .with_description("Post-resonance output level trim in dB."),
         ]);
         Self {
             params,

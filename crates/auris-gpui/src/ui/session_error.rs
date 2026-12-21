@@ -96,6 +96,10 @@ pub fn error_text(error: &SessionError, language: Language) -> String {
         SessionError::EmptyComment => Key::ErrorEmptyComment.get(language).to_string(),
         SessionError::UnknownGlissando(_) => Key::ErrorUnknownGlissando.get(language).to_string(),
         SessionError::Glissando(_) => Key::ErrorGlissando.get(language).to_string(),
+        SessionError::UnknownDynamicMark(_) => {
+            Key::ErrorUnknownDynamicMark.get(language).to_string()
+        }
+        SessionError::Dynamics(_) => Key::ErrorDynamics.get(language).to_string(),
         SessionError::NotANoteClip(_) => Key::ErrorNotANoteClip.get(language).to_string(),
         SessionError::LintStale => Key::ErrorLintStale.get(language).to_string(),
         SessionError::UnknownNote { .. } => Key::ErrorUnknownNote.get(language).to_string(),

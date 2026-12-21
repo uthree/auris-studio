@@ -15,6 +15,18 @@ impl Dial {
             Dial::Centre => Key::PartCentre,
         }
     }
+
+    /// Hover description explaining what moving this dial changes.
+    pub fn description(self) -> Key {
+        match self {
+            Dial::Density => Key::PartDensityTip,
+            Dial::Syncopation => Key::PartSyncopationTip,
+            Dial::Intensity => Key::PartIntensityTip,
+            Dial::Dynamics => Key::PartDynamicsTip,
+            Dial::Fill => Key::PartFillTip,
+            Dial::Centre => Key::PartCentreTip,
+        }
+    }
 }
 
 /// The name a preset goes by on screen.

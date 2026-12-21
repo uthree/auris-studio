@@ -38,6 +38,10 @@ pub use comment::{Comment, CommentId, Comments};
 mod curve;
 /// Stored drum sound assignments, separate from acoustic measurements.
 pub mod drum;
+mod dynamics;
+pub use dynamics::{
+    DynamicKind, DynamicLevel, DynamicMark, DynamicMarkId, Dynamics, dynamic_level_at,
+};
 mod excerpt;
 pub use excerpt::{
     Carry, Excerpt, ExcerptAssets, MAX_EXCERPT_TRACKS, NoAssets, PlaceOptions, PlacedTrack,
@@ -334,6 +338,9 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 44 adds clip-local score dynamic markings ([`DynamicMark`]) and the
+    /// [`NoteTransform::Dynamics`] performance stage (plus [`Interpretation::register`] pitch
+    /// tilt); an older build would ignore the markings and play the clip flat.
     /// Version 43 wraps each clip performance transform in a [`PerformanceSlot`] carrying a
     /// clip-local id and bypass switch so score processors share the same chain mechanics as
     /// audio effects.
@@ -359,7 +366,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 43;
+    pub const FORMAT_VERSION: u32 = 44;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";

@@ -328,6 +328,13 @@ pub struct MidiClip {
     /// splits with them. See [`Comment`](super::Comment).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<super::Comment>,
+    /// Score dynamic markings (`pp`..`ff`, `sfz`, `fp`, hairpins) pinned in clip time.
+    ///
+    /// Stored as text beside the notes and glissandi so moving, copying, looping, splitting and
+    /// joining the clip carry them along. Performed non-destructively by an enabled
+    /// [`NoteTransform::Dynamics`](super::NoteTransform::Dynamics) stage.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamics: Vec<super::DynamicMark>,
 }
 
 // JSON object keys are strings. TrackKind's internally tagged deserializer buffers them,
@@ -369,7 +376,13 @@ impl MidiClip {
             transforms: Vec::new(),
             glissandi: Vec::new(),
             comments: Vec::new(),
+            dynamics: Vec::new(),
         }
+    }
+
+    /// Next unused clip-local [`DynamicMarkId`](super::DynamicMarkId).
+    pub fn next_dynamic_mark_id(&self) -> super::DynamicMarkId {
+        super::DynamicMarkId(self.dynamics.iter().map(|m| m.id.0).max().unwrap_or(0) + 1)
     }
 
     /// Conservative number of notes flattening this clip's loop may perform.
@@ -580,6 +593,7 @@ impl MidiClip {
                         start: self.start + offset,
                         length: self.length,
                         signatures: &signatures,
+                        dynamics: &self.dynamics,
                     },
                 )
                 .into_iter()
@@ -1359,6 +1373,29 @@ impl Project {
             for comment in &mut right.comments {
                 comment.at -= offset;
             }
+            // Dynamic markings split across the cut; a hairpin crossing the cut carries its
+            // resolved level into the right half so playback across the boundary stays continuous.
+            right.dynamics = clip
+                .dynamics
+                .iter()
+                .filter_map(|mark| mark.after(offset))
+                .collect();
+            if !clip.dynamics.is_empty()
+                && !right.dynamics.iter().any(|m| {
+                    m.at == Ticks::ZERO
+                        && matches!(
+                            m.kind,
+                            super::DynamicKind::Level { .. } | super::DynamicKind::FortePiano
+                        )
+                })
+            {
+                let id = right.next_dynamic_mark_id();
+                let level = super::dynamic_level_at(&clip.dynamics, offset);
+                right.dynamics.insert(
+                    0,
+                    super::DynamicMark::new(id, Ticks::ZERO, super::DynamicKind::Level { level }),
+                );
+            }
 
             let new_id = right.id;
             let left = self.midi_clip_mut(id)?;
@@ -1380,6 +1417,11 @@ impl Project {
                 .glissandi
                 .iter()
                 .filter_map(|line| line.before(offset))
+                .collect();
+            left.dynamics = clip
+                .dynamics
+                .iter()
+                .filter_map(|mark| mark.before(offset))
                 .collect();
             self.track_mut(track_id)?.kind.note_clips_mut()?.push(right);
             return Some(new_id);
@@ -1471,6 +1513,7 @@ impl Project {
             controllers: BTreeMap::new(),
             glissandi: Vec::new(),
             comments: Vec::new(),
+            dynamics: Vec::new(),
             recipe: None,
             length: end - start,
             length_is_explicit: true,
@@ -1519,6 +1562,14 @@ impl Project {
                         .unwrap_or(0)
                         + 1;
                     joined.glissandi.push(laid);
+                }
+                for mark in &piece.dynamics {
+                    let Some(heard) = mark.before(span).and_then(|m| m.after(Ticks::ZERO)) else {
+                        continue;
+                    };
+                    let mut laid = heard.shifted(at);
+                    laid.id = joined.next_dynamic_mark_id();
+                    joined.dynamics.push(laid);
                 }
                 // A comment is about the text, so it is pinned once rather than once per repeat.
                 // Ids are unique only within a clip, so one the joined clip already holds is

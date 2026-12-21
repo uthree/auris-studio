@@ -280,11 +280,16 @@ impl TubeStage {
     pub fn new() -> Self {
         let params = ParamBank::new(vec![
             ParamDescriptor::new(VALVE, "valve", "Valve", 0.0, 2.0, 0.0)
-                .with_choices(&VALVE_CHOICES),
-            ParamDescriptor::decibels(DRIVE, "drive_db", "Drive", 0.0, 36.0, 12.0),
-            ParamDescriptor::new(BIAS, "bias", "Bias", -1.0, 1.0, 0.0),
-            ParamDescriptor::percent(IRON, "iron", "Iron", 0.3),
-            ParamDescriptor::decibels(OUTPUT, "output_db", "Output", -24.0, 12.0, 0.0),
+                .with_choices(&VALVE_CHOICES)
+                .with_description("Triode tube model: 12AX7 (highest gain), 12AT7 (medium), or 12AU7 (warmest low gain)."),
+            ParamDescriptor::decibels(DRIVE, "drive_db", "Drive", 0.0, 36.0, 12.0)
+                .with_description("Input gain in dB pushing the triode stage into asymmetric harmonic saturation."),
+            ParamDescriptor::new(BIAS, "bias", "Bias", -1.0, 1.0, 0.0)
+                .with_description("Cathode bias operating point, shifting symmetry and even-order harmonic warmth."),
+            ParamDescriptor::percent(IRON, "iron", "Iron", 0.3)
+                .with_description("Output transformer core saturation adding low-frequency weight and gentle rounding."),
+            ParamDescriptor::decibels(OUTPUT, "output_db", "Output", -24.0, 12.0, 0.0)
+                .with_description("Post-tube output level trim in dB."),
         ]);
         Self {
             params,

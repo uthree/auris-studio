@@ -40,8 +40,10 @@ impl RingModulator {
     /// A new ring modulator: a 440 Hz carrier, fully wet.
     pub fn new() -> Self {
         let descriptors = vec![
-            ParamDescriptor::hertz(P_FREQUENCY, "frequency", "Frequency", 1.0, 5_000.0, 440.0),
-            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0),
+            ParamDescriptor::hertz(P_FREQUENCY, "frequency", "Frequency", 1.0, 5_000.0, 440.0)
+                .with_description("Sine carrier frequency in Hz; low rates give tremolo, audio rates create metallic sidebands."),
+            ParamDescriptor::percent(P_MIX, "mix", "Mix", 1.0)
+                .with_description("Dry/wet balance between the original signal (0%) and ring-modulated output (100%)."),
         ];
         let sample_rate = 48_000.0;
         let mut plugin = Self {

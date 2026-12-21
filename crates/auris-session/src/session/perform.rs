@@ -275,6 +275,7 @@ impl Session {
         let controllers: Vec<_> = [
             auris_core::project::ClipCurve::SUSTAIN,
             auris_core::project::ClipCurve::BRIGHTNESS,
+            auris_core::project::ClipCurve::EXPRESSION,
         ]
         .into_iter()
         .filter(|which| target.has_generated_curve(*which))
@@ -337,6 +338,7 @@ impl Session {
                 start: target.start,
                 length: target.length,
                 signatures: &self.project.signatures,
+                dynamics: &target.dynamics,
             },
         );
         let mut performed = performed.into_iter().map(|slot| {
@@ -374,6 +376,7 @@ impl Session {
         }
         candidate.transforms.clear();
         candidate.glissandi.clear();
+        candidate.dynamics.clear();
         candidate.looped_note_instances()?;
 
         self.record(Edit::FreezeClipTransforms);

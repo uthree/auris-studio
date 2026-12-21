@@ -3,7 +3,7 @@ mod effects;
 #[cfg(test)]
 mod tests;
 use super::*;
-use auris_core::Interpretation;
+use auris_core::{Dynamics, Interpretation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,16 @@ fn interpretation(stack: &[NoteTransform]) -> Interpretation {
         .iter()
         .find_map(|stage| match stage {
             NoteTransform::Interpretation { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn dynamics(stack: &[NoteTransform]) -> Dynamics {
+    stack
+        .iter()
+        .find_map(|stage| match stage {
+            NoteTransform::Dynamics { settings } => Some(settings.clone()),
             _ => None,
         })
         .unwrap_or_default()
@@ -58,6 +68,7 @@ fn family(stage: &NoteTransform) -> Option<ResetStage> {
         NoteTransform::Swing { .. } => ResetStage::Swing,
         NoteTransform::Gate { .. } => ResetStage::Gate,
         NoteTransform::Interpretation { .. } => ResetStage::Interpretation,
+        NoteTransform::Dynamics { .. } => ResetStage::Dynamics,
         NoteTransform::Ghost { .. } => ResetStage::Ghost,
         NoteTransform::Strum { .. } => ResetStage::Strum,
         NoteTransform::Expression { .. } => ResetStage::Expression,
@@ -72,12 +83,13 @@ fn rank(stage: &NoteTransform) -> usize {
         NoteTransform::Swing { .. } => 0,
         NoteTransform::Gate { .. } => 1,
         NoteTransform::Interpretation { .. } => 2,
-        NoteTransform::Ghost { .. } => 3,
-        NoteTransform::Strum { .. } => 4,
-        NoteTransform::ForDrumVoice { .. } => 5,
-        NoteTransform::Expression { .. } => 6,
-        NoteTransform::Pedal { .. } => 7,
-        NoteTransform::Pitch { .. } => 8,
+        NoteTransform::Dynamics { .. } => 3,
+        NoteTransform::Ghost { .. } => 4,
+        NoteTransform::Strum { .. } => 5,
+        NoteTransform::ForDrumVoice { .. } => 6,
+        NoteTransform::Expression { .. } => 7,
+        NoteTransform::Pedal { .. } => 8,
+        NoteTransform::Pitch { .. } => 9,
     }
 }
 
@@ -353,6 +365,9 @@ impl Session {
                 "contour": interp.contour,
                 "voicing": interp.voicing,
                 "articulation": interp.articulate,
+                "register": interp.register,
+                "dynamics": scalar(ResetStage::Dynamics).map(|_| dynamics(&stack)),
+                "dynamic_mark_count": target.dynamics.len(),
                 "expression": scalar(ResetStage::Expression).map(|_| expression(&stack, clip.0)),
                 "strum": scalar(ResetStage::Strum).map(|_| strum(&stack)),
                 "ghost": scalar(ResetStage::Ghost).map(|_| ghost(&stack, clip.0)),
@@ -718,7 +733,11 @@ impl Session {
                 (amount > 0.0).then_some(NoteTransform::Pedal { amount }),
             );
         }
-        if patch.contour.is_some() || patch.voicing.is_some() || patch.articulation.is_some() {
+        if patch.contour.is_some()
+            || patch.voicing.is_some()
+            || patch.articulation.is_some()
+            || patch.register.is_some()
+        {
             let mut settings = interpretation(&stack);
             if let Some(v) = patch.contour {
                 settings.contour = v;
@@ -729,12 +748,25 @@ impl Session {
             if let Some(v) = patch.articulation {
                 settings.articulate = v;
             }
+            if let Some(v) = patch.register {
+                settings.register = v;
+            }
             replace(
                 &mut stack,
                 ResetStage::Interpretation,
                 settings
                     .is_active()
                     .then_some(NoteTransform::Interpretation { settings }),
+            );
+        }
+        if let Some(update) = &patch.dynamics {
+            let settings = merge(dynamics(&stack), update)?;
+            replace(
+                &mut stack,
+                ResetStage::Dynamics,
+                settings
+                    .is_active()
+                    .then_some(NoteTransform::Dynamics { settings }),
             );
         }
         if let Some(fraction) = patch.shape {
@@ -906,6 +938,11 @@ pub struct PerformancePatch {
     /// Contextual articulation strength, 0..1: steps overlap, leaps breathe, repeats lift (part of Interpretation).
     #[schemars(range(min = 0, max = 1))]
     pub articulation: Option<f32>,
+    /// Pitch-register velocity tilt, -1..1: positive plays higher pitches stronger and lower pitches softer relative to the clip's median pitch (part of Interpretation).
+    #[schemars(range(min = -1, max = 1))]
+    pub register: Option<f32>,
+    /// Score dynamic-marking performance settings (applies clip markings placed via edit_dynamics).
+    pub dynamics: Option<DynamicsPatch>,
     /// Independent timing, velocity, phrase dynamics, ensemble motion and push/lay-back delay.
     pub expression: Option<ExpressionPatch>,
     /// Chord-stroke and strumming settings.
@@ -914,6 +951,20 @@ pub struct PerformancePatch {
     pub ghost: Option<GhostPatch>,
     /// Automatic pitch and brightness gestures for melodic instrument tracks.
     pub pitch: Option<PitchPatch>,
+}
+
+/// Score dynamic-marking performance edits; omitted fields preserve their current values.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct DynamicsPatch {
+    /// How strongly dynamic markings shape note velocity and expression, 0..1.
+    #[schemars(range(min = 0, max = 1))]
+    pub amount: Option<f32>,
+    /// Dynamic contrast spread from ppp to fff, 0..1 (0.6 matches standard notation steps).
+    #[schemars(range(min = 0, max = 1))]
+    pub contrast: Option<f32>,
+    /// Also derive a smooth CC11 (Expression) curve for sustained instruments across hairpins.
+    pub continuous: Option<bool>,
 }
 
 /// Independent expression edits; omitted fields preserve their current values.
@@ -1056,8 +1107,10 @@ pub enum ResetStage {
     Swing,
     /// Remove gate.
     Gate,
-    /// Remove score-reading interpretation (contour, voicing, articulation).
+    /// Remove score-reading interpretation (contour, voicing, articulation, register).
     Interpretation,
+    /// Remove dynamic-marking performance stage.
+    Dynamics,
     /// Remove ghost notes / brushes.
     Ghost,
     /// Remove chord strum / roll.
@@ -1077,10 +1130,11 @@ impl ResetStage {
     }
 
     /// Every stage family, in the order the stack plays them.
-    pub const ALL: [ResetStage; 8] = [
+    pub const ALL: [ResetStage; 9] = [
         Self::Swing,
         Self::Gate,
         Self::Interpretation,
+        Self::Dynamics,
         Self::Ghost,
         Self::Strum,
         Self::Expression,
@@ -1098,11 +1152,11 @@ fn bounded(name: &str, value: f64, min: f64, max: f64) -> Result<(), String> {
 
 impl PerformancePatch {
     fn validate(&self) -> Result<(), String> {
-        if self.reset.len() > 8 {
-            return Err("reset accepts at most 8 stage families".into());
+        if self.reset.len() > 9 {
+            return Err("reset accepts at most 9 stage families".into());
         }
         let fields = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        for name in ["expression", "strum", "ghost", "pitch"] {
+        for name in ["dynamics", "expression", "strum", "ghost", "pitch"] {
             if !fields[name].is_null() && !has_update(&fields[name]) {
                 return Err(format!("Supply at least one {name} setting or omit {name}"));
             }
@@ -1137,6 +1191,12 @@ impl PerformancePatch {
                 bounded(name, value as f64, 0.0, 1.0)?;
             }
         }
+        if let Some(value) = self.register {
+            bounded("PerformancePatch.register", value as f64, -1.0, 1.0)?;
+        }
+        if let Some(patch) = &self.dynamics {
+            patch.validate()?;
+        }
         if let Some(patch) = &self.expression {
             patch.validate()?;
         }
@@ -1148,6 +1208,18 @@ impl PerformancePatch {
         }
         if let Some(patch) = &self.pitch {
             patch.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl DynamicsPatch {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(value) = self.amount {
+            bounded("DynamicsPatch.amount", value as f64, 0.0, 1.0)?;
+        }
+        if let Some(value) = self.contrast {
+            bounded("DynamicsPatch.contrast", value as f64, 0.0, 1.0)?;
         }
         Ok(())
     }

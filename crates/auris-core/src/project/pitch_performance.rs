@@ -100,9 +100,13 @@ impl MidiClip {
             .then_some(ClipCurve::Bend)
             .into_iter()
             .chain(
-                [ClipCurve::SUSTAIN, ClipCurve::BRIGHTNESS]
-                    .into_iter()
-                    .filter(|which| self.has_generated_curve(*which)),
+                [
+                    ClipCurve::SUSTAIN,
+                    ClipCurve::BRIGHTNESS,
+                    ClipCurve::EXPRESSION,
+                ]
+                .into_iter()
+                .filter(|which| self.has_generated_curve(*which)),
             )
             .chain(
                 self.curves()
@@ -115,6 +119,9 @@ impl MidiClip {
         let active = self.active_transforms();
         if which == ClipCurve::SUSTAIN {
             return pedal_stage(&active).is_some();
+        }
+        if which == ClipCurve::EXPRESSION {
+            return !self.dynamics.is_empty() && dynamics_continuous_stage(&active).is_some();
         }
         let mut stages = Vec::new();
         settings(&active, None, &mut stages);
@@ -166,6 +173,9 @@ impl MidiClip {
         if which == ClipCurve::SUSTAIN {
             return self.performed_pedal_points(tempo, signatures, pass, offset, span);
         }
+        if which == ClipCurve::EXPRESSION {
+            return self.performed_dynamics_expression_points(span);
+        }
         let base = self.start + offset;
         let mut notes: Vec<Note> = performed_notes(
             self.source_notes(),
@@ -176,6 +186,7 @@ impl MidiClip {
                 start: base,
                 length: self.length,
                 signatures,
+                dynamics: &self.dynamics,
             },
         )
         .into_iter()
@@ -316,6 +327,16 @@ impl MidiClip {
     }
 }
 
+/// The last enabled dynamics stage with `continuous` CC11 enabled.
+fn dynamics_continuous_stage(stack: &[NoteTransform]) -> Option<&super::Dynamics> {
+    stack.iter().rev().find_map(|stage| match stage {
+        NoteTransform::Dynamics { settings } if settings.is_active() && settings.continuous => {
+            Some(settings)
+        }
+        _ => None,
+    })
+}
+
 /// The last pedal stage at the top of `stack` that pedals at all: where it stands, and how far.
 ///
 /// A pedal inside a drum writer's scope is not one: a kit has no dampers to lift.
@@ -356,6 +377,7 @@ impl MidiClip {
                 start: self.start + offset,
                 length: self.length,
                 signatures,
+                dynamics: &self.dynamics,
             },
         )
         .into_iter()
@@ -380,6 +402,39 @@ impl MidiClip {
                 } else {
                     super::curve_at(authored, at)
                 }),
+            })
+            .collect()
+    }
+
+    /// Combined authored and dynamics-derived CC11 (Expression) points for one performance pass.
+    fn performed_dynamics_expression_points(&self, span: Ticks) -> Vec<CurvePoint> {
+        let authored = self.curve(ClipCurve::EXPRESSION);
+        let active = self.active_transforms();
+        let Some(settings) = dynamics_continuous_stage(&active) else {
+            return authored.to_vec();
+        };
+        let generated = super::dynamics::dynamics_expression_points(&self.dynamics, settings, span);
+        if generated.is_empty() {
+            return authored.to_vec();
+        }
+        if authored.is_empty() {
+            return generated;
+        }
+        let ticks: BTreeSet<Ticks> = generated
+            .iter()
+            .chain(
+                authored
+                    .iter()
+                    .filter(|p| p.at >= Ticks::ZERO && p.at <= span),
+            )
+            .map(|p| p.at)
+            .collect();
+        ticks
+            .into_iter()
+            .map(|at| CurvePoint {
+                at,
+                value: (super::curve_at(authored, at) * super::curve_at(&generated, at))
+                    .clamp(0.0, 1.0),
             })
             .collect()
     }
