@@ -1,5 +1,6 @@
 //! The touch track-colour panel uses the same sound groups as the desktop map.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{path::PathBuf, time::Duration};
 
@@ -261,7 +262,7 @@ impl PianoRoll {
                         Key::MenuTrackColorByTimbre.get(ui_language()),
                     )
                     .justify_between()
-                    .when(checked, |row| row.bg(rgb(0x26635f)))
+                    .when(checked, |row| row.bg(rgb(palette().selected)))
                     .children(color.map(|color| colour_swatch(rgb(color.0).into())))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.colour_by_timbre(Some(track), cx);
@@ -291,7 +292,7 @@ impl PianoRoll {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xaab4c3))
+                    .text_color(rgb(palette().muted))
                     .child(Key::TimbreMapColorTracksHint.get(ui_language())),
             )
             .child(history_controls(cx)),

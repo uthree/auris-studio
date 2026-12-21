@@ -1,5 +1,6 @@
 //! Android document picker and share sheet for the agent workspace.
 use super::{PianoRoll, button, media::picked_file, project_share::FileReport, ui_language};
+use crate::gpui_roll::palette;
 use crate::{
     editor::Result,
     gpui::{Context, Div, div, prelude::*, px, rgb},
@@ -53,7 +54,7 @@ impl PianoRoll {
         } else {
             None
         };
-        self.document_transfer = Some(Key::MobileWorkspace.get(ui_language()));
+        self.document_transfer = Some(Key::MobileWorkspace);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result: Result<Option<String>> = async {
@@ -119,7 +120,7 @@ impl PianoRoll {
             },
             cx,
         )?;
-        self.document_transfer = Some(Key::MobileWorkspace.get(ui_language()));
+        self.document_transfer = Some(Key::MobileWorkspace);
         Ok(())
     }
 
@@ -197,7 +198,7 @@ impl PianoRoll {
                                 .rounded(px(8.))
                                 .p_2()
                                 .gap(px(5.))
-                                .bg(rgb(0x292e39));
+                                .bg(rgb(palette().surface));
                             if entry.directory {
                                 let path = workspace_files::child(&folder.relative, &entry.name)
                                     .expect("validated workspace entry");
@@ -218,7 +219,7 @@ impl PianoRoll {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .text_color(rgb(0xb7c5d8))
+                                            .text_color(rgb(palette().muted))
                                             .child(format!("{} B", entry.bytes)),
                                     )
                                     .children(

@@ -203,8 +203,11 @@ pub(crate) fn render(source: &str) -> crate::gpui::InteractiveText {
                     thickness: px(1.),
                     color: None,
                 }),
-                background_color: s.code.then(|| rgb(0x151b25).into()),
-                color: (s.link || s.heading || s.code).then(|| rgb(0x97e2de).into()),
+                background_color: s
+                    .code
+                    .then(|| rgb(crate::gpui_roll::palette().background).into()),
+                color: (s.link || s.heading || s.code)
+                    .then(|| rgb(crate::gpui_roll::palette().accent_text).into()),
                 ..Default::default()
             },
         )

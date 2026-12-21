@@ -1,4 +1,5 @@
 use super::ui_language;
+use crate::gpui_roll::palette;
 use auris_i18n::Key as TextKey;
 
 fn t(key: TextKey) -> &'static str {
@@ -267,6 +268,7 @@ pub(super) fn harmony_lanes(
     (from, to): (Ticks, Ticks),
     key_width: Pixels,
     listen: bool,
+    show_keys: bool,
     cx: &Context<PianoRoll>,
 ) -> Div {
     let harmony = editor.harmony();
@@ -284,14 +286,14 @@ pub(super) fn harmony_lanes(
         .relative()
         .flex_1()
         .h(px(24.))
-        .bg(rgb(0x202632))
+        .bg(rgb(palette().background))
         .children(keys.iter().enumerate().map(|(index, &(starts, at, key))| {
             let ends = keys.get(index + 1).map_or(to, |&(tick, _, _)| tick);
             lane_block(
                 fraction(starts),
                 fraction(ends),
                 auris_i18n::audio::key_name(&key.to_text(), ui_language()),
-                0x354760,
+                palette().raised,
             )
             .id(("harmony-key-block", index))
             .on_click(cx.listener(move |view, _, _, cx| {
@@ -303,7 +305,7 @@ pub(super) fn harmony_lanes(
         .relative()
         .flex_1()
         .h(px(27.))
-        .bg(rgb(0x292e39))
+        .bg(rgb(palette().surface))
         .children(
             harmony
                 .events_in(from, to, editor.signatures())
@@ -315,7 +317,7 @@ pub(super) fn harmony_lanes(
                         fraction(event.start),
                         fraction(event.end()),
                         event.name(),
-                        0x26635f,
+                        palette().selected,
                     )
                     .id(("harmony-chord-block", index))
                     .when(!listen, |block| {
@@ -370,12 +372,12 @@ pub(super) fn harmony_lanes(
         .flex_col()
         .flex_shrink_0()
         .gap(px(3.))
-        .child(
+        .children(show_keys.then(|| {
             div()
                 .flex()
                 .child(label(t(TextKey::CmdShowKeyLane)))
-                .child(key_lane),
-        )
+                .child(key_lane)
+        }))
         .child(
             div()
                 .flex()
@@ -386,7 +388,11 @@ pub(super) fn harmony_lanes(
                         TextKey::CmdShowChordLane
                     }))
                     .id("chord-lane-listen")
-                    .bg(rgb(if listen { 0x26635f } else { 0x354760 }))
+                    .bg(rgb(if listen {
+                        palette().selected
+                    } else {
+                        palette().raised
+                    }))
                     .rounded(px(5.))
                     .cursor_pointer()
                     .on_click(cx.listener(|view, _, _, cx| {
@@ -408,7 +414,7 @@ fn lane_block(from: f32, to: f32, name: String, color: u32) -> Div {
         .h_full()
         .overflow_hidden()
         .border_l_1()
-        .border_color(rgb(0x171b24))
+        .border_color(rgb(palette().background))
         .bg(rgb(color))
         .flex()
         .items_center()

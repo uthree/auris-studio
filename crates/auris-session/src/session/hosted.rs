@@ -131,6 +131,12 @@ struct HostedSlot {
 }
 
 impl HostedPlugins {
+    pub(super) fn bundled_instruments(&self) -> impl Iterator<Item = &(ClapPluginInfo, PathBuf)> {
+        self.bundled
+            .values()
+            .filter(|(info, _)| info.kind == auris_core::plugin::PluginKind::Instrument)
+    }
+
     fn bundled_file(&self, id: &str) -> Option<PathBuf> {
         self.bundled.get(id).map(|(_, file)| file.clone())
     }

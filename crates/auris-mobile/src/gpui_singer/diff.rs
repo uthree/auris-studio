@@ -1,5 +1,6 @@
 //! Edit the selected document tree in a private staging folder.
 use super::*;
+use crate::gpui_roll::palette;
 use auris_session::voice_setup::{read_diffsinger_setup, write_portable_diffsinger_config};
 use diffsinger_form::Fields;
 
@@ -48,7 +49,7 @@ impl Form {
             .children(
                 self.error
                     .clone()
-                    .map(|error| div().text_color(gpui::rgb(0xffb8a8)).child(error)),
+                    .map(|error| div().text_color(gpui::rgb(palette().danger)).child(error)),
             )
             .child(Key::VoiceSetupDiffSingerHelp.get(lang))
             .child(
@@ -101,7 +102,7 @@ impl Form {
                         .h_auto()
                         .min_h(px(44.))
                         .py_1()
-                        .when(active, |b| b.bg(gpui::rgb(0x246562)))
+                        .when(active, |b| b.bg(gpui::rgb(palette().selected)))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             if let Menu::Diff(form) = &mut view.singer.menu
                                 && !form.saving
@@ -165,7 +166,7 @@ impl PianoRoll {
         let shelf = form.shelf.clone();
         form.saving = true;
         self.message = None;
-        self.document_transfer = Some(Key::VoiceSetupRegisteringVoice.get(ui_language()));
+        self.document_transfer = Some(Key::VoiceSetupRegisteringVoice);
         cx.notify();
         cx.spawn(async move |view, cx| {
             let files = Arc::clone(&staging);

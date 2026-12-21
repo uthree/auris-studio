@@ -1,3 +1,5 @@
+use crate::gpui_roll::palette;
+use auris_i18n::Key;
 use auris_session::prelude::{EffectSlotId, ParamTarget, Session, TrackId, gain_to_db};
 
 use crate::{
@@ -20,18 +22,22 @@ fn navigate(
     button(id, label).on_click(cx.listener(move |view, _, _, cx| view.show_panel(target, cx)))
 }
 
+fn label(key: Key) -> &'static str {
+    key.get(super::ui_language())
+}
+
 fn owner_for(master: bool, editor: &Editor) -> Option<TrackId> {
     (!master).then(|| editor.track())
 }
 
 fn strip_name(editor: &Editor, owner: Option<TrackId>) -> String {
     owner.map_or_else(
-        || "Master".into(),
+        || label(Key::Master).into(),
         |id| {
             editor
                 .track_rows()
                 .find(|track| track.id == id)
-                .map_or_else(|| "Track".into(), |track| track.name.to_owned())
+                .map_or_else(|| label(Key::Track).into(), |track| track.name.to_owned())
         },
     )
 }
@@ -57,18 +63,28 @@ pub(super) fn mixer_controls(
         .flex_wrap()
         .gap(px(6.))
         .child(
-            button("mixer-owner", if master { "Track mixer" } else { "Master" }).on_click(
-                cx.listener(|view, _, _, cx| {
-                    view.master_mixer = !view.master_mixer;
-                    view.parameter_preview = None;
-                    cx.notify();
-                }),
-            ),
+            button(
+                "mixer-owner",
+                if master {
+                    label(Key::MobileTrackMixer)
+                } else {
+                    label(Key::Master)
+                },
+            )
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.master_mixer = !view.master_mixer;
+                view.parameter_preview = None;
+                cx.notify();
+            })),
         )
-        .child(navigate("mixer-inserts", "Effects", Panel::Effects, cx))
+        .child(navigate(
+            "mixer-inserts",
+            label(Key::Effects),
+            Panel::Effects,
+            cx,
+        ))
         .child(history_controls(cx))
         .child({
-            use auris_i18n::Key;
             let language = super::ui_language();
             let title = editor.balance_progress().map_or_else(
                 || Key::CmdBalanceLevels.get(language).to_string(),
@@ -105,7 +121,7 @@ pub(super) fn mixer_controls(
                         },
                     );
                 } else {
-                    view.message = Some("Audio check in progress".into());
+                    view.message = Some(label(Key::MobileAudioCheckBusy).into());
                 }
                 cx.notify();
             }))
@@ -134,15 +150,23 @@ pub(super) fn mixer_controls(
                 .flex()
                 .gap(px(6.))
                 .child(
-                    button("mute", "Mute")
-                        .bg(rgb(if mute { 0x26635f } else { 0x354760 }))
+                    button("mute", label(Key::Mute))
+                        .bg(rgb(if mute {
+                            palette().selected
+                        } else {
+                            palette().raised
+                        }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(|editor| editor.set_mute(!mute), cx)
                         })),
                 )
                 .child(
-                    button("solo", "Solo")
-                        .bg(rgb(if solo { 0x26635f } else { 0x354760 }))
+                    button("solo", label(Key::Solo))
+                        .bg(rgb(if solo {
+                            palette().selected
+                        } else {
+                            palette().raised
+                        }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(|editor| editor.set_solo(!solo), cx)
                         })),
@@ -152,6 +176,92 @@ pub(super) fn mixer_controls(
     let controls =
         controls.children(owner.map(|track| super::routing::output_button(editor, track, cx)));
     controls.child(meter(editor, owner, audio_active, cx))
+}
+
+fn meter_look() -> MeterLook {
+    let clip_color = rgb(0xe47472);
+    MeterLook {
+        background: rgb(palette().sunken).into(),
+        levels: [
+            rgb(0x54bd9c).into(),
+            rgb(0xe5bb6f).into(),
+            clip_color.into(),
+        ],
+        clip: clip_color.into(),
+    }
+}
+
+pub(super) fn track_meter(editor: &Editor, track: TrackId, active: bool) -> Div {
+    let (peaks, stereo, clipped) = editor.mixer_meter(Some(track));
+    let reading = if active {
+        MeterReading { peaks, stereo }
+    } else {
+        MeterReading::default()
+    };
+    div()
+        .w(px(7.))
+        .flex_shrink_0()
+        .py(px(4.))
+        .child(channel_meter(
+            reading,
+            clipped,
+            Axis::Vertical,
+            px(7.),
+            meter_look(),
+        ))
+}
+
+pub(super) fn track_faders(
+    editor: &Editor,
+    track: TrackId,
+    preview: Option<(ParamTarget, f32)>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let Some(strip) = editor.strip(Some(track)) else {
+        return div();
+    };
+    let targets = [
+        (
+            "track-gain",
+            Key::Volume,
+            ParamTarget::TrackGain(track),
+            strip.gain_db,
+        ),
+        (
+            "track-pan",
+            Key::Pan,
+            ParamTarget::TrackPan(track),
+            strip.pan,
+        ),
+    ];
+    div()
+        .flex()
+        .gap(px(4.))
+        .px(px(5.))
+        .pb(px(4.))
+        .children(targets.map(|(id, key, target, stored)| {
+            let descriptor = Session::mixer_descriptor(target).expect("built-in mixer descriptor");
+            let value = preview
+                .filter(|(current, _)| *current == target)
+                .map_or(stored, |(_, v)| v);
+            let readout = format!("{} {}", label(key), descriptor.format(value));
+            let cell = div().min_w_0().flex_1().text_sm().h(px(40.));
+            if editor.session().is_automated(target) {
+                cell.flex()
+                    .items_center()
+                    .child(div().truncate().child(readout))
+            } else {
+                cell.child(super::controls::slider_bar(
+                    (id, track.0 as usize),
+                    target,
+                    descriptor,
+                    value,
+                    readout,
+                    px(40.),
+                    cx,
+                ))
+            }
+        }))
 }
 
 fn meter(
@@ -166,10 +276,10 @@ fn meter(
     } else {
         MeterReading::default()
     };
-    level_meter("Level", reading, clipped).children(clipped.then(|| {
-        button("clear-clips", "Clear clip indicators")
+    level_meter(label(Key::MixerSignalLevel), reading, clipped).children(clipped.then(|| {
+        button("clear-clips", label(Key::ClearClipping))
             .bg(rgb(0xe47472))
-            .text_color(rgb(0x171b24))
+            .text_color(rgb(0x17_1b_24))
             .on_click(cx.listener(|view, _, _, cx| {
                 if let Ok(editor) = &mut view.editor {
                     editor.clear_meter_clips();
@@ -195,7 +305,7 @@ pub(super) fn scaled_level_meter(
     } else {
         format!("{peak:.1} dBFS")
     };
-    let clip_color = rgb(0xe47472);
+
     div()
         .flex()
         .flex_col()
@@ -214,15 +324,7 @@ pub(super) fn scaled_level_meter(
             clipped,
             Axis::Horizontal,
             px(14. * scale),
-            MeterLook {
-                background: rgb(0x242b38).into(),
-                levels: [
-                    rgb(0x54bd9c).into(),
-                    rgb(0xe5bb6f).into(),
-                    clip_color.into(),
-                ],
-                clip: clip_color.into(),
-            },
+            meter_look(),
         )))
 }
 
@@ -246,11 +348,16 @@ pub(super) fn effect_chain(
                 .flex_wrap()
                 .gap(px(6.))
                 .child(navigate("effects-back", back.label(), back, cx))
-                .child(navigate("add-effect", "+ Effect", Panel::EffectCatalog, cx))
+                .child(navigate(
+                    "add-effect",
+                    label(Key::MenuAddEffect),
+                    Panel::EffectCatalog,
+                    cx,
+                ))
                 .child(history_controls(cx)),
         )
         .child(strip_name(editor, owner))
-        .children(effects.is_empty().then_some("No effects"))
+        .children(effects.is_empty().then_some(label(Key::MobileNoEffects)))
         .children(effects.iter().enumerate().map(|(index, effect)| {
             let slot = effect.id;
             let enabled = effect.enabled;
@@ -260,12 +367,15 @@ pub(super) fn effect_chain(
                 .flex_shrink_0()
                 .gap(px(4.))
                 .child(
-                    button(("effect", slot.0 as usize), editor.insert_name(effect))
-                        .w_full()
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.effect_in_editor = Some((owner, slot));
-                            view.show_panel(Panel::EffectParameters, cx);
-                        })),
+                    button(
+                        ("effect", slot.0 as usize),
+                        editor.insert_name(effect, crate::gpui_roll::ui_language()),
+                    )
+                    .w_full()
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.effect_in_editor = Some((owner, slot));
+                        view.show_panel(Panel::EffectParameters, cx);
+                    })),
                 )
                 .child(
                     div()
@@ -275,9 +385,17 @@ pub(super) fn effect_chain(
                         .child(
                             button(
                                 ("bypass", slot.0 as usize),
-                                if enabled { "Bypass" } else { "Enable" },
+                                if enabled {
+                                    label(Key::MobileBypassEffect)
+                                } else {
+                                    label(Key::MobileEnableEffect)
+                                },
                             )
-                            .bg(rgb(if enabled { 0x354760 } else { 0x765139 }))
+                            .bg(rgb(if enabled {
+                                palette().raised
+                            } else {
+                                palette().warning_soft()
+                            }))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.edit(
@@ -289,8 +407,8 @@ pub(super) fn effect_chain(
                         )
                         .children(
                             [
-                                ("Up", -1, index > 0),
-                                ("Down", 1, index + 1 < effects.len()),
+                                (label(Key::MenuMoveUp), -1, index > 0),
+                                (label(Key::MenuMoveDown), 1, index + 1 < effects.len()),
                             ]
                             .into_iter()
                             .filter(|(_, _, available)| *available)
@@ -305,11 +423,13 @@ pub(super) fn effect_chain(
                                 ))
                             }),
                         )
-                        .child(button(("remove", slot.0 as usize), "Remove").on_click(
-                            cx.listener(move |view, _, _, cx| {
-                                view.edit(|editor| editor.remove_insert(owner, slot), cx);
-                            }),
-                        )),
+                        .child(
+                            button(("remove", slot.0 as usize), label(Key::MenuRemove)).on_click(
+                                cx.listener(move |view, _, _, cx| {
+                                    view.edit(|editor| editor.remove_insert(owner, slot), cx);
+                                }),
+                            ),
+                        ),
                 )
         }))
 }
@@ -321,7 +441,7 @@ pub(super) fn effect_catalog(
     cx: &Context<PianoRoll>,
 ) -> Div {
     let owner = owner_for(master, editor);
-    let mut effects = editor.effects();
+    let mut effects = editor.effects(super::ui_language());
     effects.sort_by(|a, b| a.1.cmp(&b.1));
     let catalog =
         div()
@@ -361,7 +481,7 @@ pub(super) fn effect_editor(
     let Some((track, slot)) = insert else {
         return panel;
     };
-    match editor.insert_parameters(track, slot) {
+    match editor.insert_parameters(track, slot, super::ui_language()) {
         Ok((name, parameters)) => {
             let panel = panel.child(name).children(super::envelope::graph(
                 &parameters,
@@ -376,7 +496,7 @@ pub(super) fn effect_editor(
                 .children(
                     parameters
                         .is_empty()
-                        .then_some("This effect has no parameters"),
+                        .then_some(label(Key::MobileNoEffectParameters)),
                 )
                 .children(parameters.into_iter().map(|(descriptor, value)| {
                     let target = ParamTarget::Effect {

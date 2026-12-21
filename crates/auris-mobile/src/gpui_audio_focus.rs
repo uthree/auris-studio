@@ -39,7 +39,9 @@ impl OutputFocus {
         if granted {
             Ok(Self(id))
         } else {
-            Err("Android did not grant audio focus".into())
+            Err(auris_i18n::Key::MobileFocusDenied
+                .get(crate::gpui_roll::ui_language())
+                .into())
         }
     }
 

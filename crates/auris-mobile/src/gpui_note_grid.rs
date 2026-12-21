@@ -1,3 +1,6 @@
+use super::SelectionAction;
+use super::ruler_labels::{DrumZoom, PitchPage, RowWindow};
+use crate::gpui_roll::palette;
 #[cfg(target_os = "android")]
 #[path = "gpui_reference_grid.rs"]
 mod reference_grid;
@@ -52,6 +55,18 @@ enum RollMenu {
     Quantize,
     Adjust,
     Edit,
+}
+
+// Align the shelf with whole rows, including when Android scales the font.
+// Open menus get one extra row on phones so their first commands are visible.
+fn shelf_height(rem: Pixels, compact: bool, menu: Option<RollMenu>) -> Pixels {
+    let rows = match (compact, menu) {
+        (true, None) => 2.,
+        (true, Some(_)) => 3.,
+        (false, _) => 4.,
+    };
+    let height = px(super::BUTTON_HEIGHT_PX).max(rem * super::BUTTON_MIN_REMS);
+    height * rows + px(4.) * (rows - 1.)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -220,7 +235,10 @@ impl DrumStroke {
                 local
             }
             DrumTool::Paint => {
-                let at = stroke_cell(self.anchor, self.step, local);
+                // Nearest rounding can move a valid last-cell tap past the clip.
+                // Limit the sweep on the stroke's own lattice, including when zoomed out.
+                let last = self.anchor + (length - Ticks(1) - self.anchor).snap_floor(self.step);
+                let at = stroke_cell(self.anchor, self.step, local).min(last);
                 for start in stroke_cells(previous, at, self.step) {
                     if start < length && !notes.iter().any(|n| n.pitch == pitch && n.start == start)
                     {
@@ -273,10 +291,13 @@ pub(super) const LYRIC_TAP_INTERVAL: Duration = Duration::from_millis(350);
 
 pub(super) struct GridState {
     layer: ScoreLayer,
+    visible_step: std::cell::Cell<Ticks>,
     playback: std::cell::RefCell<Option<ScorePreview>>,
     sung: SungState,
     pub(super) bar: usize,
     octave: i8,
+    pitch_page: PitchPage,
+    pub(super) drum_zoom: DrumZoom,
     preferences: RollPreferences,
     menu: Option<RollMenu>,
     phoneme_preview: Option<(ClipId, usize, usize, u64, f64)>,
@@ -295,17 +316,21 @@ pub(super) struct GridState {
     ruler_gesture: RulerGesture,
     timeline: Option<(ClipId, TimelineView)>,
     #[cfg(target_os = "android")]
-    pinch_center: Option<Pixels>,
+    pinch_center: Option<(Point<Pixels>, (f32, f32), TimelineView, RowWindow, f32)>,
+    pub(super) row_window: Option<(ClipId, RowWindow)>,
 }
 
 impl Default for GridState {
     fn default() -> Self {
         Self {
             layer: ScoreLayer::Source,
+            visible_step: std::cell::Cell::new(Ticks::ZERO),
             playback: Default::default(),
             sung: SungState::default(),
             bar: 0,
             octave: 4,
+            pitch_page: PitchPage::Full,
+            drum_zoom: DrumZoom::default(),
             preferences: RollPreferences::default(),
             menu: None,
             phoneme_preview: None,
@@ -325,11 +350,20 @@ impl Default for GridState {
             timeline: None,
             #[cfg(target_os = "android")]
             pinch_center: None,
+            row_window: None,
         }
     }
 }
 
 impl GridState {
+    fn reveal_pitch(&mut self, pitch: u8) {
+        self.row_window = None;
+        self.octave = ((pitch / 12) as i8 - 1).clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end());
+        if self.pitch_page != PitchPage::Full {
+            self.pitch_page = PitchPage::for_pitch(pitch);
+        }
+    }
+
     fn toggle_sung_pitch(&mut self) {
         self.preferences.hide_sung_pitch = !self.preferences.hide_sung_pitch;
         self.sung.drag = None;
@@ -386,7 +420,6 @@ impl GridState {
         auris_session::settings::write_config_bytes(path, &serde_json::to_vec(&self.preferences)?)
     }
 
-    #[cfg(any(target_os = "android", test))]
     pub(super) fn reset_score(&mut self) {
         *self = Self {
             preferences: self.preferences,
@@ -424,21 +457,24 @@ impl GridState {
             .roll_notes()
             .filter(|note| indices.contains(&note.index))
             .collect();
-        let note = self.selected.iter().find(|note| note.index == first)?;
+        let note = self
+            .selected
+            .iter()
+            .find(|note| note.index == first)
+            .copied()?;
         let bars = editor.roll_bars()?;
         let bar = editor
             .signatures()
             .bar_of(editor.clip_start() + note.start)
             .clamp(*bars.start(), *bars.end());
         self.bar = (bar - bars.start()) as usize;
-        self.octave =
-            ((note.pitch / 12) as i8 - 1).clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end());
+        self.reveal_pitch(note.pitch);
         if editor.is_drum() {
             return editor
                 .octave_rows(self.octave)
                 .iter()
                 .position(|r| r.pitch == note.pitch)
-                .map(|i| i / 12);
+                .map(|i| self.drum_zoom.page(i));
         }
         None
     }
@@ -857,14 +893,13 @@ impl PianoRoll {
             && let Some(note) = editor.roll_notes().nth(index)
         {
             self.grid.selected.push(note);
-            self.grid.octave =
-                ((note.pitch / 12) as i8 - 1).clamp(*ROLL_OCTAVES.start(), *ROLL_OCTAVES.end());
+            self.grid.reveal_pitch(note.pitch);
             if editor.is_drum() {
                 self.lane_page = editor
                     .octave_rows(self.grid.octave)
                     .iter()
                     .position(|row| row.pitch == note.pitch)
-                    .map(|index| (editor.track(), index / 12));
+                    .map(|index| (editor.track(), self.grid.drum_zoom.page(index)));
             }
         }
     }
@@ -876,7 +911,13 @@ impl PianoRoll {
         self.arrangement.close_pin_tools();
     }
 
-    pub(super) fn render_grid(&self, width: Pixels, compact: bool, cx: &Context<Self>) -> Div {
+    pub(super) fn render_grid(
+        &self,
+        rem: Pixels,
+        width: Pixels,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let Ok(editor) = &self.editor else {
             return div();
         };
@@ -902,13 +943,13 @@ impl PianoRoll {
             return div();
         };
         let drum = editor.is_drum();
-        let key_width = px(if drum {
+        let base_width = if drum {
             93.
         } else if editor.session().tuning().is_standard() {
             39.
         } else {
             78.
-        });
+        };
         // Reserve the same space for painting, hit testing and timeline zoom.
         let rail = compact && width >= px(500.);
         let rail_width = px(224.);
@@ -918,6 +959,11 @@ impl PianoRoll {
         } else {
             width
         };
+        let key_width = px(super::ruler_labels::keyboard_gutter(
+            base_width,
+            f32::from(width),
+            f32::from(rem),
+        ));
         let body_width = (width - key_width).max(px(1.));
         let number = *bars.start() + bar as u32;
         let signatures = Rc::new(editor.signatures().clone());
@@ -989,22 +1035,117 @@ impl PianoRoll {
             }
         };
         let cell = snap(start - clip_origin).grid;
+        // Keyboard nudges use the same zoom- and meter-dependent step as the arrows.
+        self.grid.visible_step.set(cell);
         let drawn_snap = snap.clone();
         let octave = self.grid.octave;
-        let rows = editor.octave_rows(octave);
-        let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), 12);
+        let mut rows = editor.octave_rows(octave);
+        let pitch_page = self.grid.pitch_page;
+        if !drum {
+            rows.retain(|row| pitch_page.includes(row.pitch));
+        }
+        let lane_zoom = self.grid.drum_zoom;
+        let page_size = if drum { lane_zoom.size() } else { 12 };
+        let (page, pages) = drum_page(editor.track(), self.lane_page, rows.len(), page_size);
+        let total = if drum { rows.len() } else { 128 };
+        let custom = self
+            .grid
+            .row_window
+            .filter(|(id, _)| *id == clip)
+            .map(|(_, w)| w.gesture(total, 0., 0., 1.));
+        let visible_rows = custom.unwrap_or_else(|| {
+            if drum {
+                let first = page * page_size;
+                RowWindow {
+                    first,
+                    count: page_size.min(total.saturating_sub(first)),
+                }
+            } else {
+                RowWindow {
+                    first: 127 - rows[0].pitch as usize,
+                    count: rows.len(),
+                }
+            }
+        });
+        if !drum && custom.is_some() {
+            let high = 127 - visible_rows.first;
+            rows = editor.rows_for((high + 1 - visible_rows.count) as u8..=high as u8);
+        }
         let page_controls = if drum {
-            (pages > 1).then(|| drum_page_controls(editor.track(), page, pages, cx))
+            use crate::editor::DrumRowsMode;
+            let mode = editor.drum_mode;
+            let track = editor.track();
+            let selected_row = self.grid.selected.iter().find_map(|note| {
+                rows.iter()
+                    .position(|row| row.pitch == note.pitch)
+                    .filter(|index| lane_zoom.page(*index) == page)
+            });
+            Some(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .children(
+                        [
+                            ("drum-map-notes", Key::DrumEditorMap, DrumRowsMode::Map),
+                            ("drum-used-notes", Key::DrumEditorUsed, DrumRowsMode::Used),
+                            ("drum-all-notes", Key::DrumEditorAllNotes, DrumRowsMode::All),
+                        ]
+                        .map(|(id, label, value)| {
+                            button(id, label.get(ui_language()))
+                                .bg(rgb(if value == mode {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                }))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.grid.cancel_grid_gesture();
+                                    view.grid.row_window = None;
+                                    view.lane_page = None;
+                                    if let Ok(editor) = &mut view.editor {
+                                        editor.drum_mode = value;
+                                    }
+                                    cx.notify();
+                                }))
+                        }),
+                    )
+                    .children((!rows.is_empty() || lane_zoom.0).then(|| {
+                        let key = if lane_zoom.0 {
+                            Key::MobilePitchFull
+                        } else {
+                            Key::MobilePitchZoom
+                        };
+                        button("drum-zoom", key.get(ui_language())).on_click(cx.listener(
+                            move |view, _, _, cx| {
+                                view.grid.cancel_grid_gesture();
+                                let (next, focus) = lane_zoom.toggle(page, selected_row);
+                                view.grid.drum_zoom = next;
+                                view.grid.row_window = None;
+                                view.lane_page = Some((track, focus));
+                                cx.notify();
+                            },
+                        ))
+                    }))
+                    .children((pages > 1).then(|| drum_page_controls(track, page, pages, cx))),
+            )
         } else {
-            let page_label = if editor.session().tuning().is_twelve_tone() {
+            let twelve = editor.session().tuning().is_twelve_tone();
+            let page_label = if twelve && (custom.is_some() || pitch_page != PitchPage::Full) {
+                format!("{}–{}", rows.last().unwrap().label, rows[0].label)
+            } else if twelve {
                 format!("{} {octave}", Key::MidiOctave.get(ui_language()))
             } else {
                 // Twelve keys per page need not span one sounding octave.
                 format!("{}–{}", rows.last().unwrap().pitch, rows[0].pitch)
             };
-            Some(Self::octave_controls(octave, page_label, cx))
+            Some(self.octave_controls(octave, page_label, rail || width < rem * 22., cx))
         };
-        let rows: Vec<_> = rows.into_iter().skip(page * 12).take(12).collect();
+        let rows: Vec<_> = rows
+            .into_iter()
+            .skip(if drum { visible_rows.first } else { 0 })
+            .take(visible_rows.count)
+            .collect();
         let editable = self.grid.layer.editable();
         let playback = self.grid.playback(editor, clip);
         let pitch_trace = if !editable && !drum && !editor.is_singer() && playback.is_some() {
@@ -1131,17 +1272,19 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .bg(rgb(match (sounding, row.dark) {
-                        (true, _) => 0x52c9bc,
+                        (true, _) => palette().accent,
                         (false, true) => 0x20242c,
                         (false, false) => 0xd0d8e5,
                     }))
-                    .text_color(rgb(if row.dark && !sounding {
+                    .text_color(rgb(if sounding {
+                        palette().on_accent
+                    } else if row.dark {
                         0xe0e8f5
                     } else {
                         0x20242c
                     }))
-                    .text_size(px(10.))
-                    .child(div().min_w_0().truncate().child(row.label))
+                    .text_size(rem * 0.625)
+                    .child(super::picker_label::bounded_row_label(row.label, true))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.audition_pitch(pitch, AUDITION_VELOCITY, cx);
                     }))
@@ -1166,7 +1309,7 @@ impl PianoRoll {
                         };
                         paint_grid(window, grid, &shading, &drawn_beats, clip_start, playhead);
                         if !lines.is_empty() {
-                            let accent = rgb(0x64c8ff).into();
+                            let accent = rgb(palette().accent).into();
                             super::roll_glissando::paint_runs(
                                 window,
                                 &lines,
@@ -1174,13 +1317,14 @@ impl PianoRoll {
                                 grid.row_height(),
                                 super::roll_glissando::RunStyle {
                                     accent,
-                                    handles: active.then_some((px(10.), rgb(0x20242c).into())),
+                                    handles: active
+                                        .then_some((px(10.), rgb(palette().sunken).into())),
                                 },
                                 |tick| grid.x(tick),
                                 |pitch| grid.run_y(pitch),
                             );
                         }
-                        let mask = rgb(0x20242c).into();
+                        let mask = rgb(palette().sunken).into();
                         region_tint(window, area, area.origin.x, grid.x(Ticks::ZERO), mask);
                         region_tint(
                             window,
@@ -1216,8 +1360,8 @@ impl PianoRoll {
                                     row,
                                     note.velocity,
                                     selected,
-                                    rgb(0x64c8ff).into(),
-                                    rgb(0xf0f4fa).into(),
+                                    rgb(palette().accent).into(),
+                                    rgb(palette().text).into(),
                                 );
                             }
                         };
@@ -1310,7 +1454,7 @@ impl PianoRoll {
                                             bounds,
                                             Hsla {
                                                 a: 0.8,
-                                                ..rgb(0xffcc70).into()
+                                                ..rgb(palette().warning).into()
                                             },
                                         ));
                                     }
@@ -1329,7 +1473,7 @@ impl PianoRoll {
                                     top_pitch,
                                     top: grid.area.origin.y,
                                     row_height: grid.row_height(),
-                                    color: rgb(0xffcc70).into(),
+                                    color: rgb(palette().warning).into(),
                                 }
                                 .paint(
                                     window,
@@ -1394,7 +1538,7 @@ impl PianoRoll {
                         {
                             let tint = Hsla {
                                 a: 0.24,
-                                ..rgb(0x52c9bc).into()
+                                ..rgb(palette().accent).into()
                             };
                             window.paint_quad(fill(band_bounds(drag.origin, drag.current), tint));
                         }
@@ -1411,7 +1555,14 @@ impl PianoRoll {
             &hit_pitches,
         ));
         #[cfg(target_os = "android")]
-        let grid = pinch_input(grid, clip, timeline.clone(), clip_bars, cx);
+        let grid = pinch_input(
+            grid,
+            clip,
+            timeline.clone(),
+            clip_bars,
+            (visible_rows, total, drum),
+            cx,
+        );
         let grid =
             pointer_input_with_kind(grid, cx, move |view, area, phase, position, touch, cx| {
                 #[cfg(target_os = "android")]
@@ -1813,7 +1964,9 @@ impl PianoRoll {
             .gap(px(4.))
             .children(ScoreLayer::TABS.map(|(layer, id, label)| {
                 button(id, label.get(ui_language()))
-                    .when(self.grid.layer == layer, |tab| tab.bg(rgb(0x29695e)))
+                    .when(self.grid.layer == layer, |tab| {
+                        tab.bg(rgb(palette().selected))
+                    })
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.grid.switch_layer(layer);
                         #[cfg(target_os = "android")]
@@ -1889,22 +2042,60 @@ impl PianoRoll {
                 editor.loop_region().filter(|_| editor.cycle_enabled()),
                 cx,
             ))
-            .child(
+            .child(if drum && row_count == 0 {
+                use crate::editor::DrumRowsMode;
+                let lang = ui_language();
+                let message = if editor.drum_mode == DrumRowsMode::Used {
+                    Key::DrumEditorNoHits
+                } else {
+                    Key::DrumEditorEmpty
+                };
+                let actions = div().flex().flex_wrap().gap(px(6.)).child(
+                    button("drum-empty-all", Key::DrumEditorAllNotes.get(lang)).on_click(
+                        cx.listener(|view, _, _, cx| {
+                            view.grid.cancel_grid_gesture();
+                            view.grid.row_window = None;
+                            view.lane_page = None;
+                            if let Ok(editor) = &mut view.editor {
+                                editor.drum_mode = DrumRowsMode::All;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+                #[cfg(target_os = "android")]
+                let actions = actions.child(
+                    button("drum-empty-lanes", Key::MobileDrumLanes.get(lang)).on_click(
+                        cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)),
+                    ),
+                );
+                super::roll_drum::empty_rows(message.get(lang), actions).flex_1()
+            } else {
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .max_h(px(30. * row_count as f32))
+                    .max_h(px(if custom.is_some() {
+                        60. * row_count as f32
+                    } else if drum && lane_zoom.0 {
+                        60. * row_count as f32
+                    } else if !drum && pitch_page != PitchPage::Full {
+                        360.
+                    } else {
+                        30. * row_count as f32
+                    }))
                     .child(keyboard)
-                    .child(grid),
-            )
+                    .child(grid)
+            })
             .children(curve);
+        // A submenu must not inherit the offset of the scrolled tool list.
+        let page = self.grid.menu.map_or(0, |menu| menu as usize + 1);
         let root = div().flex().flex_1().min_h_0().min_w_0();
         if rail {
             root.gap(gap)
                 .child(
                     div()
-                        .id("roll-tool-rail")
+                        .id(("roll-tool-rail", page))
                         .flex_none()
                         .w(rail_width)
                         .min_h_0()
@@ -1914,43 +2105,80 @@ impl PianoRoll {
                 .child(grid)
         } else {
             let root = root.flex_col().gap(px(4.));
-            if compact {
-                root.child(
-                    div()
-                        .id("roll-tool-shelf")
-                        .max_h(px(90.))
-                        .overflow_y_scroll()
-                        .child(tools),
-                )
-            } else {
-                root.child(tools)
-            }
+            root.child(
+                div()
+                    .id(("roll-tool-shelf", page))
+                    .flex_none()
+                    .max_h(shelf_height(rem, compact, self.grid.menu))
+                    .overflow_y_scroll()
+                    .child(tools),
+            )
             .child(grid)
         }
     }
 
-    fn octave_controls(octave: i8, page_label: String, cx: &Context<Self>) -> Div {
-        let shift = |id, label, target| {
+    fn octave_controls(
+        &self,
+        octave: i8,
+        page_label: String,
+        stacked: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let page = self.grid.pitch_page;
+        let shift = |id, label, up| {
+            let (target, next) = page.step(octave, up);
             let available = ROLL_OCTAVES.contains(&target);
             button(id, label)
                 .when(!available, |view| view.opacity(0.45))
                 .when(available, |view| {
                     view.on_click(cx.listener(move |view, _, _, cx| {
+                        view.grid.forget_notes();
+                        view.grid.row_window = None;
                         view.grid.octave = target;
-                        view.grid.note_drag = None;
-                        view.grid.selected.clear();
+                        view.grid.pitch_page = next;
                         cx.notify();
                     }))
                 })
         };
-        div()
+        let navigation = div()
             .flex()
             .items_center()
             .gap(px(6.))
-            .flex_shrink_0()
-            .child(shift("octave-down", "−", octave - 1))
+            .child(shift("octave-down", "−", false))
             .child(div().min_w(px(65.)).text_center().child(page_label))
-            .child(shift("octave-up", "+", octave + 1))
+            .child(shift("octave-up", "+", true));
+        div()
+            .flex()
+            .when(stacked, |group| group.flex_col())
+            .items_center()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(navigation)
+            .child(
+                button(
+                    "pitch-zoom",
+                    if page == PitchPage::Full {
+                        Key::MobilePitchZoom
+                    } else {
+                        Key::MobilePitchFull
+                    }
+                    .get(ui_language()),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.grid.cancel_grid_gesture();
+                    view.grid.row_window = None;
+                    view.grid.pitch_page = if page == PitchPage::Full {
+                        view.grid
+                            .selected
+                            .iter()
+                            .find(|n| (n.pitch / 12) as i8 - 1 == octave)
+                            .map_or(PitchPage::Lower, |n| PitchPage::for_pitch(n.pitch))
+                    } else {
+                        PitchPage::Full
+                    };
+                    cx.notify();
+                })),
+            )
     }
 
     fn run_settings(
@@ -1965,7 +2193,11 @@ impl PianoRoll {
         let option = |key: Key, enabled: bool, next: Glissando| {
             let old = line.clone();
             button(label(key), label(key))
-                .bg(rgb(if enabled { 0x26635f } else { 0x354760 }))
+                .bg(rgb(if enabled {
+                    palette().selected
+                } else {
+                    palette().raised
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(
                         |editor| editor.commit_run(clip, Some(&old), Some(next.clone())),
@@ -2087,6 +2319,20 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn roll_history(&mut self, action: fn(&mut Editor), cx: &mut Context<Self>) {
+        self.edit(
+            |editor| {
+                action(editor);
+                Ok(())
+            },
+            cx,
+        );
+        if self.grid.menu == Some(RollMenu::Adjust) {
+            self.grid.forget_notes();
+            self.grid.menu = Some(RollMenu::Edit);
+        }
+    }
+
     fn roll_tools(
         &self,
         page_controls: Option<Div>,
@@ -2126,9 +2372,9 @@ impl PianoRoll {
                                 .min_w(px(45.))
                                 .justify_center()
                                 .bg(rgb(if division == self.grid.preferences.piano_roll_grid {
-                                    0x26635f
+                                    palette().selected
                                 } else {
-                                    0x354760
+                                    palette().raised
                                 }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.grid.preferences.piano_roll_grid = division;
@@ -2145,7 +2391,7 @@ impl PianoRoll {
                                     .px(px(6.))
                                     .when(
                                         self.grid.preferences.relative_note_snap == relative,
-                                        |b| b.bg(rgb(0x26635f)),
+                                        |b| b.bg(rgb(palette().selected)),
                                     )
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.grid.preferences.relative_note_snap = relative;
@@ -2158,7 +2404,7 @@ impl PianoRoll {
                             button("snap-ends", Key::SnapNoteLengthsShort.get(ui_language()))
                                 .px(px(6.))
                                 .when(self.grid.preferences.snap_note_lengths, |b| {
-                                    b.bg(rgb(0x26635f))
+                                    b.bg(rgb(palette().selected))
                                 })
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.grid.preferences.snap_note_lengths =
@@ -2172,7 +2418,7 @@ impl PianoRoll {
                                 button("note-haptics", Key::MobileNoteHaptics.get(ui_language()))
                                     .min_h(px(44.))
                                     .when(self.grid.preferences.note_haptics, |b| {
-                                        b.bg(rgb(0x26635f))
+                                        b.bg(rgb(palette().selected))
                                     })
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.grid.preferences.note_haptics =
@@ -2204,7 +2450,7 @@ impl PianoRoll {
                             };
                             button(label, label)
                                 .px(px(7.))
-                                .when(grid == Ticks(raw), |b| b.bg(rgb(0x26635f)))
+                                .when(grid == Ticks(raw), |b| b.bg(rgb(palette().selected)))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.edit(
                                         |editor| {
@@ -2306,7 +2552,11 @@ impl PianoRoll {
                         let visible = !self.grid.preferences.hide_sung_pitch;
                         bar.child(
                             button("roll-sung-pitch", Key::SingerPitchCurve.get(ui_language()))
-                                .bg(rgb(if visible { 0x26635f } else { 0x354760 }))
+                                .bg(rgb(if visible {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                }))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.grid.toggle_sung_pitch();
                                     view.remember_roll_preferences();
@@ -2332,7 +2582,11 @@ impl PianoRoll {
                                 let active = self.grid.drum_tool == Some(tool);
                                 bar = bar.child(
                                     button(id, label)
-                                        .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                                        .bg(rgb(if active {
+                                            palette().selected
+                                        } else {
+                                            palette().raised
+                                        }))
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.grid.forget_notes();
                                             view.grid.velocity = false;
@@ -2374,7 +2628,11 @@ impl PianoRoll {
                                 let active = self.grid.run_tool == Some(tool);
                                 bar = bar.child(
                                     button(id, label)
-                                        .bg(rgb(if active { 0x26635f } else { 0x354760 }))
+                                        .bg(rgb(if active {
+                                            palette().selected
+                                        } else {
+                                            palette().raised
+                                        }))
                                         .on_click(cx.listener(move |view, _, _, cx| {
                                             view.grid.forget_notes();
                                             view.grid.velocity = false;
@@ -2429,9 +2687,9 @@ impl PianoRoll {
                     .octave_rows(self.grid.octave)
                     .iter()
                     .position(|row| row.pitch == first.pitch)
-                    .map(|index| (editor.track(), index / 12));
+                    .map(|index| (editor.track(), self.grid.drum_zoom.page(index)));
             } else {
-                self.grid.octave = (first.pitch / 12) as i8 - 1;
+                self.grid.reveal_pitch(first.pitch);
             }
         } else if matches!(command, NoteCommand::Nudge(_))
             && let Some(bars) = editor.roll_bars()
@@ -2447,6 +2705,104 @@ impl PianoRoll {
         }
     }
 
+    pub(super) fn roll_note_action(&mut self, action: SelectionAction, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        if action == SelectionAction::Cancel {
+            if self.grid.paste_into.take().is_some() {
+                self.message = None;
+                cx.notify();
+            }
+            return;
+        }
+        let Some(clip) = editor.roll_clip() else {
+            return;
+        };
+        if !self.grid.layer.editable()
+            || self.grid.defer_note_actions
+            || self.grid.note_drag.is_some()
+            || self.grid.drum_stroke.is_some()
+            || self.grid.run_drag.is_some()
+            || self.grid.sung.drag.is_some()
+        {
+            return;
+        }
+        if action == SelectionAction::Paste
+            && !matches!(editor.clipboard(), Clipboard::Notes(notes) if !notes.is_empty())
+        {
+            return;
+        }
+        let selected = self.grid.selected.clone();
+        if !matches!(action, SelectionAction::SelectAll | SelectionAction::Paste)
+            && (selected.is_empty() || selected.iter().any(|note| note.clip != clip))
+        {
+            return;
+        }
+        if self.grid.paste_into.take().is_some() {
+            self.message = None;
+        }
+        match action {
+            SelectionAction::Transpose(step) => {
+                self.run_note_command(&selected, NoteCommand::Pitch(step), cx)
+            }
+            SelectionAction::Quantize => self.quantize_selection(&selected, Quantize::Starts, cx),
+            SelectionAction::Nudge(right) => {
+                let step = self.grid.visible_step.get();
+                if step > Ticks::ZERO {
+                    self.run_note_command(
+                        &selected,
+                        NoteCommand::Nudge(if right { step } else { Ticks::ZERO - step }),
+                        cx,
+                    );
+                }
+            }
+            SelectionAction::Join | SelectionAction::Loop | SelectionAction::Split => return,
+            SelectionAction::SelectAll => {
+                self.grid.forget_notes();
+                self.grid.drum_tool = None;
+                self.grid.run_tool = None;
+                self.grid.selected = editor.roll_notes().collect();
+                cx.notify();
+            }
+            SelectionAction::Cut => self.run_note_command(&selected, NoteCommand::Cut, cx),
+            SelectionAction::Copy => {
+                self.edit(|editor| editor.copy_roll_notes(&selected), cx);
+                if self.message.is_none() {
+                    self.message = Some(Key::MobileNotesCopied.get(ui_language()).into());
+                }
+            }
+            SelectionAction::Duplicate => {
+                let mut copies = Vec::new();
+                self.edit(
+                    |editor| {
+                        copies = editor.duplicate_roll_notes(&selected)?;
+                        Ok(())
+                    },
+                    cx,
+                );
+                if self.message.is_none() {
+                    self.grid.selected = copies;
+                    self.grid.menu = None;
+                }
+            }
+            SelectionAction::Delete => {
+                self.edit(|editor| editor.remove_roll_notes(&selected), cx);
+                if self.message.is_none() {
+                    self.grid.forget_notes();
+                }
+            }
+            SelectionAction::Paste => {
+                self.grid.cancel_grid_gesture();
+                self.grid.drum_tool = None;
+                self.grid.run_tool = None;
+                self.grid.paste_into = Some(clip);
+                self.grid.menu = None;
+                self.message = Some(Key::MobilePasteHint.get(ui_language()).into());
+                cx.notify();
+            }
+            SelectionAction::Cancel => unreachable!(),
+        }
+    }
+
     fn roll_edit_menu(
         &self,
         bar: u32,
@@ -2456,66 +2812,39 @@ impl PianoRoll {
     ) -> Div {
         let can_copy = !selected.is_empty();
         let can_paste_notes = matches!(clipboard, Clipboard::Notes(notes) if !notes.is_empty());
-        let cut = {
-            let selected = selected.clone();
-            button("cut-notes", Key::MenuCut.get(ui_language()))
-                .when(!can_copy, |b| b.opacity(0.45))
-                .when(can_copy, |b| {
-                    b.on_click(cx.listener(move |view, _, _, cx| {
-                        view.run_note_command(&selected, NoteCommand::Cut, cx);
-                    }))
-                })
-        };
-        let copy = {
-            let selected = selected.clone();
-            button("copy-notes", Key::MenuCopy.get(ui_language()))
-                .when(!can_copy, |button| button.opacity(0.45))
-                .when(can_copy, |button| {
+        let action_button = |id, label, enabled: bool, action| {
+            button(id, label)
+                .when(!enabled, |button| button.opacity(0.45))
+                .when(enabled, |button| {
                     button.on_click(cx.listener(move |view, _, _, cx| {
-                        view.edit(|editor| editor.copy_roll_notes(&selected), cx);
-                        if view.message.is_none() {
-                            view.message =
-                                Some(auris_i18n::Key::MobileNotesCopied.get(ui_language()).into());
-                        }
+                        view.roll_note_action(action, cx);
                     }))
                 })
         };
-        let duplicate = button(
+        let cut = action_button(
+            "cut-notes",
+            Key::MenuCut.get(ui_language()),
+            can_copy,
+            SelectionAction::Cut,
+        );
+        let copy = action_button(
+            "copy-notes",
+            Key::MenuCopy.get(ui_language()),
+            can_copy,
+            SelectionAction::Copy,
+        );
+        let duplicate = action_button(
             "duplicate-notes",
-            auris_i18n::Key::MenuDuplicate.get(ui_language()),
-        )
-        .when(!can_copy, |button| button.opacity(0.45))
-        .when(can_copy, |button| {
-            button.on_click(cx.listener(move |view, _, _, cx| {
-                let mut copies = Vec::new();
-                view.edit(
-                    |editor| {
-                        copies = editor.duplicate_roll_notes(&selected)?;
-                        Ok(())
-                    },
-                    cx,
-                );
-                if view.message.is_none() {
-                    view.grid.selected = copies;
-                    view.grid.menu = None;
-                }
-            }))
-        });
-        let paste = button("paste-notes", Key::MenuPaste.get(ui_language()))
-            .when(!can_paste_notes, |button| button.opacity(0.45))
-            .when(can_paste_notes, |button| {
-                button.on_click(cx.listener(|view, _, _, cx| {
-                    view.grid.drum_tool = None;
-                    view.grid.run_tool = None;
-                    view.grid.sung.drag = None;
-                    view.grid.drum_stroke = None;
-                    view.grid.run_drag = None;
-                    view.grid.paste_into = view.editor.as_ref().ok().and_then(Editor::roll_clip);
-                    view.grid.menu = None;
-                    view.message = Some(auris_i18n::Key::MobilePasteHint.get(ui_language()).into());
-                    cx.notify();
-                }))
-            });
+            Key::MenuDuplicate.get(ui_language()),
+            can_copy,
+            SelectionAction::Duplicate,
+        );
+        let paste = action_button(
+            "paste-notes",
+            Key::MenuPaste.get(ui_language()),
+            can_paste_notes,
+            SelectionAction::Paste,
+        );
         let bar_buttons = [
             ("copy-bar", Key::MenuCopy.get(ui_language()), BarEdit::Copy),
             (
@@ -2583,13 +2912,7 @@ impl PianoRoll {
                             Key::MenuSelectAllNotes.get(ui_language()),
                         )
                         .on_click(cx.listener(|view, _, _, cx| {
-                            if let Ok(editor) = &view.editor {
-                                view.grid.forget_notes();
-                                view.grid.drum_tool = None;
-                                view.grid.run_tool = None;
-                                view.grid.selected = editor.roll_notes().collect();
-                                cx.notify();
-                            }
+                            view.roll_note_action(SelectionAction::SelectAll, cx);
                         })),
                     )
                     .child(
@@ -2712,7 +3035,8 @@ impl PianoRoll {
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(px(6.))
+                .gap_x(px(6.))
+                .gap_y(px(4.))
                 .children(
                     bar.checked_sub(1)
                         .map(|previous| step(Key::MobilePrevious.get(ui_language()), previous)),
@@ -2723,42 +3047,17 @@ impl PianoRoll {
                         .then(|| step(Key::MobileNext.get(ui_language()), bar + 1)),
                 );
         }
-        let undo = button("roll-undo", auris_i18n::Key::CmdUndo.get(ui_language())).on_click(
-            cx.listener(|view, _, _, cx| {
-                view.edit(
-                    |editor| {
-                        editor.undo();
-                        Ok(())
-                    },
-                    cx,
-                );
-                if view.grid.menu == Some(RollMenu::Adjust) {
-                    view.grid.forget_notes();
-                    view.grid.menu = Some(RollMenu::Edit);
-                }
-            }),
-        );
-        let redo = button("roll-redo", auris_i18n::Key::CmdRedo.get(ui_language())).on_click(
-            cx.listener(|view, _, _, cx| {
-                view.edit(
-                    |editor| {
-                        editor.redo();
-                        Ok(())
-                    },
-                    cx,
-                );
-                if view.grid.menu == Some(RollMenu::Adjust) {
-                    view.grid.forget_notes();
-                    view.grid.menu = Some(RollMenu::Edit);
-                }
-            }),
-        );
+        let undo = button("roll-undo", auris_i18n::Key::CmdUndo.get(ui_language()))
+            .on_click(cx.listener(|view, _, _, cx| view.roll_history(Editor::undo, cx)));
+        let redo = button("roll-redo", auris_i18n::Key::CmdRedo.get(ui_language()))
+            .on_click(cx.listener(|view, _, _, cx| view.roll_history(Editor::redo, cx)));
         // Replace navigation while editing so twelve key labels still fit on phones.
         if matches!(self.grid.menu, Some(RollMenu::Edit | RollMenu::Adjust)) {
             return div()
                 .flex()
                 .flex_wrap()
-                .gap(px(6.))
+                .gap_x(px(6.))
+                .gap_y(px(4.))
                 .items_center()
                 .child(
                     button("finish-note-edit", Key::Close.get(ui_language())).on_click(
@@ -2800,7 +3099,8 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap_x(px(6.))
+                    .gap_y(px(4.))
                     .children(
                         bar.checked_sub(1)
                             .map(|previous| step(Key::MobilePrevious.get(ui_language()), previous)),
@@ -2861,10 +3161,15 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .flex_wrap()
-                    .gap(px(6.))
+                    .gap_x(px(6.))
+                    .gap_y(px(4.))
                     .child(
                         button("velocity", Key::ToolVelocity.get(ui_language()))
-                            .bg(rgb(if velocity_mode { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if velocity_mode {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.grid.drum_tool = None;
                                 view.grid.run_tool = None;
@@ -2917,7 +3222,7 @@ impl PianoRoll {
                                     Key::MobilePhonemeTiming.get(ui_language()),
                                 )
                                 .when(self.grid.menu == Some(RollMenu::Phonemes), |b| {
-                                    b.bg(rgb(0x26635f))
+                                    b.bg(rgb(palette().selected))
                                 })
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
@@ -2940,9 +3245,9 @@ impl PianoRoll {
                                     auris_i18n::Key::MobileOrnaments.get(ui_language()),
                                 )
                                 .bg(rgb(if self.grid.menu == Some(RollMenu::Ornaments) {
-                                    0x26635f
+                                    palette().selected
                                 } else {
-                                    0x354760
+                                    palette().raised
                                 }))
                                 .on_click(cx.listener(
                                     |view, _, _, cx| {
@@ -2961,10 +3266,7 @@ impl PianoRoll {
                             auris_i18n::Key::MenuDelete.get(ui_language()),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.remove_roll_notes(&selected), cx);
-                            if view.message.is_none() {
-                                view.grid.selected.clear();
-                            }
+                            view.roll_note_action(SelectionAction::Delete, cx);
                         }))
                     })),
             )
@@ -2998,7 +3300,7 @@ impl PianoRoll {
                     .ruler_gesture
                     .update(phase, position.x, tick, end_of_song, &signatures)
             {
-                view.apply_ruler_action(action, cx);
+                view.timeline_action(action, visible, area.size.width, cx);
             }
         });
         div()
@@ -3008,9 +3310,12 @@ impl PianoRoll {
                 div()
                     .w(key_width)
                     .flex_shrink_0()
-                    .text_size(px(12.))
-                    .pt(px(6.))
-                    .child(Key::InspectorLoop.get(ui_language())),
+                    .text_size(crate::gpui::rems(12. / 16.))
+                    .h(px(30.))
+                    .child(super::picker_label::bounded_row_label(
+                        Key::InspectorLoop.get(ui_language()),
+                        true,
+                    )),
             )
             .child(ruler)
     }
@@ -3033,13 +3338,17 @@ fn beat_ruler(
     let length = (visible.1 - visible.0).max(Ticks(1));
     let fraction =
         |tick: Ticks| ((tick - visible.0).raw() as f32 / length.raw() as f32).clamp(0., 1.);
+    let labels: Vec<_> = beats
+        .iter()
+        .map(|beat| (fraction(beat.start), fraction(beat.end), beat.number))
+        .collect();
     div()
         .id(id)
         .relative()
         .flex_1()
         .h(px(30.))
         .overflow_hidden()
-        .bg(rgb(0x292e39))
+        .bg(rgb(palette().surface))
         .children(beats.iter().map(|beat| {
             let from = fraction(beat.start);
             let to = fraction(beat.end);
@@ -3052,13 +3361,23 @@ fn beat_ruler(
                 .min_w_0()
                 .overflow_hidden()
                 .border_l_1()
-                .border_color(rgb(0x161922))
-                .pl(px(4.))
-                .text_size(px(12.))
-                .pt(px(6.))
-                .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
-                .children((to - from > 0.035).then(|| beat.number.to_string()))
+                .border_color(rgb(palette().border))
+                .bg(rgb(if active {
+                    palette().selected
+                } else {
+                    palette().surface
+                }))
         }))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |area, (), window, cx| {
+                    super::ruler_labels::paint(window, cx, area, labels.into_iter());
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
         .children(
             playhead
                 .filter(|tick| (visible.0..visible.1).contains(tick))
@@ -3068,7 +3387,7 @@ fn beat_ruler(
                         .left(relative(fraction(tick)))
                         .w(px(2.))
                         .h_full()
-                        .bg(rgb(0xffbe63))
+                        .bg(rgb(palette().playhead))
                 }),
         )
 }
@@ -3101,6 +3420,7 @@ fn pinch_input(
     clip: ClipId,
     timeline: TimelineView,
     clip_bars: (Ticks, Ticks),
+    (rows, total, drum): (RowWindow, usize, bool),
     cx: &Context<PianoRoll>,
 ) -> crate::gpui::Stateful<Div> {
     use crate::gpui::TouchPhase;
@@ -3108,22 +3428,42 @@ fn pinch_input(
     pinch_surface(surface, cx, move |view, area, event, cx| {
         match event.phase {
             TouchPhase::Started if area.contains(&event.position) => {
-                view.grid.pinch_center = Some(event.position.x);
+                view.grid.pinch_center = Some((
+                    event.position,
+                    gpui_mobile::android::pinch_span(),
+                    timeline.clone(),
+                    rows,
+                    f32::from(area.size.height).max(1.),
+                ));
                 view.grid.cancel_grid_gesture();
             }
             TouchPhase::Moved => {
-                let Some(previous) = view.grid.pinch_center.replace(event.position.x) else {
-                    view.grid.pinch_center = None;
+                let Some((origin, span, mut scaled, initial, height)) =
+                    view.grid.pinch_center.clone()
+                else {
                     return;
                 };
-                let mut scaled = view
-                    .grid
-                    .timeline
-                    .as_ref()
-                    .filter(|(id, _)| *id == clip)
-                    .map_or_else(|| timeline.clone(), |(_, timeline)| timeline.clone());
-                scaled.zoom_by((1. + event.delta).max(0.01), previous - area.origin.x);
-                scaled.scroll_by(previous - event.position.x);
+                let current = gpui_mobile::android::pinch_span();
+                let sx = super::track_viewport::scale(span.0, current.0);
+                let sy = super::track_viewport::scale(span.1, current.1);
+                let y = f32::from(origin.y - area.origin.y) / height;
+                let moved = f32::from(event.position.y - area.origin.y) / height;
+                let next = initial.gesture(total, y, moved, sy);
+                if next != initial || view.grid.row_window.is_some() {
+                    view.grid.row_window = Some((clip, next));
+                    if drum {
+                        view.lane_page = Some((
+                            view.editor.as_ref().expect("open editor").track(),
+                            view.grid.drum_zoom.page(next.first),
+                        ));
+                    } else {
+                        view.grid.octave = ((127 - next.first - next.count / 2) / 12) as i8 - 1;
+                    }
+                }
+                if sx != 1. {
+                    scaled.zoom_by(sx, origin.x - area.origin.x);
+                }
+                scaled.scroll_by(origin.x - event.position.x);
                 constrain_timeline(&mut scaled, area.size.width, clip_bars);
                 view.grid.timeline = Some((clip, scaled));
             }
@@ -3135,7 +3475,7 @@ fn pinch_input(
 }
 
 #[cfg(target_os = "android")]
-fn pinch_surface(
+pub(super) fn pinch_surface(
     surface: crate::gpui::Stateful<Div>,
     cx: &Context<PianoRoll>,
     handle: impl Fn(&mut PianoRoll, Bounds<Pixels>, &crate::gpui::PinchEvent, &mut Context<PianoRoll>)
@@ -3183,7 +3523,14 @@ fn paint_grid(
                 (grid.row_height() - px(1.)).max(px(0.)),
             ),
         };
-        window.paint_quad(fill(area, rgb(if black_key { 0x292e39 } else { 0x343b49 })));
+        window.paint_quad(fill(
+            area,
+            rgb(if black_key {
+                palette().black_row
+            } else {
+                palette().sunken
+            }),
+        ));
         if period_start {
             let height = px(2.).min(grid.row_height());
             window.paint_quad(fill(
@@ -3191,7 +3538,7 @@ fn paint_grid(
                     origin: point(grid.area.origin.x, y + grid.row_height() - height),
                     size: size(grid.area.size.width, height),
                 },
-                rgb(0x75859c),
+                rgb(palette().grid_beat),
             ));
         }
     }
@@ -3213,26 +3560,34 @@ fn paint_grid(
             let end = (beat.end - clip_start).min(start + grid.length);
             for at in (first.raw()..end.raw()).step_by(step.raw() as usize) {
                 if Ticks(at) > local && Ticks(at) >= start {
-                    line(Ticks(at), 1., 0x1c2029);
+                    line(Ticks(at), 1., palette().grid_subdivision);
                 }
             }
         }
         if local >= start {
-            line(local, 1., 0x75859c);
+            line(
+                local,
+                1.,
+                if beat.number == 1 {
+                    palette().grid_bar
+                } else {
+                    palette().grid_beat
+                },
+            );
         }
     }
     if let Some(position) =
         playhead.filter(|position| (start..start + grid.length).contains(position))
     {
-        line(position, 2., 0xffbe63);
+        line(position, 2., palette().playhead);
     }
 }
 
 fn readout_style() -> super::roll_note::ReadoutStyle {
     super::roll_note::ReadoutStyle {
-        background: rgb(0x252e40).into(),
-        border: rgb(0x75859c).into(),
-        text: rgb(0xe0e8f5).into(),
+        background: rgb(palette().raised).into(),
+        border: rgb(palette().grid_beat).into(),
+        text: rgb(palette().text).into(),
         radius: px(6.),
         clearance: px(18.),
     }
@@ -3259,7 +3614,7 @@ fn paint_note(
         };
         paint_note_body(window, bounds, color);
         if outside_scale {
-            let marker = rgb(0xffce78);
+            let marker = rgb(palette().warning);
             let radius = px(2.5).min(bounds.size.width.min(bounds.size.height) / 2.);
             window.paint_quad(
                 fill(
@@ -3275,11 +3630,7 @@ fn paint_note(
             );
         }
         let labelled = words.is_some_and(|(lyric, phonemes)| {
-            let ink = if selected && bounds.size.width > px(24.) {
-                0x171b24
-            } else {
-                0xffffff
-            };
+            let ink = super::canvas_ink(color);
             super::roll_note::paint_lyric(
                 window,
                 cx,
@@ -3287,7 +3638,7 @@ fn paint_note(
                 lyric,
                 phonemes,
                 false,
-                (rgb(ink).into(), rgb(0xc7d3e6).into()),
+                (rgb(ink).into(), rgb(palette().muted).into()),
             )
         });
         if !labelled {
@@ -3299,6 +3650,14 @@ fn paint_note(
 #[cfg(test)]
 mod run_tests {
     use super::*;
+
+    #[test]
+    fn shelf_fits_whole_button_rows_and_scales_with_the_font() {
+        assert_eq!(shelf_height(px(16.), true, None), px(76.));
+        assert_eq!(shelf_height(px(16.), true, Some(RollMenu::Edit)), px(116.));
+        assert_eq!(shelf_height(px(16.), false, None), px(156.));
+        assert_eq!(shelf_height(px(40.), true, None), px(136.));
+    }
 
     #[test]
     fn double_tap_only_edits_the_same_sung_note_without_travel() {
@@ -3584,6 +3943,78 @@ mod run_tests {
         );
         assert!(grid.timeline.is_none());
         assert_eq!(editor.session().revision(), before);
+    }
+
+    #[test]
+    fn drum_last_half_cell_and_paste_use_the_offset_clip_across_a_meter_change() {
+        use auris_session::prelude::TimeSignature;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor =
+            Editor::open(root.path(), auris_session::SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let change = editor.signatures().bar_start(6);
+        let seven = TimeSignature::new(7, 8);
+        editor.set_signature_point(change, seven).unwrap();
+        let origin = change - Ticks::QUARTER - Ticks(30);
+        editor
+            .add_clip(editor.track(), origin, change + seven.ticks_per_bar())
+            .unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let length = editor.length();
+        let meter = editor.signatures().clone();
+        let pitches = [editor.octave_rows(4)[0].pitch];
+        let grid = Grid {
+            area: Bounds {
+                origin: point(px(0.), px(0.)),
+                size: size(px(length.raw() as f32), px(40.)),
+            },
+            start: Ticks::ZERO,
+            length,
+            snap: &|at| NoteSnap {
+                grid: Ticks(120),
+                origin: meter.change_at(origin + at) - origin,
+                relative: false,
+            },
+            snap_ends: true,
+            pitches: &pitches,
+        };
+        let tap = point(grid.x(length - Ticks(10)), px(20.));
+        let last = length - Ticks(120);
+        assert_eq!(grid.cell_start(tap.x, length), last);
+        let mut stroke = DrumStroke::begin(clip, DrumTool::Paint, grid, tap.x, length);
+        stroke.sample(grid, tap, length, &[]);
+        assert!(stroke.commit(&mut editor).unwrap());
+        let hits = editor.roll_notes().collect::<Vec<_>>();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].start, last);
+        editor.copy_roll_notes(&hits).unwrap();
+        for offset in [Ticks(-120), Ticks(120)] {
+            let target = change - origin + offset;
+            let at = grid.cell_start(grid.x(target + Ticks(10)), length);
+            let pasted = editor.paste_roll_notes(at).unwrap();
+            assert_eq!(pasted[0].start + origin, change + offset);
+            assert_eq!(pasted[0].pitch, pitches[0]);
+            editor.undo();
+            assert_eq!(editor.roll_notes().count(), 1);
+        }
+        editor.undo();
+        assert_eq!(editor.roll_notes().count(), 0);
+
+        let boundary = change - origin;
+        let from = point(grid.x(boundary - Ticks(120)), px(20.));
+        let to = point(grid.x(boundary + Ticks(120)), px(20.));
+        let mut stroke = DrumStroke::begin(clip, DrumTool::Paint, grid, from.x, length);
+        for position in [from, to, from] {
+            stroke.sample(grid, position, length, &[]);
+        }
+        assert!(stroke.commit(&mut editor).unwrap());
+        let starts = editor
+            .roll_notes()
+            .map(|note| note.start + origin)
+            .collect::<Vec<_>>();
+        assert_eq!(starts, [change - Ticks(120), change, change + Ticks(120)]);
+        editor.undo();
+        assert_eq!(editor.roll_notes().count(), 0);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Conversation list and transcript presentation for the touch panel.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::{
@@ -425,9 +426,9 @@ impl PianoRoll {
                             key.get(ui_language()),
                         )
                         .bg(rgb(if archived == history.archived {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x292e39
+                            palette().surface
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.agent.history.archived = archived;
@@ -481,8 +482,13 @@ impl PianoRoll {
                             crate::gpui_roll::history_ui::relative_time(row.updated_at, lang),
                             subtitle,
                             None,
-                            rgb(0xe0e8f5).into(),
-                            rgb(if active { 0xc9f1ea } else { 0xb1bfd3 }).into(),
+                            rgb(palette().text).into(),
+                            rgb(if active {
+                                palette().text
+                            } else {
+                                palette().muted
+                            })
+                            .into(),
                         );
                         div()
                             .flex()
@@ -503,7 +509,11 @@ impl PianoRoll {
                                     .rounded(px(12.))
                                     .px(px(12.))
                                     .py(px(6.))
-                                    .bg(rgb(if active { 0x26635f } else { 0x292e39 }))
+                                    .bg(rgb(if active {
+                                        palette().selected
+                                    } else {
+                                        palette().surface
+                                    }))
                                     .child(content)
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         view.show_agent_conversation(id.clone(), cx)
@@ -622,7 +632,7 @@ impl PianoRoll {
                 .flex_shrink_0()
                 .gap(px(4.))
                 .p(px(8.))
-                .bg(rgb(0x292e39))
+                .bg(rgb(palette().surface))
                 .child(
                     div()
                         .flex()
@@ -681,6 +691,17 @@ impl PianoRoll {
                 crate::agent_errors::agent_error_text(text, ui_language(), false),
                 None,
             ),
+            ConversationContent::Status { text }
+                if text == Key::AgentConversationInterrupted.get(auris_i18n::Language::English) =>
+            {
+                (
+                    None,
+                    Key::AgentConversationInterrupted
+                        .get(ui_language())
+                        .to_owned(),
+                    None,
+                )
+            }
             ConversationContent::Status { text } => (None, text.clone(), None),
             ConversationContent::Reasoning { text } => (
                 None,
@@ -744,7 +765,7 @@ impl PianoRoll {
             .flex_shrink_0()
             .gap(px(4.))
             .p(px(8.))
-            .bg(rgb(0x292e39))
+            .bg(rgb(palette().surface))
             .child(
                 div()
                     .flex()
@@ -886,11 +907,12 @@ impl PianoRoll {
                             cx.notify();
                         })),
                 )
-                .children(
-                    failure
-                        .filter(|_| !expanded.contains(&id))
-                        .map(|reason| div().min_w_0().text_color(rgb(0xffb3ac)).child(reason)),
-                )
+                .children(failure.filter(|_| !expanded.contains(&id)).map(|reason| {
+                    div()
+                        .min_w_0()
+                        .text_color(rgb(palette().danger))
+                        .child(reason)
+                }))
                 .children((expanded.contains(&id)).then_some(detail)),
             None => entry
                 .child(match &message.content {
@@ -999,7 +1021,7 @@ impl PianoRoll {
             .flex_shrink_0()
             .gap(px(6.))
             .p(px(8.))
-            .bg(rgb(0x292e39))
+            .bg(rgb(palette().surface))
             .child(
                 div()
                     .font_weight(crate::gpui::FontWeight::SEMIBOLD)
@@ -1030,11 +1052,11 @@ impl PianoRoll {
                 .min_h(px(44.))
                 .rounded(px(5.))
                 .bg(rgb(if chosen {
-                    0x26635f
+                    palette().selected
                 } else if ready {
-                    0x354760
+                    palette().raised
                 } else {
-                    0x292e39
+                    palette().surface
                 }))
                 .child(div().flex_shrink_0().w(px(12.)).child(marker))
                 .child(
@@ -1062,7 +1084,11 @@ impl PianoRoll {
                 crate::gpui::SharedString::from(format!("{id}-send")),
                 Key::ChoicesSend.get(ui_language()),
             )
-            .bg(rgb(if enabled { 0x26635f } else { 0x354052 }));
+            .bg(rgb(if enabled {
+                palette().selected
+            } else {
+                palette().border
+            }));
             view = view.child(div().flex().justify_end().child(if enabled {
                 send.on_click(cx.listener(move |view, _, _, cx| choose(view, None, cx)))
             } else {

@@ -1,8 +1,79 @@
 //! Condensed values for the live approval card. Never change the approved command.
+use auris_i18n::{Key, Language};
 use serde_json::Value;
 
+/// Describe the same edit on desktop and mobile without exposing revision tokens.
+pub(super) fn details(command: &Value, language: Language) -> Option<String> {
+    let t = |key: Key| key.get(language);
+    let op = &command["operation"];
+    let clip = || command["clip"].as_u64();
+    Some(match command["action"].as_str()? {
+        "automation" => format!(
+            "{} · {} · {}",
+            t(Key::HistoryAutomation),
+            arrangement(&command["target"])?,
+            arrangement(op)?
+        ),
+        "edit_timeline" => format!("{} · {}", t(Key::MobileTiming), arrangement(op)?),
+        "edit_clip" => format!(
+            "{} · #{} · {}",
+            t(Key::MenuArrangement),
+            clip()?,
+            arrangement(op)?
+        ),
+        "edit_clip_curve" => format!(
+            "{} · #{} · {} · {}",
+            t(Key::MobileLanes),
+            clip()?,
+            arrangement(&command["curve"])?,
+            arrangement(op)?
+        ),
+        "edit_glissando" => format!(
+            "{} · #{} · {}",
+            t(Key::MenuGlissando),
+            clip()?,
+            arrangement(op)?
+        ),
+        "mixer_graph" => format!("{} · {}", t(Key::Mixer), mixer(op)?),
+        "edit_recipe" => {
+            let clips = command["clips"]
+                .as_array()?
+                .iter()
+                .map(Value::as_u64)
+                .collect::<Option<Vec<_>>>()?;
+            let voice = command["drum_voice"]
+                .as_str()
+                .map_or_else(String::new, |v| format!("{v:?} · "));
+            format!(
+                "{} · {clips:?} · {voice}{}",
+                t(Key::InspectorClip),
+                arrangement(op)?
+            )
+        }
+        "accompaniment" => {
+            let ids = |field: &str| {
+                command[field]
+                    .as_array()?
+                    .iter()
+                    .map(Value::as_u64)
+                    .collect::<Option<Vec<_>>>()
+            };
+            format!(
+                "{}\n{} · {:?}\n{} · {:?}\n{}",
+                t(Key::MenuAccompany),
+                t(Key::AgentProtectedClips),
+                ids("protected_clips")?,
+                t(Key::AgentForegroundClips),
+                ids("foreground_clips")?,
+                accompaniment(op)?
+            )
+        }
+        _ => return None,
+    })
+}
+
 /// Spell out every target, including the middle of a long set of backing parts.
-pub(super) fn accompaniment(operation: &Value) -> Option<String> {
+fn accompaniment(operation: &Value) -> Option<String> {
     match operation["kind"].as_str()? {
         "generate" => operation["parts"]
             .as_array()?
@@ -33,7 +104,7 @@ pub(super) fn accompaniment(operation: &Value) -> Option<String> {
     }
 }
 
-pub(super) fn mixer(operation: &Value) -> Option<String> {
+fn mixer(operation: &Value) -> Option<String> {
     let fields = operation.as_object()?;
     let mut parts = vec![operation["action"].as_str()?.to_owned()];
     for (key, value) in fields {
@@ -48,7 +119,7 @@ pub(super) fn mixer(operation: &Value) -> Option<String> {
 
 /// Keep explicit clears visible, and summarize long point lists without
 /// changing the complete arguments available in the details view.
-pub(super) fn arrangement(operation: &Value) -> Option<String> {
+fn arrangement(operation: &Value) -> Option<String> {
     let kind = operation["kind"].as_str()?;
     let mut parts = vec![kind.to_owned()];
     for (key, value) in operation.as_object()? {
@@ -96,6 +167,35 @@ mod tests {
         );
     }
     use serde_json::json;
+
+    #[test]
+    fn edit_cards_keep_targets_and_clears_in_both_languages() {
+        for lang in [Language::English, Language::Japanese] {
+            let card = |command: Value| details(&command, lang).unwrap();
+            let curve = card(
+                json!({"action":"edit_clip_curve","clip":37,"curve":{"kind":"controller","cc":64},"operation":{"kind":"replace","points":[]},"expected_revision":"private"}),
+            );
+            assert!(
+                curve.contains("#37")
+                    && curve.contains("cc=64")
+                    && curve.contains("points=[]")
+                    && !curve.contains("private")
+            );
+            let backing = card(
+                json!({"action":"accompaniment","protected_clips":[2,3],"foreground_clips":[3],"operation":{"kind":"regenerate","clips":[9]}}),
+            );
+            assert!(
+                backing.contains(Key::AgentProtectedClips.get(lang)) && backing.contains("[2, 3]")
+            );
+            assert!(
+                backing.contains(Key::AgentForegroundClips.get(lang)) && backing.contains("[3]")
+            );
+            let recipe = card(
+                json!({"action":"edit_recipe","clips":[3,5],"drum_voice":"Kick","operation":{"kind":"regenerate"}}),
+            );
+            assert!(recipe.contains("[3, 5]") && recipe.contains("Kick"));
+        }
+    }
 
     #[test]
     fn arrangement_approval_preserves_clears_and_bounds_long_paths() {

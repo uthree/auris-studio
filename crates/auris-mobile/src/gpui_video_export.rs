@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     fs,
@@ -243,13 +244,13 @@ impl PianoRoll {
                 .gap(px(10.))
                 .rounded_lg()
                 .p(px(14.))
-                .bg(rgb(0x222733))
+                .bg(rgb(palette().background))
                 .child(div().text_lg().flex_none().child(title.get(ui_language())))
                 .children(dialog.error.as_ref().map(|error| {
                     div()
                         .flex_none()
                         .text_sm()
-                        .text_color(rgb(0xf0b47d))
+                        .text_color(rgb(palette().warning))
                         .child(error.clone())
                 }))
                 .when(!empty && dialog.silent.is_none(), |panel| {
@@ -280,7 +281,7 @@ impl PianoRoll {
                         .when(!empty, |footer| {
                             footer.child(
                                 button("video-export", confirm.get(ui_language()))
-                                    .bg(rgb(0x26635f))
+                                    .bg(rgb(palette().selected))
                                     .on_click(
                                         cx.listener(|view, _, _, cx| view.confirm_video_export(cx)),
                                     ),
@@ -496,7 +497,12 @@ impl PianoRoll {
                                     .then(|| result.as_ref().err().cloned())
                                     .flatten()
                             })
-                            .map(|error| div().text_sm().text_color(rgb(0xf0b47d)).child(error)),
+                            .map(|error| {
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(palette().warning))
+                                    .child(error)
+                            }),
                     )
                     .child(style_step(common::DIM, style, cx))
             })
@@ -539,7 +545,7 @@ fn write_style(library: &ProjectLibrary, style: &NoteRollStyle) -> std::io::Resu
 fn section(title: Key) -> Div {
     div().flex().flex_col().gap(px(6.)).child(
         div()
-            .text_color(rgb(0xc2d1e5))
+            .text_color(rgb(palette().muted))
             .child(title.get(ui_language())),
     )
 }
@@ -607,7 +613,7 @@ fn choice(
     cx: &Context<PianoRoll>,
 ) -> Stateful<Div> {
     button(id, label)
-        .when(selected, |button| button.bg(rgb(0x26635f)))
+        .when(selected, |button| button.bg(rgb(palette().selected)))
         .on_click(cx.listener(move |view, _, _, cx| {
             edit(&mut view.video_export.style);
             view.video_export.redraw();

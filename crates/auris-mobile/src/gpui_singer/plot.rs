@@ -1,5 +1,6 @@
 //! Touch interaction and GPUI painting for the singer voice map.
 
+use crate::gpui_roll::palette;
 use std::sync::Arc;
 
 use auris_session::voice_timbres::VoiceMap;
@@ -54,7 +55,7 @@ pub(super) fn render(
         .relative()
         .w_full()
         .h(px(260.))
-        .bg(rgb(0x202733))
+        .bg(rgb(palette().background))
         .child(
             canvas(
                 |_, _, _| {},
@@ -81,9 +82,9 @@ pub(super) fn render(
                                 3.5
                             }),
                             if is_selected {
-                                rgb(0xf4f6fd)
+                                rgb(palette().text)
                             } else if matched {
-                                rgb(0x52c9bc)
+                                rgb(palette().accent)
                             } else {
                                 colors[index]
                             },
@@ -96,7 +97,7 @@ pub(super) fn render(
                             let mut b = at;
                             a[axis] -= extent * 0.035;
                             b[axis] += extent * 0.035;
-                            segment(&projection, bounds, [a, b], rgb(0xf4f6fd), window);
+                            segment(&projection, bounds, [a, b], rgb(palette().text), window);
                         }
                     }
                 },

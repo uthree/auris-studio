@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
     path::{Path, PathBuf},
@@ -34,7 +35,7 @@ pub(super) struct About {
     pub(super) crash: Option<auris_session::diagnostics::CrashReport>,
     notices: Vec<String>,
     error: Option<String>,
-    pub(super) document: Option<(String, String)>,
+    pub(super) document: Option<(String, super::voice_policy::Notice)>,
 }
 
 enum NameAction {
@@ -103,7 +104,7 @@ impl PianoRoll {
             crash: None,
             notices: Vec::new(),
             error: None,
-            document: Some((name, text)),
+            document: Some((name, super::voice_policy::Notice::new(text))),
         });
         cx.notify();
     }
@@ -137,8 +138,9 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(10.));
-        if let Some((_, text)) = &about.document {
-            for paragraph in text.split("\n\n") {
+        if let Some((_, notice)) = &about.document {
+            list = list.children(notice.actions(lang));
+            for paragraph in notice.text.split("\n\n") {
                 list = list.child(div().flex_shrink_0().text_sm().child(paragraph.to_owned()));
             }
         } else {
@@ -186,7 +188,8 @@ impl PianoRoll {
                             .map(|text| text.replace("\r\n", "\n"))
                             .unwrap_or_else(|err| err.to_string());
                         if let Some(about) = &mut view.project_browser.about {
-                            about.document = Some((name.clone(), text));
+                            about.document =
+                                Some((name.clone(), super::voice_policy::Notice::plain(text)));
                         }
                         cx.notify();
                     }),
@@ -633,7 +636,9 @@ impl PianoRoll {
                         .gap(px(4.))
                         .p_2()
                         .when(super::missing_assets::wants_notice(missing), |notice| {
-                            notice.bg(rgb(0x392e28)).text_color(rgb(0xffcc70))
+                            notice
+                                .bg(rgb(palette().warning_soft()))
+                                .text_color(rgb(palette().warning))
                         })
                         .child(Key::MissingAudioTitle.get(ui_language()))
                         .children(lines.into_iter().map(|line| div().child(line))),
@@ -690,7 +695,11 @@ impl PianoRoll {
         let selected_id = id.to_owned();
         let row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
             button(format!("project-{id}"), label)
-                .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+                .bg(rgb(if selected {
+                    palette().selected
+                } else {
+                    palette().raised
+                }))
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.project_browser.confirm_input = None;
                     view.project_browser.selected = Some(selected_id.clone());
@@ -741,7 +750,7 @@ impl PianoRoll {
                                 "project-confirm-delete",
                                 auris_i18n::Key::MobileDeleteProject.get(ui_language()),
                             )
-                            .bg(rgb(0x654454))
+                            .bg(rgb(palette().danger_soft()))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| {
                                     view.report_project_operation(cx, |view, _| {
@@ -839,7 +848,7 @@ impl PianoRoll {
             .map_err(|_| crate::gpui_roll::open_project_first())?;
         let job = editor.session().begin_collect_assets()?;
         let progress = super::export_progress::ExportProgress::new(Key::CmdCollectAssets);
-        self.document_transfer = Some(Key::CmdCollectAssets.get(ui_language()));
+        self.document_transfer = Some(Key::CmdCollectAssets);
         self.track_export(progress.clone(), cx);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -888,7 +897,7 @@ impl PianoRoll {
         }
         let document = editor.session().agent_document();
         self.project_browser.confirm_input = None;
-        self.document_transfer = Some(Key::MobileInputLoading.get(ui_language()));
+        self.document_transfer = Some(Key::MobileInputLoading);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let input = executor.spawn(async move { entry.prepare_input() }).await;
@@ -926,6 +935,7 @@ impl PianoRoll {
                 view.replace_project(Ok(editor));
             }
             view.startup_open = false;
+            view.startup_from_editor = false;
             view.close_projects(cx);
             view.message = view
                 .editor
@@ -938,7 +948,7 @@ impl PianoRoll {
     }
 
     pub(super) fn close_projects(&mut self, cx: &mut Context<Self>) {
-        self.watch_signal_flow(self.panel == Panel::SignalFlow);
+        self.watch_signal_flow(!self.startup_open && self.panel == Panel::SignalFlow);
         self.project_browser = ProjectBrowser::default();
         self.message = None;
         cx.notify();
@@ -1001,10 +1011,9 @@ impl PianoRoll {
             NameAction::SaveAs => {
                 self.agent.can_leave_project()?;
                 self.suspend_audio()?;
-                let library = self
-                    .projects
-                    .as_ref()
-                    .ok_or("Project storage is unavailable")?;
+                let library = self.projects.as_ref().ok_or(
+                    auris_i18n::Key::MobileStorageUnavailable.get(crate::gpui_roll::ui_language()),
+                )?;
                 let editor = self
                     .editor
                     .as_mut()
@@ -1023,10 +1032,9 @@ impl PianoRoll {
                 }
             }
             NameAction::Rename(id) => {
-                let library = self
-                    .projects
-                    .as_ref()
-                    .ok_or("Project storage is unavailable")?;
+                let library = self.projects.as_ref().ok_or(
+                    auris_i18n::Key::MobileStorageUnavailable.get(crate::gpui_roll::ui_language()),
+                )?;
                 library.rename(&id, name, self.editor.as_mut().ok())?;
             }
         }
@@ -1046,9 +1054,11 @@ impl PianoRoll {
     }
 
     pub(super) fn project_library(&self) -> Result<&crate::projects::ProjectLibrary> {
-        self.projects
-            .as_ref()
-            .ok_or_else(|| "Project storage is unavailable".into())
+        self.projects.as_ref().ok_or_else(|| {
+            auris_i18n::Key::MobileStorageUnavailable
+                .get(crate::gpui_roll::ui_language())
+                .into()
+        })
     }
 
     fn transfer_folder(&mut self, export: bool, cx: &mut Context<Self>) {
@@ -1068,7 +1078,7 @@ impl PianoRoll {
             std::fs::create_dir(&import_folder)?;
             None
         };
-        self.document_transfer = Some("Transferring project…");
+        self.document_transfer = Some(Key::MobileTransferringProject);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed = async {
@@ -1078,11 +1088,17 @@ impl PianoRoll {
                             let report = job
                                 .write_copy(&AtomicBool::new(false))
                                 .map_err(|error| error.to_string())?
-                                .ok_or("Project export was cancelled")?;
+                                .ok_or(
+                                    auris_i18n::Key::MobileProjectExportCancelled
+                                        .get(crate::gpui_roll::ui_language()),
+                                )?;
                             let folder = report
                                 .document
                                 .parent()
-                                .ok_or("The saved project has no folder")?
+                                .ok_or(
+                                    auris_i18n::Key::MobileNoProjectFolder
+                                        .get(crate::gpui_roll::ui_language()),
+                                )?
                                 .to_owned();
                             Ok::<_, String>((folder, report.uncollected.len()))
                         })
@@ -1196,6 +1212,7 @@ impl PianoRoll {
         self.sample_layers = None;
         if editor.is_ok() {
             self.startup_open = false;
+            self.startup_from_editor = false;
             self.close_workshop();
         }
         self.editor = editor;

@@ -115,29 +115,43 @@ impl Entry {
     }
 
     pub(crate) fn mime(&self) -> &'static str {
-        match self
-            .name
-            .rsplit_once('.')
-            .map(|(_, ext)| ext.to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("mid" | "midi") => "audio/midi",
-            Some("wav" | "wave") => "audio/wav",
-            Some("ogg" | "oga") => "audio/ogg",
-            Some("flac") => "audio/flac",
-            Some("mp1" | "mp2" | "mp3") => "audio/mpeg",
-            Some("m4a") => "audio/mp4",
-            Some("mp4") => "video/mp4",
-            Some("aac") => "audio/aac",
-            Some("webm") => "video/webm",
-            Some("aif" | "aiff") => "audio/aiff",
-            Some("json") => "application/json",
-            Some("csv") => "text/csv",
-            Some("srt") => "application/x-subrip",
-            Some("txt" | "lrc" | "edl") => "text/plain",
-            _ => "application/octet-stream",
-        }
+        file_mime(&self.name)
     }
+}
+
+pub(crate) fn file_mime(name: &str) -> &'static str {
+    match name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("mid" | "midi") => "audio/midi",
+        Some("wav" | "wave") => "audio/wav",
+        Some("ogg" | "oga") => "audio/ogg",
+        Some("flac") => "audio/flac",
+        Some("mp1" | "mp2" | "mp3") => "audio/mpeg",
+        Some("m4a") => "audio/mp4",
+        Some("mp4") => "video/mp4",
+        Some("aac") => "audio/aac",
+        Some("webm") => "video/webm",
+        Some("aif" | "aiff") => "audio/aiff",
+        Some("json") => "application/json",
+        Some("csv") => "text/csv",
+        Some("srt") => "application/x-subrip",
+        Some("txt" | "lrc" | "edl") => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Preserve the source bytes, independently of preview playback rate or gain.
+pub(crate) fn stage_reference(source: &Path, destination: &Path) -> io::Result<()> {
+    if !source.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create_new(destination)?;
+    io::copy(&mut input, &mut output)?;
+    output.sync_all()
 }
 
 pub(crate) fn import(root: &Path, folder: &str, source: &Path) -> io::Result<String> {
@@ -167,6 +181,22 @@ pub(crate) fn import(root: &Path, folder: &str, source: &Path) -> io::Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_reference_export_keeps_bytes_and_never_overwrites() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("原音.FLAC");
+        let target = root.path().join("copy.flac");
+        let bytes = b"fLaC\x00\xffraw";
+        fs::write(&source, bytes).unwrap();
+        stage_reference(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert_eq!(file_mime("原音.FLAC"), "audio/flac");
+        fs::write(&source, b"changed").unwrap();
+        assert!(stage_reference(&source, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert!(stage_reference(root.path(), &root.path().join("bad")).is_err());
+    }
+
     #[test]
     fn browser_and_agent_see_the_same_files_without_overwriting_or_escaping() {
         let temp = tempfile::tempdir().unwrap();

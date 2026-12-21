@@ -76,38 +76,6 @@ fn monitor_gap_baseline(status: Option<&MonitorStatus>) -> u64 {
     status.map_or(0, |status| status.rebuffers)
 }
 
-/// What a finished take gets reported as.
-///
-/// What is going wrong with a take while it runs.
-///
-/// The session has counted both of these since recording was written and neither has ever been
-/// on screen until the take was over. That is the wrong moment for both: a device that has
-/// disappeared means the rest of the take is silence, and a disk that cannot keep up will keep
-/// not keeping up. Told while it is happening, either one can be answered by stopping and
-/// starting again; told afterwards, they are only an explanation.
-///
-/// A free function because the ordering is the decision. A lost device outranks a dropped frame
-/// even when both are true — the frames stopped arriving *because* the device went, and reporting
-/// the count would send somebody to look at their disk.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TakeTrouble {
-    /// The take is going in cleanly.
-    None,
-    /// Frames the disk could not keep up with, so far.
-    Dropping(u64),
-    /// The device disappeared out from under the take.
-    Lost,
-}
-
-/// What [`TakeTrouble`] the running take is in.
-pub(crate) fn take_trouble(status: &RecordingStatus) -> TakeTrouble {
-    match (status.running, status.dropped_frames) {
-        (false, _) => TakeTrouble::Lost,
-        (true, 0) => TakeTrouble::None,
-        (true, dropped) => TakeTrouble::Dropping(dropped),
-    }
-}
-
 /// The running take's clock, and what is wrong with it when something is.
 ///
 /// The same width and place as the meters beside it, so a bar that has grown a block has not
@@ -561,23 +529,11 @@ impl AurisApp {
             .then(|| gain_to_db(self.input_level));
         // The running take, if there is one. Read once here rather than three times below: the
         // clock, the trouble and whether the block exists at all are one answer.
-        let take = self.session.recording_status().map(|status| {
-            let trouble = match take_trouble(&status) {
-                TakeTrouble::None => None,
-                TakeTrouble::Dropping(frames) => {
-                    Some(auris_i18n::messages::take_dropping(self.language, frames))
-                }
-                TakeTrouble::Lost => Some(self.t(Key::TakeDeviceLost).to_string()),
-            };
-            (Seconds(status.seconds).format_clock(), trouble)
-        });
-        // While the count is being played the take's clock reads zero and stays there, which
-        // looks like a recording that has failed. The beats left say what is actually happening,
-        // in the unit somebody counting themselves in is already using.
-        let take = match counting_in {
-            0 => take,
-            beats => Some((beats.to_string(), None)),
-        };
+        let take = crate::ui::recording_ui::take_display(
+            self.session.recording_status().as_ref(),
+            counting_in,
+            self.language,
+        );
         // A caption above the control, or, in the title bar, the same words in a tooltip.
         let caption = |text: &'static str| {
             (!compact).then(|| div().text_xs().text_color(theme.text_faint).child(text))
@@ -1712,41 +1668,5 @@ mod tests {
         assert!(visited.contains(&1), "the cycle reaches the free/off grid");
         assert_eq!(grid_label_for(1, "Free"), "Free");
         assert_eq!(next_grid(i64::MAX), GRID_CHOICES[3].1);
-    }
-
-    fn running_take() -> RecordingStatus {
-        RecordingStatus {
-            device: "Scarlett 2i2".to_string(),
-            seconds: 12.5,
-            start: Some(Ticks::ZERO),
-            dropped_frames: 0,
-            running: true,
-        }
-    }
-
-    #[test]
-    fn a_clean_take_reports_nothing_wrong_with_it() {
-        assert_eq!(take_trouble(&running_take()), TakeTrouble::None);
-    }
-
-    #[test]
-    fn a_take_losing_frames_says_so_while_it_is_still_losing_them() {
-        let status = RecordingStatus {
-            dropped_frames: 1_920,
-            ..running_take()
-        };
-        assert_eq!(take_trouble(&status), TakeTrouble::Dropping(1_920));
-    }
-
-    #[test]
-    fn a_device_that_has_gone_outranks_the_frames_it_stopped_delivering() {
-        // Both are true and only one is the cause. Reporting the count would send somebody to
-        // look at a disk that is keeping up perfectly well with the nothing it is being given.
-        let status = RecordingStatus {
-            dropped_frames: 44_100,
-            running: false,
-            ..running_take()
-        };
-        assert_eq!(take_trouble(&status), TakeTrouble::Lost);
     }
 }

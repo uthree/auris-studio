@@ -1,5 +1,6 @@
 //! A waiting brief stays bound to its conversation and approved model destination.
 use super::*;
+use crate::gpui_roll::palette;
 use auris_agent::workshop::QueuedBrief;
 use std::collections::VecDeque;
 
@@ -316,7 +317,7 @@ impl PianoRoll {
                         .gap(px(4.))
                         .p(px(6.))
                         .rounded(px(10.))
-                        .bg(rgb(0x252e40))
+                        .bg(rgb(palette().raised))
                         .flex_shrink_0()
                         .child(item.text.clone())
                         .children((!item.attachments.is_empty()).then(|| {

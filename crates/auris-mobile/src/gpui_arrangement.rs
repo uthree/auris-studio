@@ -1,5 +1,5 @@
 use super::roll_grid::{grid_label_for, next_grid};
-use crate::gpui_roll::ui_language;
+use crate::gpui_roll::{palette, ui_language};
 use auris_i18n::Key;
 use std::rc::Rc;
 
@@ -20,7 +20,7 @@ use super::{
     automation_geometry, button,
     controls::history_controls,
     harmony::harmony_lanes,
-    pointer_input::{Pointer, pointer_input},
+    pointer_input::{Pointer, pointer_input, scrolling_input},
     transport::RulerGesture,
 };
 
@@ -40,7 +40,10 @@ mod structure;
 
 const PAGE_BARS: u32 = 4;
 const MIN_OVERVIEW_BARS: u32 = 32;
-const TITLE_HEIGHT: Pixels = px(17.);
+// Keep enough of even the compact lane below the title for the audio handles.
+fn clip_title_font(rem: Pixels) -> Pixels {
+    (rem * (11. / 16.)).clamp(px(11.), px(16.))
+}
 const LANE_HEIGHT: Pixels = px(42.);
 #[cfg(target_os = "android")]
 const SPECTRUM_LANE_HEIGHT: Pixels = px(76.);
@@ -53,6 +56,15 @@ pub(super) const RECORD_COLOR: u32 = 0xa53345;
 
 #[derive(Default)]
 pub(super) struct ArrangementState {
+    pub(super) track_list: bool,
+    viewport: super::track_viewport::Viewport,
+    #[cfg(target_os = "android")]
+    pinch: Option<super::track_viewport::Pinch>,
+    center_requested: bool,
+    rows: crate::gpui::ScrollHandle,
+    swipe: Option<(Point<Pixels>, Pixels, Range)>,
+    #[cfg(target_os = "android")]
+    pub(super) input_picker: Option<TrackId>,
     pub(super) tuning_open: bool,
     pub(super) progression_at: Option<Ticks>,
     page: u32,
@@ -60,7 +72,7 @@ pub(super) struct ArrangementState {
     more_controls: bool,
     clip_tools: bool,
     #[cfg(target_os = "android")]
-    captions: bool,
+    captions: Option<bool>,
     #[cfg(target_os = "android")]
     caption_at: Option<Ticks>,
     #[cfg(target_os = "android")]
@@ -81,6 +93,7 @@ pub(super) struct ArrangementState {
     #[cfg(target_os = "android")]
     punch_gesture: RulerGesture,
     show_harmony: bool,
+    hide_track_harmony: bool,
     pub(super) listen_chords: bool,
     pub(super) chord_sweep: bool,
     pub(super) automation: AutomationEditor,
@@ -109,6 +122,8 @@ impl ArrangementState {
 
     pub(super) fn reveal_bar(&mut self, bar: u32) {
         self.overview = false;
+        self.viewport.page();
+        self.swipe = None;
         self.page = bar.saturating_sub(1) / PAGE_BARS;
     }
 
@@ -194,7 +209,7 @@ fn audio_handle_at(
         return None;
     }
 
-    let y = position.y - row.origin.y - CLIP_INSET - TITLE_HEIGHT;
+    let y = position.y - row.origin.y - CLIP_INSET - range.title_height();
     if y < px(0.) {
         return None;
     }
@@ -287,9 +302,15 @@ pub(super) struct Range {
     start: Ticks,
     end: Ticks,
     grid: Ticks,
+    title_font: Pixels,
 }
 
 impl Range {
+    // The canvas and the gesture hit test must agree on the top of the waveform.
+    fn title_height(self) -> Pixels {
+        self.title_font + px(6.)
+    }
+
     fn fraction(self, tick: Ticks) -> f32 {
         (tick - self.start).raw() as f32 / (self.end - self.start).raw() as f32
     }
@@ -380,6 +401,7 @@ impl PianoRoll {
     ) -> Div {
         let lang = ui_language();
         let revision = editor.session().revision();
+        let compact = self.panel == Panel::Tracks;
         let lyrics = &editor.project().lyrics;
         // Preview a move without writing intermediate positions to the song or undo history.
         let preview = self
@@ -394,20 +416,24 @@ impl PianoRoll {
                 preview
             });
         let lyrics = preview.as_ref().unwrap_or(lyrics);
-        let at = self
-            .arrangement
-            .caption_at
-            .filter(|&t| t >= range.start && t < range.end)
-            .or_else(|| self.playhead.filter(|&t| t >= range.start && t < range.end))
-            .unwrap_or(range.start);
+        let cursor = if compact && self.audio.playing && self.arrangement.caption_drag.is_none() {
+            self.playhead
+        } else {
+            self.arrangement
+                .caption_at
+                .filter(|&t| t >= range.start && t < range.end)
+                .or(self.playhead)
+        }
+        .filter(|&t| t >= range.start && t < range.end);
+        let at = cursor.unwrap_or(range.start);
         let current = lyrics.text_at(at);
         let lane = div()
             .id("caption-lane")
             .relative()
             .flex_1()
-            .h(px(42.))
+            .h(px(if compact { 28. } else { 42. }))
             .overflow_hidden()
-            .bg(rgb(0x202734))
+            .bg(rgb(palette().sunken))
             .children(
                 lyrics
                     .spans_in(range.start, range.end)
@@ -420,25 +446,31 @@ impl PianoRoll {
                                 range.fraction(span.end) - range.fraction(span.start),
                             ))
                             .h_full()
-                            .bg(rgb(if span.start <= at && at < span.end {
-                                0x26635f
-                            } else {
-                                0x354760
-                            }))
+                            .bg(rgb(
+                                if (!compact || cursor.is_some())
+                                    && span.start <= at
+                                    && at < span.end
+                                {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                },
+                            ))
                             .px(px(4.))
-                            .pt(px(9.))
+                            .when(compact, |b| b.text_size(px(12.)))
+                            .pt(px(if compact { 4. } else { 9. }))
                             .truncate()
                             .child(span.text)
                     }),
             )
-            .child(
+            .children((!compact || cursor.is_some()).then(|| {
                 div()
                     .absolute()
                     .left(relative(range.fraction(at)))
                     .w(px(2.))
                     .h_full()
-                    .bg(rgb(0xffcf80)),
-            );
+                    .bg(rgb(palette().playhead))
+            }));
         let lane = pointer_input(lane, cx, move |view, area, phase, pos, cx| {
             let Ok(editor) = &view.editor else { return };
             let raw = range.tick(area, pos.x).min(range.end - Ticks(1));
@@ -529,6 +561,21 @@ impl PianoRoll {
             view.arrangement.caption_at = Some(tick);
             cx.notify();
         });
+        if compact {
+            return div()
+                .flex()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .w(key_width)
+                        .flex_shrink_0()
+                        .pt(px(4.))
+                        .text_size(px(12.))
+                        .truncate()
+                        .child(Key::CmdShowLyricsLane.get(lang)),
+                )
+                .child(lane);
+        }
         let (bar, beat, sub) = editor.signatures().bar_beat_at(at);
         div()
             .flex()
@@ -619,7 +666,116 @@ impl PianoRoll {
             )
     }
 
-    pub(super) fn render_arrangement(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn arrangement_selection_action(
+        &mut self,
+        action: super::SelectionAction,
+        cx: &mut Context<Self>,
+    ) {
+        use super::SelectionAction;
+        use crate::editor::ClipAction;
+        let state = &self.arrangement;
+        if state.clip_drag.is_some()
+            || state.audio_drag.is_some()
+            || state.draft.is_some()
+            || state.write_press.is_some()
+        {
+            return;
+        }
+        #[cfg(target_os = "android")]
+        if self.pins.active || state.caption_drag.is_some() {
+            return;
+        }
+        let Ok(editor) = &self.editor else { return };
+        if action == SelectionAction::Cancel {
+            self.edit(crate::editor::Editor::cancel_clip_selection, cx);
+            return;
+        }
+        if editor.joining_clips() && action != SelectionAction::Join {
+            return;
+        }
+        if action == SelectionAction::Paste {
+            if editor.session().can_paste_clips(editor.track()) {
+                let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
+                self.edit(|editor| editor.paste_clip(at), cx);
+            }
+            return;
+        }
+        let Some(id) = editor
+            .clip_rows(editor.track())
+            .find(|clip| clip.selected)
+            .map(|clip| clip.id)
+        else {
+            return;
+        };
+        let selection = editor.clip_selection(id);
+        let group = selection.is_some();
+        let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
+        if action == SelectionAction::Join {
+            if let Some(ids) = selection {
+                if super::track_edits::show_join(editor.project(), id, ids.len()) {
+                    self.apply_clip_join(id, cx);
+                }
+            } else if editor.session().join_partner(id).is_some() {
+                self.arrangement.clip_tools = true;
+                self.edit(|editor| editor.begin_join(id), cx);
+            }
+            return;
+        }
+        if action == SelectionAction::Split
+            && !super::track_edits::can_split(editor.project(), selection.unwrap_or(&[id]), at)
+        {
+            return;
+        }
+        if action == SelectionAction::SelectAll {
+            self.arrangement.clip_tools = true;
+        }
+        self.edit(
+            |editor| match action {
+                SelectionAction::Split if group => {
+                    editor.edit_selected_clips(id, crate::editor::BatchClipEdit::Split(at))
+                }
+                SelectionAction::Split => editor.split_clip(id, at),
+                SelectionAction::Loop if group => {
+                    editor.edit_selected_clips(id, crate::editor::BatchClipEdit::Loop)
+                }
+                SelectionAction::Loop => editor.toggle_clip_loop(id),
+                SelectionAction::Nudge(right) if group => editor.nudge_selected_clips(id, right),
+                SelectionAction::Nudge(right) => {
+                    editor.begin_clip_selection(id)?;
+                    let result = editor.nudge_selected_clips(id, right);
+                    editor.cancel_clip_selection()?;
+                    result
+                }
+                SelectionAction::Join
+                | SelectionAction::Transpose(_)
+                | SelectionAction::Quantize => Ok(()),
+                SelectionAction::SelectAll => {
+                    editor.begin_clip_selection(id)?;
+                    editor.select_all_clips(id)
+                }
+                SelectionAction::Copy if group => editor.apply_clip_selection(id, ClipAction::Copy),
+                SelectionAction::Cut if group => editor.apply_clip_selection(id, ClipAction::Cut),
+                SelectionAction::Delete if group => {
+                    editor.apply_clip_selection(id, ClipAction::Delete)
+                }
+                SelectionAction::Duplicate if group => editor.duplicate_selected_clips(id),
+                SelectionAction::Copy => editor.copy_clip(id),
+                SelectionAction::Cut => editor.cut_clip(id),
+                SelectionAction::Delete => editor.remove_clip(id),
+                SelectionAction::Duplicate => editor.duplicate_clip(id),
+                SelectionAction::Cancel | SelectionAction::Paste => unreachable!(),
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn render_arrangement(
+        &mut self,
+        pane_width: Pixels,
+        available_height: Pixels,
+        window: &crate::gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         #[cfg(target_os = "android")]
         if let Some(menu) = self.structure_menu(cx) {
             return menu;
@@ -629,6 +785,7 @@ impl PianoRoll {
         };
         let signatures = editor.signatures();
         let timeline_end = editor.timeline_end();
+        let track_view = self.panel == Panel::Tracks;
         let first = self.arrangement.first_bar();
         let count = if self.arrangement.overview {
             let harmony = editor.harmony();
@@ -638,19 +795,75 @@ impl PianoRoll {
                 .last()
                 .map_or(Ticks::ZERO, |point| point.tick);
             let last_chord = harmony.chords.end();
+            let last_section = editor
+                .project()
+                .sections
+                .points()
+                .last()
+                .map_or(Ticks::ZERO, |point| point.tick);
             signatures
-                .bar_of((timeline_end - Ticks(1)).max(last_key).max(last_chord))
+                .bar_of(
+                    (timeline_end - Ticks(1))
+                        .max(last_key)
+                        .max(last_chord)
+                        .max(last_section)
+                        .max(editor.project().lyrics.end()),
+                )
                 .max(MIN_OVERVIEW_BARS)
         } else {
             PAGE_BARS
         };
+        let mut start = signatures.bar_start(first);
+        let mut end = signatures.bar_start(first.saturating_add(count));
+        if track_view && !self.arrangement.overview {
+            let state = &mut self.arrangement;
+            let editing = state.clip_drag.is_some()
+                || state.audio_drag.is_some()
+                || state.draft.is_some()
+                || state.automation.dragging().is_some();
+            #[cfg(target_os = "android")]
+            let editing = editing || state.caption_drag.is_some() || state.structure.pressed();
+            let head = if !editing && std::mem::take(&mut state.center_requested) {
+                Some(self.playhead.unwrap_or(Ticks::ZERO))
+            } else if self.audio.playing && !editing {
+                self.playhead
+            } else {
+                None
+            };
+            (start, end) = state.viewport.visible(start, end, head);
+            state.page = signatures.bar_of(start).saturating_sub(1) / PAGE_BARS;
+        }
+        let first = signatures.bar_of(start);
+        let count = signatures
+            .bar_of(end - Ticks(1))
+            .saturating_sub(first)
+            .saturating_add(1);
         let range = Range {
             grid: editor.project().grid.max(Ticks(1)),
-            start: signatures.bar_start(first),
-            end: signatures.bar_start(first.saturating_add(count)),
+            title_font: clip_title_font(window.rem_size()),
+            start,
+            end,
         };
         #[cfg(target_os = "android")]
         self.poll_spectrograms(range.start, range.end, cx);
+        #[cfg(target_os = "android")]
+        let inputs = if self.panel == Panel::Tracks
+            && let Some(id) = self.arrangement.input_picker
+        {
+            let choices = super::recording::track_input_picker(
+                self.editor.as_mut().expect("open editor"),
+                id,
+                cx,
+            );
+            if choices.is_none() {
+                self.arrangement.input_picker = None;
+            }
+            choices
+        } else {
+            None
+        };
+        #[cfg(not(target_os = "android"))]
+        let inputs: Option<Div> = None;
         let state = &self.arrangement;
         let plots = state
             .automation
@@ -658,7 +871,7 @@ impl PianoRoll {
         let editor = self.editor.as_ref().expect("open editor");
         let signatures = editor.signatures();
         let harmony = editor.harmony();
-        let stride = if state.overview {
+        let stride = if state.overview || count > 32 {
             count.div_ceil(32).next_power_of_two()
         } else {
             1
@@ -683,7 +896,19 @@ impl PianoRoll {
         let punch = None::<Option<(Ticks, Ticks)>>;
         let punch_region = punch.flatten();
         let playhead = self.playhead;
-        let key_width = px(76.);
+        let key_width = px(super::ruler_labels::track_gutter(
+            f32::from(pane_width),
+            f32::from(window.rem_size()),
+        ));
+
+        let (header_width, header_height, stacked) =
+            super::ruler_labels::track_layout(f32::from(pane_width), f32::from(window.rem_size()));
+        let key_width = if track_view {
+            px(header_width)
+        } else {
+            key_width
+        };
+        let label_font = (window.rem_size() * 0.75).min(px(15.));
         #[cfg(target_os = "android")]
         let structure_lane = self
             .arrangement
@@ -691,6 +916,20 @@ impl PianoRoll {
             .visible(&editor.project().sections)
             .then(|| self.structure_lane(range, key_width, cx))
             .flatten();
+        #[cfg(target_os = "android")]
+        let captions = state
+            .captions
+            .unwrap_or(track_view && !editor.project().lyrics.is_empty());
+        #[cfg(target_os = "android")]
+        let caption_toggle = button("caption-toggle", Key::CmdShowLyricsLane.get(ui_language()))
+            .when(captions, |b| b.bg(rgb(palette().selected)))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.arrangement.captions = Some(!captions);
+                view.arrangement.caption_at = None;
+                view.arrangement.caption_tap = None;
+                view.arrangement.caption_drag = None;
+                cx.notify();
+            }));
         let controls = div()
             .flex()
             .items_center()
@@ -707,6 +946,7 @@ impl PianoRoll {
                 )
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.arrangement.overview = !view.arrangement.overview;
+                    view.arrangement.viewport.follow = false;
                     cx.notify();
                 })),
             )
@@ -734,6 +974,7 @@ impl PianoRoll {
             .children((!state.overview && state.page > 0).then(|| {
                 button("arrangement-prev", Key::MobilePrevious.get(ui_language())).on_click(
                     cx.listener(|view, _, _, cx| {
+                        view.arrangement.viewport.page();
                         view.arrangement.page -= 1;
                         cx.notify();
                     }),
@@ -743,6 +984,7 @@ impl PianoRoll {
                 (!state.overview && state.page < u32::MAX / PAGE_BARS - 1).then(|| {
                     button("arrangement-next", Key::MobileNext.get(ui_language())).on_click(
                         cx.listener(|view, _, _, cx| {
+                            view.arrangement.viewport.page();
                             view.arrangement.page += 1;
                             cx.notify();
                         }),
@@ -763,8 +1005,8 @@ impl PianoRoll {
                 super::part::edit_part_button(Some(editor), Panel::Arrangement, cx).unwrap_or_else(
                     || {
                         button("edit-part", Key::PartHeading.get(ui_language()))
-                            .bg(rgb(0x262e3d))
-                            .text_color(rgb(0x788190))
+                            .bg(rgb(palette().raised))
+                            .text_color(rgb(palette().muted))
                     },
                 ),
             );
@@ -780,10 +1022,12 @@ impl PianoRoll {
             )
             .child(self.punch_toggle("arrangement-punch", cx));
 
+        let short = track_view && available_height < px(420.);
+        let mut ruler_clip = None;
         let clip_actions = editor
             .clip_rows(editor.track())
             .find(|clip| clip.selected)
-            .map(|clip| {
+            .and_then(|clip| {
                 let track_color = editor
                     .project()
                     .track(editor.track())
@@ -793,63 +1037,68 @@ impl PianoRoll {
                     Key::InspectorClip.get(ui_language()),
                     clip.name
                 );
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(LANE_GAP)
-                    .child(
-                        super::controls::track_clip_row(
-                            "arrangement-clip-tools",
-                            &label,
-                            track_color,
-                            state.clip_tools,
-                        )
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.arrangement.clip_tools = !view.arrangement.clip_tools;
-                            cx.notify();
-                        })),
+                let toggle = super::controls::track_clip_row(
+                    "arrangement-clip-tools",
+                    &label,
+                    track_color,
+                    state.clip_tools,
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.arrangement.clip_tools = !view.arrangement.clip_tools;
+                    cx.notify();
+                }));
+                let actions = state
+                    .clip_tools
+                    .then(|| super::controls::clip_actions(editor, clip, playhead, cx));
+                if short {
+                    ruler_clip = Some(toggle);
+                    actions
+                } else {
+                    Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(LANE_GAP)
+                            .child(toggle)
+                            .children(actions),
                     )
-                    .children(
-                        state
-                            .clip_tools
-                            .then(|| super::controls::clip_actions(editor, clip, playhead, cx)),
-                    )
+                }
             });
         let ruler_lines = lines.clone();
+        let ruler_spans = signatures.spans();
         let ruler = div()
             .id("arrangement-ruler")
             .relative()
             .flex_1()
             .h(px(30.))
-            .bg(rgb(0x292e39))
+            .bg(rgb(palette().surface))
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |area, (), window, _| {
-                        paint_timeline(window, area, range, &ruler_lines, region, 0.6);
+                    move |area, (), window, cx| {
+                        paint_bars_and_loop(window, area, range, &ruler_lines, region, 0.30);
+                        super::ruler_labels::paint_bars(
+                            window,
+                            cx,
+                            area,
+                            &ruler_spans,
+                            range.start,
+                            range.end,
+                        );
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
-                            region_tint(window, area, x, x + px(2.), rgb(0xffbe63).into());
+                            region_tint(
+                                window,
+                                area,
+                                x,
+                                x + px(2.),
+                                rgb(palette().playhead).into(),
+                            );
                         }
                     },
                 )
                 .absolute()
                 .size_full(),
-            )
-            .children(
-                lines
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| !state.overview || index % 4 == 0)
-                    .map(|(_, (number, tick))| {
-                        div()
-                            .absolute()
-                            .left(relative(range.fraction(*tick)))
-                            .pl(px(3.))
-                            .pt(px(5.))
-                            .text_size(px(12.))
-                            .child(number.to_string())
-                    }),
             );
         let ruler_signatures = signatures.clone();
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
@@ -861,7 +1110,7 @@ impl PianoRoll {
                 timeline_end,
                 &ruler_signatures,
             ) {
-                view.apply_ruler_action(action, cx);
+                view.timeline_action(action, (range.start, range.end), area.size.width, cx);
             }
         });
         #[cfg(target_os = "android")]
@@ -876,12 +1125,33 @@ impl PianoRoll {
             )
         });
         let tracks: Vec<_> = editor.track_rows().collect();
+        #[cfg(target_os = "android")]
+        let audio_track = |id| {
+            editor
+                .project()
+                .track(id)
+                .is_some_and(|track| track.kind.as_audio().is_some())
+        };
+        let zoom = if track_view {
+            state.viewport.height
+        } else {
+            1.
+        };
         let lane_height = |_track: TrackId| {
+            let height = if track_view {
+                #[cfg(target_os = "android")]
+                if audio_track(_track) {
+                    return px((header_height + if stacked { 96. } else { 48. }) * zoom);
+                }
+                px(header_height * zoom)
+            } else {
+                LANE_HEIGHT
+            };
             #[cfg(target_os = "android")]
             if self.spectrograms.enabled(_track) {
-                return SPECTRUM_LANE_HEIGHT;
+                return SPECTRUM_LANE_HEIGHT.max(height);
             }
-            LANE_HEIGHT
+            height
         };
         let lane_rows: Vec<_> = tracks
             .iter()
@@ -898,6 +1168,69 @@ impl PianoRoll {
             .flex_col()
             .gap(LANE_GAP)
             .children(tracks.iter().enumerate().map(|(index, track)| {
+                if track_view && zoom >= 1. {
+                    let header = super::controls::track_header(
+                        editor,
+                        track,
+                        Some(stacked),
+                        index,
+                        cx,
+                        #[cfg(target_os = "android")]
+                        self.singer.header_badge(editor, track.id),
+                    );
+                    #[cfg(target_os = "android")]
+                    let header = if audio_track(track.id) {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(header.flex_1().min_h_0())
+                            .child(super::recording::track_input_buttons(
+                                editor, track.id, index, stacked, cx,
+                            ))
+                    } else {
+                        header
+                    };
+                    let color = rgb(if track.selected {
+                        palette().soft
+                    } else {
+                        palette().surface
+                    });
+                    let strip = div()
+                        .flex()
+                        .h(lane_height(track.id))
+                        .flex_shrink_0()
+                        .rounded(px(8.))
+                        .bg(color)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .child(header.flex_1().min_h_0())
+                                .children((!stacked).then(|| {
+                                    super::mixer::track_faders(
+                                        editor,
+                                        track.id,
+                                        self.parameter_preview,
+                                        cx,
+                                    )
+                                })),
+                        )
+                        .child(super::mixer::track_meter(
+                            editor,
+                            track.id,
+                            self.audio.active(),
+                        ));
+                    return div()
+                        .flex()
+                        .flex_col()
+                        .gap(LANE_GAP)
+                        .flex_shrink_0()
+                        .child(strip)
+                        .children(plots.get(&track.id).map(|plot| plot.label(cx)));
+                }
                 let label = div()
                     .id(("arrangement-track", index))
                     .h(lane_height(track.id))
@@ -905,7 +1238,11 @@ impl PianoRoll {
                     .flex()
                     .items_center()
                     .px(px(4.))
-                    .bg(rgb(if track.selected { 0x26635f } else { 0x292e39 }))
+                    .bg(rgb(if track.selected {
+                        palette().selected
+                    } else {
+                        palette().surface
+                    }))
                     .child(
                         div()
                             .id(("arrangement-select-track", index))
@@ -913,7 +1250,7 @@ impl PianoRoll {
                             .flex_col()
                             .justify_center()
                             .flex_1()
-                            .text_size(px(12.))
+                            .text_size(label_font)
                             .min_w_0()
                             .truncate()
                             .child(div().truncate().child(track.name.to_owned()))
@@ -925,6 +1262,10 @@ impl PianoRoll {
                                 badge
                             })
                             .on_click(cx.listener(move |view, _, _, cx| {
+                                if view.panel == Panel::Mixer {
+                                    view.master_mixer = false;
+                                    view.parameter_preview = None;
+                                }
                                 view.edit(|editor| editor.select(index as i32), cx);
                             })),
                     );
@@ -1063,7 +1404,66 @@ impl PianoRoll {
         let automation_action = self.automation_action(editor.track(), cx);
         let automation_actions = self.automation_lane_actions(&plots, cx);
         let lane_signatures = signatures.clone();
-        let lanes = pointer_input(lanes, cx, move |view, area, phase, position, cx| {
+        #[cfg(target_os = "android")]
+        let lanes = if track_view {
+            let page_width = signatures.bar_start(1 + PAGE_BARS) - signatures.bar_start(1);
+            super::note_grid::pinch_surface(lanes, cx, move |view, area, event, cx| {
+                use crate::gpui::TouchPhase;
+                let state = &mut view.arrangement;
+                let bounds = state.rows.bounds();
+                let center = (
+                    f32::from(event.position.x - area.origin.x),
+                    f32::from(event.position.y - bounds.origin.y),
+                );
+                let span = gpui_mobile::android::pinch_span();
+                match event.phase {
+                    TouchPhase::Started => {
+                        state.pinch = None;
+                        if !bounds.contains(&event.position) || !area.contains(&event.position) {
+                            return;
+                        }
+                        state.swipe = None;
+                        state.clip_drag = None;
+                        state.audio_drag = None;
+                        state.draft = None;
+                        state.automation.cancel_drag();
+                        state.write_press = None;
+                        state.pinch = Some(super::track_viewport::Pinch {
+                            center,
+                            span,
+                            top: f32::from(state.rows.offset().y),
+                            prefix: f32::from(
+                                area.origin.y - bounds.origin.y - state.rows.offset().y,
+                            )
+                            .max(0.),
+                            height: state.viewport.height,
+                            start: range.start,
+                            width: range.end - range.start,
+                        });
+                    }
+                    TouchPhase::Moved => {
+                        let Some(initial) = state.pinch else {
+                            return;
+                        };
+                        state.overview = false;
+                        let y = state.viewport.pinch(
+                            initial,
+                            center,
+                            span,
+                            f32::from(area.size.width),
+                            page_width,
+                        );
+                        state.rows.set_offset(point(px(0.), px(y)));
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => state.pinch = None,
+                }
+                cx.notify();
+            })
+        } else {
+            lanes
+        };
+        let origin = state.swipe.filter(|_| track_view).map(|(from, _, _)| from);
+        let lanes = scrolling_input(lanes, cx, origin, move |view, area, phase, position, cx| {
             let hovered = track_lane_bounds(&lane_rows, area).find(|(_, row)| {
                 position.y >= row.origin.y && position.y < row.origin.y + row.size.height
             });
@@ -1087,6 +1487,58 @@ impl PianoRoll {
                     cx.notify();
                 }
                 return;
+            }
+            if track_view {
+                let state = &mut view.arrangement;
+                if matches!(phase, Pointer::Start) {
+                    state.swipe = None;
+                    let empty = match hovered {
+                        None => true,
+                        Some((TrackLane::Automation(_), _)) => false,
+                        Some((TrackLane::Clips(track, _), row)) => {
+                            let tick = range.tick(area, position.x);
+                            view.editor.as_ref().is_ok_and(|editor| {
+                                !editor.clip_rows(track).any(|clip| {
+                                    (tick >= clip.start && tick < clip.start + clip.length)
+                                        || audio_handle_at(&clip, range, row, position).is_some()
+                                })
+                            })
+                        }
+                    };
+                    if empty && !state.draw_mode && !state.write_mode {
+                        state.swipe = Some((position, state.rows.offset().y, range));
+                    }
+                }
+                if let Some((origin, top, initial)) = state.swipe {
+                    if matches!(phase, Pointer::Move | Pointer::End) {
+                        let dx = position.x - origin.x;
+                        let dy = position.y - origin.y;
+                        if !state.overview {
+                            state.viewport.drag(
+                                initial.start,
+                                initial.end - initial.start,
+                                dx.into(),
+                                dy.into(),
+                                area.size.width.into(),
+                            );
+                        }
+                        if dy.abs() >= px(4.) && dy.abs() * 2. >= dx.abs() {
+                            // Mobile GPUI returns a point, desktop GPUI a size.
+                            #[cfg(target_os = "android")]
+                            let limit = state.rows.max_offset().y;
+                            #[cfg(not(target_os = "android"))]
+                            let limit = state.rows.max_offset().height;
+                            state
+                                .rows
+                                .set_offset(point(px(0.), (top + dy).clamp(-limit, px(0.))));
+                        }
+                        cx.notify();
+                    }
+                    if matches!(phase, Pointer::End | Pointer::Cancel) {
+                        state.swipe = None;
+                    }
+                    return;
+                }
             }
             if let Some(target) = view.arrangement.automation.dragging() {
                 if let Some((plot, row)) =
@@ -1221,6 +1673,10 @@ impl PianoRoll {
                             if !selected {
                                 view.grid.bar = 0;
                             }
+                            if view.panel == Panel::Mixer {
+                                view.master_mixer = false;
+                                view.parameter_preview = None;
+                            }
                             view.edit(|editor| editor.select_clip(id), cx);
                         }
                     } else if state.draw_mode && editor.accepts_notes(track) {
@@ -1284,7 +1740,11 @@ impl PianoRoll {
         });
         let draw = button("draw-clip", Key::MobileDrawClip.get(ui_language()))
             .flex_1()
-            .bg(rgb(if state.draw_mode { 0x26635f } else { 0x354760 }))
+            .bg(rgb(if state.draw_mode {
+                palette().selected
+            } else {
+                palette().raised
+            }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.arrangement.draw_mode = !view.arrangement.draw_mode;
                 view.arrangement.write_mode = false;
@@ -1293,7 +1753,11 @@ impl PianoRoll {
                 cx.notify();
             }));
         let write = button("write-part", Key::MobileWritePart.get(ui_language()))
-            .bg(rgb(if state.write_mode { 0x26635f } else { 0x354760 }))
+            .bg(rgb(if state.write_mode {
+                palette().selected
+            } else {
+                palette().raised
+            }))
             .on_click(cx.listener(|view, _, _, cx| {
                 let state = &mut view.arrangement;
                 state.write_mode = !state.write_mode;
@@ -1304,6 +1768,155 @@ impl PianoRoll {
                     .then(|| Key::MobileTapEmptyTrack.get(ui_language()).into());
                 cx.notify();
             }));
+        if track_view {
+            #[cfg(target_os = "android")]
+            let (lyrics_button, lyrics_lane) = (
+                Some(caption_toggle.flex_shrink_0()),
+                captions.then(|| self.caption_lane(editor, range, key_width, cx)),
+            );
+            #[cfg(not(target_os = "android"))]
+            let (lyrics_button, lyrics_lane) = (None::<Div>, None::<Div>);
+            let toolbar = super::controls::track_toolbar(editor, false, cx);
+            let has_harmony = !harmony.keys.is_constant() || !harmony.is_empty();
+            let show_harmony = has_harmony && !state.hide_track_harmony;
+            #[cfg(target_os = "android")]
+            let structure_button = Some(self.structure_toggle(cx));
+            #[cfg(not(target_os = "android"))]
+            let (structure_button, structure_lane) = (None::<Div>, None::<Div>);
+            let ruler_row = div()
+                .flex()
+                .flex_shrink_0()
+                .child(
+                    div()
+                        .w(key_width)
+                        .flex_shrink_0()
+                        .text_size(label_font)
+                        .truncate()
+                        .when(ruler_clip.is_none(), |b| {
+                            b.child(Key::HistoryTracks.get(ui_language()))
+                        })
+                        .children(
+                            ruler_clip.map(|button| button.h(px(30.)).py_0().text_size(label_font)),
+                        ),
+                )
+                .child(ruler);
+            // On short windows the song lanes can scroll out of the way without
+            // hiding the ruler or changing the user's visibility settings.
+            let context =
+                (structure_lane.is_some() || show_harmony || lyrics_lane.is_some()).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .children(structure_lane.map(|lane| lane.flex_shrink_0()))
+                        .children(show_harmony.then(|| {
+                            harmony_lanes(
+                                editor,
+                                (range.start, range.end),
+                                key_width,
+                                state.listen_chords,
+                                !harmony.keys.is_constant(),
+                                cx,
+                            )
+                        }))
+                        .children(lyrics_lane)
+                });
+            let (fixed, scrolling) = if short {
+                (None, context)
+            } else {
+                (context, None)
+            };
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .id("track-tools")
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .overflow_x_scroll()
+                        .gap(px(6.))
+                        .child(
+                            button(
+                                "follow-tracks",
+                                Key::MobileFollowPlayhead.get(ui_language()),
+                            )
+                            .flex_shrink_0()
+                            .when(state.viewport.follow, |b| b.bg(rgb(palette().selected)))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                let state = &mut view.arrangement;
+                                state.viewport.follow = !state.viewport.follow;
+                                if state.viewport.follow {
+                                    state.overview = false;
+                                    state.center_requested = true;
+                                }
+                                cx.notify();
+                            })),
+                        )
+                        .children(structure_button.map(|button| button.flex_shrink_0()))
+                        .child(
+                            button("track-harmony", Key::MenuHarmony.get(ui_language()))
+                                .flex_shrink_0()
+                                .when(show_harmony, |b| b.bg(rgb(palette().selected)))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.release_audition();
+                                    view.arrangement.chord_sweep = false;
+                                    if has_harmony {
+                                        view.arrangement.hide_track_harmony = show_harmony;
+                                    } else {
+                                        view.arrangement.hide_track_harmony = false;
+                                        view.show_panel(Panel::Harmony, cx);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .children(lyrics_button)
+                        .child(toolbar.flex_nowrap().flex_shrink_0())
+                        .child(controls.flex_nowrap().flex_shrink_0())
+                        .child(draw.flex_none())
+                        .child(write.flex_none()),
+                )
+                .children(inputs.map(|choices| {
+                    div()
+                        .id("track-input-options")
+                        .max_h(relative(0.35))
+                        .overflow_y_scroll()
+                        .child(choices)
+                }))
+                .child(ruler_row)
+                .children(fixed)
+                .child(
+                    div()
+                        .id("track-rows")
+                        .track_scroll(&state.rows)
+                        .children(scrolling.map(|lanes| lanes.mb(px(4.))))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(
+                            div()
+                                .flex()
+                                .min_h(relative(1.))
+                                .flex_shrink_0()
+                                .child(labels)
+                                .child(lanes),
+                        ),
+                )
+                .children(clip_actions.map(|actions| {
+                    div()
+                        .id("track-clip-actions")
+                        .max_h(relative(0.35))
+                        .overflow_y_scroll()
+                        .child(actions)
+                }));
+        }
         #[cfg(target_os = "android")]
         let extra = extra
             .child(super::music_analysis::analysis_button(cx))
@@ -1326,29 +1939,21 @@ impl PianoRoll {
                 toggle
             });
         #[cfg(target_os = "android")]
-        let extra = extra
-            .child(
-                button("caption-toggle", Key::CmdShowLyricsLane.get(ui_language()))
-                    .when(state.captions, |b| b.bg(rgb(0x26635f)))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.arrangement.captions = !view.arrangement.captions;
-                        view.arrangement.caption_at = None;
-                        view.arrangement.caption_tap = None;
-                        view.arrangement.caption_drag = None;
-                        cx.notify();
-                    })),
+        let extra = extra.child(caption_toggle).child(
+            button(
+                "arrangement-comments",
+                auris_i18n::Key::MenuComment.get(ui_language()),
             )
-            .child(
-                button(
-                    "arrangement-comments",
-                    auris_i18n::Key::MenuComment.get(ui_language()),
-                )
-                .bg(rgb(if state.comments { 0x26635f } else { 0x354760 }))
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.arrangement.comments = !view.arrangement.comments;
-                    cx.notify();
-                })),
-            );
+            .bg(rgb(if state.comments {
+                palette().selected
+            } else {
+                palette().raised
+            }))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.arrangement.comments = !view.arrangement.comments;
+                cx.notify();
+            })),
+        );
         #[cfg(target_os = "android")]
         let extra = extra.when(!self.pins.active, |row| row.child(self.pin_toggle(cx)));
         #[cfg(target_os = "android")]
@@ -1386,9 +1991,9 @@ impl PianoRoll {
                             },
                         )
                         .bg(rgb(if state.more_controls {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         }))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.arrangement.more_controls = !view.arrangement.more_controls;
@@ -1427,8 +2032,8 @@ impl PianoRoll {
             .children(comments)
             .children({
                 #[cfg(target_os = "android")]
-                let lane = (!placing && state.captions)
-                    .then(|| self.caption_lane(editor, range, key_width, cx));
+                let lane =
+                    (!placing && captions).then(|| self.caption_lane(editor, range, key_width, cx));
                 #[cfg(not(target_os = "android"))]
                 let lane = None::<Div>;
                 lane
@@ -1447,8 +2052,9 @@ impl PianoRoll {
                         div()
                             .w(key_width)
                             .flex_shrink_0()
-                            .text_size(px(12.))
+                            .text_size(label_font)
                             .pt(px(5.))
+                            .truncate()
                             .child(Key::InspectorLoop.get(ui_language())),
                     )
                     .child(ruler),
@@ -1469,7 +2075,7 @@ impl PianoRoll {
             })
             .children({
                 #[cfg(target_os = "android")]
-                let lane = self.project_spectrum_lane(range, key_width);
+                let lane = self.project_spectrum_lane(range, key_width, window);
                 #[cfg(not(target_os = "android"))]
                 let lane = None::<Div>;
                 lane
@@ -1482,6 +2088,7 @@ impl PianoRoll {
                             (range.start, range.end),
                             key_width,
                             state.listen_chords,
+                            true,
                             cx,
                         )
                     },
@@ -1507,7 +2114,7 @@ impl PianoRoll {
             .relative()
             .flex_1()
             .h(px(24.))
-            .bg(rgb(0x292e39))
+            .bg(rgb(palette().surface))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -1580,7 +2187,7 @@ impl PianoRoll {
             .h(height)
             .flex_shrink_0()
             .w_full()
-            .bg(rgb(0x232936))
+            .bg(rgb(palette().sunken))
             .overflow_hidden()
             .child(
                 canvas(
@@ -1594,11 +2201,11 @@ impl PianoRoll {
                                 Bounds {
                                     origin: point(
                                         area.origin.x,
-                                        area.origin.y + TITLE_HEIGHT + CLIP_INSET,
+                                        area.origin.y + range.title_height() + CLIP_INSET,
                                     ),
                                     size: size(
                                         area.size.width,
-                                        area.size.height - TITLE_HEIGHT - CLIP_INSET,
+                                        area.size.height - range.title_height() - CLIP_INSET,
                                     ),
                                 },
                                 range,
@@ -1607,7 +2214,13 @@ impl PianoRoll {
                         paint_punch(window, area, range, punch, 0.16);
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
-                            region_tint(window, area, x, x + px(1.), rgb(0xffbe63).into());
+                            region_tint(
+                                window,
+                                area,
+                                x,
+                                x + px(1.),
+                                rgb(palette().playhead).into(),
+                            );
                         }
                         if let Some((start, end)) = draft {
                             region_tint(
@@ -1644,14 +2257,14 @@ impl PianoRoll {
                             .left(relative(range.fraction(tick)))
                             .h_full()
                             .w(px(2.))
-                            .bg(rgb(0x52c9bc))
+                            .bg(rgb(palette().accent))
                     }),
             );
         #[cfg(target_os = "android")]
         let lane = lane.children(status.map(|label| {
             div()
                 .absolute()
-                .top(TITLE_HEIGHT + CLIP_INSET)
+                .top(range.title_height() + CLIP_INSET)
                 .px(px(5.0))
                 .text_size(px(10.0))
                 .child(label)
@@ -1681,9 +2294,14 @@ fn clip_element(
         return None;
     }
     let title_color = if selected {
-        rgb(0xafd9d4).into()
+        rgb(palette().accent).into()
     } else {
         color
+    };
+    let title_ink = if selected {
+        palette().on_accent
+    } else {
+        super::canvas_ink(title_color)
     };
     let notes = clip.notes.to_vec();
     let glissandi = clip.glissandi.to_vec();
@@ -1766,7 +2384,7 @@ fn clip_element(
                             )
                             .corner_radii(Corners::all(radius)),
                         );
-                        clip_title_strip(window, full, radius, TITLE_HEIGHT, title_color);
+                        clip_title_strip(window, full, radius, range.title_height(), title_color);
                         let unit = full.size.width / length.raw() as f32;
                         for (index, (offset, span)) in
                             loop_passes(content_length, length).enumerate()
@@ -1774,18 +2392,18 @@ fn clip_element(
                             let visible = Bounds {
                                 origin: point(
                                     full.origin.x + unit * offset.raw() as f32,
-                                    full.origin.y + TITLE_HEIGHT,
+                                    full.origin.y + range.title_height(),
                                 ),
                                 size: size(
                                     unit * span.raw() as f32,
-                                    full.size.height - TITLE_HEIGHT,
+                                    full.size.height - range.title_height(),
                                 ),
                             };
                             let content = Bounds {
                                 origin: visible.origin,
                                 size: size(unit * content_length.raw() as f32, visible.size.height),
                             };
-                            let mut ink: Hsla = rgb(0xe0e8f5).into();
+                            let mut ink: Hsla = rgb(palette().text).into();
                             ink.a = if index == 0 { 0.90 } else { 0.43 };
                             window.with_content_mask(
                                 Some(ContentMask { bounds: visible }),
@@ -1827,8 +2445,14 @@ fn clip_element(
                                 let show_handles =
                                     selected && content_width > AUDIO_HANDLE_MIN_WIDTH;
                                 let waveform = Bounds {
-                                    origin: point(full.origin.x, full.origin.y + TITLE_HEIGHT),
-                                    size: size(full.size.width, full.size.height - TITLE_HEIGHT),
+                                    origin: point(
+                                        full.origin.x,
+                                        full.origin.y + range.title_height(),
+                                    ),
+                                    size: size(
+                                        full.size.width,
+                                        full.size.height - range.title_height(),
+                                    ),
                                 };
                                 let width = |count| {
                                     f32::from(content_width) * (count as f64 / frames as f64) as f32
@@ -1841,10 +2465,10 @@ fn clip_element(
                                     (
                                         Hsla {
                                             a: 0.55,
-                                            ..rgb(0x151a23).into()
+                                            ..rgb(palette().sunken).into()
                                         },
-                                        rgb(0xe0e8f5).into(),
-                                        show_handles.then(|| rgb(0x52c9bc).into()),
+                                        rgb(palette().text).into(),
+                                        show_handles.then(|| rgb(palette().accent).into()),
                                     ),
                                 );
                                 if !show_handles {
@@ -1864,7 +2488,7 @@ fn clip_element(
                                             ),
                                             size: size(handle_width, px(7.)),
                                         },
-                                        rgb(0xafd9d4),
+                                        rgb(palette().accent_text),
                                     ));
                                 }
                             }
@@ -1881,7 +2505,7 @@ fn clip_element(
                 let label = spectrum_loading.then(|| {
                     div()
                         .absolute()
-                        .top(TITLE_HEIGHT)
+                        .top(range.title_height())
                         .px(px(4.))
                         .text_size(px(9.))
                         .truncate()
@@ -1895,8 +2519,9 @@ fn clip_element(
                 div()
                     .relative()
                     .px(px(4.))
-                    .text_size(px(11.))
-                    .text_color(rgb(0x151a23))
+                    .text_size(range.title_font)
+                    .line_height(range.title_height())
+                    .text_color(rgb(title_ink))
                     .truncate()
                     .child(title),
             ),
@@ -1911,25 +2536,43 @@ pub(super) fn paint_timeline(
     region: Option<(Ticks, Ticks)>,
     alpha: f32,
 ) {
-    if let Some((start, end)) = region {
-        let mut tint: Hsla = rgb(0x52c9bc).into();
-        tint.a = alpha;
-        region_tint(window, area, range.x(area, start), range.x(area, end), tint);
-    }
     // Skip dense subdivisions before iterating, especially in free mode and overview.
     if range.grid > Ticks(1) && range.x(area, range.start + range.grid) - area.origin.x >= px(4.) {
         let mut at = range.start.snap_floor(range.grid);
         while at < range.end {
             if at >= range.start {
                 let x = range.x(area, at);
-                region_tint(window, area, x, x + px(1.), rgb(0x354052).into());
+                region_tint(
+                    window,
+                    area,
+                    x,
+                    x + px(1.),
+                    rgb(palette().grid_subdivision).into(),
+                );
             }
             at += range.grid;
         }
     }
+    paint_bars_and_loop(window, area, range, lines, region, alpha);
+}
+
+// Keep the ruler readable even when the edit grid is much finer than a beat.
+fn paint_bars_and_loop(
+    window: &mut crate::gpui::Window,
+    area: Bounds<Pixels>,
+    range: Range,
+    lines: &[(u32, Ticks)],
+    region: Option<(Ticks, Ticks)>,
+    alpha: f32,
+) {
+    if let Some((start, end)) = region {
+        let mut tint: Hsla = rgb(palette().accent).into();
+        tint.a = alpha;
+        region_tint(window, area, range.x(area, start), range.x(area, end), tint);
+    }
     for &(_, tick) in lines {
         let x = range.x(area, tick);
-        region_tint(window, area, x, x + px(1.), rgb(0x566278).into());
+        region_tint(window, area, x, x + px(1.), rgb(palette().grid_bar).into());
     }
 }
 
@@ -1954,6 +2597,20 @@ mod grid_tests {
     use super::*;
 
     #[test]
+    fn title_scales_without_covering_the_compact_audio_handle_band() {
+        for (rem, font) in [(16., 11.), (20., 13.75), (24., 16.), (32., 16.)] {
+            let range = Range {
+                start: Ticks::ZERO,
+                end: Ticks(1920),
+                grid: Ticks(120),
+                title_font: clip_title_font(px(rem)),
+            };
+            assert_eq!(range.title_font, px(font));
+            assert!(range.title_height() + CLIP_INSET * 2. + FADE_HANDLE_BAND < LANE_HEIGHT);
+        }
+    }
+
+    #[test]
     fn caption_double_tap_needs_the_same_line_page_revision_and_nearby_position() {
         let now = std::time::Instant::now();
         let first = CaptionTap {
@@ -1965,6 +2622,7 @@ mod grid_tests {
                 start: Ticks::ZERO,
                 end: Ticks(1920),
                 grid: Ticks(120),
+                title_font: clip_title_font(px(16.)),
             },
         };
         let mut next = CaptionTap {
@@ -1994,6 +2652,7 @@ mod grid_tests {
             start: Ticks(960),
             end: Ticks(1920),
             grid: Ticks(120),
+            title_font: clip_title_font(px(16.)),
         };
         let area = Bounds {
             origin: point(px(0.), px(0.)),

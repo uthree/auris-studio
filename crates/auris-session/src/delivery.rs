@@ -220,6 +220,29 @@ pub fn intro_loop_possible(project: &auris_core::project::Project) -> bool {
     crate::audition::audition_loop(project).is_some()
 }
 
+/// Output names and ordered timeline spans shared by section rendering and credit previews.
+/// Unlabelled gaps produce no files. Resolve collisions across the entire export before filtering.
+pub fn section_files(
+    project: &auris_core::Project,
+    format: auris_io::AudioExportFormat,
+) -> Vec<(auris_core::structure::SectionSpan, String)> {
+    let mut taken = HashSet::new();
+    project
+        .sections
+        .spans_in(Ticks::ZERO, project.end_tick())
+        .into_iter()
+        .map(|span| {
+            let label = if project.sections.repeats(&span.label) > 1 {
+                format!("{} {}", span.label, span.instance)
+            } else {
+                span.label.clone()
+            };
+            let name = stem_file_name(&label, format, &mut taken);
+            (span, name)
+        })
+        .collect()
+}
+
 impl RenderJob {
     /// Renders, shapes and writes one delivery file.
     ///
@@ -284,27 +307,21 @@ impl RenderJob {
     ) -> Result<Vec<SectionCut>, SessionError> {
         let project = self.project();
         let rate = options.sample_rate.unwrap_or(project.sample_rate);
-        let spans = project.sections.spans_in(Ticks::ZERO, project.end_tick());
+        let spans = section_files(project, format);
         if spans.is_empty() {
             return Err(SessionError::RenderSource(
                 "the project has no sections to export; mark them on the structure lane".into(),
             ));
         }
         let count = spans.len();
-        let mut taken = HashSet::new();
         Ok(spans
-            .iter()
+            .into_iter()
             .enumerate()
-            .map(|(index, span)| {
+            .map(|(index, (span, file_name))| {
                 let to_frames = |tick: Ticks| project.tempo_map.ticks_to_samples(tick, rate).raw();
-                let label = if project.sections.repeats(&span.label) > 1 {
-                    format!("{} {}", span.label, span.instance)
-                } else {
-                    span.label.clone()
-                };
                 SectionCut {
-                    label: span.label.clone(),
-                    file_name: stem_file_name(&label, format, &mut taken),
+                    label: span.label,
+                    file_name,
                     options: OfflineOptions {
                         include_tail: index + 1 == count,
                         sample_rate: Some(rate),

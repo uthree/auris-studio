@@ -3,6 +3,7 @@ use super::{
     Panel, PianoRoll, button, controls::history_controls, problems_ui::Problems, ui_language,
 };
 use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
+use crate::gpui_roll::palette;
 use auris_i18n::Key;
 use auris_session::lint::{LintSuppression, Severity};
 
@@ -277,7 +278,7 @@ impl PianoRoll {
                         .flex_shrink_0()
                         .min_h(px(36.))
                         .p(px(8.))
-                        .bg(rgb(0x354760))
+                        .bg(rgb(palette().raised))
                         .rounded_full()
                         .whitespace_normal()
                         .child(label)
@@ -304,9 +305,9 @@ impl PianoRoll {
         }
         let (status, kind) = ui.audio_status(report, running, error.as_deref(), hosted);
         let color = match kind {
-            super::problems_ui::AudioStatus::Failed => 0xff9393,
-            super::problems_ui::AudioStatus::Measured => 0xf0f4fa,
-            super::problems_ui::AudioStatus::Pending => 0xabb6c6,
+            super::problems_ui::AudioStatus::Failed => palette().danger,
+            super::problems_ui::AudioStatus::Measured => palette().text,
+            super::problems_ui::AudioStatus::Pending => palette().muted,
         };
         let action = if running {
             Key::Cancel
@@ -381,7 +382,7 @@ impl PianoRoll {
                         .flex_shrink_0()
                         .gap(px(4.))
                         .p(px(8.))
-                        .bg(rgb(0x272e3a))
+                        .bg(rgb(palette().surface))
                         .rounded(px(5.))
                         .child(ui.lint_suppression_label(rule))
                         .when(!rule.reason.is_empty(), |entry| {
@@ -396,9 +397,9 @@ impl PianoRoll {
         }
         for (index, d) in report.diagnostics.iter().enumerate() {
             let color = match d.severity {
-                Severity::Error => 0xff9393,
-                Severity::Warning => 0xffce72,
-                Severity::Info => 0x99ceff,
+                Severity::Error => palette().danger,
+                Severity::Warning => palette().warning,
+                Severity::Info => palette().accent_text,
             };
             let reveal = d.id();
             let mut entry = div()
@@ -408,7 +409,7 @@ impl PianoRoll {
                 .rounded(px(5.))
                 .p(px(8.))
                 .gap(px(4.))
-                .bg(rgb(0x272e3a))
+                .bg(rgb(palette().surface))
                 .child(
                     div()
                         .id(("reveal-problem", index))
@@ -420,7 +421,7 @@ impl PianoRoll {
                             row()
                                 .child(div().text_color(rgb(color)).child(ui.severity(d)))
                                 .child(ui.lint_location(d))
-                                .child(div().text_color(rgb(0x99ceff)).child("›")),
+                                .child(div().text_color(rgb(palette().accent_text)).child("›")),
                         )
                         .child(ui.message(d))
                         .on_click(cx.listener(move |view, _, _, cx| {

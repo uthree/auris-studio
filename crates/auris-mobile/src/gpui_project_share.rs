@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use std::{fs, path::Path, sync::atomic::AtomicBool, time::Duration};
 
 use crate::{
@@ -17,9 +18,20 @@ pub(super) struct ArchiveReview {
     name: String,
     copy_dir: tempfile::TempDir,
     job: auris_session::SaveJob,
-    confirming: bool,
+    checked_terms: Vec<bool>,
     connections: bool,
+    workspace_available: bool,
+    include_workspace: bool,
     notices: std::collections::BTreeMap<std::path::PathBuf, Option<String>>,
+}
+
+impl ArchiveReview {
+    fn can_include_models(&self) -> bool {
+        crate::projects::all_voice_terms_checked(
+            &self.checked_terms,
+            self.job.voice_bank_entries().len(),
+        )
+    }
 }
 
 pub(super) enum FileReport {
@@ -98,7 +110,7 @@ impl PianoRoll {
             )?),
             OpenProject::Viewed(_) => None,
         };
-        self.document_transfer = Some("Opening project…");
+        self.document_transfer = Some(Key::MobileOpeningProject);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
@@ -115,14 +127,14 @@ impl PianoRoll {
                             let entry = fs::read_dir(&directory)
                                 .map_err(|error| error.to_string())?
                                 .next()
-                                .ok_or("Android did not provide a project file")?;
+                                .ok_or(Key::MobileProjectFileMissing.get(ui_language()))?;
                             entry
                                 .map(|entry| entry.path())
                                 .map_err(|error| error.to_string())
                         })
                         .await?
                 } else {
-                    return Err("The project picker was unavailable".into());
+                    return Err(Key::MobilePickerOpenFile.get(ui_language()).into());
                 };
                 let folder = if file
                     .extension()
@@ -159,46 +171,49 @@ impl PianoRoll {
             let name = export_name(editor.document(), "auris.zip");
             let copy_dir = tempfile::tempdir()?;
             let job = editor.prepare_project_copy(copy_dir.path())?;
-            let credits = CreditDraft::archive(editor.project());
+            let credits = CreditDraft::archive(editor.project(), ui_language());
             view.audio_export.credit_status = None;
             let review = ArchiveReview {
                 credits,
                 share,
                 name,
                 copy_dir,
+                checked_terms: vec![false; job.voice_bank_entries().len()],
                 job,
                 notices: Default::default(),
-                confirming: false,
                 connections: false,
+                workspace_available: false,
+                include_workspace: false,
             };
-            if !review.job.voice_bank_entries().is_empty()
-                || !review.job.voice_connection_entries().is_empty()
-            {
-                view.document_transfer = Some(Key::MobileZipReading.get(ui_language()));
-                cx.spawn(async move |view, cx| {
-                    let review = cx
-                        .background_executor()
-                        .spawn(async move {
-                            let mut review = review;
-                            review.notices = review.job.voice_bank_notices();
-                            review
-                        })
-                        .await;
-                    let _ = view.update(cx, |v, cx| {
-                        v.document_transfer = None;
+            view.document_transfer = Some(Key::MobileZipReading);
+            cx.spawn(async move |view, cx| {
+                let review = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut review = review;
+                        review.workspace_available = review.job.has_workspace_entries();
+                        review.notices = review.job.voice_bank_notices();
+                        review
+                    })
+                    .await;
+                let _ = view.update(cx, |v, cx| {
+                    v.document_transfer = None;
+                    if review.workspace_available
+                        || review.credits.is_some()
+                        || !review.job.voice_bank_entries().is_empty()
+                        || !review.job.voice_connection_entries().is_empty()
+                    {
                         v.project_browser.archive = Some(review);
                         cx.notify();
-                    });
-                })
-                .detach();
-                return Ok(());
-            }
-            if review.credits.is_some() {
-                view.project_browser.archive = Some(review);
-                cx.notify();
-                return Ok(());
-            }
-            view.package_archive(review, false, cx)
+                    } else {
+                        v.report_project_operation(cx, |v, cx| {
+                            v.package_archive(review, false, cx)
+                        });
+                    }
+                });
+            })
+            .detach();
+            Ok(())
         });
     }
 
@@ -211,6 +226,11 @@ impl PianoRoll {
                 .min_h(px(44.))
                 .py_2()
                 .flex_shrink_0()
+        };
+        // Some Android fonts use the same missing glyph for both checkbox states.
+        let inclusion = |id, included: bool, on, off| {
+            action(id, if included { on } else { off })
+                .when(included, |row| row.bg(crate::gpui::rgb(palette().selected)))
         };
         let mut body = div()
             .id("zip-review")
@@ -235,6 +255,25 @@ impl PianoRoll {
                 )
                 .children(self.audio_export.credit_status.clone());
         }
+        if review.workspace_available {
+            body = body
+                .child(div().text_sm().child(Key::MobileZipWorkspaceHelp.get(lang)))
+                .child(
+                    inclusion(
+                        "zip-workspace",
+                        review.include_workspace,
+                        Key::MobileZipWorkspaceOn,
+                        Key::MobileZipWorkspaceOff,
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        if let Some(review) = &mut v.project_browser.archive {
+                            review.include_workspace = !review.include_workspace;
+                            review.checked_terms.fill(false);
+                            cx.notify();
+                        }
+                    })),
+                );
+        }
         let connections = review.job.voice_connection_entries();
         if !connections.is_empty() {
             body = body.child(
@@ -252,18 +291,16 @@ impl PianoRoll {
                 );
             }
             body = body.child(
-                action(
+                inclusion(
                     "zip-connections",
-                    if review.connections {
-                        Key::MobileZipConnectionOn
-                    } else {
-                        Key::MobileZipConnectionOff
-                    },
+                    review.connections,
+                    Key::MobileZipConnectionOn,
+                    Key::MobileZipConnectionOff,
                 )
                 .on_click(cx.listener(|v, _, _, cx| {
                     if let Some(review) = &mut v.project_browser.archive {
                         review.connections = !review.connections;
-                        review.confirming = false;
+                        review.checked_terms.fill(false);
                         cx.notify();
                     }
                 })),
@@ -282,7 +319,7 @@ impl PianoRoll {
             .child(Key::MobileZipVoices.get(lang))
             .child(div().text_sm().child(Key::MobileZipVoiceHelp.get(lang)));
         let mut seen = std::collections::HashSet::new();
-        for (track, voice, path) in banks {
+        for (slot, (track, voice, path)) in banks.into_iter().enumerate() {
             let entry = path.resolve(Some(Path::new(""))).unwrap_or_default();
             body = body.child(
                 div()
@@ -294,84 +331,110 @@ impl PianoRoll {
             let Some(root) = entry.parent() else {
                 continue;
             };
-            if !seen.insert(root.to_owned()) {
-                continue;
-            }
-            let mut found = false;
-            for (index, (path, text)) in review.notices.iter().enumerate() {
-                let Ok(relative) = path.strip_prefix(root) else {
-                    continue;
-                };
-                found = true;
-                let label = relative.display().to_string();
-                if text.is_some() {
-                    let path = path.clone();
-                    body = body.child(
-                        button(("voice-license", index), label.clone())
-                            .h_auto()
-                            .min_h(px(44.))
-                            .block()
-                            .py_2()
-                            .flex_shrink_0()
-                            .on_click(cx.listener(move |v, _, _, cx| {
-                                if let Some(Some(text)) = v
-                                    .project_browser
-                                    .archive
-                                    .as_ref()
-                                    .and_then(|review| review.notices.get(&path))
-                                {
-                                    v.show_voice_notice(label.clone(), text.clone(), cx);
-                                }
-                            })),
-                    );
-                } else {
+            if seen.insert(root.to_owned()) {
+                let mut found = false;
+                for (index, (path, text)) in review.notices.iter().enumerate() {
+                    let Ok(relative) = path.strip_prefix(root) else {
+                        continue;
+                    };
+                    found = true;
+                    let label = relative.display().to_string();
+                    if text.is_some() {
+                        let path = path.clone();
+                        body = body.child(
+                            button(("voice-license", index), label.clone())
+                                .h_auto()
+                                .min_h(px(44.))
+                                .block()
+                                .py_2()
+                                .flex_shrink_0()
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    if let Some(Some(text)) = v
+                                        .project_browser
+                                        .archive
+                                        .as_ref()
+                                        .and_then(|review| review.notices.get(&path))
+                                    {
+                                        v.show_voice_notice(label.clone(), text.clone(), cx);
+                                    }
+                                })),
+                        );
+                    } else {
+                        body =
+                            body.child(div().flex_shrink_0().text_sm().child(format!(
+                                "{label} — {}",
+                                Key::MobileZipUnreadable.get(lang)
+                            )));
+                    }
+                }
+                if !found {
                     body = body.child(
                         div()
                             .flex_shrink_0()
                             .text_sm()
-                            .child(format!("{label} — {}", Key::MobileZipUnreadable.get(lang))),
+                            .child(Key::MobileZipMissing.get(lang)),
                     );
                 }
             }
-            if !found {
-                body = body.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .child(Key::MobileZipMissing.get(lang)),
-                );
-            }
-        }
-        let confirmed = review.confirming;
-        div().flex().flex_col().flex_1().min_h_0().child(
-            body.child(
-                action("zip-references", Key::MobileZipReferences)
-                    .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
-            )
-            .child(
-                action(
-                    "zip-include",
-                    if review.confirming {
-                        Key::MobileZipInclude
-                    } else {
-                        Key::MobileZipReview
-                    },
-                )
-                .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Some(review) = &mut v.project_browser.archive {
-                        if confirmed && review.confirming {
-                            v.finish_archive_review(true, cx);
-                        } else {
-                            review.confirming = true;
+            let checked = review.checked_terms[slot];
+            let key = if checked {
+                Key::MobileZipReviewed
+            } else {
+                Key::MobileZipReview
+            };
+            body = body.child(
+                button(("zip-terms", slot), key.get(lang))
+                    .h_auto()
+                    .block()
+                    .min_h(px(44.))
+                    .py_2()
+                    .flex_shrink_0()
+                    .when(checked, |row| row.bg(crate::gpui::rgb(palette().selected)))
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        if let Some(flag) = v
+                            .project_browser
+                            .archive
+                            .as_mut()
+                            .and_then(|review| review.checked_terms.get_mut(slot))
+                        {
+                            *flag = !*flag;
                             cx.notify();
                         }
-                    }
-                })),
-            ),
-        )
+                    })),
+            );
+        }
+        body = body.child(
+            action("zip-references", Key::MobileZipReferences)
+                .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
+        );
+        if review.can_include_models() {
+            body = body.child(
+                action("zip-include", Key::MobileZipInclude)
+                    .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(true, cx))),
+            );
+        } else {
+            let remaining = review.checked_terms.iter().filter(|flag| !**flag).count();
+            body = body.child(
+                div().text_sm().flex_shrink_0().child(
+                    Key::MobileZipTermsRemaining
+                        .get(lang)
+                        .replace("{count}", &remaining.to_string()),
+                ),
+            );
+        }
+        div().flex().flex_col().flex_1().min_h_0().child(body)
     }
 
     fn finish_archive_review(&mut self, include: bool, cx: &mut Context<Self>) {
+        if include
+            && !self
+                .project_browser
+                .archive
+                .as_ref()
+                .is_some_and(ArchiveReview::can_include_models)
+        {
+            return;
+        }
         if let Some(review) = self.project_browser.archive.take() {
             self.report_project_operation(cx, |v, cx| v.package_archive(review, include, cx));
         }
@@ -389,8 +452,15 @@ impl PianoRoll {
             copy_dir,
             job,
             connections,
+            include_workspace,
             ..
         } = review;
+        // Apply the exclusion even if the workspace was empty at review time.
+        let job = if include_workspace {
+            job
+        } else {
+            job.without_workspace()
+        };
         let job = if connections {
             job
         } else {
@@ -409,7 +479,10 @@ impl PianoRoll {
                     job.write_copy_without_voice_banks(&cancelled)
                 }
                 .map_err(|error| error.to_string())?
-                .ok_or("Project export was cancelled")?;
+                .ok_or(
+                    auris_i18n::Key::MobileProjectExportCancelled
+                        .get(crate::gpui_roll::ui_language()),
+                )?;
                 let folder = saved.document.parent().ok_or(
                     auris_i18n::Key::MobileNoProjectFolder.get(crate::gpui_roll::ui_language()),
                 )?;
@@ -444,7 +517,7 @@ impl PianoRoll {
         let job = editor
             .session()
             .begin_singer_frames_export(track, &staging.path().join("singer.frames.json"))?;
-        self.document_transfer = Some(Key::DialogExportFrames.get(lang));
+        self.document_transfer = Some(Key::DialogExportFrames);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: Result<Option<String>> = async {
@@ -480,12 +553,70 @@ impl PianoRoll {
         Ok(())
     }
 
+    pub(crate) fn save_original_reference(
+        &mut self,
+        serial: u64,
+        name: String,
+        copy: impl FnOnce(&Path) -> std::result::Result<(), String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.document_transfer.is_some() {
+            return;
+        }
+        let mime = crate::workspace_files::file_mime(&name);
+        let result = crate::workspace_files::child("", &name)
+            .map_err(Into::into)
+            .and_then(|name| {
+                self.start_file_export_with_result(
+                    name,
+                    mime,
+                    false,
+                    move |target| {
+                        copy(target)?;
+                        Ok(FileReport::Workspace)
+                    },
+                    move |view, completed, cx| {
+                        view.finish_media_transfer(completed, cx);
+                        let notice = view.message.take().map(|message| message.to_string());
+                        view.show_reference_save_result(serial, notice);
+                    },
+                    cx,
+                )
+            });
+        match result {
+            Ok(()) => self.document_transfer = Some(Key::MobileSaveOriginalAudio),
+            Err(error) => {
+                self.show_reference_save_result(serial, Some(super::failure_text(error.as_ref())))
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn start_file_export(
         &mut self,
         name: String,
         mime_type: &'static str,
         share: bool,
         write: impl FnOnce(&Path) -> std::result::Result<FileReport, String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        self.start_file_export_with_result(
+            name,
+            mime_type,
+            share,
+            write,
+            Self::finish_media_transfer,
+            cx,
+        )
+    }
+
+    fn start_file_export_with_result(
+        &mut self,
+        name: String,
+        mime_type: &'static str,
+        share: bool,
+        write: impl FnOnce(&Path) -> std::result::Result<FileReport, String> + Send + 'static,
+        finish: impl FnOnce(&mut Self, Result<Option<String>>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let staging = if share {
@@ -495,9 +626,9 @@ impl PianoRoll {
         };
         let destination = staging.path().join(&name);
         self.document_transfer = Some(match mime_type {
-            ZIP => Key::MobileExportZip.get(ui_language()),
-            "video/mp4" => Key::VideoExportTitle.get(ui_language()),
-            _ => Key::CmdExportWav.get(ui_language()),
+            ZIP => Key::MobileExportZip,
+            "video/mp4" => Key::VideoExportTitle,
+            _ => Key::CmdExportWav,
         });
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
@@ -516,7 +647,7 @@ impl PianoRoll {
                 }
             }
             .await;
-            let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
+            let _ = view.update(cx, |view, cx| finish(view, completed, cx));
         })
         .detach();
         Ok(())

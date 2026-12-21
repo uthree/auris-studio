@@ -1,6 +1,7 @@
 //! Detached agent scores use the song roll's geometry, painter and edit previews.
 use super::*;
 use crate::agent_midi::{Draft, PAGE};
+use crate::gpui_roll::palette;
 use auris_session::prelude::midi_name;
 
 fn preview(drag: NoteDrag, grid: Grid<'_>, index: usize) -> Option<RollNote> {
@@ -143,7 +144,7 @@ impl PianoRoll {
                         {
                             let tint = Hsla {
                                 a: 0.24,
-                                ..rgb(0x52c9bc).into()
+                                ..rgb(palette().accent).into()
                             };
                             window.paint_quad(fill(band_bounds(g.origin, g.current), tint));
                         }
@@ -390,7 +391,11 @@ impl PianoRoll {
                     ))
                     .child(
                         button("reference-velocity", Key::ToolVelocity.get(lang))
-                            .bg(rgb(if d.velocity { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if d.velocity {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if let Some(d) = &mut view.agent.midi {
                                     d.drag = None;

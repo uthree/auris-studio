@@ -1,4 +1,5 @@
 use super::ui_language;
+use crate::gpui_roll::palette;
 use auris_i18n::Key;
 
 fn t(key: Key) -> &'static str {
@@ -272,9 +273,9 @@ fn option_buttons<T: Copy + PartialEq + 'static, L: Into<crate::gpui::SharedStri
                 .map(|(index, (value, text))| {
                     button(index, text)
                         .bg(rgb(if current == Some(value) {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| select(view, value, cx)))
                 }),
@@ -343,11 +344,11 @@ fn dial_row(
             dial_text(dial, recipe).into(),
             SliderLook {
                 radius: px(5.),
-                background: rgb(0x242b38).into(),
-                border: rgb(0x3c4659).into(),
-                edge: rgb(0x64728b).into(),
-                accent: rgb(0x52c9bc).into(),
-                ink: rgb(0xe0e8f5).into(),
+                background: rgb(palette().sunken).into(),
+                border: rgb(palette().border).into(),
+                edge: rgb(palette().border).into(),
+                accent: rgb(palette().accent).into(),
+                ink: rgb(palette().text).into(),
             },
         ));
     let slider = pointer_input(slider, cx, move |view, area, phase, position, cx| {
@@ -613,7 +614,7 @@ fn rhythm_grid(editor: &Editor, id: ClipId, page: usize, cx: &Context<PianoRoll>
                 .when(voice.editable, |r| {
                     r.child(
                         button(("rhythm-auto", index), t(Key::PartRhythmAuto))
-                            .when(voice.automatic, |b| b.bg(rgb(0x26635f)))
+                            .when(voice.automatic, |b| b.bg(rgb(palette().selected)))
                             .on_click(action(None)),
                     )
                 })
@@ -632,11 +633,11 @@ fn rhythm_grid(editor: &Editor, id: ClipId, page: usize, cx: &Context<PianoRoll>
             .rounded_none()
             .border_1()
             .border_color(rgb(if step % grid.steps_per_beat == 0 {
-                0xa2b4cd
+                palette().muted
             } else {
-                0x40516a
+                palette().soft
             }))
-            .when(active, |b| b.bg(rgb(0x26635f)))
+            .when(active, |b| b.bg(rgb(palette().selected)))
             .when(voice.editable, |b| b.on_click(action(Some(step))))
             .when(!voice.editable, |b| b.opacity(0.6))
         })));

@@ -1,3 +1,4 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::{Key, messages};
 use auris_session::prelude::{ClipId, FadeCurve};
@@ -145,7 +146,7 @@ impl PianoRoll {
         let form = self.clip_processor.as_ref()?;
         let body = processor_view(form, ui_language(), |action, label, selected| {
             button(action.id(), label)
-                .when(selected, |button| button.bg(rgb(0x26635f)))
+                .when(selected, |button| button.bg(rgb(palette().selected)))
                 .on_click(cx.listener(move |view, _, _, cx| view.handle_clip_process(action, cx)))
                 .into_any_element()
         });
@@ -159,7 +160,7 @@ impl PianoRoll {
                 .gap(px(8.))
                 .p(px(14.))
                 .rounded(px(8.))
-                .bg(rgb(0x212734))
+                .bg(rgb(palette().background))
                 .child(Key::ClipProcessTitle.get(ui_language()))
                 .child(body),
         )
@@ -256,7 +257,11 @@ fn fade_choices(
                             };
                             button((key, index), checked_label(label, selected))
                                 .min_w(px(132.))
-                                .bg(rgb(if selected { 0x26635f } else { 0x354760 }))
+                                .bg(rgb(if selected {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                }))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.edit(
                                         |editor| editor.set_audio_clip_option(id, option),

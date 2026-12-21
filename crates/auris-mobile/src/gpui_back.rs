@@ -27,6 +27,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_commitBack(
 enum Action {
     Singer(super::singer::BackTarget),
     Agent(crate::gpui_agent::BackTarget),
+    TrackInput,
     Tuning,
     Progression,
     Take,
@@ -38,6 +39,7 @@ enum Action {
     Video,
     Processor,
     Projects,
+    ResumeEditor,
     About,
     License,
     GraphMenu,
@@ -153,7 +155,10 @@ impl PianoRoll {
             if self.workshop.open {
                 return Some(Action::Workshop);
             }
-            return self.project_browser.open.then_some(Action::Projects);
+            if self.project_browser.open {
+                return Some(Action::Projects);
+            }
+            return self.startup_from_editor.then_some(Action::ResumeEditor);
         }
         if self.project_browser.recent.is_some() {
             return Some(Action::Projects);
@@ -185,6 +190,7 @@ impl PianoRoll {
                 Action::GraphMenu
             }
             _ if self.parameter_choice.is_some() => Action::Choice,
+            Panel::Tracks if self.arrangement.input_picker.is_some() => Action::TrackInput,
             Panel::Sound => self
                 .singer_back_target()
                 .map(Action::Singer)
@@ -235,6 +241,7 @@ impl PianoRoll {
                 return self.workspace_back(cx);
             }
             Action::Projects => return self.close_projects(cx),
+            Action::ResumeEditor => return self.resume_editor(cx),
             Action::GraphMenu => {
                 if let Some(flow) = &mut self.signal_flow {
                     flow.close_menu();
@@ -248,6 +255,7 @@ impl PianoRoll {
             Action::CurveMenu => self.curve_lane.menu = false,
             Action::Events => self.event_list.open = false,
             Action::Curve => self.curve_lane = Default::default(),
+            Action::TrackInput => self.arrangement.input_picker = None,
             Action::Tuning => self.arrangement.tuning_open = false,
             Action::Progression => self.arrangement.progression_at = None,
             Action::Panel(panel) => return self.show_panel(panel, cx),

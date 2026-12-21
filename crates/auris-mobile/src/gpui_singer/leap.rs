@@ -1,5 +1,6 @@
 //! Configure a private copy of an Android document tree before adding it to the voice shelf.
 use super::*;
+use crate::gpui_roll::palette;
 use auris_session::{
     LeapSingerSetup, check_leapsinger_setup, read_leapsinger_setup, write_leapsinger_manifest,
 };
@@ -152,7 +153,7 @@ impl Form {
                     button(("leap-file", index), path.display().to_string())
                         .h_auto()
                         .min_h(px(44.))
-                        .when(value == path, |b| b.bg(gpui::rgb(0x246562)))
+                        .when(value == path, |b| b.bg(gpui::rgb(palette().selected)))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             v.change_leap(cx, |setup| {
                                 let target = match field {
@@ -181,7 +182,9 @@ impl Form {
                     .into_iter()
                     .map(|(variant, label)| {
                         button(("leap-variant", variant as usize), label.get(lang))
-                            .when(m.variant == variant, |b| b.bg(gpui::rgb(0x246562)))
+                            .when(m.variant == variant, |b| {
+                                b.bg(gpui::rgb(palette().selected))
+                            })
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.change_leap(cx, |setup| {
                                     singer_labels::select_variant(&mut setup.manifest, variant);
@@ -202,7 +205,7 @@ impl Form {
                         .filter(|hop| singer_labels::supports_hop(m.variant, *hop))
                         .map(|hop| {
                             button(("leap-hop", hop as usize), hop.to_string())
-                                .when(m.hop_size == hop, |b| b.bg(gpui::rgb(0x246562)))
+                                .when(m.hop_size == hop, |b| b.bg(gpui::rgb(palette().selected)))
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     v.change_leap(cx, |setup| setup.manifest.hop_size = hop)
                                 }))
@@ -265,7 +268,7 @@ impl PianoRoll {
             Key::VoiceSetupTestingSynthesis
         };
         form.pending = Some(key);
-        self.document_transfer = Some(key.get(ui_language()));
+        self.document_transfer = Some(key);
         let staging = Arc::clone(&form.staging);
         let shelf = form.shelf.clone();
         let setup = form.setup.clone();

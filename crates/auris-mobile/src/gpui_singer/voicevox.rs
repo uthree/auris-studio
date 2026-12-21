@@ -1,5 +1,6 @@
 //! VOICEVOX shelf registration, named styles, and confirmation of remote synthesis.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::sync::Arc;
 
@@ -234,7 +235,7 @@ impl Setup {
                     |style, active| {
                         let style = style.clone();
                         button(("voicevox-setup-style", style.id as usize), style.label())
-                            .when(active, |row| row.bg(crate::gpui::rgb(0x2563ab)))
+                            .when(active, |row| row.bg(crate::gpui::rgb(palette().selected)))
                             .min_h(px(44.))
                             .mb(px(4.))
                             .flex_shrink_0()
@@ -368,7 +369,7 @@ impl Styles {
                             button(("voicevox-track-style", index), choice.name.clone())
                                 .when(
                                     super::singer_labels::style_selected(choice, &connection),
-                                    |row| row.bg(crate::gpui::rgb(0x246562)),
+                                    |row| row.bg(crate::gpui::rgb(palette().selected)),
                                 )
                                 .flex_shrink_0()
                                 .on_click(cx.listener(move |view, _, _, cx| {

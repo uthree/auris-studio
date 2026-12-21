@@ -208,7 +208,9 @@ pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> 
             .and_then(|v| v.z())
             .map_err(|e| e.to_string())?;
         if !copied {
-            return Err("Could not copy text to the clipboard".into());
+            return Err(auris_i18n::Key::MobileCopyTextFailed
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         Ok(())
     })
@@ -340,7 +342,9 @@ fn android_main(app: android_activity::AndroidApp) {
             // would otherwise reject along with links supplied by the document itself.
             let root = app
                 .internal_data_path()
-                .ok_or("App storage is unavailable")?
+                .ok_or(
+                    auris_i18n::Key::MobileStorageUnavailable.get(crate::gpui_roll::ui_language()),
+                )?
                 .canonicalize()?;
             let cache = path_provider::cache_directory()?;
             std::fs::create_dir_all(&cache)?;
@@ -369,11 +373,6 @@ fn android_main(app: android_activity::AndroidApp) {
             options.autosave = true;
             options.autosave_interval = Duration::from_secs(3);
             options.recovery_directory = Some(root.join("Recovery"));
-            options.bundled_clap_files =
-                ProjectLibrary::imported_clap_files(&root).unwrap_or_else(|error| {
-                    log::warn!("could not list the imported CLAP libraries: {error}");
-                    Vec::new()
-                });
             match native_library_directory() {
                 Ok(directory) => {
                     auris_session::configure_probe_worker(directory.join("libauris_drum_probe.so"));
@@ -435,7 +434,37 @@ fn bundled_vst3_files(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
     Ok(plugins)
 }
 
-// Keep the latest size even when Android publishes it before GPUI opens a window.
+// Android can publish configuration before GPUI opens a window.
+static DARK_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub(crate) fn palette() -> crate::glass_palette::GlassPalette {
+    crate::glass_palette::GlassPalette::new(DARK_MODE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_composerColors<'local>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    dark: ::jni::sys::jboolean,
+) -> ::jni::sys::jintArray {
+    let p = crate::glass_palette::GlassPalette::new(dark);
+    let colors = [
+        p.background,
+        p.text,
+        p.muted,
+        p.raised,
+        p.accent,
+        p.on_accent,
+    ]
+    .map(|color| (0xff000000 | color) as i32);
+    env.with_env(|env| -> ::jni::errors::Result<_> {
+        let array = env.new_int_array(colors.len())?;
+        array.set_region(env, 0, &colors)?;
+        Ok(array.into_raw())
+    })
+    .resolve::<::jni::errors::ThrowRuntimeExAndDefault>()
+}
+
 static BODY_SIZE: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(16.0f32.to_bits());
 static TEXT_CHANGES: std::sync::LazyLock<(async_channel::Sender<()>, async_channel::Receiver<()>)> =
@@ -447,6 +476,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextConfigura
     _class: ::jni::objects::JClass<'local>,
     size: f32,
     tag: JString<'local>,
+    dark: ::jni::sys::jboolean,
 ) {
     // Java publishes the Activity locale before NativeActivity starts GPUI and on resume.
     let language_changed = env
@@ -457,7 +487,8 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextConfigura
     let size_changed = size.is_finite()
         && size > 0.
         && BODY_SIZE.swap(size.to_bits(), std::sync::atomic::Ordering::Relaxed) != size.to_bits();
-    if size_changed || language_changed {
+    let appearance_changed = DARK_MODE.swap(dark, std::sync::atomic::Ordering::Relaxed) != dark;
+    if size_changed || language_changed || appearance_changed {
         let _ = TEXT_CHANGES.0.try_send(());
     }
 }

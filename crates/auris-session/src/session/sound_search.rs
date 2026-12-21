@@ -992,6 +992,12 @@ impl Session {
             digest.update(reference.byte_size.to_le_bytes());
             digest.update([u8::from(self.soundfont_is_loaded(reference.id))]);
         }
+        // A successful import must invalidate an already cached search, even for a live song.
+        for (info, file) in self.hosted.bundled_instruments() {
+            hash_scope_part(&mut digest, "registered-clap");
+            hash_scope_part(&mut digest, &info.clap_id);
+            hash_scope_part(&mut digest, &lexical_path_identity(file));
+        }
         let mut paths = extra_paths
             .iter()
             // Extra roots may name disconnected or network volumes. Their lexical identity is
@@ -1006,7 +1012,7 @@ impl Session {
         hex::encode(digest.finalize())
     }
 
-    /// Search only built-ins, factory sounds and already loaded SoundFonts.
+    /// Search built-ins, factory sounds, loaded SoundFonts and registered CLAP instruments.
     /// Keep a distinct cache and handle scope from provider scans and user
     /// patches, which may reference arbitrary external plugins or assets.
     pub fn portable_sound_library_job(&self) -> SoundLibraryJob {
@@ -1086,6 +1092,24 @@ impl Session {
                 ),
             );
         }
+        // Imported instruments are already open. Never scan storage or load a provider here.
+        for (info, file) in self.hosted.bundled_instruments() {
+            if !budget.push_sound(
+                &mut sounds,
+                Sound::new(
+                    info.name.clone(),
+                    format!("CLAP / {}", info.vendor),
+                    format!("{} {}", info.clap_id, info.description),
+                    Source::Clap {
+                        file: file.clone(),
+                        id: info.clap_id.clone(),
+                        preset: None,
+                    },
+                ),
+            ) {
+                break;
+            }
+        }
         let mut font_paths = Vec::new();
         let font_errors = self
             .soundfonts()
@@ -1142,7 +1166,9 @@ impl Session {
             font_paths,
             font_errors,
             extra_paths: extra_paths.to_vec(),
-            scan_plugins: true,
+            // Workshop sessions use registered instruments. Keep explicit provider
+            // scans for the timbre map and the normal desktop search paths.
+            scan_plugins: !cfg!(target_os = "android") || !extra_paths.is_empty(),
             native_snapshot: None,
             // A unit test must never read the developer's own library.
             user_sounds: (!cfg!(test)).then(crate::SoundBook::path),
@@ -1179,7 +1205,27 @@ impl Session {
                     .into(),
             );
         }
-        self.adopt_library_source(track, &source.name, &source.source)?;
+        // Unstamped CLAP entries refer only to the session's registered libraries.
+        // Use the same host as manual selection, never a path supplied by the model.
+        if let Source::Clap {
+            id,
+            file,
+            preset: None,
+        } = &source.source
+            && source.stamp.is_empty()
+        {
+            if !self
+                .hosted
+                .bundled_instruments()
+                .any(|(info, path)| &info.clap_id == id && path == file)
+            {
+                return Err("The imported instrument is no longer available".into());
+            }
+            self.set_bundled_clap_instrument(track, id)
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.adopt_library_source(track, &source.name, &source.source)?;
+        }
         self.adopt_source_drum_map(track).map_err(|e| e.to_string())
     }
 
@@ -1986,7 +2032,9 @@ fn measurable(sound: &Sound) -> bool {
             !auris_synth::is_drum_kit(&sound.instrument_id)
                 && sound.soundfont.as_ref().is_none_or(|font| font.bank != 128)
         }
-        Source::Clap { .. } | Source::Vst3 { .. } => true,
+        // Imported instruments have no isolated measurement worker.
+        Source::Clap { .. } => !sound.stamp.is_empty(),
+        Source::Vst3 { .. } => true,
     }
 }
 
@@ -4086,6 +4134,68 @@ mod tests {
                 .unwrap_err()
                 .contains("expired")
         );
+    }
+
+    #[test]
+    fn registered_clap_is_searchable_after_import_and_selectable_in_another_session() {
+        use auris_clap::testkit::{TONE_ID, fixture_library, instrument_library};
+        let _serial = serial_test();
+        let scratch = Scratch::new("registered-clap");
+        let file = scratch.join("tone.so");
+        let effect = scratch.join("effect.clap");
+        let request = SoundSearch {
+            filter: SoundFilter {
+                source: Some(SoundSource::Clap),
+                library: None,
+            },
+            limit: 10,
+            ..Default::default()
+        };
+        let search = |job: SoundLibraryJob| {
+            serde_json::from_str::<serde_json::Value>(&job.run(request.clone(), false).unwrap())
+                .unwrap()
+        };
+        for portable in [true, false] {
+            let mut song = session();
+            let track = song.add_default_instrument_track("Imported").unwrap();
+            assert_eq!(search(song.portable_sound_library_job())["total"], 0);
+            song.hosted
+                .insert_library(file.clone(), instrument_library());
+            song.hosted
+                .insert_library(effect.clone(), fixture_library());
+            if portable {
+                song.register_clap_library(&file, || Ok(())).unwrap();
+                song.register_clap_library(&effect, || Ok(())).unwrap();
+            } else {
+                song.hosted.load_bundled(&[file.clone(), effect.clone()]);
+            }
+            let job = if portable {
+                song.portable_sound_library_job()
+            } else {
+                isolated_job(&song)
+            };
+            let result = search(job);
+            assert_eq!(result["total"], 1);
+            let sound = &result["sounds"][0];
+            assert_eq!(sound["library"], 0);
+            assert_eq!(result["libraries"][0]["source"], "clap");
+            let id = sound["id"].as_str().unwrap();
+            if portable {
+                assert!(song.portable_sound_label(id).is_ok());
+            }
+            assert!(!result.to_string().contains("tone.so"));
+            song.use_library_sound(track, id, &[]).unwrap();
+            assert_eq!(
+                song.project
+                    .track(track)
+                    .unwrap()
+                    .kind
+                    .as_instrument()
+                    .unwrap()
+                    .instrument_id,
+                format!("clap:{TONE_ID}")
+            );
+        }
     }
 
     #[test]

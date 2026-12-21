@@ -13,6 +13,7 @@ use super::{
 };
 use crate::gpui::{Context, Div, Stateful, Task, div, prelude::*, px, rgb};
 use crate::gpui_agent::attachment_preview::audio_slider;
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_agent::workshop::{Command, CompositionProgress, Snapshot, Workshop};
 use auris_i18n::Key;
@@ -417,7 +418,7 @@ fn workshop_waveform(
         .flex_shrink_0()
         .rounded(px(4.))
         .overflow_hidden()
-        .bg(rgb(0x171b24))
+        .bg(rgb(palette().background))
         .child(
             canvas(
                 |_, _, _| (),
@@ -432,12 +433,16 @@ fn workshop_waveform(
                         let top = bounds.origin.y + (bounds.size.height - height) * 0.5;
                         window.paint_quad(fill(
                             Bounds::new(point(left, top), size(step.max(px(1.)), height)),
-                            rgb(if left < x { 0x5dd2bf } else { 0x7994b2 }),
+                            rgb(if left < x {
+                                palette().accent
+                            } else {
+                                palette().border
+                            }),
                         ));
                     }
                     window.paint_quad(fill(
                         Bounds::new(point(x, bounds.origin.y), size(px(1.), bounds.size.height)),
-                        rgb(0xffcc70),
+                        rgb(palette().warning),
                     ));
                 },
             )
@@ -616,7 +621,11 @@ impl PianoRoll {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .bg(rgb(if current { 0x26635f } else { 0x354760 }))
+                                .bg(rgb(if current {
+                                    palette().selected
+                                } else {
+                                    palette().raised
+                                }))
                                 .child(div().min_w_0().text_sm().truncate().child(label))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.workshop.players.entry(id).or_default().seek(start);
@@ -637,8 +646,8 @@ impl PianoRoll {
                         |c| rgb(c & 0xffffff).into(),
                         |slot| crate::gpui::hsla((slot as f32 * 0.618034).fract(), 0.65, 0.63, 1.),
                     ),
-                    rgb(0xffcc70).into(),
-                    rgb(0x171b24).into(),
+                    rgb(palette().warning).into(),
+                    rgb(palette().background).into(),
                 )
                 .map(|view| view.flex_shrink_0()),
             )
@@ -883,7 +892,7 @@ impl PianoRoll {
                     .min_h(px(44.))
                     .block()
                     .py_2()
-                    .when(i == *chosen, |b| b.bg(rgb(0x23645f)))
+                    .when(i == *chosen, |b| b.bg(rgb(palette().selected)))
                     .when(!busy, |b| {
                         b.on_click(cx.listener(move |v, _, _, cx| {
                             if let Some(Correction {
@@ -972,7 +981,7 @@ impl PianoRoll {
             div()
                 .w_full()
                 .flex_shrink_0()
-                .text_color(rgb(0xa7d8ff))
+                .text_color(rgb(palette().accent_text))
                 .child(t(key))
         };
         let Some(s) = &state.snapshot else {
@@ -1179,14 +1188,14 @@ impl PianoRoll {
                     |key| {
                         div()
                             .text_size(crate::gpui::rems(13. / 16.))
-                            .text_color(rgb(0xc1ccdf))
+                            .text_color(rgb(palette().muted))
                             .child(t(key))
                     },
                 )
                 .flex_shrink_0()
                 .p(px(10.))
                 .rounded(px(10.))
-                .bg(rgb(0x29354a)),
+                .bg(rgb(palette().surface)),
             );
         }
         if idle && !doc.rounds.is_empty() {
@@ -1294,7 +1303,7 @@ impl PianoRoll {
                         .child(
                             button("clear-memory", t(Key::WorkshopForget))
                                 .min_h(px(44.))
-                                .when(confirming, |b| b.bg(rgb(0x913939)))
+                                .when(confirming, |b| b.bg(rgb(palette().danger_soft())))
                                 .on_click(cx.listener(move |v, _, _, cx| {
                                     if confirming
                                         && v.workshop.confirm_forget
@@ -1382,7 +1391,7 @@ impl PianoRoll {
             body = body.child(
                 row().child(
                     button("toggle-workshop-archive", t(Key::WorkshopArchivedThreads))
-                        .when(state.archived, |b| b.bg(rgb(0x23645f)))
+                        .when(state.archived, |b| b.bg(rgb(palette().selected)))
                         .on_click(cx.listener(|v, _, _, cx| {
                             v.workshop.archived = !v.workshop.archived;
                             v.workshop.menu = None;
@@ -1400,7 +1409,7 @@ impl PianoRoll {
             let active = id == doc.thread_id;
             let mut item = button(("workshop-thread", i), title);
             if active {
-                item = item.bg(rgb(0x23645f));
+                item = item.bg(rgb(palette().selected));
             } else if !pending {
                 item = item.on_click(cx.listener(move |v, _, _, cx| {
                     v.stop_workshop_audio();
@@ -1565,7 +1574,11 @@ impl PianoRoll {
                 div()
                     .flex_shrink_0()
                     .p(px(6.))
-                    .bg(rgb(if message.user { 0x243e45 } else { 0x29354a }))
+                    .bg(rgb(if message.user {
+                        palette().soft
+                    } else {
+                        palette().surface
+                    }))
                     .child(crate::agent_messages::workshop_message(
                         ("song-workshop-message", index),
                         message.user,
@@ -1641,7 +1654,7 @@ impl PianoRoll {
                 .gap(px(5.))
                 .flex_shrink_0()
                 .p(px(7.))
-                .bg(rgb(0x29354a));
+                .bg(rgb(palette().surface));
             let draft = !s.candidates.contains_key(&id) && s.previews.contains_key(&id);
             let badges = candidate_badges(s, candidate, draft, px(5.), |badge| {
                 let accent = matches!(badge, CandidateBadge::Selected | CandidateBadge::Generating);
@@ -1670,7 +1683,11 @@ impl PianoRoll {
                     .rounded(px(4.))
                     .px(px(6.))
                     .py(px(3.))
-                    .bg(rgb(if accent { 0x26635f } else { 0x354760 }))
+                    .bg(rgb(if accent {
+                        palette().selected
+                    } else {
+                        palette().raised
+                    }))
                     .child(label)
             });
             card = card.children(candidate_header(
@@ -1678,7 +1695,7 @@ impl PianoRoll {
                 candidate,
                 badges,
                 px(5.),
-                rgb(0xb7c7dd).into(),
+                rgb(palette().muted).into(),
                 |field, row| {
                     let (copy_id, _, text) = field.content(candidate);
                     let thread = doc.thread_id.clone();
@@ -1693,7 +1710,7 @@ impl PianoRoll {
                         .flex_1()
                         .min_w_0()
                         .when(field == CandidateField::Concept, |d| {
-                            d.text_sm().text_color(rgb(0xb7c7dd))
+                            d.text_sm().text_color(rgb(palette().muted))
                         })
                         .child(value.clone());
                     row.flex_shrink_0().child(content).child(
@@ -1704,7 +1721,11 @@ impl PianoRoll {
                                 crate::gpui::svg()
                                     .data(copy_icon(copied))
                                     .size(px(20.))
-                                    .text_color(rgb(if copied { 0x80ebbe } else { 0xffffff })),
+                                    .text_color(rgb(if copied {
+                                        palette().success
+                                    } else {
+                                        palette().text
+                                    })),
                             )
                             .flex_shrink_0()
                             .on_click(cx.listener(move |view, _, _, cx| {
@@ -1735,7 +1756,11 @@ impl PianoRoll {
             ));
             let running = s.progress.contains_key(&id);
             if let Some(label) = candidate_activity(s, id, |key| t(key)) {
-                card = card.child(div().text_color(rgb(0xa7d8ff)).child(label.to_owned()));
+                card = card.child(
+                    div()
+                        .text_color(rgb(palette().accent_text))
+                        .child(label.to_owned()),
+                );
             } else if let Some(error) = &candidate.error {
                 card = card.child(crate::agent_errors::agent_error_text(
                     error,
@@ -1748,7 +1773,7 @@ impl PianoRoll {
                 candidate,
                 ui_language(),
                 px(6.),
-                |part| div().text_sm().text_color(rgb(0xb7c7dd)).child(part),
+                |part| div().text_sm().text_color(rgb(palette().muted)).child(part),
             ) {
                 let key = (doc.thread_id.clone(), id);
                 let expanded = state.timing_help.as_ref() == Some(&key);
@@ -1757,11 +1782,11 @@ impl PianoRoll {
                         row.id(("song-timing", id as usize))
                             .items_center()
                             .min_h(px(44.))
-                            .child(div().text_color(rgb(0xa7d8ff)).child(if expanded {
-                                "−"
-                            } else {
-                                "?"
-                            }))
+                            .child(
+                                div()
+                                    .text_color(rgb(palette().accent_text))
+                                    .child(if expanded { "−" } else { "?" }),
+                            )
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 v.workshop.timing_help = (!expanded).then(|| key.clone());
                                 cx.notify();
@@ -1771,7 +1796,7 @@ impl PianoRoll {
                         card.child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(0xb7c7dd))
+                                .text_color(rgb(palette().muted))
                                 .child(t(Key::WorkshopTimingTip)),
                         )
                     });
@@ -1783,7 +1808,7 @@ impl PianoRoll {
                 let (total, label) = tool_summary(candidate, t);
                 card = card.child(
                     super::disclosure_button(("song-tools-toggle", id as usize), label, opened)
-                        .when(total.failed > 0, |d| d.text_color(rgb(0xffafa2)))
+                        .when(total.failed > 0, |d| d.text_color(rgb(palette().danger)))
                         .on_click(cx.listener(move |v, _, _, cx| {
                             let expanded = &mut v.workshop.expanded_tools;
                             if !expanded.remove(&key) {
@@ -1812,11 +1837,13 @@ impl PianoRoll {
                                     .flex_col()
                                     .child(name.to_owned())
                                     .when_some(time, |row, label| {
-                                        row.child(div().text_color(rgb(0xb7c7dd)).child(label))
+                                        row.child(
+                                            div().text_color(rgb(palette().muted)).child(label),
+                                        )
                                     })
                                     .child(
                                         div()
-                                            .text_color(rgb(0xb7c7dd))
+                                            .text_color(rgb(palette().muted))
                                             .child(tool_counts(template, usage)),
                                     )
                             },
@@ -1832,7 +1859,12 @@ impl PianoRoll {
                 t(Key::WorkshopRecoveryCount),
             );
             if let Some(count) = count {
-                card = card.child(div().text_sm().text_color(rgb(0xb7c7dd)).child(count));
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette().muted))
+                        .child(count),
+                );
             }
             if exhausted {
                 card = card.child(div().text_sm().child(t(Key::WorkshopRecoveryLimit)));
@@ -1853,7 +1885,7 @@ impl PianoRoll {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(0xb7c7dd))
+                                .text_color(rgb(palette().muted))
                                 .child(t(Key::WorkshopCandidateLyrics)),
                         )
                         .child(lyrics);
@@ -2084,11 +2116,16 @@ impl PianoRoll {
             );
             let buttons = super::workshop_ui::candidate_actions(px(6.), select, open, retry, save);
             if controls.open && !self.startup_open {
-                card = card.child(div().text_sm().text_color(rgb(0xb7c7dd)).child(format!(
-                    "{} · {}",
-                    t(Key::WorkshopOpenEditor),
-                    t(Key::AgentApprovalReplaces)
-                )));
+                card = card.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(palette().muted))
+                        .child(format!(
+                            "{} · {}",
+                            t(Key::WorkshopOpenEditor),
+                            t(Key::AgentApprovalReplaces)
+                        )),
+                );
             }
             body = body.child(card.child(buttons));
         }

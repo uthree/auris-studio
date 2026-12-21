@@ -1,4 +1,5 @@
 use super::*;
+use crate::gpui_roll::palette;
 use crate::{
     agent_midi::{Action, Draft, STEP},
     gpui::Div,
@@ -227,7 +228,11 @@ impl PianoRoll {
                 row()
                     .child(
                         button("melody-select", Key::AgentSelectNotes.get(lang))
-                            .bg(rgb(if d.selecting { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if d.selecting {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if let Some(d) = &mut view.agent.midi {
                                     d.drag = None;

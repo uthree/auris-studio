@@ -1,5 +1,6 @@
 //! The desktop voice finder in a single scrolling singer inspector.
 use super::*;
+use crate::gpui_roll::palette;
 use crate::gpui_roll::{timbre_finder::plot::TimbreView, voice_finder::*};
 use auris_session::{
     voice_ranges::RangeScanReport,
@@ -330,7 +331,7 @@ impl VoiceFinderControls for Touch<'_, '_> {
         div()
             .text_size(crate::gpui::rems(13. / 16.))
             .when(matches!(style, VoiceFinderText::Danger), |d| {
-                d.text_color(rgb(0xff9988))
+                d.text_color(rgb(palette().danger))
             })
             .child(text)
             .into_any_element()
@@ -351,7 +352,7 @@ impl VoiceFinderControls for Touch<'_, '_> {
                 button(SharedString::from(format!("{id}-{i}")), label)
                     .px(px(7.))
                     .min_h(px(44.))
-                    .when(selected == i, |b| b.bg(rgb(0x41659a)))
+                    .when(selected == i, |b| b.bg(rgb(palette().selected)))
                     .on_click(self.0.listener(move |v, _, _, cx| v.finder_action(a, cx)))
             }))
             .into_any_element()
@@ -424,12 +425,12 @@ impl VoiceFinderControls for Touch<'_, '_> {
         div()
             .w_full()
             .h(px(4.))
-            .bg(rgb(0x303848))
+            .bg(rgb(palette().raised))
             .child(
                 div()
                     .h_full()
                     .w(gpui::relative(ratio.clamp(0., 1.)))
-                    .bg(rgb(0x79b4ef)),
+                    .bg(rgb(palette().accent)),
             )
             .into_any_element()
     }
@@ -440,7 +441,11 @@ impl VoiceFinderControls for Touch<'_, '_> {
             .rounded_lg()
             .p(px(8.))
             .flex_shrink_0()
-            .bg(rgb(if r.selected { 0x41659a } else { 0x28354a }))
+            .bg(rgb(if r.selected {
+                palette().selected
+            } else {
+                palette().surface
+            }))
             .border_l_4()
             .border_color(rgb(
                 crate::gpui_roll::timbre_track_colour::default_cluster_color(r.group).0,
@@ -626,7 +631,7 @@ impl PianoRoll {
                     .child(c.text(t(Key::VoiceMapGeometry).to_owned(),VoiceFinderText::Caption))
                     .child(div().flex().flex_wrap().flex_shrink_0().gap(gap).children(map.cluster_summaries().iter().map(|group| {
                         let id=group.id;
-                        button(("vf-group",id),"").min_h(px(44.)).gap(px(5.)).when(f.group==Some(id),|b|b.bg(rgb(0x41659a)))
+                        button(("vf-group",id),"").min_h(px(44.)).gap(px(5.)).when(f.group==Some(id),|b|b.bg(rgb(palette().selected)))
  .on_click(cx.listener(move |v,_,_,cx|{
  if let Some(f)=v.finder(){f.group=(f.group!=Some(id)).then_some(id);f.similar=None;cx.notify();}
  })).child(div().size(px(10.)).rounded_full().bg(rgb(crate::gpui_roll::timbre_track_colour::default_cluster_color(group.id).0)))

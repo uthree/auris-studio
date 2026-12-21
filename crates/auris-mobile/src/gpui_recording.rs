@@ -1,8 +1,9 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{sync::mpsc::TryRecvError, time::Duration};
 
 use auris_i18n::Key;
-use auris_session::prelude::{AudioDeviceInfo, RecordingReport, Seconds, TrackId};
+use auris_session::prelude::{AudioDeviceInfo, RecordingReport, TrackId};
 
 use crate::{
     editor::{Editor, Result},
@@ -23,6 +24,8 @@ pub(super) struct RecordingState {
     route: crate::music_route::MusicRoute,
     route_watch: Option<crate::gpui::Task<()>>,
     devices: Vec<AudioDeviceInfo>,
+    outputs: Vec<AudioDeviceInfo>,
+    checked_output: Option<auris_session::AudioStatus>,
     requesting: bool,
     pub(super) peak: f32,
     pub(super) monitor_gaps: u64,
@@ -32,6 +35,7 @@ pub(super) struct RecordingState {
 enum MicrophoneUse {
     Calibrate,
     Melody,
+    Voice(TrackId),
     Record,
     Monitor(TrackId),
 }
@@ -69,9 +73,14 @@ impl PianoRoll {
                         }
                         let before = view.recording.route.bluetooth;
                         let changed = view.recording.route.observe(route);
+                        if changed {
+                            view.recording.checked_output = None;
+                        }
                         if changed
                             && view.editor.as_ref().is_ok_and(|e| {
-                                e.session().calibrating_input() || e.session().calibrating_midi()
+                                e.session().calibrating_input()
+                                    || e.session().calibrating_midi()
+                                    || e.session().calibrating_typing()
                             })
                         {
                             view.stop_transport(cx);
@@ -102,7 +111,7 @@ impl PianoRoll {
         Some(
             div()
                 .flex_shrink_0()
-                .text_color(rgb(0xffcc85))
+                .text_color(rgb(palette().warning))
                 .child(key.get(ui_language())),
         )
     }
@@ -123,12 +132,13 @@ impl PianoRoll {
                 auris_i18n::Key::CmdRecord.get(ui_language())
             },
         )
+        .when(recording, |b| b.text_color(rgb(0xffffff)))
         .bg(rgb(if recording {
             RECORD_COLOR
         } else if self.panel == Panel::Recording {
-            0x26635f
+            palette().selected
         } else {
-            0x354760
+            palette().raised
         }))
         .on_click(cx.listener(|view, _, _, cx| {
             if view.is_recording() {
@@ -142,6 +152,8 @@ impl PianoRoll {
     pub(super) fn show_recording(&mut self, cx: &mut Context<Self>) {
         if let Ok(editor) = &self.editor {
             self.recording.devices = editor.session().input_devices();
+            self.recording.checked_output = None;
+            self.recording.outputs = editor.session().output_devices();
             self.show_panel(Panel::Recording, cx);
         }
     }
@@ -188,10 +200,19 @@ impl PianoRoll {
                 {
                     if granted {
                         let result = match request {
-                            MicrophoneUse::Calibrate => view.measure_input(cx),
+                            MicrophoneUse::Calibrate => view.measure_latency(false, cx),
                             MicrophoneUse::Melody => {
                                 view.start_reference_take(true, cx);
                                 Ok(())
+                            }
+                            MicrophoneUse::Voice(track) => {
+                                if view.editor.as_ref().is_ok_and(|editor| {
+                                    editor.track() == track && editor.can_record_notes()
+                                }) {
+                                    view.start_take(Editor::start_voice_recording, cx)
+                                } else {
+                                    Ok(())
+                                }
                             }
                             MicrophoneUse::Record => view.start_take(Editor::start_recording, cx),
                             MicrophoneUse::Monitor(track) => view.set_monitor(track, true, cx),
@@ -200,8 +221,7 @@ impl PianoRoll {
                             view.message = Some(super::failure_text(error.as_ref()).into());
                         }
                     } else {
-                        view.message =
-                            Some("Allow microphone access in Android app settings.".into());
+                        view.message = Some(Key::MobileMicrophoneDenied.get(ui_language()).into());
                     }
                 }
                 cx.notify();
@@ -210,7 +230,75 @@ impl PianoRoll {
         .detach();
     }
 
-    fn measure_input(&mut self, cx: &mut Context<Self>) -> Result<()> {
+    pub(super) fn reset_keyboard_latency(&mut self, typing: bool, cx: &mut Context<Self>) {
+        let Ok(editor) = &mut self.editor else { return };
+        let session = editor.recording_session();
+        if typing {
+            session.clear_typing_calibration();
+        } else {
+            session.clear_midi_calibration();
+        }
+        self.persist_audio_setup(cx);
+    }
+
+    fn check_output(&mut self, cx: &mut Context<Self>) {
+        self.recording.checked_output = None;
+        // The normal idle poll releases the stream and focus unless playback,
+        // monitoring or the MIDI keyboard still needs them.
+        match self.start_output(|editor| {
+            editor.start_audio()?;
+            Ok(editor.session().audio_status())
+        }) {
+            Ok(status) => {
+                self.recording.checked_output = Some(status);
+                self.message = None;
+                self.ensure_audio_poll(cx);
+            }
+            Err(error) => self.message = Some(super::failure_text(error.as_ref()).into()),
+        }
+        cx.notify();
+    }
+
+    fn change_output(
+        &mut self,
+        update: impl FnOnce(&mut auris_session::AudioPreferences),
+        cx: &mut Context<Self>,
+    ) {
+        if self.audio.playing || self.is_recording() || self.monitoring_input() {
+            self.message = Some(Key::MobileStopForOutput.get(ui_language()).into());
+            cx.notify();
+            return;
+        }
+        let Ok(editor) = &mut self.editor else { return };
+        let session = editor.recording_session();
+        let previous = session.audio_preferences().clone();
+        let mut next = previous.clone();
+        update(&mut next);
+        if next == previous {
+            return;
+        }
+        self.recording.checked_output = None;
+        if let Err(error) = session.set_audio_preferences(next) {
+            let _ = session.set_audio_preferences(previous);
+            self.message = Some(super::failure_text(&error).into());
+            cx.notify();
+            return;
+        }
+        self.persist_audio_setup(cx);
+    }
+
+    fn persist_audio_setup(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        self.message = self.projects.as_mut().and_then(|library| {
+            library
+                .save_audio_preferences(editor.session().audio_preferences())
+                .err()
+                .map(|error| super::failure_text(error.as_ref()).into())
+        });
+        cx.notify();
+    }
+
+    fn measure_latency(&mut self, typing: bool, cx: &mut Context<Self>) -> Result<()> {
         if self.audio.playing || self.monitoring_input() || self.is_recording() {
             return Err(Key::MobileStopForCalibration.get(ui_language()).into());
         }
@@ -218,7 +306,13 @@ impl PianoRoll {
         self.stop_reference_audio();
         self.start_output(|editor| {
             editor.start_audio()?;
-            if let Err(error) = editor.recording_session().start_input_calibration() {
+            let session = editor.recording_session();
+            let result = if typing {
+                session.start_typing_calibration()
+            } else {
+                session.start_input_calibration()
+            };
+            if let Err(error) = result {
                 let _ = editor.stop();
                 return Err(error.into());
             }
@@ -296,6 +390,185 @@ impl PianoRoll {
     }
 }
 
+fn input_buttons(
+    id: TrackId,
+    armed: Option<auris_session::InputChannels>,
+    channels: usize,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let lang = ui_language();
+    let (mono, stereo) = input_choices(channels);
+    let choices = std::iter::once((None, Key::MenuInputOff.get(lang).to_owned()))
+        .chain(mono.map(|input| {
+            (
+                Some(input),
+                format!("{} {}", Key::ExportMono.get(lang), input_label(input)),
+            )
+        }))
+        .chain(stereo.map(|input| {
+            (
+                Some(input),
+                format!("{} {}", Key::VisualizerStereo.get(lang), input_label(input)),
+            )
+        }));
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(4.))
+        .children(choices.enumerate().map(|(index, (input, label))| {
+            button(("record-input", index), label)
+                .bg(choice_color(armed == input))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.arrangement.input_picker = None;
+                    view.edit(|editor| editor.set_record_input(id, input), cx);
+                }))
+        }))
+}
+
+pub(super) fn track_input_picker(
+    editor: &mut Editor,
+    id: TrackId,
+    cx: &Context<PianoRoll>,
+) -> Option<Div> {
+    let track = editor.project().track(id)?;
+    track.kind.as_audio()?;
+    let title = format!(
+        "{} · {}",
+        track.name,
+        Key::MenuRecordInput.get(ui_language())
+    );
+    let channels = editor.input_channels();
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    .child(
+                        button("close-track-input", Key::Close.get(ui_language())).on_click(
+                            cx.listener(|view, _, _, cx| {
+                                view.arrangement.input_picker = None;
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(input_buttons(
+                id,
+                editor.session().track_arm(id),
+                channels,
+                cx,
+            )),
+    )
+}
+
+pub(super) fn track_input_buttons(
+    editor: &Editor,
+    track: TrackId,
+    index: usize,
+    compact: bool,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    use super::track_latch::{Latch, arm_latch};
+    let lang = ui_language();
+    let session = editor.session();
+    let input = session.track_arm(track);
+    let state = arm_latch(
+        input.is_some(),
+        session.is_record_target(track, Some(editor.track())),
+    );
+    let arm = button(("track-arm", index), Key::RecordInitial.get(lang))
+        .when(state == Latch::On, |button| {
+            button.bg(rgb(RECORD_COLOR)).text_color(rgb(0xffffff))
+        })
+        .when(state == Latch::Ready, |button| {
+            button.border_2().border_color(rgb(palette().danger))
+        })
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.edit_with_status(
+                |editor| {
+                    let session = editor.recording_session();
+                    let name = session
+                        .project()
+                        .track(track)
+                        .map(|t| t.name.clone())
+                        .unwrap_or_default();
+                    if session.track_arm(track).is_some() {
+                        session.disarm_track(track);
+                        return Ok(Some(auris_i18n::messages::disarmed_track(
+                            ui_language(),
+                            &name,
+                        )));
+                    }
+                    session.arm_track(track, None)?;
+                    Ok(session.track_arm(track).map(|channels| {
+                        auris_i18n::messages::armed_on_input(
+                            ui_language(),
+                            &name,
+                            input_label(channels),
+                        )
+                    }))
+                },
+                cx,
+            );
+        }));
+    let monitor = monitor_button(
+        ("track-monitor", index),
+        track,
+        session.is_monitored(track),
+        Key::MonitorInitial.get(lang),
+        cx,
+    );
+    let label = match input {
+        Some(channels) => format!(
+            "{} {}",
+            Key::MobileRecordInput.get(lang),
+            input_label(channels)
+        ),
+        None if state == Latch::Ready => Key::MobileAutomaticInput.get(lang).to_owned(),
+        None => Key::MobileRecordInput.get(lang).to_owned(),
+    };
+    let picker = button(("track-input", index), "")
+        .px(px(6.))
+        .min_w_0()
+        .text_sm()
+        .justify_center()
+        .when(compact, |button| button.w_full())
+        .when(!compact, |button| button.flex_1())
+        .child(div().truncate().child(label))
+        .on_click(cx.listener(move |view, _, _, cx| {
+            let current = &mut view.arrangement.input_picker;
+            *current = (*current != Some(track)).then_some(track);
+            cx.notify();
+        }));
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .when(compact, |row| row.flex_col())
+        .px(px(4.))
+        .gap(px(4.))
+        .child(picker)
+        .child(
+            div()
+                .flex()
+                .gap(px(4.))
+                .flex_shrink_0()
+                .children([arm, monitor].map(|button| {
+                    button
+                        .w(px(44.))
+                        .h(px(44.))
+                        .flex_shrink_0()
+                        .justify_center()
+                })),
+        )
+}
+
 pub(super) fn monitor_button(
     id: impl Into<ElementId>,
     track: TrackId,
@@ -315,6 +588,33 @@ pub(super) fn recording_controls(
 ) -> Div {
     let panel = div().flex().flex_col().gap(px(8.));
     let lang = ui_language();
+    if editor.session().calibrating_typing() {
+        use super::pointer_input::{Pointer, pointer_input};
+        let tap = button("typing-calibration-tap", Key::MobileTypingTap.get(lang))
+            .relative()
+            .w_full()
+            .min_h(px(76.))
+            .justify_center()
+            .bg(rgb(palette().selected));
+        return panel
+            .child(Key::TypingLatency.get(lang))
+            .child(super::midi_ui::typing_latency_note(
+                editor.session().audio_preferences(),
+                true,
+                lang,
+            ))
+            .child(pointer_input(tap, cx, |view, _, phase, _, _| {
+                if matches!(phase, Pointer::Start)
+                    && let Ok(editor) = &mut view.editor
+                {
+                    editor.recording_session().tap_typing_calibration();
+                }
+            }))
+            .child(
+                button("cancel-typing-latency", Key::Cancel.get(lang))
+                    .on_click(cx.listener(|view, _, _, cx| view.stop_transport(cx))),
+            );
+    }
     if editor.session().calibrating_input() {
         return panel
             .child(Key::InputLatency.get(lang))
@@ -330,21 +630,33 @@ pub(super) fn recording_controls(
     }
     let channels = editor.input_channels();
     let session = editor.session();
-    if let Some(status) = session.recording_status() {
-        let elapsed = Seconds(status.seconds).format_clock();
+    let live = session.audio_status();
+    let output = super::recording_ui::output_line(&live, session.audio_suspended(), lang);
+    let beats = session.count_in_beats_left();
+    if let Some(status) = session.recording_status()
+        && let Some((elapsed, trouble)) =
+            super::recording_ui::take_display(Some(&status), beats, lang)
+    {
+        let label = if beats > 0 {
+            Key::CountIn.get(lang)
+        } else {
+            Key::RecordingStarted.get(lang)
+        };
         return panel
-            .child(if session.recording_notes() {
-                format!("Recording MIDI {elapsed}")
+            .child(if session.following_voice() {
+                format!("{label} · {} {elapsed}", Key::VoiceInputBadge.get(lang))
+            } else if session.musical_typing() {
+                format!("{label} · {} {elapsed}", Key::CmdMusicalTyping.get(lang))
+            } else if session.recording_notes() {
+                format!("{label} MIDI {elapsed}")
             } else {
-                format!("Recording {elapsed} · {}", status.device)
+                format!("{label} {elapsed} · {}", status.device)
             })
-            .children(
-                (status.dropped_frames > 0)
-                    .then(|| format!("{} frames dropped", status.dropped_frames)),
-            )
+            .children(trouble)
+            .child(output)
             .children((!session.recording_notes()).then(|| {
                 level_meter(
-                    "Input level",
+                    Key::MobileInputLevel.get(lang),
                     MeterReading {
                         peaks: [state.peak, 0.],
                         stereo: false,
@@ -358,24 +670,106 @@ pub(super) fn recording_controls(
                     auris_i18n::Key::MobileStopRec.get(ui_language()),
                 )
                 .on_click(cx.listener(|view, _, _, cx| view.stop_transport(cx))),
+            )
+            .children(
+                session
+                    .musical_typing()
+                    .then(|| super::reference_take::take_keys(session, false, cx)),
             );
     }
 
-    let language = ui_language();
+    let requested = session.audio_preferences().block_frames;
     let selected = editor.track();
-    let current = session.audio_preferences().input_device.as_deref();
-    let device_buttons = std::iter::once((None, "System default".to_owned())).chain(
-        state
-            .devices
-            .iter()
-            .map(|device| (Some(device.name.clone()), device.name.clone())),
-    );
+    let audio = session.audio_preferences();
+    let device_list = |output: bool, devices: &[AudioDeviceInfo]| {
+        let current = if output {
+            audio.device.as_deref()
+        } else {
+            audio.input_device.as_deref()
+        };
+        let id = if output {
+            "playback-device"
+        } else {
+            "record-device"
+        };
+        div().flex().flex_col().gap(px(4.)).children(
+            super::recording_ui::device_choices(current, devices, false, lang)
+                .into_iter()
+                .enumerate()
+                .map(|(index, (device, label, detail))| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .child(
+                            button((id, index), label)
+                                .bg(choice_color(current == device.as_deref()))
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    if output {
+                                        view.change_output(
+                                            |audio| {
+                                                *audio =
+                                                    super::recording_ui::output_device_preferences(
+                                                        audio,
+                                                        device.clone(),
+                                                    );
+                                            },
+                                            cx,
+                                        );
+                                    } else if let Ok(editor) = &mut view.editor {
+                                        let result = editor.set_record_device(device.clone());
+                                        view.persist_audio_setup(cx);
+                                        if let Err(error) = result {
+                                            view.message =
+                                                Some(super::failure_text(error.as_ref()).into());
+                                        }
+                                    }
+                                })),
+                        )
+                        .child(detail)
+                }),
+        )
+    };
     let targets =
         !session.armed_tracks().is_empty() || session.is_record_target(selected, Some(selected));
     let panel = panel
-        .children(editor.can_record_midi().then(|| {
-            button("start-midi-recording", "Start MIDI recording")
+        .children((!state.requesting && editor.can_record_notes()).then(|| {
+            button("start-keyboard-recording", Key::CmdMusicalTyping.get(lang))
                 .bg(rgb(RECORD_COLOR))
+                .text_color(rgb(0xffffff))
+                .on_click(cx.listener(|view, _, window, cx| {
+                    window.focus(&view.roll_focus, cx);
+                    view.message = view
+                        .start_take(Editor::start_keyboard_recording, cx)
+                        .err()
+                        .map(|error| super::failure_text(error.as_ref()).into());
+                    cx.notify();
+                }))
+        }))
+        .children(editor.can_record_notes().then(|| {
+            if state.requesting {
+                div().child(Key::MobileWaitingMicrophone.get(lang))
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .flex_shrink_0()
+                    .child(
+                        button("record-voice-notes", Key::MenuVoiceInput.get(lang))
+                            .bg(rgb(RECORD_COLOR))
+                            .text_color(rgb(0xffffff))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.request_microphone(MicrophoneUse::Voice(selected), cx);
+                            })),
+                    )
+                    .child(Key::VoiceInputNote.get(lang))
+            }
+        }))
+        .children((!state.requesting && editor.can_record_midi()).then(|| {
+            button("start-midi-recording", Key::MobileRecordMidi.get(lang))
+                .bg(rgb(RECORD_COLOR))
+                .text_color(rgb(0xffffff))
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.message = view
                         .start_take(Editor::start_midi_recording, cx)
@@ -386,11 +780,12 @@ pub(super) fn recording_controls(
         }))
         .children(targets.then(|| {
             if state.requesting {
-                div().child("Waiting for microphone permission…")
+                div().child(Key::MobileWaitingMicrophone.get(lang))
             } else {
                 div().child(
-                    button("start-recording", "Start recording")
+                    button("start-recording", Key::CmdRecord.get(lang))
                         .bg(rgb(RECORD_COLOR))
+                        .text_color(rgb(0xffffff))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.request_microphone(MicrophoneUse::Record, cx);
                         })),
@@ -399,7 +794,7 @@ pub(super) fn recording_controls(
         }))
         .children(session.monitoring().then(|| {
             level_meter(
-                "Input level",
+                Key::MobileInputLevel.get(lang),
                 MeterReading {
                     peaks: [state.peak, 0.],
                     stereo: false,
@@ -407,26 +802,88 @@ pub(super) fn recording_controls(
                 state.peak >= 1.,
             )
         }))
-        .child("Input device")
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(4.))
-                .children(device_buttons.enumerate().map(|(index, (device, label))| {
-                    button(("record-device", index), label)
-                        .bg(choice_color(current == device.as_deref()))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_record_device(device.clone()), cx);
-                        }))
-                })),
+            button("refresh-record-devices", Key::RefreshAudioDevices.get(lang)).on_click(
+                cx.listener(|view, _, _, cx| {
+                    if let Ok(editor) = &view.editor {
+                        view.recording.devices = editor.session().input_devices();
+                        view.recording.checked_output = None;
+                        view.recording.outputs = editor.session().output_devices();
+                        cx.notify();
+                    }
+                }),
+            ),
         )
-        .child(Key::InputLatency.get(language))
-        .child(Key::MobileCalibrationNote.get(language))
-        .child(super::recording_ui::input_latency_note(
+        .child(Key::OutputDevice.get(lang))
+        .child(output)
+        .children(
+            live.gpu
+                .as_ref()
+                .map(|gpu| auris_i18n::messages::gpu_in_use(lang, gpu)),
+        )
+        .when(!live.running, |panel| {
+            panel
+                .child(
+                    button("check-output", Key::MobileCheckOutput.get(lang))
+                        .on_click(cx.listener(|view, _, _, cx| view.check_output(cx))),
+                )
+                .children(state.checked_output.as_ref().map(|checked| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(Key::MobileLastOutputCheck.get(lang))
+                        .child(super::recording_ui::output_line(checked, false, lang))
+                        .child(super::recording_ui::actual_buffer_note(Some(checked), lang))
+                }))
+        })
+        .child(device_list(true, &state.outputs))
+        .child(Key::SampleRate.get(lang))
+        .child(
+            div().flex().flex_wrap().gap(px(4.)).children(
+                super::recording_ui::sample_rate_choices(audio, &state.outputs, lang)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (rate, label, detail))| {
+                        let text = if detail.is_empty() {
+                            label
+                        } else {
+                            format!("{label} · {detail}")
+                        };
+                        button(("playback-rate", index), text)
+                            .bg(choice_color(audio.sample_rate == rate))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.change_output(|audio| audio.sample_rate = rate, cx);
+                            }))
+                    }),
+            ),
+        )
+        .child(Key::BufferSize.get(lang))
+        .child(Key::RequestedBufferNote.get(lang))
+        .children(
+            live.running
+                .then(|| super::recording_ui::actual_buffer_note(Some(&live), lang)),
+        )
+        .child(
+            div().flex().flex_wrap().gap(px(4.)).children(
+                super::recording_ui::buffer_choices(requested, Some(&live), lang)
+                    .into_iter()
+                    .map(|(frames, label)| {
+                        button(("audio-buffer", frames as usize), label)
+                            .bg(choice_color(frames == requested))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                view.change_output(|audio| audio.block_frames = frames, cx);
+                            }))
+                    }),
+            ),
+        )
+        .child(Key::InputDevice.get(lang))
+        .child(device_list(false, &state.devices))
+        .child(Key::TypingLatency.get(lang))
+        .child(Key::MobileTypingLatencyNote.get(lang))
+        .child(super::midi_ui::typing_latency_note(
             session.audio_preferences(),
             false,
-            language,
+            lang,
         ))
         .child(
             div()
@@ -434,46 +891,81 @@ pub(super) fn recording_controls(
                 .flex_wrap()
                 .gap(px(6.))
                 .child(
-                    button(
-                        "measure-input-latency",
-                        Key::MeasureInputLatency.get(language),
-                    )
-                    .when(state.requesting, |b| b.opacity(0.5))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        if view.audio.playing || view.monitoring_input() {
-                            view.message =
-                                Some(Key::MobileStopForCalibration.get(ui_language()).into());
+                    button("measure-typing-latency", Key::MeasureInputLatency.get(lang)).on_click(
+                        cx.listener(|view, _, window, cx| {
+                            window.focus(&view.roll_focus, cx);
+                            view.message = view
+                                .measure_latency(true, cx)
+                                .err()
+                                .map(|error| super::failure_text(error.as_ref()).into());
                             cx.notify();
-                            return;
-                        }
-                        view.request_microphone(MicrophoneUse::Calibrate, cx);
-                    })),
+                        }),
+                    ),
+                )
+                .when(
+                    session.audio_preferences().typing_calibration.is_some(),
+                    |d| {
+                        d.child(
+                            button("reset-typing-latency", Key::ResetInputLatency.get(lang))
+                                .on_click(cx.listener(|view, _, _, cx| {
+                                    view.reset_keyboard_latency(true, cx);
+                                })),
+                        )
+                    },
+                ),
+        )
+        .child(Key::InputLatency.get(lang))
+        .child(Key::MobileCalibrationNote.get(lang))
+        .child(super::recording_ui::input_latency_note(
+            session.audio_preferences(),
+            false,
+            lang,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(px(6.))
+                .child(
+                    button("measure-input-latency", Key::MeasureInputLatency.get(lang))
+                        .when(state.requesting, |b| b.opacity(0.5))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if view.audio.playing || view.monitoring_input() {
+                                view.message =
+                                    Some(Key::MobileStopForCalibration.get(ui_language()).into());
+                                cx.notify();
+                                return;
+                            }
+                            view.request_microphone(MicrophoneUse::Calibrate, cx);
+                        })),
                 )
                 .when(
                     session.audio_preferences().input_calibration().is_some(),
                     |row| {
                         row.child(
-                            button("reset-input-latency", Key::ResetInputLatency.get(language))
+                            button("reset-input-latency", Key::ResetInputLatency.get(lang))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     if let Ok(editor) = &mut view.editor {
                                         editor.recording_session().clear_input_calibration();
                                     }
-                                    cx.notify();
+                                    view.persist_audio_setup(cx);
                                 })),
                         )
                     },
                 ),
         )
         .child(
-            button("add-record-track", "+ Audio Track").on_click(cx.listener(|view, _, _, cx| {
-                view.edit(
-                    |editor| {
-                        editor.add_record_track("Audio");
-                        Ok(())
-                    },
-                    cx,
-                );
-            })),
+            button("add-record-track", Key::CmdAddAudioTrack.get(lang)).on_click(cx.listener(
+                |view, _, _, cx| {
+                    view.edit(
+                        |editor| {
+                            editor.add_record_track(Key::TrackKindAudio.get(ui_language()));
+                            Ok(())
+                        },
+                        cx,
+                    );
+                },
+            )),
         );
     panel
         .children(
@@ -488,8 +980,15 @@ pub(super) fn recording_controls(
                     let armed = session.track_arm(id);
                     let implicit = session.is_record_target(id, Some(selected));
                     let label = match armed {
-                        Some(input) => format!("{} · Input {}", track.name, input_label(input)),
-                        None if implicit => format!("{} · Auto input", track.name),
+                        Some(input) => format!(
+                            "{} · {} {}",
+                            track.name,
+                            Key::MobileRecordInput.get(lang),
+                            input_label(input)
+                        ),
+                        None if implicit => {
+                            format!("{} · {}", track.name, Key::MobileAutomaticInput.get(lang))
+                        }
                         None => track.name.clone(),
                     };
                     Some(
@@ -514,44 +1013,67 @@ pub(super) fn recording_controls(
                                         ("record-monitor", index),
                                         id,
                                         session.is_monitored(id),
-                                        Key::CmdToggleMonitoring.get(language),
+                                        Key::CmdToggleMonitoring.get(lang),
                                         cx,
                                     )),
                             )
-                            .children((id == selected).then(|| {
-                                let (mono, stereo) = input_choices(channels);
-                                let inputs = std::iter::once((
-                                    None,
-                                    Key::MenuInputOff.get(language).to_owned(),
-                                ))
-                                .chain(mono.map(|input| {
-                                    (Some(input), format!("Mono {}", input_label(input)))
-                                }))
-                                .chain(stereo.map(|input| {
-                                    (Some(input), format!("Stereo {}", input_label(input)))
-                                }));
-                                div().flex().flex_wrap().gap(px(4.)).children(
-                                    inputs.enumerate().map(|(index, (input, label))| {
-                                        button(("record-input", index), label)
-                                            .bg(choice_color(armed == input))
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                view.edit(
-                                                    |editor| editor.set_record_input(id, input),
-                                                    cx,
-                                                );
-                                            }))
-                                    }),
-                                )
-                            })),
+                            .children(
+                                (id == selected).then(|| input_buttons(id, armed, channels, cx)),
+                            ),
                     )
                 }),
         )
         .child(
-            button("record-midi-settings", "MIDI Settings")
+            button("record-midi-settings", Key::SetupOpenMidi.get(lang))
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Midi, cx))),
         )
 }
 
 fn choice_color(selected: bool) -> crate::gpui::Rgba {
-    rgb(if selected { 0x26635f } else { 0x354760 })
+    rgb(if selected {
+        palette().selected
+    } else {
+        palette().raised
+    })
+}
+
+impl PianoRoll {
+    pub(super) fn release_take_keys(&mut self) {
+        if let Ok(editor) = &mut self.editor
+            && editor.session().musical_typing()
+        {
+            editor.recording_session().release_typed_notes();
+        }
+    }
+
+    pub(super) fn play_take_key(&mut self, key: &str, down: bool, cx: &mut Context<Self>) {
+        let Ok(editor) = &mut self.editor else { return };
+        let session = editor.recording_session();
+        if session.calibrating_typing() {
+            if down {
+                if key == "escape" {
+                    self.stop_transport(cx);
+                } else {
+                    session.tap_typing_calibration();
+                }
+            }
+            cx.stop_propagation();
+            return;
+        }
+        let Some(track) = session.note_take_track() else {
+            return;
+        };
+        if !session.musical_typing() {
+            return;
+        }
+        let claimed = if down {
+            session.typing_press(track, key)
+        } else {
+            session.typing_release(key)
+        };
+        if claimed {
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
 }

@@ -11,12 +11,17 @@ import java.util.stream.Stream;
 import java.util.zip.CheckedInputStream;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 /** Packages a portable project folder and extracts it into private staging storage. */
 final class ProjectArchive {
     private ProjectArchive() {}
+
+    static final class Failure extends IOException {
+        Failure(String code) { super(code); }
+    }
 
     static void pack(Path folder, Path destination) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(
@@ -49,7 +54,7 @@ final class ProjectArchive {
                 Path target = directory;
                 for (String part : name.split("/", -1)) {
                     if (!ShareFiles.validFileName(part) || part.indexOf(':') >= 0) {
-                        throw new IOException("The archive contains an invalid path");
+                        throw new Failure("ArchivePath");
                     }
                     target = target.resolve(part);
                 }
@@ -61,11 +66,15 @@ final class ProjectArchive {
                             new CheckedInputStream(zip.getInputStream(entry), new CRC32())) {
                         long written = Files.copy(input, target);
                         if (written != entry.getSize() || input.getChecksum().getValue() != entry.getCrc()) {
-                            throw new IOException("The archive contains a damaged file: " + name);
+                            throw new Failure("ArchiveEntry:" + name);
                         }
                     }
                 }
             }
+        } catch (ZipException invalid) {
+            Failure failure = new Failure("ArchiveFormat");
+            failure.initCause(invalid);
+            throw failure;
         }
     }
 }

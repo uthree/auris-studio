@@ -1,4 +1,5 @@
 use super::ui_language;
+use crate::gpui_roll::palette;
 use auris_i18n::{Key, audio};
 fn t(key: Key) -> &'static str {
     key.get(ui_language())
@@ -98,7 +99,7 @@ impl AutomationPlot {
             .w_full()
             .h(ROW_HEIGHT)
             .flex_shrink_0()
-            .bg(rgb(0x242a36))
+            .bg(rgb(palette().sunken))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -120,7 +121,7 @@ impl AutomationPlot {
                                 },
                                 area.origin.x,
                                 area.origin.x + area.size.width,
-                                rgb(0x566277).into(),
+                                rgb(palette().border).into(),
                             );
                             if let Some(lane) = &lane {
                                 automation_geometry::paint_curve(
@@ -141,7 +142,7 @@ impl AutomationPlot {
                                 area,
                                 x,
                                 x + px(2.),
-                                rgb(0xffbe63).into(),
+                                rgb(palette().playhead).into(),
                             );
                         }
                     },
@@ -286,7 +287,7 @@ impl PianoRoll {
                                 .track()
                                 .and_then(|track| self.arrangement.automation.opened_target(track))
                                 == Some(target),
-                            |b| b.bg(rgb(0x26635f)),
+                            |b| b.bg(rgb(palette().selected)),
                         )
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.show_automation_lane(target, cx);

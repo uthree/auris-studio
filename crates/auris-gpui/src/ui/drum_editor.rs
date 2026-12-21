@@ -34,17 +34,9 @@ const ROW_HEIGHT: f32 = 28.0;
 const LABEL_WIDTH: f32 = 220.0;
 use super::roll_drum::{HIT_WIDTH, paint_hit, paint_step, stroke_cell, stroke_cells, swept};
 
-/// Which lanes the drum editor presents.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum DrumRowsMode {
-    /// The authored map, plus otherwise hidden notes already used by the clip.
-    #[default]
-    Map,
-    /// Only MIDI keys used by this clip and the others on its track.
-    Used,
-    /// Every physical MIDI key.
-    All,
-}
+#[path = "drum_rows.rs"]
+mod drum_rows;
+use drum_rows::{DrumRow, DrumRowsMode, row_for, rows_for};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DrumLearn {
@@ -62,54 +54,6 @@ pub(crate) struct DrumEditorState {
     track: Option<TrackId>,
     pub(crate) selected_lane: Option<u64>,
     learn: Option<DrumLearn>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct DrumRow {
-    pitch: u8,
-    lane: Option<u64>,
-    name: String,
-    roles: Vec<DrumRole>,
-}
-
-fn row_for(map: &DrumMap, pitch: u8) -> DrumRow {
-    match map.lanes.iter().find(|lane| lane.note == pitch) {
-        Some(lane) => DrumRow {
-            pitch,
-            lane: Some(lane.id),
-            name: lane.name.clone(),
-            roles: lane.roles.iter().copied().collect(),
-        },
-        None => DrumRow {
-            pitch,
-            lane: None,
-            name: String::new(),
-            roles: Vec::new(),
-        },
-    }
-}
-
-/// One row per physical key, even when multiple musical roles name the same sound.
-fn rows_for(
-    map: &DrumMap,
-    pitches: impl IntoIterator<Item = u8>,
-    mode: DrumRowsMode,
-) -> Vec<DrumRow> {
-    let mut used: BTreeSet<u8> = pitches.into_iter().collect();
-    if mode == DrumRowsMode::All {
-        return (0..=127).map(|pitch| row_for(map, pitch)).collect();
-    }
-    let mut rows = Vec::new();
-    for lane in &map.lanes {
-        if mode == DrumRowsMode::Map || used.contains(&lane.note) {
-            rows.push(row_for(map, lane.note));
-            used.remove(&lane.note);
-        }
-    }
-    for pitch in used {
-        rows.push(row_for(map, pitch));
-    }
-    rows
 }
 
 use super::part_recipe::role_key;
@@ -228,6 +172,28 @@ impl AurisApp {
             return div().into_any_element();
         };
         let theme = self.theme.clone();
+        if self.drum_editor.mode == DrumRowsMode::Used {
+            return super::roll_drum::empty_rows(
+                self.t(Key::DrumEditorNoHits),
+                button(
+                    "drum-empty-all",
+                    self.t(Key::DrumEditorAllNotes),
+                    ButtonStyle::Primary,
+                    false,
+                    theme.accent,
+                    &theme,
+                    cx.listener(|this, _, _, cx| {
+                        this.drum_editor.mode = DrumRowsMode::All;
+                        this.drum_editor.scroll = 0.;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .absolute()
+            .inset_0()
+            .text_color(theme.text)
+            .into_any_element();
+        }
         div()
             .absolute()
             .inset_0()
@@ -329,7 +295,7 @@ impl AurisApp {
             menu = menu.separator();
             for (index, saved) in self.drum_maps.entries().iter().enumerate() {
                 menu = menu.item(
-                    saved.name.clone(),
+                    super::drum_map_label::label(saved, &self.session, self.language()),
                     MenuCommand::ApplySavedDrumMap { track, index },
                 );
             }
@@ -491,26 +457,9 @@ impl AurisApp {
         let Some(target) = self.drum_editor.learn else {
             return false;
         };
-        let result = match target.lane {
-            Some(lane) => self
-                .session
-                .set_drum_lane_note(target.track, lane, pitch, false)
-                .map(|_| lane),
-            None => {
-                if let Some(lane) = self
-                    .session
-                    .drum_lanes(target.track)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|lane| lane.note == pitch)
-                {
-                    Ok(lane.id)
-                } else {
-                    self.session
-                        .add_drum_lane(target.track, pitch, String::new())
-                }
-            }
-        };
+        let result = self
+            .session
+            .learn_drum_lane(target.track, target.lane, pitch);
         match result {
             Ok(lane) => {
                 self.drum_editor.selected_lane = Some(lane);
@@ -2130,22 +2079,27 @@ mod window_tests {
     #[gpui::test]
     fn an_empty_map_offers_starters_and_all_three_row_views(cx: &mut TestAppContext) {
         let (app, cx, track, _) = fixture(cx);
+        // GPUI retains past selector bounds when reusing a frame. Check the
+        // absence of the GM starter before the empty map has ever been drawn.
+        harness::click("drum-all-notes", cx);
         app.update(cx, |this, _| {
             this.session
                 .set_drum_map(track, DrumMap::default())
                 .unwrap();
         });
         paint(&app, cx);
-        assert!(cx.debug_bounds("drum-empty-gm").is_some());
-        assert!(cx.debug_bounds("drum-empty-learn").is_some());
-        assert!(cx.debug_bounds("drum-empty-add").is_some());
-        app.read_with(cx, |this, _| assert!(this.drum_rows().is_empty()));
-
-        harness::click("drum-all-notes", cx);
         app.read_with(cx, |this, _| assert_eq!(this.drum_rows().len(), 128));
         harness::click("drum-used-notes", cx);
         app.read_with(cx, |this, _| assert!(this.drum_rows().is_empty()));
+        paint(&app, cx);
+        assert!(cx.debug_bounds("drum-empty-gm").is_none());
+        harness::click("drum-empty-all", cx);
+        app.read_with(cx, |this, _| assert_eq!(this.drum_rows().len(), 128));
         harness::click("drum-map-notes", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("drum-empty-gm").is_some());
+        assert!(cx.debug_bounds("drum-empty-learn").is_some());
+        assert!(cx.debug_bounds("drum-empty-add").is_some());
         app.read_with(cx, |this, _| assert!(this.drum_rows().is_empty()));
     }
 

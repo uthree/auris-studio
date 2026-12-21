@@ -2212,6 +2212,21 @@ mod tests {
     pub(super) fn mock_server(
         responses: Vec<String>,
     ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        mock_server_with_terminal_error(responses, MockEnd::Done)
+    }
+
+    pub(super) enum MockEnd {
+        Done,
+        Disconnect,
+        Http(u16),
+    }
+
+    // After the scripted completions, either close the connection or return
+    // a provider error. Record the final request before reporting the failure.
+    pub(super) fn mock_server_with_terminal_error(
+        responses: Vec<String>,
+        end: MockEnd,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -2254,6 +2269,15 @@ mod tests {
                 };
                 log.lock().unwrap().push(body.clone());
                 let Some(reply) = responses.get(index) else {
+                    if let MockEnd::Http(status) = end {
+                        let error =
+                            r#"{"error":{"message":"mock rejection","type":"request_error"}}"#;
+                        let _ = write!(
+                            connection,
+                            "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{error}",
+                            error.len()
+                        );
+                    }
                     break;
                 };
                 let (content_type, reply) = if body.contains("\"stream\":true")
@@ -2289,7 +2313,7 @@ mod tests {
                      Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                     reply.len()
                 );
-                if index + 1 == responses.len() {
+                if index + 1 == responses.len() && matches!(end, MockEnd::Done) {
                     break;
                 }
             }

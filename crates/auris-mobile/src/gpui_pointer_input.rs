@@ -40,6 +40,42 @@ pub(super) fn pointer_input_with_kind(
         &mut Context<PianoRoll>,
     ) + 'static,
 ) -> Stateful<Div> {
+    surface_input(surface, cx, false, None, pointer)
+}
+
+/// Keep a scrolling surface in control when it moves past the original contact.
+pub(super) fn scrolling_input(
+    surface: Stateful<Div>,
+    cx: &Context<PianoRoll>,
+    origin: Option<Point<Pixels>>,
+    pointer: impl Fn(&mut PianoRoll, Bounds<Pixels>, Pointer, Point<Pixels>, &mut Context<PianoRoll>)
+    + 'static,
+) -> Stateful<Div> {
+    surface_input(
+        surface,
+        cx,
+        true,
+        origin,
+        move |view, area, phase, position, _, cx| {
+            pointer(view, area, phase, position, cx);
+        },
+    )
+}
+
+fn surface_input(
+    surface: Stateful<Div>,
+    cx: &Context<PianoRoll>,
+    _scrolling: bool,
+    _origin: Option<Point<Pixels>>,
+    pointer: impl Fn(
+        &mut PianoRoll,
+        Bounds<Pixels>,
+        Pointer,
+        Point<Pixels>,
+        bool,
+        &mut Context<PianoRoll>,
+    ) + 'static,
+) -> Stateful<Div> {
     let bounds = Rc::new(Cell::new(None));
     let layout = bounds.clone();
     let deliver = Rc::new(
@@ -76,7 +112,13 @@ pub(super) fn pointer_input_with_kind(
                         let visible = _area.intersect(&_window.content_mask().bounds);
                         _window.on_mouse_event(
                             move |event: &TouchDragEvent, dispatch_phase, window, cx| {
-                                if dispatch_phase != DispatchPhase::Bubble
+                                let captured = !matches!(event.phase, TouchPhase::Started)
+                                    && _origin == Some(event.start_position);
+                                if captured {
+                                    if dispatch_phase != DispatchPhase::Capture {
+                                        return;
+                                    }
+                                } else if dispatch_phase != DispatchPhase::Bubble
                                     || !visible.contains(&event.start_position)
                                 {
                                     return;
@@ -89,7 +131,13 @@ pub(super) fn pointer_input_with_kind(
                                 };
                                 window.prevent_default();
                                 cx.stop_propagation();
-                                dispatch(&(_area, phase, event.position, true), window, cx);
+                                // GPUI recognizes a drag after the finger has already moved.
+                                let position = if _scrolling && matches!(phase, Pointer::Start) {
+                                    event.start_position
+                                } else {
+                                    event.position
+                                };
+                                dispatch(&(_area, phase, position, true), window, cx);
                             },
                         );
                     }

@@ -5,6 +5,21 @@ use crate::gpui;
 use auris_session::prelude::Ticks;
 use gpui::{Bounds, Corners, Edges, Hsla, Pixels, Window, fill, point, px, size};
 
+/// Keep the reason and the way back to playable rows together on narrow screens.
+pub(super) fn empty_rows(message: &'static str, actions: impl gpui::IntoElement) -> gpui::Div {
+    use gpui::prelude::*;
+    gpui::div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .p_2()
+        .text_sm()
+        .child(message)
+        .child(actions)
+}
+
 /// Width of the visible marker, independent of a drum sample's duration.
 pub(super) const HIT_WIDTH: f32 = 12.;
 

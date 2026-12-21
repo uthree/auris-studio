@@ -4,6 +4,7 @@
 //! project and should not compete with it for space. It holds a weak handle to the main view
 //! and applies every change through that, so there is still exactly one owner of the session.
 
+use crate::ui::recording_ui::output_device_preferences;
 use atelier::{
     Button, ControlSize, Edge, FormField, FormGroup, IconName, ListItem, SectionHeader, Sidebar,
     StatusBar, Switch,
@@ -463,20 +464,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tapping = self.tapping(cx);
-        let note = if tapping {
-            self.t(Key::TappingAlong).to_owned()
-        } else {
-            audio.typing_calibration.map_or_else(
-                || self.t(Key::TypingLatencyUncalibrated).to_owned(),
-                |found| {
-                    messages::typing_latency_measured(
-                        self.language,
-                        found.offset_ms,
-                        found.spread_ms,
-                    )
-                },
-            )
-        };
+        let note = crate::ui::midi_ui::typing_latency_note(audio, tapping, self.language);
         let mut buttons = div().flex().gap_2().child(
             Button::new("measure-typing-latency", self.t(Key::MeasureInputLatency))
                 .size(ControlSize::Small)
@@ -1158,28 +1146,11 @@ impl SettingsWindow {
         let mut any_playback = false;
         if self.matches_section(Section::Rate) {
             any_playback = true;
-            let rates = self.rate_choices();
-            let mut rate_choices = vec![(
-                None,
-                self.t(Key::DeviceDefaultRate).to_owned(),
-                String::new(),
-            )];
-            rate_choices.extend(rates.iter().map(|rate| {
-                (
-                    Some(*rate),
-                    messages::rate_single(self.language, f64::from(*rate) / 1000.0),
-                    String::new(),
-                )
-            }));
-            if let Some(rate) = audio.sample_rate
-                && !rates.contains(&rate)
-            {
-                rate_choices.push((
-                    Some(rate),
-                    messages::rate_single(self.language, f64::from(rate) / 1000.0),
-                    self.t(Key::SettingUnavailable).to_owned(),
-                ));
-            }
+            let rate_choices = crate::ui::recording_ui::sample_rate_choices(
+                &audio,
+                &self.devices.output,
+                self.language,
+            );
             let rate = self.dropdown(
                 "sample-rate",
                 rate_choices,
@@ -1199,22 +1170,14 @@ impl SettingsWindow {
         }
         if self.matches_section(Section::Buffer) {
             any_playback = true;
-            let mut block_sizes = AudioPreferences::BLOCK_CHOICES.to_vec();
-            if !block_sizes.contains(&audio.block_frames) {
-                block_sizes.push(audio.block_frames);
-            }
-            let rate = live.as_ref().map_or(48_000.0, |status| status.sample_rate);
-            let blocks = block_sizes
-                .into_iter()
-                .map(|frames| {
-                    let latency = frames as f64 / rate.max(1.0) * 1000.0;
-                    (
-                        frames,
-                        messages::buffer_choice(self.language, frames, latency),
-                        String::new(),
-                    )
-                })
-                .collect();
+            let blocks = crate::ui::recording_ui::buffer_choices(
+                audio.block_frames,
+                live.as_ref(),
+                self.language,
+            )
+            .into_iter()
+            .map(|(frames, label)| (frames, label, String::new()))
+            .collect();
             let block = self.dropdown(
                 "block",
                 blocks,
@@ -1230,18 +1193,7 @@ impl SettingsWindow {
                 },
                 cx,
             );
-            let actual = live
-                .as_ref()
-                .and_then(|status| {
-                    let frames = status.buffer_frames?;
-                    Some(messages::actual_buffer(
-                        self.language,
-                        status.host.as_deref().unwrap_or(""),
-                        frames,
-                        f64::from(frames) / status.sample_rate.max(1.0) * 1000.0,
-                    ))
-                })
-                .unwrap_or_else(|| self.t(Key::ActualBufferUnknown).to_owned());
+            let actual = crate::ui::recording_ui::actual_buffer_note(live.as_ref(), self.language);
             playback = playback.child(
                 FormField::new(self.t(Key::BufferSize))
                     .description(self.t(Key::RequestedBufferNote))
@@ -1477,23 +1429,6 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// Sample rates advertised by the chosen device, or a sensible list when unknown.
-    fn rate_choices(&self) -> Vec<u32> {
-        let chosen = self
-            .devices
-            .output
-            .iter()
-            .find(|device| match self.audio.device.as_deref() {
-                Some(name) => device.name == name,
-                None => device.is_default,
-            })
-            .filter(|device| !device.sample_rates.is_empty());
-        match chosen {
-            Some(device) => device.sample_rates.clone(),
-            None => AudioPreferences::RATE_CHOICES.to_vec(),
-        }
-    }
-
     /// Device names retain their channel/rate details, including a saved missing device.
     fn device_dropdown(&mut self, slot: DeviceSlot, cx: &mut Context<Self>) -> AnyElement {
         let (id, current, devices) = match slot {
@@ -1509,37 +1444,12 @@ impl SettingsWindow {
             ),
         };
         let asio = slot == DeviceSlot::Output && self.audio.uses_asio();
-        let mut choices = vec![(
-            None,
-            self.t(if asio {
-                Key::FirstAsioDevice
-            } else {
-                Key::SystemDefaultDevice
-            })
-            .to_owned(),
-            self.t(if asio {
-                Key::FirstAsioDeviceDetail
-            } else {
-                Key::SystemDefaultDeviceDetail
-            })
-            .to_owned(),
-        )];
-        choices.extend(devices.iter().map(|device| {
-            (
-                Some(device.name.clone()),
-                device.name.clone(),
-                describe(device, self.language),
-            )
-        }));
-        if let Some(name) = &current
-            && !devices.iter().any(|device| device.name == *name)
-        {
-            choices.push((
-                Some(name.clone()),
-                name.clone(),
-                self.t(Key::SettingUnavailable).to_owned(),
-            ));
-        }
+        let choices = crate::ui::recording_ui::device_choices(
+            current.as_deref(),
+            devices,
+            asio,
+            self.language,
+        );
         self.dropdown(
             id,
             choices,
@@ -2038,21 +1948,6 @@ impl SettingsWindow {
     }
 }
 
-fn output_device_preferences(
-    current: &AudioPreferences,
-    device: Option<String>,
-) -> AudioPreferences {
-    AudioPreferences {
-        // The old rate may not exist on a new device. Re-selecting the current device must keep
-        // it, though, so an inert click cannot restart the audio stream at a different rate.
-        sample_rate: (current.device == device)
-            .then_some(current.sample_rate)
-            .flatten(),
-        device,
-        ..current.clone()
-    }
-}
-
 impl HasTextField for SettingsWindow {
     fn text_changed(&mut self) {
         if self
@@ -2280,23 +2175,6 @@ fn capture_status(
             messages::binding_set_with_clash(language, command, &shown, other)
         }
         Captured::Refused => messages::binding_rejected(language, &shown),
-    }
-}
-
-/// One line describing what a device can do.
-fn describe(device: &AudioDeviceInfo, language: Language) -> String {
-    let rates = match (device.sample_rates.first(), device.sample_rates.last()) {
-        (Some(low), Some(high)) if low != high => {
-            messages::rate_range(language, *low as f64 / 1000.0, *high as f64 / 1000.0)
-        }
-        (Some(rate), _) => messages::rate_single(language, *rate as f64 / 1000.0),
-        _ => Key::RateUnknown.get(language).to_string(),
-    };
-    let detail = messages::device_detail(language, device.max_channels, &rates);
-    if device.is_default {
-        format!("{detail} · {}", Key::DeviceIsDefault.get(language))
-    } else {
-        detail
     }
 }
 

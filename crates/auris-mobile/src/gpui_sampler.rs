@@ -3,6 +3,7 @@ use super::{
     PianoRoll, button,
     sample_map_ui::{VELOCITY_LAYERS, nudged_root, plays_label, root_label, velocity_label},
 };
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use crate::{
     editor::Editor,
@@ -66,7 +67,11 @@ pub(super) fn map(
     };
     let sources = row().child(
         button("sampler-font", "SoundFonts")
-            .bg(rgb(if recording { 0x354760 } else { 0x26635f }))
+            .bg(rgb(if recording {
+                palette().raised
+            } else {
+                palette().selected
+            }))
             .on_click(cx.listener(|view, _, _, cx| view.show_soundfonts(cx))),
     );
     #[cfg(target_os = "android")]
@@ -176,9 +181,9 @@ pub(super) fn map(
                     let velocity = VelocityRange::new(low, high);
                     button(text(key), text(key))
                         .bg(rgb(if velocity == zone.velocity {
-                            0x26635f
+                            palette().selected
                         } else {
-                            0x354760
+                            palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.sample_layers = None;
@@ -277,7 +282,7 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
             .gap(px(5.))
             .p(px(6.))
             .rounded(px(5.))
-            .bg(rgb(0x1d293b))
+            .bg(rgb(palette().sunken))
             .child(format!("{note} {lane} / {file}"));
         let actions = row();
         #[cfg(target_os = "android")]
@@ -338,7 +343,11 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
                 row()
                     .child(
                         button(("pw-pad-one-shot", index), text(Key::DrumPadOneShot))
-                            .bg(rgb(if p.one_shot { 0x26635f } else { 0x354760 }))
+                            .bg(rgb(if p.one_shot {
+                                palette().selected
+                            } else {
+                                palette().raised
+                            }))
                             .on_click(edit(DrumPadEdit {
                                 one_shot: Some(!p.one_shot),
                                 ..Default::default()
@@ -370,7 +379,11 @@ fn pads(editor: &Editor, open: bool, choke: Option<(TrackId, u8)>, cx: &Context<
                             n.to_string()
                         },
                     )
-                    .bg(rgb(if p.choke == group { 0x26635f } else { 0x354760 }))
+                    .bg(rgb(if p.choke == group {
+                        palette().selected
+                    } else {
+                        palette().raised
+                    }))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.pad_choke = None;
                         v.edit(

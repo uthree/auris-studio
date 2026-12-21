@@ -1,5 +1,6 @@
 //! Touch editing for the same MIDI event table shown beside the desktop piano roll.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::rc::Rc;
 
@@ -32,14 +33,17 @@ impl PianoRoll {
     pub(super) fn event_list_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         button("roll-event-list", Key::CmdShowEventList.get(ui_language()))
             .bg(rgb(if self.event_list.open {
-                0x26635f
+                palette().selected
             } else {
-                0x354760
+                palette().raised
             }))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.event_list.open = !view.event_list.open;
                 view.event_list.followed = None;
                 if view.event_list.open {
+                    if view.split_arrangement {
+                        view.spectrograms.cancel_render();
+                    }
                     view.prepare_event_list(true);
                 }
                 cx.notify();
@@ -184,7 +188,7 @@ impl PianoRoll {
             .h(ROW_HEIGHT)
             .flex_shrink_0()
             .items_center()
-            .bg(rgb(0x354760))
+            .bg(rgb(palette().raised))
             .children(
                 EventColumn::ALL.map(|col| cell(col, scale).child(col.label().get(ui_language()))),
             );
@@ -200,18 +204,18 @@ impl PianoRoll {
                             .map_or(start, |row| start + events[row].at);
                         let cells = row_cells(&event, start, previous, &signatures, ui_language());
                         let color = match event.kind {
-                            ClipEventKind::Note { .. } => 0xe0e8f5,
-                            ClipEventKind::Controller { .. } => 0x82c9b8,
-                            ClipEventKind::Bend { .. } => 0xebbb81,
+                            ClipEventKind::Note { .. } => palette().text,
+                            ClipEventKind::Controller { .. } => palette().accent_text,
+                            ClipEventKind::Bend { .. } => palette().warning,
                         };
                         let background = if selections[index] {
-                            0x26635f
+                            palette().selected
                         } else if playing[index] {
-                            0x304b53
+                            palette().soft
                         } else if index % 2 == 0 {
-                            0x252f40
+                            palette().surface
                         } else {
-                            0x202733
+                            palette().background
                         };
                         div()
                             .id(("midi-event-row", index))

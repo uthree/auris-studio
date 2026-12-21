@@ -9,6 +9,7 @@ use super::{
     technique_choices::{Technique, techniques_shown, techniques_to_add},
     ui_language,
 };
+use crate::gpui_roll::palette;
 use crate::{
     editor::Editor,
     gpui::{Context, Div, div, prelude::*, px},
@@ -150,7 +151,7 @@ pub(super) fn choices(
     let option = |index: usize, label: String, active: bool, choice: Choice| {
         button(("performance-option", index), label)
             .flex_shrink_0()
-            .when(active, |row| row.bg(crate::gpui::rgb(0x246662)))
+            .when(active, |row| row.bg(crate::gpui::rgb(palette().selected)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.edit(|editor| choice.apply(editor, clip), cx);
                 if view.message.is_none() {
@@ -440,7 +441,7 @@ pub(super) fn panel(
                     button("perform-ghost-rests", Key::PerformGhostRests.get(lang))
                         .flex_shrink_0()
                         .when(ghost.preserve_rests, |row| {
-                            row.bg(crate::gpui::rgb(0x246662))
+                            row.bg(crate::gpui::rgb(palette().selected))
                         })
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(|editor| Choice::ToggleRests.apply(editor, clip), cx)

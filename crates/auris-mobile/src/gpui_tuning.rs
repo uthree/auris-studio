@@ -107,7 +107,7 @@ impl PianoRoll {
             if keyboard { &["kbm"] } else { &["scl"] },
             Some(1 << 20),
         )?;
-        self.document_transfer = Some(Key::TuningTitle.get(ui_language()));
+        self.document_transfer = Some(Key::TuningTitle);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed: crate::editor::Result<Option<String>> = async {

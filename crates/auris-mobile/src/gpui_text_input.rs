@@ -56,6 +56,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
 
 enum Entry {
     Text,
+    MidiNote,
     Secret,
     Lyric { has_next: bool },
 }
@@ -66,6 +67,13 @@ pub(super) fn request_text(
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     request(title, value, multiline, Entry::Text, None)
+}
+
+pub(super) fn request_midi_note(
+    title: &str,
+    note: u8,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(title, &note.to_string(), false, Entry::MidiNote, None)
 }
 
 pub(super) fn request_secret(title: &str) -> Result<mpsc::Receiver<Option<String>>, String> {
@@ -227,6 +235,22 @@ fn request(
         let request = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
+            if matches!(entry, Entry::MidiNote) {
+                let hint = env.new_string(
+                    auris_i18n::Key::HintMidiNote.get(crate::gpui_roll::ui_language()),
+                )?;
+                env.call_method(
+                    &activity,
+                    jni_str!("requestMidiNote"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Object(&title),
+                        JValue::Object(&value),
+                        JValue::Object(&hint),
+                    ],
+                )?;
+                return Ok(());
+            }
             if let Some((action, commands, suggest)) = composer_action {
                 let suggest = env.new_string(suggest.unwrap_or_default())?;
                 let confirm = env.new_string(

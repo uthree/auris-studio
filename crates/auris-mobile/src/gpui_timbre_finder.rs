@@ -1,5 +1,6 @@
 //! The sound finder's shared analysis in a one-pane touch layout.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use auris_i18n::Key;
 use auris_session::{SoundEnvelope, TimbreMap, TimbreMapControl, TimbreSound};
@@ -274,7 +275,9 @@ impl PianoRoll {
                 .enumerate()
                 .map(|(i, (pane, label))| {
                     button(("timbre-pane", i), t(label))
-                        .when(self.timbre_finder.pane == pane, |tab| tab.bg(rgb(0x26635f)))
+                        .when(self.timbre_finder.pane == pane, |tab| {
+                            tab.bg(rgb(palette().selected))
+                        })
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.timbre_finder.pane = pane;
                             cx.notify();
@@ -382,7 +385,7 @@ impl PianoRoll {
             })
             .child(
                 button("timbre-envelope-toggle", t(Key::TimbreEnvelopeFilter))
-                    .when(open, |row| row.bg(rgb(0x26635f)))
+                    .when(open, |row| row.bg(rgb(palette().selected)))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.timbre_finder.envelope_open = !view.timbre_finder.envelope_open;
                         cx.notify();
@@ -412,7 +415,7 @@ impl PianoRoll {
                         .gap(px(6.))
                         .children(choices.enumerate().map(|(i, key)| {
                             button(("timbre-envelope-range", stage as usize * 4 + i), t(key))
-                                .when(current == i, |row| row.bg(rgb(0x26635f)))
+                                .when(current == i, |row| row.bg(rgb(palette().selected)))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.set_timbre_envelope(stage, i, cx)
                                 }))
@@ -463,7 +466,9 @@ impl PianoRoll {
             let row = button(("timbre-sound", index), sound.name.clone())
                 .w_full()
                 .justify_between()
-                .when(state.selected == Some(index), |row| row.bg(rgb(0x26635f)))
+                .when(state.selected == Some(index), |row| {
+                    row.bg(rgb(palette().selected))
+                })
                 .child(metadata::icon(self.timbre_category(map, index), color.0))
                 .on_click(
                     cx.listener(move |view, _, _, cx| view.select_timbre_sound(index, true, cx)),
@@ -572,7 +577,7 @@ impl PianoRoll {
                         button(("timbre-note", pitch as usize), envelope::pitch_name(pitch))
                             .when(
                                 (playing || preparing) && self.timbre_finder.pitch == Some(pitch),
-                                |row| row.bg(rgb(0x26635f)),
+                                |row| row.bg(rgb(palette().selected)),
                             )
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.preview_timbre_note(pitch, cx)
@@ -593,10 +598,10 @@ fn draw_envelope(measured: &SoundEnvelope) -> Div {
     let curves = measured
         .by_pitch
         .iter()
-        .map(|(_, shape)| (envelope::curve(shape, span), rgb(0x65748c), px(1.)))
+        .map(|(_, shape)| (envelope::curve(shape, span), rgb(palette().border), px(1.)))
         .chain(std::iter::once((
             envelope::curve(&measured.summary, span),
-            rgb(0x52c9bc),
+            rgb(palette().accent),
             px(2.),
         )))
         .collect::<Vec<_>>();
@@ -610,30 +615,35 @@ fn draw_envelope(measured: &SoundEnvelope) -> Div {
             rows.child(t(Key::TimbreEnvelopeDecaying))
         })
         .child(
-            div().relative().h(px(105.)).bg(rgb(0x202733)).child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        for (curve, color, width) in &curves {
-                            let coordinates = curve.iter().map(|&(seconds, db)| {
-                                point(
-                                    bounds.left()
-                                        + px(8.)
-                                        + (bounds.size.width - px(16.)) * (seconds / span as f32),
-                                    bounds.top()
-                                        + px(8.)
-                                        + (bounds.size.height - px(16.))
-                                            * (db / envelope::FLOOR_DB),
-                                )
-                            });
-                            if let Some(path) = line(coordinates, *width) {
-                                window.paint_path(path, *color);
+            div()
+                .relative()
+                .h(px(105.))
+                .bg(rgb(palette().background))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, (), window, _| {
+                            for (curve, color, width) in &curves {
+                                let coordinates = curve.iter().map(|&(seconds, db)| {
+                                    point(
+                                        bounds.left()
+                                            + px(8.)
+                                            + (bounds.size.width - px(16.))
+                                                * (seconds / span as f32),
+                                        bounds.top()
+                                            + px(8.)
+                                            + (bounds.size.height - px(16.))
+                                                * (db / envelope::FLOOR_DB),
+                                    )
+                                });
+                                if let Some(path) = line(coordinates, *width) {
+                                    window.paint_path(path, *color);
+                                }
                             }
-                        }
-                    },
-                )
-                .size_full(),
-            ),
+                        },
+                    )
+                    .size_full(),
+                ),
         )
 }
 

@@ -35,6 +35,15 @@ pub(super) async fn authorize(
     tool: &str,
     args: &str,
 ) -> Result<(), String> {
+    authorize_with_reply(bridge, tool, args).await.map(|_| ())
+}
+
+/// Only the trusted owner of the pending permission can supply reply metadata.
+pub(super) async fn authorize_with_reply(
+    bridge: Option<&Bridge>,
+    tool: &str,
+    args: &str,
+) -> Result<serde_json::Value, String> {
     let correction = |error| {
         format!(
             "{error}. Check the tool schema for {tool} and correct its argument fields before trying again. Do not repeat unchanged arguments."
@@ -52,7 +61,7 @@ pub(super) async fn authorize(
     let operation = Operation::parse(tool, &args).map_err(correction)?;
     let Some(bridge) = bridge else {
         return match auris_session::agent_policy::Policy::default().decide(&operation) {
-            Decision::Allow if !operation.mutating => Ok(()),
+            Decision::Allow if !operation.mutating => Ok(serde_json::Value::Null),
             Decision::Deny(reason) => Err(reason),
             _ => Err("This operation needs the desktop Agent Panel.".into()),
         };
@@ -72,7 +81,7 @@ pub(super) async fn authorize(
         return Err("The permission response did not match the pending request.".into());
     }
     if response["ok"] == true {
-        Ok(())
+        Ok(response)
     } else {
         bridge.block_tool_recovery();
         Err(response["reason"]

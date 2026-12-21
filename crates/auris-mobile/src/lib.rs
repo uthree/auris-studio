@@ -9,6 +9,7 @@ mod android_cpu;
 mod editor;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_arguments.rs"]
 mod agent_arguments;
 #[cfg(all(test, not(target_os = "android")))]
 #[path = "gpui_agent/connection.rs"]
@@ -50,6 +51,8 @@ mod agent_messages;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod dictionary;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod document_result;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod projects;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod workspace_files;
@@ -69,6 +72,9 @@ mod attachment_feedback;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_agent;
 
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/glass_palette.rs"]
+mod glass_palette;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_android;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
@@ -93,6 +99,12 @@ mod gpui_project_picker;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
+#[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
+#[path = "gpui_ruler_labels.rs"]
+mod ruler_labels;
+#[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
+#[path = "gpui_track_viewport.rs"]
+mod track_viewport;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_text_input;

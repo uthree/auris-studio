@@ -1,5 +1,6 @@
 //! Model listing for the endpoint selected in Android's agent panel.
 use super::*;
+use crate::gpui_roll::palette;
 use model_search::ModelOption;
 
 #[derive(Default)]
@@ -82,7 +83,9 @@ impl Picker {
         };
         let result = match receiver.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Model discovery stopped".into()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(Key::AgentDiscoveryStopped.get(ui_language()).into())
+            }
             Ok(result) => result.and_then(|line| model_search::parse_model_list(&line)),
         };
         self.pending = None;
@@ -229,7 +232,7 @@ impl PianoRoll {
                     .block()
                     .py_2()
                     .flex_shrink_0()
-                    .when(active, |b| b.bg(rgb(0x26635f)))
+                    .when(active, |b| b.bg(rgb(palette().selected)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.choose_listed_model(index, &name);
                         cx.notify();

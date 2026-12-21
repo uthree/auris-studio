@@ -1,5 +1,6 @@
 //! Category corrections and the optional, metadata-only naming request.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{collections::BTreeMap, io::ErrorKind, path::PathBuf, time::Duration};
 
@@ -123,7 +124,7 @@ impl PianoRoll {
                         labels::cluster_icon(map, &self.timbre_finder.metadata.names, cluster)
                     })
             });
-        icon(category, 0xc6d0e0)
+        icon(category, palette().text)
     }
 
     pub(super) fn timbre_group_label(&self, map: &TimbreMap, group: &TimbreCluster) -> Div {
@@ -139,7 +140,12 @@ impl PianoRoll {
                 || group.representative.name.clone(),
                 |name| name.name.clone(),
             ))
-            .children(suggested.map(|_| div().text_xs().text_color(rgb(0xbbb1ff)).child("AI")))
+            .children(suggested.map(|_| {
+                div()
+                    .text_xs()
+                    .text_color(rgb(palette().accent_text))
+                    .child("AI")
+            }))
     }
 
     pub(super) fn timbre_category(&self, map: &TimbreMap, index: usize) -> SoundIcon {
@@ -199,7 +205,7 @@ impl PianoRoll {
                         t(Key::TimbreMapEditIcon)
                     ),
                 )
-                .child(icon(category, 0xc6d0e0))
+                .child(icon(category, palette().text))
                 .justify_between()
                 .on_click(cx.listener(|view, _, _, cx| {
                     view.timbre_finder.metadata.editing_category =
@@ -216,8 +222,8 @@ impl PianoRoll {
                                 t(labels::sound_icon_label(family)),
                             )
                             .gap(px(5.))
-                            .child(icon(family, 0xc6d0e0))
-                            .when(family == category, |row| row.bg(rgb(0x26635f)))
+                            .child(icon(family, palette().text))
+                            .when(family == category, |row| row.bg(rgb(palette().selected)))
                             .on_click(cx.listener(
                                 move |view, _, _, cx| view.set_timbre_category(Some(family), cx),
                             ))
@@ -301,7 +307,7 @@ impl PianoRoll {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xaab4c3))
+                    .text_color(rgb(palette().muted))
                     .child(t(if available {
                         Key::TimbreMapNamingHint
                     } else {

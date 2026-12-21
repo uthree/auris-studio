@@ -1,4 +1,6 @@
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
+use auris_i18n::Key;
 use auris_session::prelude::{Session, SignatureMap, Ticks};
 
 use crate::gpui::{Context, Div, Pixels, Stateful, div, prelude::*, px, rgb};
@@ -92,6 +94,32 @@ impl RulerDrag {
 }
 
 impl PianoRoll {
+    pub(super) fn timeline_action(
+        &mut self,
+        action: RulerAction,
+        visible: (Ticks, Ticks),
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let RulerAction::Seek(at) = action else {
+            return self.apply_ruler_action(action, cx);
+        };
+        let Ok(editor) = &self.editor else {
+            return;
+        };
+        let snapped =
+            super::ruler_labels::tap_tick(editor.signatures(), at, visible, f32::from(width));
+        if self
+            .editor
+            .as_mut()
+            .is_ok_and(|editor| editor.clear_single_beat(at))
+        {
+            cx.notify();
+        } else {
+            self.seek_to(snapped, cx);
+        }
+    }
+
     pub(super) fn apply_ruler_action(&mut self, action: RulerAction, cx: &mut Context<Self>) {
         match action {
             RulerAction::Preview => cx.notify(),
@@ -127,7 +155,9 @@ impl PianoRoll {
 
     pub(super) fn transport_readout(&self, cx: &Context<Self>) -> Stateful<Div> {
         let label = if self.count_in_beats > 0 {
-            format!("Count {}", self.count_in_beats)
+            Key::MobileCountBeat
+                .get(ui_language())
+                .replace("{beat}", &self.count_in_beats.to_string())
         } else {
             self.position_label()
         };
@@ -153,7 +183,7 @@ impl PianoRoll {
             .flex_wrap()
             .gap(px(6.))
             .child(
-                button("transport-cycle", "Cycle")
+                button("transport-cycle", Key::MenuCycleTitle.get(ui_language()))
                     .bg(rgb(toggle_color(editor.cycle_enabled())))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.edit(
@@ -166,25 +196,28 @@ impl PianoRoll {
                     })),
             )
             .child(
-                button("transport-click", "Metronome")
-                    .bg(rgb(toggle_color(editor.click_enabled())))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.edit(
-                            |editor| {
-                                editor.toggle_click();
-                                Ok(())
-                            },
-                            cx,
-                        );
-                    })),
+                button(
+                    "transport-click",
+                    Key::CmdToggleMetronome.get(ui_language()),
+                )
+                .bg(rgb(toggle_color(editor.click_enabled())))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.edit(
+                        |editor| {
+                            editor.toggle_click();
+                            Ok(())
+                        },
+                        cx,
+                    );
+                })),
             )
             .child(
-                button("transport-rewind", "Rewind")
+                button("transport-rewind", Key::MobileRewind.get(ui_language()))
                     .on_click(cx.listener(|view, _, _, cx| view.seek_to(Ticks::ZERO, cx))),
             );
         #[cfg(target_os = "android")]
         let actions = actions.child(
-            button("transport-go", "Go to")
+            button("transport-go", Key::CmdGoToPosition.get(ui_language()))
                 .on_click(cx.listener(|view, _, _, cx| view.request_seek(cx))),
         );
 
@@ -200,12 +233,12 @@ impl PianoRoll {
                     .items_center()
                     .flex_wrap()
                     .gap(px(4.))
-                    .child("Count-in")
+                    .child(Key::CountIn.get(ui_language()))
                     .children((0..=Session::MAX_COUNT_IN_BARS).map(|bars| {
                         let label = if bars == 0 {
-                            "Off".into()
+                            Key::ValueOff.get(ui_language()).into()
                         } else {
-                            bars.to_string()
+                            auris_i18n::messages::count_in_label(ui_language(), bars)
                         };
                         button(("transport-count", bars as usize), label)
                             .bg(rgb(toggle_color(count_in == bars)))
@@ -218,8 +251,7 @@ impl PianoRoll {
                                     cx,
                                 );
                             }))
-                    }))
-                    .child("bars"),
+                    })),
             );
         #[cfg(target_os = "android")]
         let panel = panel
@@ -229,13 +261,12 @@ impl PianoRoll {
 
     #[cfg(target_os = "android")]
     pub(super) fn punch_toggle(&self, id: &'static str, cx: &Context<Self>) -> Stateful<Div> {
-        use auris_i18n::Key;
-
         let enabled = self
             .editor
             .as_ref()
             .is_ok_and(|editor| editor.session().punch_enabled());
         button(id, Key::MenuPunchTitle.get(ui_language()))
+            .when(enabled, |b| b.text_color(rgb(0xffffff)))
             .bg(rgb(if enabled {
                 super::arrangement::RECORD_COLOR
             } else {
@@ -251,8 +282,6 @@ impl PianoRoll {
 
     #[cfg(target_os = "android")]
     pub(super) fn punch_controls(&self, cx: &Context<Self>) -> Div {
-        use auris_i18n::Key;
-
         let Ok(editor) = &self.editor else {
             return div();
         };
@@ -312,14 +341,14 @@ impl PianoRoll {
         use super::transport_position::parse_position;
 
         self.request_text(
-            "Go to bar and beat",
+            Key::SetPositionTitle.get(ui_language()),
             &self.position_label(),
             |view, value, cx| {
                 if let Ok(editor) = &view.editor {
                     if let Some(at) = parse_position(value, editor.signatures()) {
                         view.seek_to(at, cx);
                     } else {
-                        view.message = Some("Enter a position such as 2.3.000".into());
+                        view.message = Some(Key::MobileSeekExample.get(ui_language()).into());
                         cx.notify();
                     }
                 }
@@ -330,5 +359,9 @@ impl PianoRoll {
 }
 
 fn toggle_color(active: bool) -> u32 {
-    if active { 0x26635f } else { 0x354760 }
+    if active {
+        palette().selected
+    } else {
+        palette().raised
+    }
 }

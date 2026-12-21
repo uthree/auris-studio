@@ -83,6 +83,9 @@ fn transfer(method: &JNIStr, first: &str, second: &str) -> Result<(), String> {
     if status.is_empty() {
         Ok(())
     } else {
-        Err(status)
+        Err(crate::document_result::picker_error(
+            status,
+            crate::gpui_roll::ui_language(),
+        ))
     }
 }

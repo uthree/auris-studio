@@ -1,5 +1,5 @@
 use std::{
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{Mutex, mpsc},
 };
 
@@ -15,7 +15,7 @@ pub(super) type PickResult = Result<Option<PathBuf>, String>;
 
 struct PendingPick {
     location: PathBuf,
-    exporting: bool,
+    suggested_name: Option<String>,
     sender: mpsc::Sender<PickResult>,
 }
 
@@ -45,7 +45,10 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishDocumentPick<
     env.with_env(|env| -> jni::errors::Result<()> {
         let location = PathBuf::from(location.try_to_string(env)?);
         let name = name.try_to_string(env)?;
-        let error = error.try_to_string(env)?;
+        let error = crate::document_result::picker_error(
+            error.try_to_string(env)?,
+            crate::gpui_roll::ui_language(),
+        );
         let mut pending = PENDING
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -54,32 +57,12 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishDocumentPick<
             .is_some_and(|pick| pick.location == location)
             && let Some(pick) = pending.take()
         {
-            let mut components = Path::new(&name).components();
-            let basename = matches!(
-                (components.next(), components.next()),
-                (Some(Component::Normal(_)), None)
+            let result = crate::document_result::resolve(
+                &location,
+                pick.suggested_name.as_deref(),
+                name,
+                error,
             );
-            let result = if !error.is_empty() {
-                Err(error)
-            } else if name.is_empty() {
-                Ok(None)
-            } else if pick.exporting {
-                // Export callers only display this label. Never use it to open the destination.
-                Ok(Some(
-                    if basename
-                        && !name.contains(['/', '\\'])
-                        && !name.chars().any(char::is_control)
-                    {
-                        PathBuf::from(name)
-                    } else {
-                        location.file_name().map(PathBuf::from).unwrap_or_default()
-                    },
-                ))
-            } else if basename && !name.contains(['/', '\\']) {
-                Ok(Some(location.join(name)))
-            } else {
-                Err("Android returned an invalid file name".into())
-            };
             let _ = pick.sender.send(result);
         }
         Ok(())
@@ -154,11 +137,16 @@ fn request(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_some() {
-            return Err("A file picker is already open".into());
+            return Err(auris_i18n::Key::MobilePickerBusy
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         *pending = Some(PendingPick {
             location: location.to_path_buf(),
-            exporting: matches!(selection, Selection::Export { .. }),
+            suggested_name: match &selection {
+                Selection::Export { name, .. } => Some((*name).to_owned()),
+                Selection::Import { .. } => None,
+            },
             sender,
         });
     }

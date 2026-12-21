@@ -7,6 +7,7 @@ use super::{
     pointer_input::{Pointer, pointer_input},
     ui_language,
 };
+use crate::gpui_roll::palette;
 use crate::{
     editor::Editor,
     gpui::{Context, Div, div, prelude::*, px, rgb},
@@ -66,7 +67,7 @@ impl PianoRoll {
                 .gap(px(5.))
                 .children(VOICES.into_iter().enumerate().map(|(i, voice)| {
                     button(("layer-voice", i), voice_key(voice).get(lang))
-                        .when(voice == shape.voice, |row| row.bg(rgb(0x26635f)))
+                        .when(voice == shape.voice, |row| row.bg(rgb(palette().selected)))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.edit(
                                 |editor| {

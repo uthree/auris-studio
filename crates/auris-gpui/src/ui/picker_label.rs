@@ -6,6 +6,11 @@ use gpui::{Div, Pixels, SharedString, Window, canvas, div, point, prelude::*, px
 
 /// A single-line picker value, ellipsized at its final layout width without measuring the row.
 pub(crate) fn bounded_picker_label(value: impl Into<SharedString>) -> Div {
+    bounded_row_label(value, false)
+}
+
+/// Optionally fit text to the final row height, e.g. a resizable piano keyboard.
+pub(crate) fn bounded_row_label(value: impl Into<SharedString>, fit_height: bool) -> Div {
     let value = value.into();
     div()
         .w_full()
@@ -16,7 +21,16 @@ pub(crate) fn bounded_picker_label(value: impl Into<SharedString>) -> Div {
         .child(
             canvas(
                 move |bounds, window, _| {
-                    shape_picker_label(value.clone(), bounds.size.width, window)
+                    if fit_height {
+                        shape_row_label(
+                            value.clone(),
+                            bounds.size.width,
+                            Some(bounds.size.height),
+                            window,
+                        )
+                    } else {
+                        shape_picker_label(value.clone(), bounds.size.width, window)
+                    }
                 },
                 |bounds, (line, line_height), window, cx| {
                     if bounds.size.width <= px(0.0) || bounds.size.height <= px(0.0) {
@@ -43,6 +57,15 @@ pub(super) fn shape_picker_label(
     width: Pixels,
     window: &Window,
 ) -> (gpui::ShapedLine, Pixels) {
+    shape_row_label(value, width, None, window)
+}
+
+fn shape_row_label(
+    value: SharedString,
+    width: Pixels,
+    height: Option<Pixels>,
+    window: &Window,
+) -> (gpui::ShapedLine, Pixels) {
     let value = if value.contains(['\r', '\n', '\u{2028}', '\u{2029}']) {
         value
             .replace("\r\n", " ")
@@ -56,6 +79,13 @@ pub(super) fn shape_picker_label(
     let line_height = style
         .line_height
         .to_pixels(font_size.into(), window.rem_size());
+    let (font_size, line_height) = match height {
+        Some(height) if height < line_height => {
+            let scale = (height / line_height).clamp(0., 1.);
+            ((font_size * scale).max(px(1.)), height.max(px(1.)))
+        }
+        _ => (font_size, line_height),
+    };
     // GPUI's measured text reuses runs after truncating them. Measuring a Japanese value
     // first narrowly and then widely can leave a run ending inside a UTF-8 character. Each
     // canvas layout starts from the complete value and fresh runs instead.

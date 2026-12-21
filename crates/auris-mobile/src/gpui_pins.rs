@@ -3,6 +3,7 @@ use super::{
     PianoRoll, button, pointer_input::Pointer, signal_flow::mixer_note_ui::pin_tag, ui_language,
 };
 use crate::gpui::{Bounds, Context, Div, Pixels, Point, Stateful, prelude::*, px, relative, rgb};
+use crate::gpui_roll::palette;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 
@@ -72,13 +73,13 @@ impl Pins {
                     pin_tag(
                         &note.text,
                         rgb(if preview.is_some() {
-                            0x55e6d0
+                            palette().accent
                         } else {
-                            0xffcd65
+                            palette().warning
                         })
                         .into(),
-                        rgb(0x34333a).into(),
-                        rgb(0xfff7dc).into(),
+                        rgb(palette().surface).into(),
+                        rgb(palette().text).into(),
                     )
                     .left(relative(left.min(0.985)))
                     .top(relative(top))
@@ -102,7 +103,11 @@ impl PianoRoll {
                 Key::MenuAddCommentHere.get(ui_language()).to_owned()
             },
         )
-        .bg(rgb(if self.pins.active { 0x26635f } else { 0x354760 }))
+        .bg(rgb(if self.pins.active {
+            palette().selected
+        } else {
+            palette().raised
+        }))
         .on_click(cx.listener(|view, _, _, cx| {
             view.pins = Pins {
                 active: !view.pins.active,

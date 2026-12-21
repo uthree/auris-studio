@@ -1,15 +1,16 @@
 //! Drum measurement for the Android analysis panel.
 
+use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use auris_i18n::Key;
+use auris_session::DrumMapBook;
 use auris_session::prelude::TrackId;
-use auris_session::{DrumMapBook, Session};
 
 use crate::{
     editor::{Editor, Result},
@@ -29,6 +30,7 @@ use state::{CHECK_INTERVAL, DrumAnalysisState, Outcome};
 pub(super) struct DrumAnalysis {
     state: DrumAnalysisState,
     book_path: Option<PathBuf>,
+    pub(super) picker: Option<DrumMapBook>,
 }
 
 impl DrumAnalysis {
@@ -36,11 +38,24 @@ impl DrumAnalysis {
         Self {
             state: Default::default(),
             book_path,
+            picker: None,
         }
+    }
+
+    pub(super) fn remember(
+        &self,
+        editor: &Editor,
+        track: TrackId,
+    ) -> std::result::Result<(), auris_session::SessionError> {
+        if let Some(path) = self.book_path.as_deref() {
+            editor.remember_drum_map(track, path)?;
+        }
+        Ok(())
     }
 
     pub(super) fn reset(&mut self) {
         self.state.reset();
+        self.picker = None;
     }
 }
 
@@ -180,15 +195,10 @@ impl PianoRoll {
             return;
         };
         let Ok(editor) = &mut self.editor else { return };
-        let session = editor.mixer_session();
-        let result = session
+        let result = editor
+            .mixer_session()
             .apply_drum_map(report, remap_generated)
-            .and_then(|_| {
-                if let Some(path) = &self.drum_analysis.book_path {
-                    remember_drum_map(session, track, path)?;
-                }
-                Ok(())
-            });
+            .and_then(|_| self.drum_analysis.remember(editor, track));
         self.lane_page = None;
         self.message = Some(match result {
             Ok(()) => if remap_generated {
@@ -203,6 +213,35 @@ impl PianoRoll {
         cx.notify();
     }
 
+    pub(super) fn choose_lane_map(&mut self, cx: &mut Context<Self>) {
+        self.drum_analysis.picker = Some(
+            self.drum_analysis
+                .book_path
+                .as_deref()
+                .map(DrumMapBook::load_at)
+                .unwrap_or_default(),
+        );
+        cx.notify();
+    }
+
+    pub(super) fn apply_lane_map(
+        &mut self,
+        track: TrackId,
+        map: auris_session::prelude::DrumMap,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit(
+            |editor| {
+                editor.mixer_session().set_drum_map(track, map)?;
+                Ok(())
+            },
+            cx,
+        );
+        self.drum_analysis.picker = None;
+        self.expanded_lane = None;
+        self.lane_page = None;
+    }
+
     pub(super) fn edit_drum_source(
         &mut self,
         edit: impl FnOnce(&mut Editor) -> Result<()>,
@@ -210,32 +249,7 @@ impl PianoRoll {
     ) {
         let path = self.drum_analysis.book_path.clone();
         self.edit(
-            move |editor| {
-                let before = (
-                    editor.track(),
-                    editor.session().drum_map_source(editor.track()),
-                );
-                edit(editor)?;
-                let track = editor.track();
-                let session = editor.mixer_session();
-                let Some(source) = session.drum_map_source(track) else {
-                    return Ok(());
-                };
-                if before.0 != track || before.1.as_ref() != Some(&source) {
-                    let map = path
-                        .as_deref()
-                        .and_then(|path| {
-                            DrumMapBook::load_at(path)
-                                .map_for(&source)
-                                .map(|saved| saved.map.clone())
-                        })
-                        .or_else(|| session.suggested_drum_map(track));
-                    if let Some(map) = map {
-                        session.set_drum_source_map(track, map)?;
-                    }
-                }
-                Ok(())
-            },
+            move |editor| editor.edit_drum_source(path.as_deref(), edit),
             cx,
         );
     }
@@ -261,7 +275,7 @@ impl PianoRoll {
                 .child(
                     div()
                         .text_size(crate::gpui::rems(12. / 16.))
-                        .text_color(rgb(0xa5b5cd))
+                        .text_color(rgb(palette().muted))
                         .child(status.get(ui_language())),
                 )
                 .children(match outcome {
@@ -312,26 +326,11 @@ impl PianoRoll {
                         .flex_col()
                         .flex_shrink_0()
                         .text_size(crate::gpui::rems(12. / 16.))
-                        .text_color(rgb(0xa5b5cd))
+                        .text_color(rgb(palette().muted))
                         .child(role.get(ui_language()))
                         .child(detail)
                 }));
         }
         Some(rows)
     }
-}
-
-fn remember_drum_map(
-    session: &Session,
-    track: TrackId,
-    path: &Path,
-) -> std::result::Result<(), auris_session::SessionError> {
-    if let (Some(entry), Some(source), Some(map)) = (
-        session.project().track(track),
-        session.drum_map_source(track),
-        session.drum_assignments(track),
-    ) {
-        DrumMapBook::keep_saved_at(path, &entry.name, source, map)?;
-    }
-    Ok(())
 }
