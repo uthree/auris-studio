@@ -1,8 +1,19 @@
 //! Connection and generation preferences in the application settings window.
 use super::*;
 use crate::ui::icons::{Icon, icon};
-use crate::ui::provider_logo::provider_logo;
+use crate::ui::provider_logo::{provider_logo, vendor_logo};
 use crate::ui::widgets::{ButtonState, button_enabled, button_with_content};
+
+/// Built-in provider rows with inline status checks and self-update controls.
+const BUILTIN_CLI_KEYS: [&str; 4] = ["codex", "claude", "opencode", "antigravity"];
+
+/// Data-driven CLI path entry for any additional [`auris_session::CLI_PATH_SPECS`] item beyond
+/// the built-in provider rows above.
+struct ExtraCliPathField {
+    spec: &'static auris_session::CliPathSpec,
+    field: TextField,
+    input: crate::ui::text_input::MirroredInput,
+}
 
 pub(super) struct AgentSettings {
     prefs: AgentPreferences,
@@ -12,6 +23,8 @@ pub(super) struct AgentSettings {
     pub(super) focus: [FocusHandle; 8],
     /// The inputs the six one-line fields are typed into; the two prompts are prose areas.
     inputs: [crate::ui::text_input::MirroredInput; 6],
+    /// Additional external CLI path fields generated dynamically from `CLI_PATH_SPECS`.
+    extra_cli_paths: Vec<ExtraCliPathField>,
     pub(super) active: Option<usize>,
     expanded_providers: [bool; 4],
     provider_status: [Option<auris_agent::ProviderStatus>; 5],
@@ -78,10 +91,7 @@ struct AgentDraft {
     provider: String,
     url: String,
     api_key_env: String,
-    codex_path: String,
-    claude_path: String,
-    opencode_path: String,
-    antigravity_path: String,
+    cli_paths: auris_session::CliPaths,
     context_tokens: Option<u32>,
     ollama: auris_session::settings::OllamaSettings,
     output_tokens: Option<u32>,
@@ -91,16 +101,24 @@ struct AgentDraft {
 }
 
 impl AgentSettings {
+    fn collect_cli_paths(&self) -> auris_session::CliPaths {
+        let mut paths = self.prefs.cli_paths();
+        for (offset, key) in BUILTIN_CLI_KEYS.iter().enumerate() {
+            paths.set(*key, self.fields[2 + offset].content().trim());
+        }
+        for entry in &self.extra_cli_paths {
+            paths.set(entry.spec.key, entry.field.content().trim());
+        }
+        paths
+    }
+
     fn draft(&self) -> AgentDraft {
         let prompt = self.fields[Self::PROMPT_FIELD].content();
         AgentDraft {
             provider: self.prefs.provider.clone(),
             url: self.fields[0].content().trim().to_owned(),
             api_key_env: self.fields[1].content().trim().to_owned(),
-            codex_path: self.fields[2].content().trim().to_owned(),
-            claude_path: self.fields[3].content().trim().to_owned(),
-            opencode_path: self.fields[4].content().trim().to_owned(),
-            antigravity_path: self.fields[5].content().trim().to_owned(),
+            cli_paths: self.collect_cli_paths(),
             context_tokens: self.prefs.context_tokens,
             ollama: self.prefs.ollama,
             output_tokens: self.prefs.output_tokens,
@@ -114,10 +132,7 @@ impl AgentSettings {
         self.prefs.provider = draft.provider;
         self.prefs.url = draft.url.clone();
         self.prefs.api_key_env = draft.api_key_env.clone();
-        self.prefs.codex_path = draft.codex_path.clone();
-        self.prefs.claude_path = draft.claude_path.clone();
-        self.prefs.opencode_path = draft.opencode_path.clone();
-        self.prefs.antigravity_path = draft.antigravity_path.clone();
+        self.prefs.apply_cli_paths(&draft.cli_paths);
         self.prefs.context_tokens = draft.context_tokens;
         self.prefs.ollama = draft.ollama;
         self.prefs.output_tokens = draft.output_tokens;
@@ -127,12 +142,15 @@ impl AgentSettings {
         for (field, value) in self.fields[..6].iter_mut().zip([
             draft.url,
             draft.api_key_env,
-            draft.codex_path,
-            draft.claude_path,
-            draft.opencode_path,
-            draft.antigravity_path,
+            draft.cli_paths.get("codex").to_owned(),
+            draft.cli_paths.get("claude").to_owned(),
+            draft.cli_paths.get("opencode").to_owned(),
+            draft.cli_paths.get("antigravity").to_owned(),
         ]) {
             *field = TextField::new(value);
+        }
+        for entry in &mut self.extra_cli_paths {
+            entry.field = TextField::new(draft.cli_paths.get(entry.spec.key).to_owned());
         }
         self.fields[Self::PROMPT_FIELD] = TextField::new(if draft.system_prompt.is_empty() {
             auris_agent::default_system_prompt().to_owned()
@@ -147,7 +165,9 @@ impl AgentSettings {
     /// The inputs of the one-line fields.
     #[cfg(test)]
     pub(super) fn inputs(&self) -> impl Iterator<Item = &crate::ui::text_input::MirroredInput> {
-        self.inputs.iter()
+        self.inputs
+            .iter()
+            .chain(self.extra_cli_paths.iter().map(|entry| &entry.input))
     }
 
     pub(super) const PROMPT_FIELD: usize = 6;
@@ -156,6 +176,8 @@ impl AgentSettings {
     pub(super) fn new(prefs: AgentPreferences, cx: &mut Context<SettingsWindow>) -> Self {
         let selected_connection = auris_agent::ModelConnection::from_preferences(&prefs);
         let mut prefs = prefs;
+        prefs.migrate_legacy_cli_paths();
+        let cli_paths = prefs.cli_paths();
         let mut prompt = TextField::new(auris_agent::system_prompt(&prefs));
         prompt.place_caret(0, false);
         if let Some(endpoint) = &prefs.discovery_endpoint {
@@ -167,10 +189,7 @@ impl AgentSettings {
             provider: prefs.provider.clone(),
             url: prefs.url.trim().to_owned(),
             api_key_env: prefs.api_key_env.trim().to_owned(),
-            codex_path: prefs.codex_path.trim().to_owned(),
-            claude_path: prefs.claude_path.trim().to_owned(),
-            opencode_path: prefs.opencode_path.trim().to_owned(),
-            antigravity_path: prefs.antigravity_path.trim().to_owned(),
+            cli_paths: cli_paths.clone(),
             context_tokens: prefs.context_tokens,
             ollama: prefs.ollama,
             output_tokens: prefs.output_tokens,
@@ -198,16 +217,45 @@ impl AgentSettings {
                 },
             )
         });
+        let extra_cli_paths = auris_session::CLI_PATH_SPECS
+            .iter()
+            .filter(|spec| !BUILTIN_CLI_KEYS.contains(&spec.key))
+            .enumerate()
+            .map(|(extra_idx, spec)| {
+                let input = crate::ui::text_input::MirroredInput::new(
+                    cx,
+                    move |this: &mut SettingsWindow, event, text, cx| {
+                        match event {
+                            atelier::TextInputEvent::Changed => {
+                                if let Some(entry) = this.agent.extra_cli_paths.get_mut(extra_idx) {
+                                    let all = 0..entry.field.content().len();
+                                    entry.field.replace(all, &text);
+                                }
+                            }
+                            atelier::TextInputEvent::Submit => this.apply_agent(cx),
+                            atelier::TextInputEvent::Cancel => {}
+                            _ => {}
+                        }
+                        cx.notify();
+                    },
+                );
+                ExtraCliPathField {
+                    spec,
+                    field: TextField::new(cli_paths.get(spec.key).to_owned()),
+                    input,
+                }
+            })
+            .collect();
         Self {
             selected_connection,
             saved,
             fields: [
                 TextField::new(prefs.url.clone()),
                 TextField::new(prefs.api_key_env.clone()),
-                TextField::new(prefs.codex_path.clone()),
-                TextField::new(prefs.claude_path.clone()),
-                TextField::new(prefs.opencode_path.clone()),
-                TextField::new(prefs.antigravity_path.clone()),
+                TextField::new(cli_paths.get("codex").to_owned()),
+                TextField::new(cli_paths.get("claude").to_owned()),
+                TextField::new(cli_paths.get("opencode").to_owned()),
+                TextField::new(cli_paths.get("antigravity").to_owned()),
                 prompt,
                 TextField::new(String::new()),
             ],
@@ -222,6 +270,7 @@ impl AgentSettings {
                 cx.focus_handle().tab_stop(true),
             ],
             inputs,
+            extra_cli_paths,
             active: None,
             expanded_providers: [false; 4],
             provider_status: Default::default(),
@@ -556,10 +605,8 @@ impl SettingsWindow {
     {
         self.agent.prefs.url = self.agent.fields[0].content().trim().to_owned();
         self.agent.prefs.api_key_env = self.agent.fields[1].content().trim().to_owned();
-        self.agent.prefs.codex_path = self.agent.fields[2].content().trim().to_owned();
-        self.agent.prefs.claude_path = self.agent.fields[3].content().trim().to_owned();
-        self.agent.prefs.opencode_path = self.agent.fields[4].content().trim().to_owned();
-        self.agent.prefs.antigravity_path = self.agent.fields[5].content().trim().to_owned();
+        let cli_paths = self.agent.collect_cli_paths();
+        self.agent.prefs.apply_cli_paths(&cli_paths);
         let prompt = self.agent.fields[AgentSettings::PROMPT_FIELD].content();
         self.agent.prefs.system_prompt = auris_agent::system_prompt_override(prompt);
         let draft = self.agent.prefs.clone();
@@ -574,10 +621,7 @@ impl SettingsWindow {
                 url: draft.url.clone(),
                 api_key_env: draft.api_key_env.clone(),
             });
-            prefs.codex_path = draft.codex_path;
-            prefs.claude_path = draft.claude_path;
-            prefs.opencode_path = draft.opencode_path;
-            prefs.antigravity_path = draft.antigravity_path;
+            prefs.apply_cli_paths(&cli_paths);
             if owns_connection
                 && !matches!(
                     prefs.backend.as_str(),
@@ -1037,6 +1081,60 @@ impl SettingsWindow {
                 .into_any_element(),
             note(self.t(Key::AgentProvidersIntro), &theme),
             providers.into_any_element(),
+        ];
+        if !self.agent.extra_cli_paths.is_empty() {
+            let mut extra_rows = div().flex().flex_col().gap_3().w_full().min_w_0();
+            for entry in &self.agent.extra_cli_paths {
+                let id_str = format!("agent-{}-path", entry.spec.key);
+                let selector_id = id_str.clone();
+                let input = entry.input.sync(entry.field.content(), cx);
+                let field_el = div()
+                    .w_full()
+                    .min_w_0()
+                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                        this.agent.active = None;
+                        this.editing_search = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        atelier::TextField::new()
+                            .id(gpui::SharedString::from(id_str))
+                            .debug_selector(move || selector_id.clone())
+                            .placeholder(entry.spec.executable_hint)
+                            .empty(entry.field.content().is_empty())
+                            .track_focus(&entry.input.tab_stop())
+                            .tab_index(0)
+                            .child(input),
+                    );
+                extra_rows = extra_rows.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size_9()
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(Metrics::RADIUS_MD)
+                                .bg(theme.surface_sunken)
+                                .child(vendor_logo(entry.spec.app.vendor(), theme.text)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(FormField::new(entry.spec.label).child(field_el)),
+                        ),
+                );
+            }
+            rows.push(extra_rows.into_any_element());
+        }
+        rows.extend([
             div()
                 .pt_4()
                 .flex()
@@ -1062,7 +1160,7 @@ impl SettingsWindow {
             FormField::new(self.t(Key::AgentKeyEnvLabel))
                 .child(self.agent_field(1, cx))
                 .into_any_element(),
-        ];
+        ]);
         if self.agent_provider_status_is_current(4)
             && let Some(error) = self.agent.provider_status[4]
                 .as_ref()
@@ -1360,9 +1458,66 @@ pub(super) mod tests {
                 assert_ne!(this.agent.draft(), this.agent.saved);
                 this.revert_agent(cx);
                 assert_eq!(this.agent.draft(), this.agent.saved);
-                assert_eq!(this.agent.fields[2].content(), this.agent.saved.codex_path);
+                assert_eq!(
+                    this.agent.fields[2].content(),
+                    this.agent.saved.cli_paths.get("codex")
+                );
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    fn extra_cli_path_specs_are_rendered_and_persisted_data_driven(cx: &mut TestAppContext) {
+        let (app, cx) = crate::harness::open(cx);
+        app.update(cx, |this, cx| {
+            this.settings.agent.set_cli_path("t3", "C:/Tools/t3.cmd");
+            this.open_settings(cx);
+        });
+        let handle = app.read_with(cx, |this, _| this.settings_window.unwrap());
+        let cx = &mut VisualTestContext::from_window(handle.into(), cx);
+        cx.run_until_parked();
+        crate::harness::click("tab-agent", cx);
+        cx.run_until_parked();
+
+        // Every non-builtin entry in `CLI_PATH_SPECS` gets a dynamically rendered field.
+        assert!(cx.debug_bounds("agent-t3-path").is_some());
+        handle
+            .read_with(cx, |this, _| {
+                let expected_keys: Vec<&str> = auris_session::CLI_PATH_SPECS
+                    .iter()
+                    .filter(|spec| !BUILTIN_CLI_KEYS.contains(&spec.key))
+                    .map(|spec| spec.key)
+                    .collect();
+                let rendered_keys: Vec<&str> = this
+                    .agent
+                    .extra_cli_paths
+                    .iter()
+                    .map(|entry| entry.spec.key)
+                    .collect();
+                assert_eq!(rendered_keys, expected_keys);
+            })
+            .unwrap();
+
+        handle
+            .update(cx, |this, _, cx| {
+                let t3_entry = this
+                    .agent
+                    .extra_cli_paths
+                    .iter_mut()
+                    .find(|entry| entry.spec.key == "t3")
+                    .expect("t3 entry from CLI_PATH_SPECS");
+                assert_eq!(t3_entry.field.content(), "C:/Tools/t3.cmd");
+                t3_entry.field = TextField::new("C:/Updated/t3.cmd");
+                this.apply_agent_with(cx, |_| Ok::<_, String>(()));
+            })
+            .unwrap();
+
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.settings.agent.cli_paths().get("t3"),
+                "C:/Updated/t3.cmd"
+            );
+        });
     }
 
     #[gpui::test]

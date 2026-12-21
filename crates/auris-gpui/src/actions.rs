@@ -6,6 +6,49 @@
 use auris_i18n::Key;
 use gpui::{Action, App, KeyBinding, actions};
 
+/// Open the active project in an external coding agent (desktop app or CLI) identified by its
+/// [`auris_session::ExternalAgentApp::slug`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
+pub struct OpenExternalAgent {
+    /// Canonical snake_case slug from [`auris_session::ExternalAgentApp::slug`].
+    pub slug: String,
+}
+
+impl OpenExternalAgent {
+    /// Builds an action targeting `app`.
+    pub fn for_app(app: auris_session::ExternalAgentApp) -> Self {
+        Self {
+            slug: app.slug().to_owned(),
+        }
+    }
+}
+
+impl Action for OpenExternalAgent {
+    fn boxed_clone(&self) -> Box<dyn Action> {
+        Box::new(self.clone())
+    }
+
+    fn partial_eq(&self, action: &dyn Action) -> bool {
+        action
+            .as_any()
+            .downcast_ref::<Self>()
+            .is_some_and(|other| other == self)
+    }
+
+    fn name(&self) -> &'static str {
+        Self::name_for_type()
+    }
+
+    fn name_for_type() -> &'static str {
+        "auris::OpenExternalAgent"
+    }
+
+    fn build(value: serde_json::Value) -> gpui::Result<Box<dyn Action>> {
+        let action: Self = serde_json::from_value(value)?;
+        Ok(Box::new(action))
+    }
+}
+
 actions!(
     auris,
     [
@@ -220,24 +263,6 @@ actions!(
         ToggleLog,
         /// Show or hide the agent conversation.
         ToggleAgent,
-        /// Open Codex Desktop in a new thread bound to this open Auris Studio project.
-        OpenInCodexDesktop,
-        /// Open Claude Desktop in a new thread bound to this open Auris Studio project.
-        OpenInClaudeDesktop,
-        /// Open Antigravity Desktop in a new thread bound to this open Auris Studio project.
-        OpenInAntigravityDesktop,
-        /// Open OpenCode Desktop in a new session bound to this open Auris Studio project.
-        OpenInOpenCodeDesktop,
-        /// Open T3 Code in a new thread bound to this open Auris Studio project.
-        OpenInT3Code,
-        /// Open Codex CLI in a new terminal window bound to this open Auris Studio project.
-        OpenInCodexCli,
-        /// Open Claude Code CLI in a new terminal window bound to this open Auris Studio project.
-        OpenInClaudeCodeCli,
-        /// Open Antigravity CLI (`agy`) in a new terminal window bound to this open Auris Studio project.
-        OpenInAntigravityCli,
-        /// Open OpenCode CLI (`opencode`) in a new terminal window bound to this open Auris Studio project.
-        OpenInOpenCodeCli,
         /// Show or hide the song's history.
         ToggleHistory,
         /// Show or hide the strip of section names above the arrangement.
@@ -617,15 +642,6 @@ bindable! {
         // the conversation is typed into, a panel whose key is a letter would be a panel that
         // reopens itself while somebody writes about it.
         "view.agent",           GroupView,      CmdShowAgent,          "secondary-alt-a" => ToggleAgent;
-        "window.open_codex_desktop",       MenuWindow, CmdOpenInCodexDesktop,       "" => OpenInCodexDesktop;
-        "window.open_claude_desktop",      MenuWindow, CmdOpenInClaudeDesktop,      "" => OpenInClaudeDesktop;
-        "window.open_antigravity_desktop", MenuWindow, CmdOpenInAntigravityDesktop, "" => OpenInAntigravityDesktop;
-        "window.open_opencode_desktop",    MenuWindow, CmdOpenInOpenCodeDesktop,    "" => OpenInOpenCodeDesktop;
-        "window.open_t3_code",             MenuWindow, CmdOpenInT3Code,             "" => OpenInT3Code;
-        "window.open_codex_cli",           MenuWindow, CmdOpenInCodexCli,           "" => OpenInCodexCli;
-        "window.open_claude_code_cli",     MenuWindow, CmdOpenInClaudeCodeCli,      "" => OpenInClaudeCodeCli;
-        "window.open_antigravity_cli",     MenuWindow, CmdOpenInAntigravityCli,     "" => OpenInAntigravityCli;
-        "window.open_opencode_cli",        MenuWindow, CmdOpenInOpenCodeCli,        "" => OpenInOpenCodeCli;
         // Z for the arrow Undo turns on: this is where the edits it walked back from, and every
         // version before them, are found again.
         "view.history",         GroupView,      CmdShowHistory,        "secondary-alt-z" => ToggleHistory;

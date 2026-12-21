@@ -613,7 +613,7 @@ impl OllamaSettings {
 ///
 /// The API key is *named*, never stored: `api_key_env` is which environment variable to read,
 /// and the value stays in the environment where it was put.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AgentPreferences {
     /// Native Ollama requests and candidate workers.
@@ -639,6 +639,13 @@ pub struct AgentPreferences {
     pub opencode_path: String,
     /// Optional Antigravity CLI executable path. Empty searches PATH and `.local/bin`.
     pub antigravity_path: String,
+    /// Data-driven CLI executable path overrides keyed by [`ExternalAgentApp::cli_path_key`].
+    ///
+    /// Supplants fixed per-agent path fields so new agents added in `atelier-bridge` work
+    /// automatically without schema changes. Legacy fixed fields above remain populated and are
+    /// migrated on load for backward compatibility with older `settings.json` files.
+    #[serde(default)]
+    pub external_cli_paths: CliPaths,
     /// Live agent mode and operation allow/deny rules, including the embedded live MCP.
     pub policy: crate::agent_policy::Policy,
     /// Auto-compaction threshold in percent; absent means 85, zero disables it.
@@ -667,7 +674,7 @@ pub struct AgentPreferences {
     /// Environment variable holding the API key. Empty means no key.
     pub api_key_env: String,
     /// Preferred external coding agent desktop app launched from Auris Studio.
-    #[serde(default)]
+    #[serde(default = "default_external_agent")]
     pub external_agent: ExternalAgentApp,
     /// Live tools left out of the catalog a worker offers its model, by tool name. Never saved:
     /// a caller that runs a narrower agent, such as a workshop composer, sets it on its own copy.
@@ -675,92 +682,42 @@ pub struct AgentPreferences {
     pub withheld_tools: Vec<String>,
 }
 
-/// Preferred external coding agent opened from Auris Studio for live MCP collaboration.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ExternalAgentApp {
-    /// OpenAI Codex Desktop app (`codex://new?prompt=...`).
-    #[default]
-    CodexDesktop,
-    /// Anthropic Claude Desktop app (`claude://code/new` / `claude://claude.ai/new`).
-    ClaudeDesktop,
-    /// Google Antigravity Desktop app (`antigravity://open?prompt=...`).
-    AntigravityDesktop,
-    /// OpenCode Desktop app (`opencode://open-project?directory=...`).
-    OpenCodeDesktop,
-    /// T3 Code desktop app (`t3 app` + `t3 thread start`).
-    T3Code,
-    /// OpenAI Codex CLI opened in a fresh terminal window (`codex <prompt>`).
-    CodexCli,
-    /// Anthropic Claude Code CLI opened in a fresh terminal window (`claude --mcp-config ... <prompt>`).
-    ClaudeCodeCli,
-    /// Google Antigravity CLI opened in a fresh terminal window (`agy -i <prompt>`).
-    AntigravityCli,
-    /// OpenCode CLI opened in a fresh terminal window (`opencode --prompt <prompt>`).
-    OpenCodeCli,
+fn default_external_agent() -> ExternalAgentApp {
+    ExternalAgentApp::CodexDesktop
 }
 
-impl From<ExternalAgentApp> for atelier_bridge::ExternalAgentApp {
-    fn from(value: ExternalAgentApp) -> Self {
-        match value {
-            ExternalAgentApp::CodexDesktop => Self::CodexDesktop,
-            ExternalAgentApp::ClaudeDesktop => Self::ClaudeDesktop,
-            ExternalAgentApp::AntigravityDesktop => Self::AntigravityDesktop,
-            ExternalAgentApp::OpenCodeDesktop => Self::OpenCodeDesktop,
-            ExternalAgentApp::T3Code => Self::T3Code,
-            ExternalAgentApp::CodexCli => Self::CodexCli,
-            ExternalAgentApp::ClaudeCodeCli => Self::ClaudeCodeCli,
-            ExternalAgentApp::AntigravityCli => Self::AntigravityCli,
-            ExternalAgentApp::OpenCodeCli => Self::OpenCodeCli,
+impl Default for AgentPreferences {
+    fn default() -> Self {
+        Self {
+            ollama: OllamaSettings::default(),
+            max_tool_calls: None,
+            max_tool_failures: None,
+            system_prompt: String::new(),
+            discovery_endpoint: None,
+            backend: String::new(),
+            codex_path: String::new(),
+            claude_path: String::new(),
+            opencode_path: String::new(),
+            antigravity_path: String::new(),
+            external_cli_paths: CliPaths::default(),
+            policy: crate::agent_policy::Policy::default(),
+            auto_compact_percent: None,
+            context_tokens: None,
+            output_tokens: None,
+            thinking: None,
+            effort: ReasoningEffort::default(),
+            fast_mode: false,
+            provider: String::new(),
+            model: String::new(),
+            url: String::new(),
+            api_key_env: String::new(),
+            external_agent: default_external_agent(),
+            withheld_tools: Vec::new(),
         }
     }
 }
 
-impl From<atelier_bridge::ExternalAgentApp> for ExternalAgentApp {
-    fn from(value: atelier_bridge::ExternalAgentApp) -> Self {
-        match value {
-            atelier_bridge::ExternalAgentApp::CodexDesktop => Self::CodexDesktop,
-            atelier_bridge::ExternalAgentApp::ClaudeDesktop => Self::ClaudeDesktop,
-            atelier_bridge::ExternalAgentApp::AntigravityDesktop => Self::AntigravityDesktop,
-            atelier_bridge::ExternalAgentApp::OpenCodeDesktop => Self::OpenCodeDesktop,
-            atelier_bridge::ExternalAgentApp::T3Code => Self::T3Code,
-            atelier_bridge::ExternalAgentApp::CodexCli => Self::CodexCli,
-            atelier_bridge::ExternalAgentApp::ClaudeCodeCli => Self::ClaudeCodeCli,
-            atelier_bridge::ExternalAgentApp::AntigravityCli => Self::AntigravityCli,
-            atelier_bridge::ExternalAgentApp::OpenCodeCli => Self::OpenCodeCli,
-        }
-    }
-}
-
-impl ExternalAgentApp {
-    /// All supported external agents in priority order (desktop apps first, then CLIs).
-    pub const ALL: [Self; 9] = [
-        Self::CodexDesktop,
-        Self::ClaudeDesktop,
-        Self::AntigravityDesktop,
-        Self::OpenCodeDesktop,
-        Self::T3Code,
-        Self::CodexCli,
-        Self::ClaudeCodeCli,
-        Self::AntigravityCli,
-        Self::OpenCodeCli,
-    ];
-
-    /// Display name (product names stay in English across locales).
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::CodexDesktop => "Codex Desktop",
-            Self::ClaudeDesktop => "Claude Desktop",
-            Self::AntigravityDesktop => "Antigravity Desktop",
-            Self::OpenCodeDesktop => "OpenCode Desktop",
-            Self::T3Code => "T3 Code",
-            Self::CodexCli => "Codex CLI",
-            Self::ClaudeCodeCli => "Claude Code (CLI)",
-            Self::AntigravityCli => "Antigravity CLI",
-            Self::OpenCodeCli => "OpenCode CLI",
-        }
-    }
-}
+pub use atelier_bridge::{AgentVendor, CLI_PATH_SPECS, CliPathSpec, CliPaths, ExternalAgentApp};
 
 /// A configured API connection, independent of the currently selected model's runtime.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -775,6 +732,53 @@ pub struct AgentEndpoint {
 }
 
 impl AgentPreferences {
+    /// Returns the merged [`CliPaths`] map, backfilling any empty entries from the legacy fixed
+    /// CLI path fields (`codex_path`, `claude_path`, `opencode_path`, `antigravity_path`).
+    pub fn cli_paths(&self) -> CliPaths {
+        let mut paths = self.external_cli_paths.clone();
+        for (key, legacy) in [
+            ("codex", self.codex_path.as_str()),
+            ("claude", self.claude_path.as_str()),
+            ("opencode", self.opencode_path.as_str()),
+            ("antigravity", self.antigravity_path.as_str()),
+        ] {
+            if paths.get(key).is_empty() && !legacy.trim().is_empty() {
+                paths.set(key, legacy);
+            }
+        }
+        paths
+    }
+
+    /// Updates a single CLI path override in [`Self::external_cli_paths`] and keeps the matching
+    /// legacy field synchronized for older backends and serialized settings compatibility.
+    pub fn set_cli_path(&mut self, key: &str, value: impl Into<String>) {
+        let trimmed = value.into().trim().to_string();
+        self.external_cli_paths.set(key, trimmed.clone());
+        match key {
+            "codex" => self.codex_path = trimmed,
+            "claude" => self.claude_path = trimmed,
+            "opencode" => self.opencode_path = trimmed,
+            "antigravity" => self.antigravity_path = trimmed,
+            _ => {}
+        }
+    }
+
+    /// Replaces [`Self::external_cli_paths`] with `paths` and synchronizes the legacy fixed fields.
+    pub fn apply_cli_paths(&mut self, paths: &CliPaths) {
+        self.external_cli_paths = paths.clone();
+        self.codex_path = paths.get("codex").to_owned();
+        self.claude_path = paths.get("claude").to_owned();
+        self.opencode_path = paths.get("opencode").to_owned();
+        self.antigravity_path = paths.get("antigravity").to_owned();
+    }
+
+    /// Migrates legacy fixed CLI path fields into [`Self::external_cli_paths`] (and mirrors
+    /// `external_cli_paths` back into empty legacy fields) after loading `settings.json`.
+    pub fn migrate_legacy_cli_paths(&mut self) {
+        let merged = self.cli_paths();
+        self.apply_cli_paths(&merged);
+    }
+
     /// Effective tool-call allowance shared by the agent panel and song workshop.
     pub fn tool_call_limit(&self) -> usize {
         self.max_tool_calls.unwrap_or(1000).clamp(100, 10000) as usize
@@ -1217,6 +1221,7 @@ impl Settings {
                 settings.toolbar.normalize();
                 settings.audio.sample_rate = settings.audio.sample_rate.map(|rate| rate.max(8_000));
                 settings.audio.block_frames = settings.audio.block_frames.max(1);
+                settings.agent.migrate_legacy_cli_paths();
                 settings
             }
             Err(error) => {
@@ -1245,12 +1250,17 @@ impl Settings {
                 ));
             }
         };
-        serde_json::from_str(&text).map_err(|error| {
-            format!(
-                "could not edit malformed settings {}: {error}",
-                path.display()
-            )
-        })
+        serde_json::from_str::<Self>(&text)
+            .map(|mut settings| {
+                settings.agent.migrate_legacy_cli_paths();
+                settings
+            })
+            .map_err(|error| {
+                format!(
+                    "could not edit malformed settings {}: {error}",
+                    path.display()
+                )
+            })
     }
 
     /// Adds/removes up to 64 extra plugin paths atomically in memory.
@@ -1614,6 +1624,62 @@ mod tests {
                 .unwrap(),
             prefs
         );
+    }
+
+    #[test]
+    fn legacy_fixed_cli_paths_migrate_into_external_cli_paths_and_round_trip() {
+        let mut settings: Settings = serde_json::from_str(
+            r#"{
+                "agent": {
+                    "codex_path": "C:/Legacy/codex.exe",
+                    "claude_path": "C:/Legacy/claude.exe",
+                    "opencode_path": "C:/Legacy/opencode.exe",
+                    "antigravity_path": "C:/Legacy/agy.exe"
+                }
+            }"#,
+        )
+        .unwrap();
+
+        // Even before explicit migration, `cli_paths()` backfills from legacy fields.
+        let before = settings.agent.cli_paths();
+        assert_eq!(before.get("codex"), "C:/Legacy/codex.exe");
+        assert_eq!(before.get("claude"), "C:/Legacy/claude.exe");
+        assert_eq!(before.get("opencode"), "C:/Legacy/opencode.exe");
+        assert_eq!(before.get("antigravity"), "C:/Legacy/agy.exe");
+
+        // After migration, `external_cli_paths` carries all legacy entries and also retains
+        // future data-driven CLI keys (such as `t3` or any new Atelier CLI agent).
+        settings.agent.migrate_legacy_cli_paths();
+        settings.agent.set_cli_path("t3", "C:/Tools/t3.cmd");
+        settings
+            .agent
+            .set_cli_path("future_agent", "/opt/future-cli");
+
+        let json = serde_json::to_string(&settings).unwrap();
+        let mut reloaded: Settings = serde_json::from_str(&json).unwrap();
+        reloaded.agent.migrate_legacy_cli_paths();
+        assert_eq!(
+            reloaded.agent.cli_paths().get("codex"),
+            "C:/Legacy/codex.exe"
+        );
+        assert_eq!(
+            reloaded.agent.cli_paths().get("claude"),
+            "C:/Legacy/claude.exe"
+        );
+        assert_eq!(
+            reloaded.agent.cli_paths().get("opencode"),
+            "C:/Legacy/opencode.exe"
+        );
+        assert_eq!(
+            reloaded.agent.cli_paths().get("antigravity"),
+            "C:/Legacy/agy.exe"
+        );
+        assert_eq!(reloaded.agent.cli_paths().get("t3"), "C:/Tools/t3.cmd");
+        assert_eq!(
+            reloaded.agent.cli_paths().get("future_agent"),
+            "/opt/future-cli"
+        );
+        assert_eq!(reloaded.agent.codex_path, "C:/Legacy/codex.exe");
     }
 
     #[test]
