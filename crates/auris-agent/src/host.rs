@@ -93,7 +93,7 @@ impl ToolHost {
                         for edit in edits{
                             if edit["properties"]["kind"]["const"]=="shape"{
                                 edit["properties"]["settings"]=serde_json::json!({"type":"object"});
-                                tool.description="Edit notes by bar/beat or shape velocity, gate, timing and groove. Use tool_help operation shape for filters and preview.".into();
+                                tool.description="Edit notes by bar/beat, write ornaments (trill/tremolo/roll/grace/flam), or shape velocity/gate/timing/groove (ramp/arch; use tool_help operation shape for filters and preview).".into();
                             }
                         }
                     }

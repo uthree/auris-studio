@@ -638,13 +638,13 @@ fn armed(
         }
         let operation_help = match definition.name.as_str() {
             "edit_clip_curve" => Some(
-                "Read or edit clip bend and CC lanes. Use tool_help with operation for arguments and revision rules.",
+                "Read, edit, generate shaped curves (ramp/ease/sine/walk), or apply reusable patterns (list_patterns/apply_pattern) on clip bend and CC lanes. Use tool_help with operation for arguments and revision rules.",
             ),
             "automation" => Some(
-                "Read or edit parameter automation in native units. Use tool_help with operation for exact arguments.",
+                "Read, edit, or generate shaped curves (ramp/ease/sine/walk) and gain_ride for parameter automation in native units. Use tool_help with operation for exact arguments.",
             ),
             "edit_clip" => Some(
-                "Move, copy, loop, split or edit a clip by stable ID. Use tool_help with operation for arguments.",
+                "Move, copy, loop, split, isolate_voice (per-voice bend/CC), or edit a clip by stable ID. Use tool_help with operation for arguments.",
             ),
             "edit_recipe" => {
                 Some("Inspect or edit clip recipes. Use tool_help with operation for arguments.")

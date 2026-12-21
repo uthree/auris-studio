@@ -541,7 +541,7 @@ pub enum Command {
         #[schemars(length(min = 1, max = 256))]
         edits: Vec<vocal_editing::VocalEdit>,
     },
-    /// Read or edit native-unit parameter automation through stable track/effect/send IDs. Read first; writes require the returned document revision. Static values and authored notes are preserved.
+    /// Read, edit, or generate shaped curves (ramp/ease/sine/walk) and gain_ride for native-unit parameter automation through stable track/effect/send IDs. Read first; writes require the returned document revision. Static values and authored notes are preserved.
     Automation {
         /// Exact parameter address.
         target: automation::ControlTarget,
@@ -652,14 +652,14 @@ pub enum Command {
         /// Explicit read, set or removal operation with absolute ticks.
         operation: document_editing::TimelineOperation,
     },
-    /// Move/copy/split/resize/loop/remove MIDI or audio clips by stable ID. Preserves contents, recipes and performance unless explicitly frozen or baked. A looped clip stores one pass (length_ticks) and repeats it to loop_end_tick, so edit the one pass rather than writing the repeats out. One atomic Undo step.
+    /// Move/copy/split/resize/loop/remove MIDI or audio clips, or isolate_voice (separate selected chord notes onto a new track for per-voice bend/CC), by stable ID. Preserves contents, recipes and performance unless explicitly frozen or baked. A looped clip stores one pass (length_ticks) and repeats it to loop_end_tick, so edit the one pass rather than writing the repeats out. One atomic Undo step.
     EditClip {
         /// Stable clip ID from inspect_project.
         clip: u64,
         /// Requested operation in absolute timeline ticks.
         operation: document_editing::ClipOperation,
     },
-    /// Read or edit authored pitch bend or normalized MIDI controllers, including sustain CC64. Derived performance curves are preserved. Read the lane first; mutations require its revision. Every read also returns authored_curves: exactly the lanes this clip carries, with their point counts, so one read tells you which controllers exist. read_notes reports the same inventory.
+    /// Read, edit, generate shaped curves (ramp/ease/sine/walk), or apply reusable gesture patterns (list_patterns/apply_pattern) on authored pitch bend or normalized MIDI controllers, including sustain CC64. Derived performance curves are preserved. Read the lane first; mutations require its revision. Every read also returns authored_curves: exactly the lanes this clip carries, with their point counts, so one read tells you which controllers exist. read_notes reports the same inventory.
     /// For repeated gestures use edit_clip_curve operation kind list_patterns then apply_pattern with name bend_hold, notes `[0,3]`, depth 2. Omit notes for all, optionally filter with min_ticks. Channel-wide: avoid chords. save_pattern keeps a named local pattern with description, normalized points `[[0,0],[0.5,-1],[1,0]]` and optional controllers keyed by CC number.
     EditClipCurve {
         /// Stable MIDI clip ID.
@@ -1031,7 +1031,7 @@ pub enum Command {
         #[serde(default)]
         refresh: bool,
     },
-    /// Patch, replace or ornament notes atomically in 1..16 clips. For patch and replace, bar is the 1-based song bar (as in add_clip, not counted from the clip), beat is 1-based within that bar in the meter's beat (quarter in 4/4, eighth in 6/8), fractional for subdivisions (2.5 offbeat, 2.25 sixteenth, 2.333 triplet), and length_beats counts the same beat. Attacks must sit on a straight subdivision down to an eighth of a beat or a triplet down to a sixth; anything between is refused with the nearest choices, so use swing/humanize performance for feel. Velocity is normalized 0..1, never MIDI 0..127; for example {"pitch":60,"bar":5,"beat":1,"length_beats":1,"velocity":0.75}. Use input {"kind":"inline","edits":[...]} or {"kind":"file","source_path":"/absolute/notes.json"}, never both. Edits are typed objects, not JSON strings; expected_revision belongs at the top level. Read read_notes first and supply its revision. Patch indices address original storage order. Preserves recipes, curves, metadata on updated notes and performance. Identical replacements are no-ops.
+    /// Patch, replace, ornament (trill/tremolo/roll/grace/flam), or shape (velocity/gate/timing/groove ramp/arch) notes atomically in 1..16 clips. For patch and replace, bar is the 1-based song bar (as in add_clip, not counted from the clip), beat is 1-based within that bar in the meter's beat (quarter in 4/4, eighth in 6/8), fractional for subdivisions (2.5 offbeat, 2.25 sixteenth, 2.333 triplet), and length_beats counts the same beat. Attacks must sit on a straight subdivision down to an eighth of a beat or a triplet down to a sixth; anything between is refused with the nearest choices, so use swing/humanize performance for feel. Velocity is normalized 0..1, never MIDI 0..127; for example {"pitch":60,"bar":5,"beat":1,"length_beats":1,"velocity":0.75}. Use input {"kind":"inline","edits":[...]} or {"kind":"file","source_path":"/absolute/notes.json"}, never both. Edits are typed objects, not JSON strings; expected_revision belongs at the top level. Read read_notes first and supply its revision. Patch indices address original storage order. Preserves recipes, curves, metadata on updated notes and performance. Identical replacements are no-ops.
     /// To write repeated strokes or pickups use an inline edit such as `{"kind":"ornament","clip":1,"figure":"trill","step_ticks":120,"indices":[0,2]}`. Use storage indices from read_notes, or omit indices for all notes. Optional min_ticks filters by length. Trill and grace take a signed semitone interval (default +2). Tremolo, roll and flam repeat the original pitch. This rewrites selected notes within their original time span. Use only on instruments or drums.
     EditNotes {
         /// Exact content revision from the latest read_notes or inspect_project, or from the
