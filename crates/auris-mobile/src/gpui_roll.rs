@@ -324,14 +324,14 @@ mod timbre_finder;
 #[path = "../../auris-gpui/src/timbre_track_colour.rs"]
 mod timbre_track_colour;
 #[allow(dead_code)]
-#[path = "../../auris-gpui/src/ui/time_axis.rs"]
+#[path = "gpui_time_axis.rs"]
 mod time_axis;
 #[path = "gpui_timing.rs"]
 mod timing;
 #[path = "../../auris-gpui/src/ui/track_edits.rs"]
 pub(crate) mod track_edits;
 #[cfg(target_os = "android")]
-#[path = "../../auris-gpui/src/ui/track_latch.rs"]
+#[path = "gpui_track_latch.rs"]
 mod track_latch;
 #[path = "gpui_track_viewport.rs"]
 mod track_viewport;

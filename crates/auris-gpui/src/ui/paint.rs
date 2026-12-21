@@ -272,7 +272,7 @@ pub fn ruler(
         // Label every bar only while bars are wide enough to hold the text. Per stretch, because
         // a bar of 12/8 is three times the width of a bar of 2/4 at the same zoom.
         let bar_width = ticks_per_bar as f32 * view.pixels_per_tick();
-        let label_every = super::ruler_spacing::label_every(bar_width);
+        let label_every = atelier::timeline::label_every(bar_width);
 
         let first = (start.max(span.start).raw() - span.start.raw()).div_euclid(ticks_per_bar);
         let last = (stop.raw() - span.start.raw()).div_euclid(ticks_per_bar);

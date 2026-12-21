@@ -149,8 +149,16 @@ fn split_panes_keep_chart_space_and_move_long_labels_above() {
     assert!(spectrum_header_above(76., 55., 80.));
 }
 
-#[path = "../../auris-gpui/src/ui/ruler_spacing.rs"]
-mod ruler_spacing;
+/// Adaptive ruler label stride matching `atelier::timeline::label_every`.
+fn ruler_label_every(bar_width: f32) -> u32 {
+    if bar_width >= 44. {
+        1
+    } else if bar_width >= 12. {
+        4
+    } else {
+        16
+    }
+}
 
 use auris_session::prelude::{SignatureSpan, Ticks, TimeSignature};
 
@@ -174,7 +182,7 @@ fn marks(
         let bar = span.signature.ticks_per_bar().raw().max(1);
         let pixels = unit * bar as f32;
         // Bound work on whole-song overviews independently of project length.
-        let every = i64::from(ruler_spacing::label_every(pixels)).max((12. / pixels).ceil() as i64);
+        let every = i64::from(ruler_label_every(pixels)).max((12. / pixels).ceil() as i64);
         let from = (start.max(span.start) - span.start).raw();
         let last = (stop - span.start).raw() - 1;
         let first = from / bar;
