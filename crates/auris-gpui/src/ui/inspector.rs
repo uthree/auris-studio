@@ -15,7 +15,7 @@ use crate::theme::Metrics;
 use crate::theme::Theme;
 use crate::ui::icons::Icon;
 use crate::ui::plugin_editor::{
-    KNOB_CELL_WIDTH, ParamControl, button_row, control_for, knob_value_after_turn, param_knob,
+    KNOB_CELL_WIDTH, ParamControl, control_for, knob_value_after_turn, param_knob,
     slider_keyboard_step, slider_row, value_after_drag,
 };
 use crate::ui::plugin_window::PluginSubject;
@@ -1204,6 +1204,7 @@ impl AurisApp {
         let label = self.param_label(&descriptor.name);
         // The label again for the menu, which the control itself consumes.
         let menu_label = label.clone();
+        let tip = self.param_description(descriptor);
         let value_text = self.format_param(descriptor, value);
         let keyboard_descriptor = descriptor.clone();
         match control_for(descriptor) {
@@ -1211,6 +1212,7 @@ impl AurisApp {
                 let reading = descriptor.normalize(value);
                 div()
                     .id(element_id)
+                    .when_some(tip, |el, tip| el.tooltip(crate::ui::tooltip::text_tip(tip)))
                     .debug_selector(move || format!("{id_prefix}-param-{param_id}"))
                     .w(KNOB_CELL_WIDTH)
                     .flex()
@@ -1279,6 +1281,7 @@ impl AurisApp {
                     },
                 ),
             )
+            .when_some(tip, |el, tip| el.tooltip(crate::ui::tooltip::text_tip(tip)))
             .debug_selector(move || format!("{id_prefix}-param-{param_id}"))
             .on_mouse_down(
                 gpui::MouseButton::Right,
@@ -1292,12 +1295,13 @@ impl AurisApp {
             // means counting them, and overshooting means going round again.
             ParamControl::Toggle => {
                 let owned = descriptor.clone();
-                button_row(
+                crate::ui::plugin_editor::button_row_with_tooltip(
                     element_id,
                     descriptor,
                     label,
                     value_text,
                     value,
+                    tip,
                     &theme,
                     cx.listener(move |this, _, _, cx| {
                         let current = this.session.param_value(target, &owned);
@@ -1317,12 +1321,13 @@ impl AurisApp {
             }
             ParamControl::Choice => {
                 let owned = descriptor.clone();
-                button_row(
+                crate::ui::plugin_editor::button_row_with_tooltip(
                     element_id,
                     descriptor,
                     label,
                     value_text,
                     value,
+                    tip,
                     &theme,
                     Self::opens_menu(cx, move |this, at| {
                         this.param_choice_menu(at, target, &owned)

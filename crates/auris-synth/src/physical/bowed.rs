@@ -419,13 +419,24 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::toggle(P_LEGATO, "legato", "Legato", false),
         ParamDescriptor::percent(P_VIBRATO, "vibrato", "Vibrato", 0.35),
         ParamDescriptor::new(P_PLAYERS, "players", "Players", 1.0, PLAYERS as f32, 3.0)
-            .with_steps(PLAYERS as u32),
+            .with_steps(PLAYERS as u32)
+            .with_description(
+                "Number of simultaneous string players (1 for solo, higher for ensemble section).",
+            ),
         ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 4.0, 0.0)
-            .with_choices(INSTRUMENTS),
+            .with_choices(INSTRUMENTS)
+            .with_description(
+                "Bowed string body model (Auto by register, Violin, Viola, Cello, or Contrabass).",
+            ),
         ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 2.0, 0.0)
-            .with_choices(TECHNIQUES),
-        ParamDescriptor::toggle(P_CHANGES, "bow_changes", "Bow Changes", true),
-        ParamDescriptor::percent(P_FINGER_NOISE, "finger_noise", "Finger Noise", 0.5),
+            .with_choices(TECHNIQUES)
+            .with_description("Playing technique: Arco (bowed), Pizzicato (plucked), or Tremolo."),
+        ParamDescriptor::toggle(P_CHANGES, "bow_changes", "Bow Changes", true)
+            .with_description("Adds realistic bow-direction reversals on held or repeated notes."),
+        ParamDescriptor::percent(P_FINGER_NOISE, "finger_noise", "Finger Noise", 0.5)
+            .with_description(
+                "Left-hand finger tap and string contact noise on slurred note changes.",
+            ),
     ]
 }
 

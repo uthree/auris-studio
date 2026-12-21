@@ -1050,6 +1050,7 @@ fn describe(
         steps,
         choices,
         read_only: false,
+        description: Cow::Borrowed(""),
     }
 }
 

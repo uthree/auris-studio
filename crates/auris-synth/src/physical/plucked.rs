@@ -352,7 +352,10 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
                     4.0,
                     0.0,
                 )
-                .with_choices(Technique::CHOICES),
+                .with_choices(Technique::CHOICES)
+                .with_description(
+                    "Playing technique such as fingered, slap, pop, muted, or harmonics.",
+                ),
             );
         }
         _ => descriptors.push(ParamDescriptor::percent(
@@ -372,7 +375,8 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
                 1.0,
                 0.0,
             )
-            .with_choices(TECHNIQUES),
+            .with_choices(TECHNIQUES)
+            .with_description("Playing technique such as normal pluck or harmonics."),
         );
     }
     if model == Model::Harp {
@@ -390,18 +394,24 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
         ));
     }
     if has_fretting_hand(model) {
-        descriptors.push(ParamDescriptor::percent(
-            finger_noise_param(model),
-            "finger_noise",
-            "Finger Noise",
-            FINGER_NOISE,
-        ));
-        descriptors.push(ParamDescriptor::percent(
-            mute_velocity_param(model),
-            "mute_velocity",
-            "Mute Velocity",
-            MUTE_VELOCITY,
-        ));
+        descriptors.push(
+            ParamDescriptor::percent(
+                finger_noise_param(model),
+                "finger_noise",
+                "Finger Noise",
+                FINGER_NOISE,
+            )
+            .with_description("Fretboard slide and string squeak level. Lower to 0 under high-gain guitar amps so squeaks do not overpower the tone."),
+        );
+        descriptors.push(
+            ParamDescriptor::percent(
+                mute_velocity_param(model),
+                "mute_velocity",
+                "Mute Velocity",
+                MUTE_VELOCITY,
+            )
+            .with_description("Velocity threshold below which short notes sound as muted dead notes (cutting scratches)."),
+        );
         descriptors.push(
             ParamDescriptor::new(
                 mute_length_param(model),
@@ -411,7 +421,10 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
                 0.5,
                 MUTE_LENGTH,
             )
-            .with_unit(ParamUnit::Seconds),
+            .with_unit(ParamUnit::Seconds)
+            .with_description(
+                "Maximum duration in seconds for a soft note to trigger a muted dead-note sound.",
+            ),
         );
         descriptors.push(ParamDescriptor::percent(
             fret_buzz_param(model),

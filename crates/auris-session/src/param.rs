@@ -17,7 +17,7 @@ impl crate::Session {
         descriptor: &ParamDescriptor,
     ) -> serde_json::Value {
         let normalized = descriptor.key.starts_with("vst3.");
-        serde_json::json!({
+        let mut report = serde_json::json!({
             "key": descriptor.key,
             "name": descriptor.name,
             "value": self.param_value(target, descriptor),
@@ -32,7 +32,16 @@ impl crate::Session {
             "choices": descriptor.choices.iter().take(16).collect::<Vec<_>>(),
             "choice_count": descriptor.choices.len(),
             "automated": self.is_automated(target),
-        })
+        });
+        if !descriptor.description.is_empty()
+            && let Some(object) = report.as_object_mut()
+        {
+            object.insert(
+                "description".into(),
+                serde_json::Value::String(descriptor.description.to_string()),
+            );
+        }
+        report
     }
 }
 

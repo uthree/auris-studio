@@ -102,6 +102,12 @@ pub fn parameter(name: &str, language: Language) -> &str {
     lookup(PARAMETERS, name, language)
 }
 
+/// Translation of a parameter or performance processor's concise hover description, or `text`
+/// itself when it is not known here.
+pub fn parameter_description(text: &str, language: Language) -> &str {
+    lookup(PARAMETER_DESCRIPTIONS, text, language)
+}
+
 /// Translation of one option of a choice parameter, or `label` itself when unknown.
 pub fn choice(label: &str, language: Language) -> &str {
     lookup(CHOICES, label, language)
@@ -122,6 +128,7 @@ pub fn is_known(term: &str) -> bool {
         PLUGIN_NAMES,
         PLUGIN_DESCRIPTIONS,
         PARAMETERS,
+        PARAMETER_DESCRIPTIONS,
         CHOICES,
         CATEGORIES,
     ]
@@ -1069,6 +1076,240 @@ const CHOICES: &[(&str, &str)] = &[
     ("A", "A"),
     ("A#", "A#"),
     ("B", "B"),
+];
+
+const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
+    // Performance processor kinds (auris_core::PerformanceKind::description)
+    (
+        "Delays offbeat notes to give a straight rhythm a swung groove.",
+        "裏拍を遅らせて、イーブンなリズムにスイング感（跳ね）を加えます。",
+    ),
+    (
+        "Shortens every note proportionally to make playing tighter or more staccato.",
+        "すべての音の長さを一定の割合で短くし、歯切れのよい演奏にします。",
+    ),
+    (
+        "Sustains notes across each harmony and lifts the damper pedal (CC64) when the harmony changes.",
+        "和音ごとに音を伸ばし、コードが変わるタイミングでサステインペダル（CC64）を踏み替えます。",
+    ),
+    (
+        "Reads the written score deterministically to add melodic contour, chord voicing balance, and contextual articulation.",
+        "楽譜の並びから旋律の抑揚・和音の声部バランス・音のつながりを自動的に読み取って演奏します。",
+    ),
+    (
+        "Adds human timing and velocity wander, phrase swell, beat accents, push/lay-back, and ensemble sync.",
+        "人間らしいタイミングや強弱のゆらぎ、フレーズの抑揚、拍アクセント、前ノリ／後ノリ、アンサンブル同期を加えます。",
+    ),
+    (
+        "Spreads chord notes across strings like a strumming hand, with up/down direction and rhythmic hand motion.",
+        "和音の各音を少しずつずらして、ギターなどのストロークやアルペジオのような弾き方にします。",
+    ),
+    (
+        "Inserts quiet auxiliary ghost notes on empty grid positions to add rhythmic texture.",
+        "空いているグリッド位置に小さなゴーストノートを自動挿入し、リズムにニュアンスを加えます。",
+    ),
+    (
+        "Generates pitch-bend and brightness gestures such as scoops, vibrato, falls, glides, and intonation drift.",
+        "しゃくり・ビブラート・フォール・グライド・音色の明るさ・音程のゆらぎなど、単旋律の表情を自動生成します。",
+    ),
+    // Performance parameters (auris_core::PerformanceKind::descriptors)
+    (
+        "How far offbeat notes are delayed. 50% is straight; around 67% gives a triplet swing feel.",
+        "裏拍をどれだけ遅らせるかを設定します。50%でイーブン、67%前後で3連符に近い跳ねになります。",
+    ),
+    (
+        "The rhythmic grid whose offbeats are delayed (eighth notes or sixteenth notes).",
+        "スイングを適用するリズムの単位（8分音符または16分音符）を選びます。",
+    ),
+    (
+        "Fraction of each note's written length that is held. Lower values produce shorter, more detached notes.",
+        "元の音価に対して音を伸ばす割合です。下げるほど短く歯切れのよいスタッカートになります。",
+    ),
+    (
+        "How far releases are carried toward the next harmony change, alongside sustain pedal (CC64) messages.",
+        "次の和音変化まで音をどれだけ伸ばすかを設定します。サステインペダル（CC64）も同時に生成します。",
+    ),
+    (
+        "Random micro-timing wander around the written beat, giving the part a looser human feel.",
+        "発音タイミングに自然な微細なゆらぎを加え、機械的な揃い方を和らげます。",
+    ),
+    (
+        "Random variation in note velocity so repeated strikes do not sound identical.",
+        "音の強弱（ベロシティ）に自然なばらつきを加え、同じ強さが続く単調さを和らげます。",
+    ),
+    (
+        "Adds a gentle crescendo and decrescendo arch across each phrase.",
+        "フレーズ全体にかけて山なりのクレッシェンド／デクレッシェンドをつけます。",
+    ),
+    (
+        "Shifts emphasis between on-beats (+) and off-beats (−). Zero leaves written dynamics unchanged.",
+        "プラスで表拍を、マイナスで裏拍を強調します。0%で強調なしになります。",
+    ),
+    (
+        "Pushes notes slightly ahead of the beat (−) for urgency or lays them back (+) for a relaxed groove.",
+        "マイナスで拍よりわずかに前（前ノリ）、プラスで後ろ（後ろノリ）に発音をずらします。",
+    ),
+    (
+        "Blends this clip's timing and velocity wander with other clips in the same ensemble group so parts breathe together.",
+        "同じアンサンブルグループ内の他トラックとタイミング・強弱のゆらぎを連動させ、一体感を出します。",
+    ),
+    (
+        "Shapes dynamics from the melody: higher and longer notes play stronger, while phrase endings arrive slightly later and softer.",
+        "メロディーの形に合わせて強弱をつけます。高い音や長い音を強調し、フレーズ末尾をわずかに弱く遅らせます。",
+    ),
+    (
+        "Balances chords so the top melody note stands out slightly ahead while inner and bass voices step back.",
+        "和音の中で最上声のメロディーをわずかに前に出して際立たせ、内声や低音を抑えてバランスを整えます。",
+    ),
+    (
+        "Adjusts note connections by context: stepwise legato overlaps slightly, leaps breathe, and repeated notes lift cleanly.",
+        "音のつながりを文脈に応じて調整します。順次進行は滑らかに重ね、跳躍は息継ぎを入れ、同音連打は歯切れよく切ります。",
+    ),
+    (
+        "Total time from the first to the last note in a chord stroke. Higher values create a slower roll.",
+        "和音の最初の音から最後の音までのずらし幅です。大きいほどゆったりとしたストロークになります。",
+    ),
+    (
+        "Order in which chord pitches are struck: low to high (downstroke), high to low (upstroke), or alternating.",
+        "和音を鳴らす順番（低音からダウン、高音からアップ、または交互のオルタネイト）を選びます。",
+    ),
+    (
+        "Relative loudness of upstrokes compared to the written chord velocity.",
+        "アップストローク時の強さ（ベロシティ）の割合です。",
+    ),
+    (
+        "Adds extra emphasis to the lowest pitches on downstrokes, tapering toward the top.",
+        "ダウンストローク時に低音側の弦ほど強く弾くアクセントを加えます。",
+    ),
+    (
+        "Fixed time between adjacent strings. When above 0 ms, replaces total spread so larger chords take longer to sweep.",
+        "隣り合う弦ごとの発音間隔です。0 ms より大きくすると、ストローク幅の代わりに音数に応じた時間で弾きます。",
+    ),
+    (
+        "Adds natural variation to stroke speed and string spacing so each strum sounds slightly different.",
+        "ストロークの速さや弦間隔に自然なばらつきを加え、毎回同じ機械的な鳴り方になるのを防ぎます。",
+    ),
+    (
+        "What advances alternating down/up direction: every played chord, or a continuous 8th/16th hand motion including rests.",
+        "ダウン／アップを切り替える基準です。打鍵ごと、または休符も含めた8分・16分の空振りリズムで切り替えます。",
+    ),
+    (
+        "Limits upstrokes to only the highest N pitches of a chord, or strikes all pitches.",
+        "アップストローク時に鳴らす高音側の音数を制限します。「すべての音」で全音を鳴らします。",
+    ),
+    (
+        "Probability of inserting a ghost note at each eligible empty grid position.",
+        "条件に合う空きグリッド位置にゴーストノートを挿入する確率です。",
+    ),
+    (
+        "Loudness of inserted ghost notes relative to the preceding written note or chord.",
+        "直前のノートや和音に対するゴーストノートの強さ（音量）の割合です。",
+    ),
+    (
+        "Duration of each inserted ghost note in milliseconds.",
+        "挿入されるゴーストノート1音あたりの長さ（ミリ秒）です。",
+    ),
+    (
+        "Which empty grid positions are eligible for ghost notes: 16ths, offbeats, pickups before the next hit, or a repeating bar pattern.",
+        "ゴーストノートを置く候補位置（16分音符の空き、裏拍、次の音の直前、1小節の繰り返しパターン）を選びます。",
+    ),
+    (
+        "How often a repeating ghost pattern varies from bar to bar.",
+        "繰り返しパターン使用時に、小節ごとに配置を変化させる度合いです。",
+    ),
+    (
+        "Avoids placing ghost notes after the final note or across long rests.",
+        "オンにすると、フレーズ末尾の余韻や長い休符にはゴーストノートを入れないようにします。",
+    ),
+    (
+        "Maximum gap in beats still considered active when preserving rests; longer gaps stay silent.",
+        "「休符を守る」がオンのとき、この拍数より長い空白にはゴーストノートを入れません。",
+    ),
+    (
+        "How many semitones below the target pitch a note bends up from at its attack.",
+        "音の出だしを目標音程よりどれだけ低い位置からしゃくり上げるか（半音単位）を設定します。",
+    ),
+    (
+        "Duration of the attack scoop in milliseconds (capped at half the note length).",
+        "しゃくり上げにかける時間（ミリ秒）です。音の長さの半分までが上限になります。",
+    ),
+    (
+        "Depth of pitch vibrato on sustained notes, in semitones.",
+        "伸ばした音にかけるビブラートの深さ（音程の揺れ幅・半音単位）です。",
+    ),
+    (
+        "Speed of the vibrato oscillation in cycles per second (Hz).",
+        "ビブラートの揺れる速さ（1秒あたりの回数・Hz）です。",
+    ),
+    (
+        "Delay in milliseconds after a note starts before vibrato fades in.",
+        "発音してからビブラートがかかり始めるまでの待ち時間（ミリ秒）です。",
+    ),
+    (
+        "Adds natural irregularity to vibrato depth and rate so it sounds less mechanical.",
+        "ビブラートの深さや速さに自然な揺らぎを加え、機械的な周期感を和らげます。",
+    ),
+    (
+        "How many semitones the pitch drops off at the end of a note.",
+        "音の終わり際に音程をどれだけ下げるか（フォールの深さ・半音単位）を設定します。",
+    ),
+    (
+        "Duration of the release fall in milliseconds (capped at half the note length).",
+        "フォールにかける時間（ミリ秒）です。音の長さの半分までが上限になります。",
+    ),
+    (
+        "Smoothly slides pitch across connected melodic notes. Zero disables pitch glides.",
+        "連続するメロディー音の境目を滑らかに音程移動（グライド）でつなぐ時間です。0 ms でオフになります。",
+    ),
+    (
+        "Darkens softer notes via the brightness controller (CC74), mirroring how acoustic instruments lose upper harmonics when played softly.",
+        "弱く弾いた音ほど音色を暗くする度合い（CC74）です。生楽器が弱奏時に高次倍音を失う変化を再現します。",
+    ),
+    (
+        "Adds subtle, player-like pitch drift off strict equal temperament on each note.",
+        "各音の音程に平均律からのわずかな揺らぎを加え、生演奏らしいニュアンスを出します。",
+    ),
+    // Physical instrument parameters (auris-synth)
+    (
+        "Playing technique such as fingered, slap, pop, muted, or harmonics.",
+        "指弾き・スラップ・プル・ミュート・ハーモニクスなどの奏法を切り替えます。",
+    ),
+    (
+        "Playing technique such as normal pluck or harmonics.",
+        "通常ピッキングやハーモニクスなどの奏法を切り替えます。",
+    ),
+    (
+        "Fretboard slide and string squeak level. Lower to 0 under high-gain guitar amps so squeaks do not overpower the tone.",
+        "フレット上の指移動や弦こすれノイズの音量です。ハイゲインのアンプを使うときは 0 に下げるとノイズを抑えられます。",
+    ),
+    (
+        "Velocity threshold below which short notes sound as muted dead notes (cutting scratches).",
+        "この強さより弱く短いノートを、カッティングのブラッシング（デッドノート）として鳴らします。",
+    ),
+    (
+        "Maximum duration in seconds for a soft note to trigger a muted dead-note sound.",
+        "弱いノートをデッドノート（ミュート音）として扱う最大の長さ（秒）です。",
+    ),
+    (
+        "Number of simultaneous string players (1 for solo, higher for ensemble section).",
+        "同時に演奏する弦楽器の人数です（1 でソロ、増やすとアンサンブル編成になります）。",
+    ),
+    (
+        "Bowed string body model (Auto by register, Violin, Viola, Cello, or Contrabass).",
+        "擦弦楽器のボディモデルを選びます（音域自動・ヴァイオリン・ヴィオラ・チェロ・コントラバス）。",
+    ),
+    (
+        "Playing technique: Arco (bowed), Pizzicato (plucked), or Tremolo.",
+        "奏法を切り替えます（アルコ／弓弾き、ピッツィカート／指弾き、トレモロ）。",
+    ),
+    (
+        "Adds realistic bow-direction reversals on held or repeated notes.",
+        "伸ばす音や同音連打に自然な弓の返し（ボウチェンジ）を加えます。",
+    ),
+    (
+        "Left-hand finger tap and string contact noise on slurred note changes.",
+        "スラーで音程が変わる際の左指の押弦ノイズの音量です。",
+    ),
 ];
 
 #[cfg(test)]

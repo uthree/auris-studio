@@ -283,7 +283,48 @@ pub mod tool_help {
     /// The wire name.
     pub const NAME: &str = "tool_help";
     /// The model-facing description.
-    pub const DESCRIPTION: &str = "Returns the compact argument schema and examples for one tool. Set operation to an action/kind name for its exact schema with field explanations. Use before an unfamiliar edit or after an argument error; copy the field names and nesting, replacing example paths and selectors with the current project's values. Does not change files.";
+    pub const DESCRIPTION: &str = "Returns the argument schema, parameter explanations, examples, and related_docs topics for one tool. Set operation to an action/kind name for its exact schema with field explanations. Use before an unfamiliar edit or after an argument error; copy the field names and nesting, replacing example paths and selectors with the current project's values. Does not change files.";
+
+    /// Embedded documentation topics relevant to one tool, surfaced on demand in `tool_help`.
+    pub(crate) fn related_docs(name: &str) -> &'static [&'static str] {
+        match name {
+            "edit_notes" => &["note-ornaments", "shaping-notes", "independent-voices"],
+            "edit_clip" => &["independent-voices", "piano-roll"],
+            "set_performance" | "inspect_performance" => &["performance"],
+            "set_instrument_params" | "inspect_instrument" => &[
+                "named-techniques",
+                "physical-instruments",
+                "electric-guitar",
+            ],
+            "edit_clip_curve" => &["curve-generation", "curve-patterns", "independent-voices"],
+            "edit_glissando" => &["piano-roll"],
+            "mixer_graph" => &["mixer-graph"],
+            "automation" => &["curve-generation", "mixer-graph"],
+            "write_lyrics" | "write_lyrics_batch" | "edit_lyrics" | "analyze_lyrics"
+            | "repair_lyrics" | "lyric_accent" | "lyric_rhythm" | "sing" => &[
+                "lyric-harness",
+                "voicevox-pronunciation",
+                "singing-backends",
+            ],
+            "list_voices"
+            | "search_voices"
+            | "set_singer_voice"
+            | "measure_voice_range"
+            | "inspect_singer" => &["singing-backends"],
+            "edit_timeline" => &["song-timeline"],
+            "setup_tracks" | "set_drum_assignment" => &["drums", "physical-instruments"],
+            "generate_phrase" | "generate_phrases" | "accompaniment" | "edit_recipe" => {
+                &["composition", "agent-accompaniment"]
+            }
+            "script_tools" => &["agent-script-tools"],
+            "sound_design" | "design_sfx" => &["sound-design-techniques"],
+            "audio_assets" => &["agent-audio-assets"],
+            "listen" => &["agent-listening"],
+            "render" | "verify_render" => &["agent-audio-delivery"],
+            "transcribe_audio" | "analyze_chords" | "import_transcription" => &["music-analysis"],
+            _ => &[],
+        }
+    }
     /// The tool to explain.
     #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
     #[serde(deny_unknown_fields)]
@@ -364,7 +405,10 @@ pub mod tool_help {
                     }
                 })?;
             schema["properties"]["operation"] = selected.clone();
-        } else {
+        } else if !operations.is_empty() {
+            // Operational tools have many variants; keep the overview compact until a specific
+            // operation is requested. Plain tools (no `operation` field, such as `set_performance`
+            // or `edit_notes`) keep their full field descriptions so parameter meanings are visible.
             crate::tool_exposure::compact_help_parameters(&mut schema);
         }
         let project = "/absolute/path/Song/Song.auris";
@@ -389,7 +433,19 @@ pub mod tool_help {
                 {"project":project,"operation":{"action":"read"}},
                 {"project":project,"operation":{"action":"set_strip","node":"track:1","gain_db":-6.0,"pan":0.25}},
                 {"project":project,"operation":{"action":"add_output","source":"track:1","target":"track:2","gain_db":-12.0,"pre_fader":false}},
+                {"project":project,"operation":{"action":"set_sidechain","effect":"effect:3","source":"track:2"}},
                 {"project":project,"operation":{"action":"parameters","node":"effect:3"}}
+            ]),
+            "set_instrument_params" => serde_json::json!([
+                {"project":project,"edits":[{"track":1,"param":"technique","value":"Pizzicato"},{"track":2,"param":"finger_noise","value":0}]}
+            ]),
+            "set_performance" => serde_json::json!([
+                {"project":project,"edits":[{"track":1,"preset":"funk_cutting_guitar","settings":{"strum":{"clock":"sixteenths","up_notes":3,"up_velocity":0.7}}},{"track":2,"preset":"piano_ballad","settings":{"pedal":0.8,"voicing":0.6}}]}
+            ]),
+            "edit_clip_curve" => serde_json::json!([
+                {"project":project,"clip":2,"curve":{"kind":"bend"},"operation":{"kind":"read"}},
+                {"project":project,"clip":2,"curve":{"kind":"controller","number":11},"expected_revision":"copy-from-read","operation":{"kind":"generate","shape":{"start_tick":0,"end_tick":3840,"wave":"ease_in","from":0.4,"to":0.95,"resolution":16}}},
+                {"project":project,"clip":2,"curve":{"kind":"bend"},"operation":{"kind":"list_patterns"}}
             ]),
             "add_track" => serde_json::json!([
                 {"project":project,"name":"Reverb","kind":"bus"},
@@ -407,7 +463,8 @@ pub mod tool_help {
             "edit_clip" => serde_json::json!([
                 {"project":project,"clip":2,"operation":{"kind":"resize","end_tick":30720}},
                 {"project":project,"clip":2,"operation":{"kind":"copy","track":1,"start_tick":30720,"transpose":12}},
-                {"project":project,"clip":2,"operation":{"kind":"loop","end_tick":61440}}
+                {"project":project,"clip":2,"operation":{"kind":"loop","end_tick":61440}},
+                {"project":project,"clip":2,"operation":{"kind":"isolate_voice","indices":[1,4],"expected_revision":"copy-from-read_notes"}}
             ]),
             "edit_glissando" => serde_json::json!([
                 {"project":project,"clip":2,"operation":{"kind":"read"}},
@@ -448,7 +505,9 @@ pub mod tool_help {
                 {"project":project,"clips":[{"clip":1},{"clip":2,"offset":128}]}
             ]),
             "edit_notes" => serde_json::json!([
-                {"project":project,"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"patch","clip":1,"add":[{"pitch":60,"bar":1,"beat":1,"length_beats":1,"velocity":0.75}]}]}}
+                {"project":project,"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"patch","clip":1,"add":[{"pitch":60,"bar":1,"beat":1,"length_beats":1,"velocity":0.75}]}]}},
+                {"project":project,"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"ornament","clip":1,"figure":"trill","indices":[0],"step_ticks":120,"interval":2}]}},
+                {"project":project,"expected_revision":"copy-from-read_notes","input":{"kind":"inline","edits":[{"kind":"shape","clip":1,"settings":{"preview":true,"select":{"bars":[1,4]},"ramp":[0.45,0.9]}}]}}
             ]),
             _ => serde_json::json!([]),
         };
@@ -463,9 +522,42 @@ pub mod tool_help {
                 value["action"].as_str().or_else(|| value["kind"].as_str()) == Some(operation)
             });
         }
-        Ok(serde_json::json!({"name":name,"description":description,
-            "parameters":schema,"operations":operations,"examples":examples})
-        .to_string())
+        let mut payload = serde_json::json!({
+            "name": name,
+            "description": description,
+            "parameters": schema,
+            "operations": operations,
+            "examples": examples,
+        });
+        let docs = related_docs(name);
+        if !docs.is_empty() {
+            payload["related_docs"] = serde_json::json!(docs);
+        }
+        if matches!(name, "set_performance" | "inspect_performance") {
+            // Expose the canonical performance stage and parameter descriptions from `auris-core`
+            // so the agent sees the exact same semantics shown in UI hover tooltips.
+            let stages: serde_json::Map<String, serde_json::Value> =
+                auris_session::prelude::PerformanceKind::ALL
+                    .iter()
+                    .map(|&kind| {
+                        let params: serde_json::Map<String, serde_json::Value> = kind
+                            .descriptors()
+                            .into_iter()
+                            .filter(|d| !d.description.is_empty())
+                            .map(|d| (d.key.into_owned(), d.description.into_owned().into()))
+                            .collect();
+                        (
+                            kind.key().to_string(),
+                            serde_json::json!({
+                                "description": kind.description(),
+                                "parameters": params,
+                            }),
+                        )
+                    })
+                    .collect();
+            payload["stages"] = serde_json::Value::Object(stages);
+        }
+        Ok(payload.to_string())
     }
 }
 
@@ -528,8 +620,21 @@ mod tests {
             )
             .unwrap();
             let mut expected = tool.parameters.clone();
-            crate::tool_exposure::compact_help_parameters(&mut expected);
+            if !expected["properties"]["operation"]["oneOf"].is_null() {
+                crate::tool_exposure::compact_help_parameters(&mut expected);
+            }
             assert_eq!(help["parameters"], expected);
+            if let Some(docs) = help.get("related_docs").and_then(|v| v.as_array()) {
+                for topic in docs {
+                    let topic = topic.as_str().expect("related_docs entries are strings");
+                    assert!(
+                        crate::search_documentation::has_topic(topic),
+                        "tool {} references unknown doc topic {}",
+                        tool.name,
+                        topic
+                    );
+                }
+            }
             if crate::session_tools::definitions()
                 .iter()
                 .any(|definition| definition.name == tool.name)
