@@ -5,33 +5,136 @@
 //! as one ordinary Undo step, while realtime playback, selection context and audio listening
 //! stay synchronized with the desktop UI.
 
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, Mutex};
+
 use auris_session::external_mcp::{LiveToolSafety, live_tool_safety};
 use auris_toolbox as toolbox;
 use auris_toolbox::live_bridge::{
     BridgeClient, BridgeCommandOutput, BridgePayload, BridgeRequest, LIVE_MCP_INSTRUCTIONS,
     LiveContextArgs, LiveLaunchArgs, LiveProjectArgs, LiveTransportArgs, LiveWindowsArgs,
-    is_live_desktop_tool, is_panel_only_tool, live_mcp_definitions,
+    PRESENCE_HEARTBEAT_INTERVAL, is_live_desktop_tool, is_panel_only_tool, live_mcp_definitions,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
-    Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
-    Tool, ToolAnnotations,
+    Implementation, InitializeRequestParams, InitializeResult, ListToolsResult,
+    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 use serde_json::{Map, Value};
+
+static NEXT_CLIENT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug)]
+struct PresenceState {
+    client_id: String,
+    client_name: Mutex<Option<String>>,
+    pinned_target: Option<String>,
+}
+
+impl PresenceState {
+    fn new() -> Self {
+        let seq = NEXT_CLIENT_SEQ.fetch_add(1, AtomicOrdering::Relaxed);
+        Self {
+            client_id: format!("mcp-{}-{seq}", std::process::id()),
+            client_name: Mutex::new(None),
+            pinned_target: default_window_target(),
+        }
+    }
+
+    fn set_client_name(&self, name: Option<String>) {
+        if let Ok(mut guard) = self.client_name.lock() {
+            *guard = name;
+        }
+    }
+
+    fn heartbeat_request(&self) -> BridgeRequest {
+        let client_name = self.client_name.lock().ok().and_then(|guard| guard.clone());
+        BridgeRequest::Heartbeat {
+            client_id: self.client_id.clone(),
+            client_name,
+            pid: Some(std::process::id()),
+            pinned_target: self.pinned_target.clone(),
+        }
+    }
+
+    fn disconnect_request(&self) -> BridgeRequest {
+        BridgeRequest::Disconnect {
+            client_id: self.client_id.clone(),
+        }
+    }
+}
+
+/// Background heartbeat loop guard for a live MCP session.
+pub(crate) struct PresenceGuard {
+    client: BridgeClient,
+    presence: Arc<PresenceState>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl PresenceGuard {
+    /// Stops periodic heartbeats and notifies Auris Studio that this MCP client disconnected.
+    pub(crate) async fn stop(self) {
+        self.task.abort();
+        let client = self.client;
+        let request = self.presence.disconnect_request();
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = client.send_presence(request);
+        })
+        .await;
+    }
+}
 
 /// MCP server handler that drives a live Auris Studio desktop window through the local bridge.
 #[derive(Clone, Debug)]
 pub(crate) struct LiveAurisMcp {
     client: BridgeClient,
     groups: toolbox::ToolGroups,
+    presence: Arc<PresenceState>,
 }
 
 impl LiveAurisMcp {
     /// Creates a live MCP handler backed by `client` and filtered by `groups`.
     pub(crate) fn new(client: BridgeClient, groups: toolbox::ToolGroups) -> Self {
-        Self { client, groups }
+        Self {
+            client,
+            groups,
+            presence: Arc::new(PresenceState::new()),
+        }
+    }
+
+    /// Starts a lightweight periodic heartbeat loop so Auris Studio can show a live MCP
+    /// connection indicator even while the external agent is idle between tool calls.
+    pub(crate) fn start_presence_loop(&self) -> PresenceGuard {
+        let client = self.client.clone();
+        let presence = Arc::clone(&self.presence);
+        let task = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(PRESENCE_HEARTBEAT_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                let client = client.clone();
+                let request = presence.heartbeat_request();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = client.send_presence(request);
+                })
+                .await;
+            }
+        });
+        PresenceGuard {
+            client: self.client.clone(),
+            presence: Arc::clone(&self.presence),
+            task,
+        }
+    }
+
+    fn spawn_heartbeat(&self) {
+        let client = self.client.clone();
+        let request = self.presence.heartbeat_request();
+        tokio::task::spawn_blocking(move || {
+            let _ = client.send_presence(request);
+        });
     }
 
     fn allowed_definitions(&self) -> Vec<toolbox::live_agent::Definition> {
@@ -49,6 +152,28 @@ impl ServerHandler for LiveAurisMcp {
         info.server_info = Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
         info.instructions = Some(LIVE_MCP_INSTRUCTIONS.to_string());
         info
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, ErrorData> {
+        let reported_name = request
+            .client_info
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let name = request.client_info.name.trim();
+                (!name.is_empty()).then_some(name)
+            })
+            .map(str::to_string);
+        self.presence.set_client_name(reported_name);
+        self.spawn_heartbeat();
+        context.peer.set_peer_info(request.clone());
+        self.negotiate_initialize(&request)
     }
 
     async fn list_tools(
@@ -398,6 +523,7 @@ mod tests {
     struct MockDesktopBridge {
         endpoint_file: std::path::PathBuf,
         shutdown: Arc<AtomicBool>,
+        presence_events: Arc<Mutex<Vec<BridgeRequest>>>,
         addr: std::net::SocketAddr,
         thread: Option<std::thread::JoinHandle<()>>,
         _dir: tempfile::TempDir,
@@ -421,6 +547,8 @@ mod tests {
 
             let shutdown = Arc::new(AtomicBool::new(false));
             let thread_shutdown = shutdown.clone();
+            let presence_events = Arc::new(Mutex::new(Vec::new()));
+            let thread_presence = Arc::clone(&presence_events);
             let thread = std::thread::spawn(move || {
                 let mut sess = Session::new(SessionOptions::headless()).unwrap();
                 let _ = sess.set_audio_suspended(true);
@@ -447,6 +575,11 @@ mod tests {
                             app_version: env!("CARGO_PKG_VERSION").into(),
                             window_count: 1,
                         }),
+                        req @ (BridgeRequest::Heartbeat { .. }
+                        | BridgeRequest::Disconnect { .. }) => {
+                            thread_presence.lock().unwrap().push(req);
+                            BridgeResponse::ok(BridgePayload::Ack)
+                        }
                         BridgeRequest::ListWindows => {
                             let info = mock_window_info(&sess);
                             BridgeResponse::ok(BridgePayload::Windows {
@@ -537,6 +670,7 @@ mod tests {
             Self {
                 endpoint_file,
                 shutdown,
+                presence_events,
                 addr,
                 thread: Some(thread),
                 _dir: dir,
@@ -764,6 +898,38 @@ mod tests {
 
         client.cancel().await.unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn live_mcp_sends_heartbeat_on_initialize_and_disconnect_on_stop() {
+        let mock = MockDesktopBridge::start();
+        let client_cfg = BridgeClient::with_endpoint_file(mock.endpoint_file.clone());
+        let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+        let server = tokio::spawn(async move {
+            let handler = LiveAurisMcp::new(client_cfg, toolbox::ToolGroups::default());
+            let presence = handler.start_presence_loop();
+            let running = handler.serve(server_transport).await.unwrap();
+            running.waiting().await.unwrap();
+            presence.stop().await;
+        });
+        let client = ().serve(client_transport).await.unwrap();
+        let _ = client.list_tools(None).await.unwrap();
+        client.cancel().await.unwrap();
+        server.await.unwrap();
+
+        let events = mock.presence_events.lock().unwrap().clone();
+        assert!(
+            events
+                .iter()
+                .any(|req| matches!(req, BridgeRequest::Heartbeat { .. })),
+            "expected at least one Heartbeat event, got: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|req| matches!(req, BridgeRequest::Disconnect { .. })),
+            "expected a Disconnect event on shutdown, got: {events:?}"
+        );
     }
 
     #[tokio::test]

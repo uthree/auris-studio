@@ -32,6 +32,15 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Default read timeout for a single live tool request (allows offline synthesis, renders and mix passes).
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(900);
 
+/// Interval at which `auris-mcp --live` refreshes its presence with the desktop bridge.
+pub const PRESENCE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(4);
+
+/// How long the desktop bridge keeps a live MCP client marked connected without a heartbeat.
+pub const PRESENCE_TTL: Duration = Duration::from_secs(12);
+
+/// Short socket timeout used for lightweight presence notifications (`Heartbeat` / `Disconnect`).
+pub const PRESENCE_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// Concise FreeHand + Auris craft instructions for external MCP clients driving a live desktop window.
 pub const LIVE_MCP_INSTRUCTIONS: &str = "Control the currently open Auris Studio desktop window live over MCP. Respond in the user's language.
 If Auris Studio is not running yet, call live_launch to launch it and wait for its live bridge (pass new_project: true to open a blank project ready to edit, or project: <path> to open an existing .auris file). Use live_project to create a new tab (new), open an existing .auris file (open), save in place (save), or save to a new project folder (save_as).
@@ -419,6 +428,25 @@ pub struct LiveLaunchResult {
 pub enum BridgeRequest {
     /// Health check.
     Ping,
+    /// Lightweight presence heartbeat sent periodically by a connected `auris-mcp --live` server.
+    Heartbeat {
+        /// Stable unique identifier for this `auris-mcp --live` process instance.
+        client_id: String,
+        /// Optional MCP `clientInfo` name reported by the connected external agent.
+        #[serde(default)]
+        client_name: Option<String>,
+        /// Optional OS process ID of the `auris-mcp --live` bridge process.
+        #[serde(default)]
+        pid: Option<u32>,
+        /// Optional pinned window target (e.g. `workshop-c1` for isolated workshop subagents).
+        #[serde(default)]
+        pinned_target: Option<String>,
+    },
+    /// Graceful disconnect notification sent when an `auris-mcp --live` server exits.
+    Disconnect {
+        /// Identifier previously sent in [`Self::Heartbeat`].
+        client_id: String,
+    },
     /// List all open project tabs/windows.
     ListWindows,
     /// Focus/activate a specific (or active) project tab window.
@@ -500,6 +528,8 @@ pub enum BridgePayload {
         /// Number of open project tabs.
         window_count: usize,
     },
+    /// Acknowledgement for lightweight presence notifications (`Heartbeat` / `Disconnect`).
+    Ack,
     /// Response to [`BridgeRequest::ListWindows`].
     Windows {
         /// Open project tabs in window/tab order.
@@ -606,9 +636,25 @@ impl BridgeClient {
 
     /// Sends one authenticated request to the currently running Auris Studio desktop instance.
     pub fn call(&self, request: BridgeRequest) -> Result<BridgePayload, String> {
+        self.call_with_timeouts(request, CONNECT_TIMEOUT, REQUEST_TIMEOUT)
+    }
+
+    /// Sends a lightweight presence notification (`Heartbeat` or `Disconnect`) with short timeouts
+    /// so it never stalls when Auris Studio is closed or busy.
+    pub fn send_presence(&self, request: BridgeRequest) -> Result<(), String> {
+        self.call_with_timeouts(request, PRESENCE_TIMEOUT, PRESENCE_TIMEOUT)
+            .map(|_| ())
+    }
+
+    fn call_with_timeouts(
+        &self,
+        request: BridgeRequest,
+        connect_timeout: Duration,
+        read_timeout: Duration,
+    ) -> Result<BridgePayload, String> {
         let path = self.endpoint_path();
         let endpoint = BridgeEndpoint::read_from(&path)?;
-        let mut stream = TcpStream::connect_timeout(&endpoint.addr(), CONNECT_TIMEOUT).map_err(
+        let mut stream = TcpStream::connect_timeout(&endpoint.addr(), connect_timeout).map_err(
             |error| {
                 format!(
                     "Could not connect to Auris Studio live bridge on 127.0.0.1:{} (pid {}): {error}. Make sure Auris Studio is running.",
@@ -617,8 +663,8 @@ impl BridgeClient {
             },
         )?;
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(CONNECT_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(read_timeout));
+        let _ = stream.set_write_timeout(Some(connect_timeout));
         let wire = WireRequest {
             token: endpoint.token,
             request,
@@ -1006,6 +1052,21 @@ mod tests {
         let decoded: WireRequest = read_json_line(&mut cursor).unwrap();
         assert_eq!(decoded.token, "tok");
         assert_eq!(decoded.request, req.request);
+
+        let mut hb_buf = Vec::new();
+        let hb_req = WireRequest {
+            token: "tok".into(),
+            request: BridgeRequest::Heartbeat {
+                client_id: "mcp-1".into(),
+                client_name: Some("Claude Desktop".into()),
+                pid: Some(42),
+                pinned_target: None,
+            },
+        };
+        write_json_line(&mut hb_buf, &hb_req).unwrap();
+        let mut hb_cursor = std::io::Cursor::new(hb_buf);
+        let decoded_hb: WireRequest = read_json_line(&mut hb_cursor).unwrap();
+        assert_eq!(decoded_hb.request, hb_req.request);
     }
 
     #[test]

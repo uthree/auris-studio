@@ -376,10 +376,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(path) => toolbox::live_bridge::BridgeClient::with_endpoint_file(path),
                 None => toolbox::live_bridge::BridgeClient::new(),
             };
-            let service = live::LiveAurisMcp::new(client, groups)
-                .serve(rmcp::transport::stdio())
-                .await?;
-            service.waiting().await?;
+            let handler = live::LiveAurisMcp::new(client, groups);
+            let presence = handler.start_presence_loop();
+            let service = handler.serve(rmcp::transport::stdio()).await?;
+            let wait_result = service.waiting().await;
+            presence.stop().await;
+            wait_result?;
         } else {
             let service = AurisMcp { groups }.serve(rmcp::transport::stdio()).await?;
             service.waiting().await?;
