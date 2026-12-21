@@ -3859,12 +3859,15 @@ mod window_tests {
         cx: &mut TestAppContext,
     ) {
         let (app, cx, _) = with_the_roll_open(cx);
-        // A ruler's height above the top of the grid, a bar in: the strip the numbers are on.
+        // A ruler's height (and the dynamics strip beneath it) above the top of the grid, a bar
+        // in: the strip the numbers are on.
         let on_the_ruler = app.read_with(cx, |this, _| {
             let roll = this.canvas.roll.get().expect("the roll is painted");
             gpui::point(
                 roll.origin.x + this.roll_timeline.tick_to_x(BEAT * 4),
-                roll.origin.y - crate::theme::Metrics::RULER_HEIGHT / 2.0,
+                roll.origin.y
+                    - crate::ui::dynamics::DYNAMICS_STRIP_HEIGHT
+                    - crate::theme::Metrics::RULER_HEIGHT / 2.0,
             )
         });
         press(cx, on_the_ruler);
