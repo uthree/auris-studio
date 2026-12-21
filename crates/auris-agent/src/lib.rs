@@ -3092,6 +3092,7 @@ mod tests {
                 "mixer_graph"
                     | "edit_clip_curve"
                     | "edit_clip"
+                    | "edit_dynamics"
                     | "edit_recipe"
                     | "edit_timeline"
                     | "automation"
