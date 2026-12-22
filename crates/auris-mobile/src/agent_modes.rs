@@ -85,6 +85,7 @@ pub(crate) const TOOLS: &[&str] = &[
     "remove_track",
     "search_instruments",
     "search_instruments_batch",
+    "search_drums",
     "report_status",
     "instrument_diagnostics",
     "set_instrument",
@@ -206,7 +207,7 @@ pub(crate) fn grants_edit(operation: &Operation) -> bool {
     operation.name.starts_with("edit_project.")
         || matches!(
             operation.name.as_str(),
-            "search_instruments" | "instrument_diagnostics"
+            "search_instruments" | "search_drums" | "instrument_diagnostics"
         )
 }
 
