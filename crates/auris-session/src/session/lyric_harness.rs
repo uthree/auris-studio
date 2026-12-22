@@ -420,6 +420,7 @@ impl Session {
             let mut word_starts = Vec::new();
             let read = match explicit {
                 Some(kana) => {
+                    word_starts = super::lyric_slots::explicit_word_starts(kana);
                     super::lyric_slots::spoken_reading(text, kana, self.japanese.as_ref())
                         .filter(|moras| !moras.is_empty())
                         .map(|moras| {

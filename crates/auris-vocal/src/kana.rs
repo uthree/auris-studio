@@ -214,12 +214,12 @@ pub(crate) fn spoken_moras(
         };
         let ends_word = |at: usize| moras.get(at + 1).is_none_or(|next| next.spaced);
         let word_final = ends_word(at);
-        // へ joined by の or と — きみへの, みらいへと — is the particle doubled up, and the
-        // words that end so are rare; へとへと is the one a lyric meets, and is spared.
+        // へ joined by の, と, は or も — きみへの, みらいへと, みらいへは, どこへも — is the
+        // particle doubled up, and words ending so are rare; へとへと is spared.
         let doubled = moras[at].text == "へ"
-            && moras
-                .get(at + 1)
-                .is_some_and(|next| !next.spaced && matches!(next.text.as_str(), "の" | "と"))
+            && moras.get(at + 1).is_some_and(|next| {
+                !next.spaced && matches!(next.text.as_str(), "の" | "と" | "は" | "も")
+            })
             && ends_word(at + 1)
             && moras[at - 1].text != "と";
         // The dictionary is trusted inside a word, never at the start of one: a particle
@@ -618,6 +618,12 @@ mod tests {
         assert_eq!(moras[2].1, ["w", "a"]);
         // Katakana is the same kana.
         assert_eq!(spoken("ソラヘ")[4..], ["e"]);
+        // Compound particles with へ: への, へと, へは, へも.
+        assert_eq!(
+            spoken("みらいへは"),
+            ["m", "i", "ɾ", "a", "i", "e", "w", "a"]
+        );
+        assert_eq!(spoken("どこへも"), ["d", "o", "k", "o", "e", "m", "o"]);
     }
 
     #[test]
