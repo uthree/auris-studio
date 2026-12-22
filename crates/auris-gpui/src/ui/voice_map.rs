@@ -925,7 +925,24 @@ impl AurisApp {
                 };
                 content = content.child(body);
             }
-        } else if !busy {
+        } else if let Some(control) = &self.voice_map.control {
+            let total = control.total();
+            let title = if total == 0 {
+                self.t(Key::VoiceMapListing).to_owned()
+            } else {
+                self.t(Key::AnalysisRunning).to_owned()
+            };
+            let detail = (control.singing() > 0).then(|| {
+                self.t(Key::VoiceMapSlow)
+                    .replace("{count}", &control.singing().to_string())
+            });
+            content = content.child(self.render_sound_map_progress(
+                title,
+                control.completed(),
+                total,
+                detail,
+            ));
+        } else {
             content = content.child(EmptyState::new(IconName::Mic, self.t(Key::VoiceMapReady)));
         }
         let summary = match (&self.voice_map.control, &self.voice_map.map) {

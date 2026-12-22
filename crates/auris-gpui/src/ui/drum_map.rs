@@ -889,7 +889,20 @@ impl AurisApp {
                 };
                 content = content.child(body);
             }
-        } else if !busy {
+        } else if let Some(control) = &self.drum_map.control {
+            let total = control.total();
+            let title = if total == 0 {
+                self.t(Key::DrumMapListing).to_owned()
+            } else {
+                self.t(Key::AnalysisRunning).to_owned()
+            };
+            content = content.child(self.render_sound_map_progress(
+                title,
+                control.completed(),
+                total,
+                Some(self.t(Key::DrumMapReady).to_owned()),
+            ));
+        } else {
             content = content.child(EmptyState::new(IconName::Music, self.t(Key::DrumMapReady)));
         }
         let summary = match (&self.drum_map.control, &self.drum_map.map) {

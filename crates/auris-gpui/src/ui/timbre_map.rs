@@ -603,6 +603,60 @@ impl AurisApp {
         .into_any_element()
     }
 
+    /// Renders a centered progress card while a map scan is running so progress is clearly
+    /// visible instead of leaving the window body blank.
+    pub(crate) fn render_sound_map_progress(
+        &self,
+        title: String,
+        completed: usize,
+        total: usize,
+        detail: Option<String>,
+    ) -> AnyElement {
+        let theme = &self.theme.atelier;
+        let spacing = theme.spacing;
+        let ratio = if total == 0 {
+            0.0
+        } else {
+            (completed as f32 / total as f32).clamp(0.0, 1.0)
+        };
+        let counter = (total > 0).then(|| format!("{completed} / {total} ({:.0}%)", ratio * 100.0));
+        div()
+            .flex_1()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(spacing.xl)
+            .child(
+                Card::new()
+                    .w(gpui::rems(28.))
+                    .max_w_full()
+                    .p(spacing.xl)
+                    .gap(spacing.md)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(spacing.sm)
+                            .child(Label::new(title).size(TextSize::Medium))
+                            .children(counter.map(|text| {
+                                Label::new(text)
+                                    .mono()
+                                    .size(TextSize::Small)
+                                    .color(TextColor::Muted)
+                            })),
+                    )
+                    .child(ProgressBar::new(ratio))
+                    .children(detail.map(|text| {
+                        Label::new(text)
+                            .size(TextSize::XSmall)
+                            .color(TextColor::Muted)
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn open_timbre_map(&mut self, cx: &mut Context<Self>) {
         self.close_voice_map();
         self.close_drum_map();
@@ -1804,7 +1858,24 @@ impl AurisApp {
                 };
                 content = content.child(body);
             }
-        } else if !busy {
+        } else if let Some(control) = &self.timbre_map.control {
+            let total = control.total();
+            let title = if total == 0 {
+                self.t(Key::TimbreMapListing).to_owned()
+            } else {
+                self.t(Key::AnalysisRunning).to_owned()
+            };
+            let detail = (control.worker_sounds() > 0).then(|| {
+                self.t(Key::TimbreMapPluginsSlow)
+                    .replace("{count}", &control.worker_sounds().to_string())
+            });
+            content = content.child(self.render_sound_map_progress(
+                title,
+                control.completed(),
+                total,
+                detail,
+            ));
+        } else {
             content = content.child(EmptyState::new(
                 IconName::Music,
                 self.t(Key::TimbreMapReady),
