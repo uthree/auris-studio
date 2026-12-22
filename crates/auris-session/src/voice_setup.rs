@@ -209,6 +209,56 @@ impl VoicevoxCatalog {
         choices
     }
 
+    /// Returns every singing voice advertised by the Engine, preferring `preferred_query_id`
+    /// when it is valid and placing `selected` first when supplied.
+    pub fn all_speaker_choices(
+        &self,
+        preferred_query_id: u32,
+        selected: Option<&VoicevoxSpeakerChoice>,
+    ) -> Vec<VoicevoxSpeakerChoice> {
+        let mut choices = Vec::new();
+        if let Some(selected) = selected {
+            choices.push(selected.clone());
+        }
+        for decode in &self.decode {
+            let query = self
+                .query
+                .iter()
+                .find(|style| style.id == preferred_query_id)
+                .or_else(|| {
+                    self.query
+                        .iter()
+                        .find(|style| style.singer == decode.singer)
+                })
+                .or_else(|| self.query.first());
+            let Some(query) = query else { continue };
+            if choices.iter().any(|existing| {
+                existing.query_style_id == query.id && existing.decode_style_id == decode.id
+            }) {
+                continue;
+            }
+            let label = decode.label();
+            let mut name = label.clone();
+            let mut suffix = 0;
+            while choices.iter().any(|style| style.name == name) {
+                suffix += 1;
+                name = match suffix {
+                    1 => format!("{label} ({})", decode.id),
+                    _ => format!("{label} ({}; {suffix})", decode.id),
+                };
+            }
+            choices.push(VoicevoxSpeakerChoice {
+                name,
+                query_style_id: query.id,
+                decode_style_id: decode.id,
+            });
+            if choices.len() >= MAX_VOICEVOX_STYLES {
+                break;
+            }
+        }
+        choices
+    }
+
     /// Checks a configured pair against the Engine that supplied this catalogue.
     pub fn validate_styles(&self, setup: &VoicevoxSetup) -> Result<(), VoiceSetupError> {
         self.validate_style_ids(setup.query_style_id, setup.decode_style_id)
@@ -789,9 +839,36 @@ pub fn write_voicevox_connection(setup: &VoicevoxSetup) -> Result<PathBuf, Voice
     write_voicevox_connection_in(setup, &folder)
 }
 
+/// Writes a VOICEVOX connection populated with every singing voice advertised by `catalog`,
+/// keeping the user's selected style first.
+pub fn write_voicevox_connection_with_catalog(
+    setup: &VoicevoxSetup,
+    catalog: &VoicevoxCatalog,
+) -> Result<PathBuf, VoiceSetupError> {
+    let folder = config_dir().join(VOICES_FOLDER);
+    write_voicevox_connection_in_with_catalog(setup, catalog, &folder)
+}
+
 /// Writes a shelf connection in the frontend's managed Voices directory.
 pub fn write_voicevox_connection_in(
     setup: &VoicevoxSetup,
+    folder: &Path,
+) -> Result<PathBuf, VoiceSetupError> {
+    write_voicevox_connection_impl(setup, None, folder)
+}
+
+/// Writes a shelf connection in `folder` populated with every singing voice in `catalog`.
+pub fn write_voicevox_connection_in_with_catalog(
+    setup: &VoicevoxSetup,
+    catalog: &VoicevoxCatalog,
+    folder: &Path,
+) -> Result<PathBuf, VoiceSetupError> {
+    write_voicevox_connection_impl(setup, Some(catalog), folder)
+}
+
+fn write_voicevox_connection_impl(
+    setup: &VoicevoxSetup,
+    catalog: Option<&VoicevoxCatalog>,
     folder: &Path,
 ) -> Result<PathBuf, VoiceSetupError> {
     validate_voicevox(setup)?;
@@ -829,9 +906,24 @@ pub fn write_voicevox_connection_in(
         query_style_id: setup.query_style_id,
         decode_style_id: setup.decode_style_id,
     };
-    match styles.iter_mut().find(|style| style.name == selected.name) {
-        Some(existing) => *existing = selected,
-        None => styles.push(selected),
+    let to_merge = match catalog {
+        Some(catalog) => catalog.all_speaker_choices(setup.query_style_id, Some(&selected)),
+        None => vec![selected],
+    };
+    for choice in to_merge {
+        if styles.len() >= MAX_VOICEVOX_STYLES {
+            break;
+        }
+        if let Some(existing) = styles.iter_mut().find(|style| style.name == choice.name) {
+            if choice.name == setup.style_name.trim() {
+                *existing = choice;
+            }
+        } else if !styles.iter().any(|style| {
+            style.query_style_id == choice.query_style_id
+                && style.decode_style_id == choice.decode_style_id
+        }) {
+            styles.push(choice);
+        }
     }
     validate_voicevox_styles(&styles)?;
     let file = serde_json::json!({
@@ -2067,6 +2159,106 @@ mod tests {
         };
 
         assert_eq!(check_voicevox_connection(&setup).unwrap(), "0.24.0");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn write_voicevox_connection_in_with_catalog_writes_every_catalog_singer() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = VoicevoxCatalog {
+            version: "0.26.2".into(),
+            query: vec![VoicevoxStyle {
+                id: 6000,
+                singer: "波音リツ".into(),
+                name: "ノーマル".into(),
+            }],
+            decode: vec![
+                VoicevoxStyle {
+                    id: 3009,
+                    singer: "波音リツ".into(),
+                    name: "ノーマル".into(),
+                },
+                VoicevoxStyle {
+                    id: 3003,
+                    singer: "ずんだもん".into(),
+                    name: "ノーマル".into(),
+                },
+                VoicevoxStyle {
+                    id: 3002,
+                    singer: "四国めたん".into(),
+                    name: "ノーマル".into(),
+                },
+            ],
+        };
+        let setup = VoicevoxSetup {
+            name: "VOICEVOX".into(),
+            url: "http://127.0.0.1:50021".into(),
+            style_name: "ずんだもん / ノーマル".into(),
+            query_style_id: 6000,
+            decode_style_id: 3003,
+            sample_rate: 24_000,
+            frame_rate: 93.75,
+        };
+        let path = write_voicevox_connection_in_with_catalog(&setup, &catalog, dir.path()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let styles = saved["styles"].as_array().unwrap();
+        assert_eq!(styles.len(), 3);
+        assert_eq!(styles[0]["name"], "ずんだもん / ノーマル");
+        assert!(styles.iter().any(|s| s["decode_style_id"] == 3009));
+        assert!(styles.iter().any(|s| s["decode_style_id"] == 3002));
+    }
+
+    #[test]
+    fn voicevox_load_expands_all_singers_from_live_engine() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0_u8; 2048];
+                let read = stream.read(&mut request).unwrap();
+                let request = String::from_utf8_lossy(&request[..read]);
+                let body = if request.starts_with("GET /version ") {
+                    r#""0.26.2""#
+                } else {
+                    r#"[
+                        {"name":"波音リツ","styles":[{"id":6000,"name":"ノーマル","type":"singing_teacher"},{"id":3009,"name":"ノーマル","type":"frame_decode"}]},
+                        {"name":"ずんだもん","styles":[{"id":3003,"name":"ノーマル","type":"frame_decode"}]},
+                        {"name":"四国めたん","styles":[{"id":3002,"name":"ノーマル","type":"frame_decode"}]}
+                    ]"#
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let setup = VoicevoxSetup {
+            name: "波音リツ".into(),
+            url: format!("http://{address}"),
+            style_name: "波音リツ / ノーマル".into(),
+            query_style_id: 6000,
+            decode_style_id: 3009,
+            sample_rate: 24_000,
+            frame_rate: 93.75,
+        };
+        let path = write_voicevox_connection_in(&setup, dir.path()).unwrap();
+        let mut session = crate::Session::new(crate::SessionOptions::headless()).unwrap();
+        let loaded = session
+            .begin_singer_voice_load(&path)
+            .run(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let job = loaded.timbre_job(None, vec![(60, "あ")]).unwrap();
+        assert_eq!(job.speakers(), 3);
         server.join().unwrap();
     }
 }

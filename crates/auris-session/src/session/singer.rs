@@ -2764,6 +2764,29 @@ fn loaded_voice(model: VoiceModel, stamp: Option<VoiceStamp>) -> LoadedVoice {
     }
 }
 
+fn expand_voicevox_singers(model: &mut VoiceModel, access: VoicePathAccess) {
+    let Some((url, preferred_query_id)) = model
+        .voicevox_connection()
+        .map(|(url, query_id)| (url.to_owned(), query_id))
+    else {
+        return;
+    };
+    if matches!(access, VoicePathAccess::Automatic)
+        && !auris_singer::automatic_voicevox_url_safe(&url)
+    {
+        return;
+    }
+    let Ok(catalog) = crate::voice_setup::fetch_voicevox_catalog(&url) else {
+        return;
+    };
+    let extra = catalog
+        .all_speaker_choices(preferred_query_id, None)
+        .into_iter()
+        .map(|choice| (choice.name, choice.query_style_id, choice.decode_style_id))
+        .collect();
+    model.merge_voicevox_styles(extra);
+}
+
 impl SingerVoiceLoadJob {
     pub(crate) fn entry_path(&self) -> Result<Cow<'_, Path>, SessionError> {
         voice_entry_for_access(&self.path, self.access)
@@ -2789,12 +2812,13 @@ impl SingerVoiceLoadJob {
                 cached
             }
             _ => {
-                let model = match self.access {
+                let mut model = match self.access {
                     VoicePathAccess::Explicit => VoiceModel::load(&checked_path, self.acceleration),
                     VoicePathAccess::Automatic => {
                         VoiceModel::load_for_automatic_access(&checked_path, self.acceleration)
                     }
                 }?;
+                expand_voicevox_singers(&mut model, self.access);
                 loaded_voice(model, stamp)
             }
         };

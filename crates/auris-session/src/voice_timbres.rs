@@ -161,6 +161,11 @@ impl VoiceTimbreJob {
         self.speakers.len()
     }
 
+    /// Drops speakers already covered by a cached measurement.
+    pub(crate) fn retain_speakers(&mut self, keep: impl Fn(&str) -> bool) {
+        self.speakers.retain(|(_, speaker)| keep(speaker));
+    }
+
     /// Sings the probe for every speaker. Touches no document; `Ok(None)` when cancelled.
     ///
     /// One synthesis per speaker, of about seventeen seconds of audio.
@@ -542,6 +547,8 @@ impl VoiceMapJob {
                     continue;
                 }
             };
+            let is_voicevox = crate::library::voice_source_kind(&source.path)
+                == Some(crate::VoiceSourceKind::Voicevox);
             let kept: Vec<_> = self
                 .book
                 .for_voice(&source.path)
@@ -549,7 +556,7 @@ impl VoiceMapJob {
                 .filter(|entry| entry.file_stamp == stamp)
                 .cloned()
                 .collect();
-            if !self.refresh && !kept.is_empty() {
+            if !self.refresh && !kept.is_empty() && !is_voicevox {
                 control.total.fetch_add(kept.len(), Ordering::Relaxed);
                 control.completed.fetch_add(kept.len(), Ordering::Relaxed);
                 points.extend(kept.into_iter().map(VoicePoint::from_entry));
@@ -563,13 +570,27 @@ impl VoiceMapJob {
                     continue;
                 }
             };
-            let job = match result.timbre_job(None, probe_notes()) {
+            let mut job = match result.timbre_job(None, probe_notes()) {
                 Ok(job) => job,
                 Err(error) => {
                     failures.push(fail(error.to_string()));
                     continue;
                 }
             };
+            if !self.refresh && !kept.is_empty() {
+                let kept_names: std::collections::HashSet<&str> =
+                    kept.iter().map(|entry| entry.speaker.as_str()).collect();
+                job.retain_speakers(|speaker| !kept_names.contains(speaker));
+                control.total.fetch_add(kept.len(), Ordering::Relaxed);
+                control.completed.fetch_add(kept.len(), Ordering::Relaxed);
+                points.extend(kept.into_iter().map(VoicePoint::from_entry));
+                if job.speakers() == 0 {
+                    if self.retain_models {
+                        loaded.push(result);
+                    }
+                    continue;
+                }
+            }
             control.total.fetch_add(job.speakers(), Ordering::Relaxed);
             let voice_name = result.voice_name();
             let finished = job.sing_each(stop, |probe| {
