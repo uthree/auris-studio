@@ -845,7 +845,7 @@ pub enum Command {
         /// Exact speaker name; omit for the voice's default. Unknown names are refused with available names.
         speaker: Option<String>,
     },
-    /// Write original lyrics (kanji/mixed script/original expression, never hiragana readings) across a singer clip's notes in time order; text also populates the song-wide lyrics lane used for video export captions, while optional reading carries kana pronunciation. Keep original kanji/kana spelling in text for display; supply optional kana reading separately for pronunciation, including without a dictionary. The clip name becomes its complete written lyrics without abbreviation. Optional from is a zero-based storage index from read_notes; omit to start at the earliest note. Without reading, kana is split into moras and other text requires the installed Japanese dictionary. In reading, write sung Japanese pronunciation so particles, long vowels and 言う are never misread when no dictionary is loaded: write particles/fixed は/へ as わ/え (or space-separated words like きみは わらう, こんにちは→こんにちわ, とはいえ→とわいえ), sung long /oo/ as お/ー (今日→きょお, しよう→しよお, 行こう→いこお; keep う for おもう), sung long /ee/ as え/ー (先生→せんせえ, 時計→とけえ, 綺麗→きれえ), and 言う as ゆう. Run analyze_lyrics with fit when mora counts are not yet verified to get '|'-grouped note_reading. Insufficient note slots are refused without editing; later unfilled notes keep their words. Also writes the filled notes' span into the song-wide lyrics annotation in original spelling, one line per text line when each line's moras fill its notes; edit_lyrics refines it. Returns filled count, available notes, full clip name and annotated lines; one transaction. Use read_notes to verify before sing.
+    /// Write original lyrics (kanji/mixed script/original expression, never hiragana readings) across a singer clip's notes in time order; text also populates the song-wide lyrics lane used for video export captions, while optional reading carries kana pronunciation. Keep original kanji/kana spelling in text for display; supply optional kana reading separately for pronunciation, including without a dictionary. The clip name becomes its complete written lyrics without abbreviation. Optional from is a zero-based storage index from read_notes; omit to start at the earliest note. Without reading, kana is split into moras and other text requires the installed Japanese dictionary. In reading, write sung Japanese pronunciation so particles, long vowels and 言う are never misread when no dictionary is loaded: write particles/fixed は/へ as わ/え (or space-separated words like きみは わらう, こんにちは→こんにちわ, とはいえ→とわいえ), sung long /oo/ as お/ー keeping both moras (今日→きょお, しよう→しよお, 笑おう→わらおお, 行こう→いこお; keep う for おもう), sung long /ee/ as え/ー (先生→せんせえ, 時計→とけえ, 綺麗→きれえ), and 言う as ゆう. Separate multiple lyric lines in one clip with '\n' in both text and reading so captions never collapse into one long line when reading has word spaces. Run analyze_lyrics with fit when mora counts are not yet verified to get '|'-grouped note_reading. Insufficient note slots are refused without editing; later unfilled notes keep their words. Also writes the filled notes' span into the song-wide lyrics annotation in original spelling, one line per text line when each line's moras fill its notes; edit_lyrics refines it. Returns filled count, available notes, full clip name and annotated lines; one transaction. Use read_notes to verify before sing.
     WriteLyrics {
         /// Stable singer clip ID.
         clip: u64,
@@ -1196,7 +1196,7 @@ pub enum Command {
         operations: Vec<BatchClipEdit>,
     },
 
-    /// Write lyrics across 1..16 singer clips atomically ({clip, text, reading?, from?}): put original lyric expression (kanji/mixed script, never hiragana-only readings) in text because it populates the song-wide lyrics lane used for video export, and put sung kana pronunciation in reading. In reading, write particles/fixed は/へ as わ/え (or space-separated), sung long /oo/ as お/ー (今日→きょお, しよう→しよお), sung long /ee/ as え/ー (時計→とけえ, 綺麗→きれえ), and 言う as ゆう so they are never misread without a dictionary; '|'-grouped note_reading from analyze_lyrics is supported.
+    /// Write lyrics across 1..16 singer clips atomically ({clip, text, reading?, from?}): put original lyric expression (kanji/mixed script, never hiragana-only readings) in text because it populates the song-wide lyrics lane used for video export, and put sung kana pronunciation in reading. In reading, write particles/fixed は/へ as わ/え (or space-separated), sung long /oo/ as お/ー keeping both moras (今日→きょお, しよう→しよお, 笑おう→わらおお), sung long /ee/ as え/ー (時計→とけえ, 綺麗→きれえ), and 言う as ゆう so they are never misread without a dictionary; separate multiple lines in one clip with '\n' in both text and reading, and '|'-grouped note_reading from analyze_lyrics is supported.
     WriteLyricsBatch {
         /// Lyric writes, 1..16.
         #[schemars(
@@ -2000,7 +2000,12 @@ impl Session {
                 if written.filled < indices.len() {
                     answer["unfilled_notes"] = (indices.len() - written.filled).into();
                 }
-                let hints = self.lyric_pronunciation_hints(ClipId(clip), &written.filled_indices);
+                let hints = self.lyric_pronunciation_hints(
+                    ClipId(clip),
+                    &written.filled_indices,
+                    &text,
+                    reading.as_deref(),
+                );
                 if !hints.is_empty() {
                     answer["pronunciation_hints"] = hints.into();
                 }
@@ -2760,8 +2765,12 @@ impl Session {
                     if written.filled < indices.len() {
                         entry["unfilled_notes"] = (indices.len() - written.filled).into();
                     }
-                    let hints =
-                        self.lyric_pronunciation_hints(ClipId(item.clip), &written.filled_indices);
+                    let hints = self.lyric_pronunciation_hints(
+                        ClipId(item.clip),
+                        &written.filled_indices,
+                        &item.text,
+                        item.reading.as_deref(),
+                    );
                     if !hints.is_empty() {
                         entry["pronunciation_hints"] = hints.into();
                     }
@@ -2897,13 +2906,78 @@ impl Session {
     }
 
     /// Surface actionable Japanese pronunciation hints when no dictionary is loaded and the
-    /// written notes retain ambiguous orthography (non-initial は/へ, /o/+/u/, /e/+/i/, or いう).
-    fn lyric_pronunciation_hints(&self, clip: ClipId, filled_indices: &[usize]) -> Vec<String> {
+    /// written notes retain ambiguous orthography (non-initial は/へ, /o/+/u/, /e/+/i/, or いう),
+    /// or when a reading appears to drop the second mora of a line-final おう/えい (e.g. 笑おう→わらお).
+    fn lyric_pronunciation_hints(
+        &self,
+        clip: ClipId,
+        filled_indices: &[usize],
+        text: &str,
+        reading: Option<&str>,
+    ) -> Vec<String> {
+        let mut hints = Vec::new();
+        if let Some(reading) = reading {
+            let text_lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            let reading_lines: Vec<&str> = reading
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            if text_lines.len() == reading_lines.len() {
+                fn trim_punct(s: &str) -> &str {
+                    s.trim_end_matches(|c: char| {
+                        c.is_whitespace()
+                            || matches!(
+                                c,
+                                '。' | '、'
+                                    | '！'
+                                    | '？'
+                                    | '!'
+                                    | '?'
+                                    | '…'
+                                    | '・'
+                                    | '」'
+                                    | '』'
+                                    | '"'
+                                    | '\''
+                                    | ')'
+                                    | '）'
+                            )
+                    })
+                }
+                for (t_line, r_line) in text_lines.iter().zip(&reading_lines) {
+                    let t_clean = trim_punct(t_line);
+                    let r_clean: String = trim_punct(r_line)
+                        .chars()
+                        .filter(|c| !c.is_whitespace() && *c != '|')
+                        .collect();
+                    if t_clean.ends_with("おう")
+                        && r_clean.ends_with('お')
+                        && !r_clean.ends_with("おお")
+                    {
+                        hints.push(format!(
+                            "Line \"{t_line}\" ends in おう (2 moras) but reading ends in a single お (\"{r_line}\"); write おお or おー to keep both moras."
+                        ));
+                    } else if t_clean.ends_with("えい")
+                        && r_clean.ends_with('え')
+                        && !r_clean.ends_with("ええ")
+                    {
+                        hints.push(format!(
+                            "Line \"{t_line}\" ends in えい (2 moras) but reading ends in a single え (\"{r_line}\"); write ええ or えー to keep both moras."
+                        ));
+                    }
+                }
+            }
+        }
         if self.japanese_dictionary().is_some() {
-            return Vec::new();
+            return hints;
         }
         let Some(target) = self.midi_clip(clip) else {
-            return Vec::new();
+            return hints;
         };
         let mut saw_ha = false;
         let mut saw_he = false;
@@ -2956,7 +3030,6 @@ impl Session {
             prev_ends_e = note.phonemes.last().is_some_and(|p| p == "e");
             prev_bare_i = matches!(lyric, "い" | "イ") && note.phonemes == ["i"];
         }
-        let mut hints = Vec::new();
         if saw_ha {
             hints.push("No Japanese dictionary is loaded: non-initial 'は' was stored as /ha/. If it is a particle or fixed word (こんにちは/では/とはいえ), write 'わ' or add a space after は in reading.".into());
         }
@@ -4240,6 +4313,26 @@ mod tests {
         assert_eq!(clip_notes[2].phonemes, ["e"]);
         assert_eq!(clip_notes[4].phonemes, ["j", "ɯ"]);
         assert_eq!(clip_notes[5].phonemes, ["ɯ"]);
+
+        // Dropping the second mora of line-final おう (e.g. 笑おう -> わらお) is surfaced as a hint.
+        let dropped: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(Command::WriteLyrics {
+                    clip: clip.0,
+                    text: "見て笑おう".into(),
+                    reading: Some("みてわらお".into()),
+                    from: None,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        let dropped_hints = dropped["pronunciation_hints"].as_array().unwrap();
+        assert!(
+            dropped_hints
+                .iter()
+                .any(|h| h.as_str().unwrap().contains("ends in おう")),
+            "{dropped}"
+        );
     }
 }
 
