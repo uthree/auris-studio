@@ -508,26 +508,14 @@ impl AurisApp {
                     .mx_1()
                     .my_1()
                     .child(crate::ui::widgets::button(
-                        "open-timbre-map",
-                        self.t(Key::TimbreMap),
+                        "open-sound-map",
+                        self.t(Key::SoundMap),
                         crate::ui::widgets::ButtonStyle::Normal,
                         false,
                         theme.accent,
                         &theme,
                         cx.listener(|this, _, _, cx| {
-                            this.open_timbre_map(cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(crate::ui::widgets::button(
-                        "open-voice-map",
-                        self.t(Key::VoiceMap),
-                        crate::ui::widgets::ButtonStyle::Normal,
-                        false,
-                        theme.accent,
-                        &theme,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_voice_map(cx);
+                            this.open_sound_map(cx);
                             cx.notify();
                         }),
                     )),

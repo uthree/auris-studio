@@ -1449,6 +1449,73 @@ impl SoundLibraryJob {
         }
     }
 
+    /// Lists every drum kit in the catalog, reusing or refreshing the shared snapshot.
+    ///
+    /// Returns the catalog entries (with their stable `sound:...` IDs so search results can be
+    /// passed directly to `set_instrument` or `setup_tracks`), the prepared registry and the
+    /// sample rate.
+    pub(super) fn drum_catalog(
+        self,
+        control: &TimbreMapControl,
+        refresh: bool,
+    ) -> Result<(Vec<DrumCatalogEntry>, Arc<PluginRegistry>, f64), String> {
+        let sample_rate = self.sample_rate;
+        let started = Instant::now();
+        let catalog = loop {
+            match self.catalog_with_cancel(refresh, Some(control.flag())) {
+                Err(error)
+                    if error.contains("retry")
+                        && started.elapsed() < DISCOVERY_WAIT
+                        && control.check().is_ok() =>
+                {
+                    std::thread::sleep(DISCOVERY_POLL);
+                }
+                result => break result?,
+            }
+        };
+        let mut entries: Vec<DrumCatalogEntry> = catalog
+            .sounds
+            .iter()
+            .filter(|sound| is_drum_kit_source(&sound.source))
+            .map(|sound| {
+                let source_kind = match &sound.source {
+                    Source::Builtin(_) | Source::BuiltinChoice { .. } => "builtin",
+                    Source::Font(_) => "soundfont",
+                    Source::Clap { .. } => "clap",
+                    Source::Vst3 { .. } => "vst3",
+                    Source::Patch {
+                        origin: super::PatchOrigin::User,
+                        ..
+                    } => "user",
+                    Source::Patch {
+                        origin: super::PatchOrigin::Factory,
+                        ..
+                    } => "factory",
+                };
+                DrumCatalogEntry {
+                    id: sound.id.clone(),
+                    name: match &sound.source {
+                        Source::Builtin(_)
+                        | Source::BuiltinChoice { .. }
+                        | Source::Patch { .. } => sound.name.clone(),
+                        _ => format!("{} / {}", sound.library, sound.name),
+                    },
+                    library: sound.library.clone(),
+                    tags: sound.tags.clone(),
+                    source_kind,
+                    source: sound.source.clone(),
+                }
+            })
+            .collect();
+        entries.sort_by_key(|entry| match &entry.source {
+            Source::Builtin(_) | Source::BuiltinChoice { .. } => 0u8,
+            Source::Patch { .. } => 1,
+            Source::Font(_) => 2,
+            Source::Clap { .. } | Source::Vst3 { .. } => 3,
+        });
+        Ok((entries, Arc::clone(&catalog.registry), sample_rate))
+    }
+
     /// Reads bounded scan or measurement diagnostics from the existing snapshot only.
     pub fn diagnostics(&self, offset: usize, limit: usize) -> Result<String, String> {
         if !(1..=16).contains(&limit) {
@@ -2019,6 +2086,33 @@ impl Catalog {
         if let Ok(state) = self.index.lock() {
             state.run.cancel();
         }
+    }
+}
+
+/// One drum kit listed in the shared sound catalog.
+#[derive(Clone, Debug)]
+pub(super) struct DrumCatalogEntry {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) library: String,
+    pub(super) tags: String,
+    pub(super) source_kind: &'static str,
+    pub(super) source: Source,
+}
+
+/// Whether a library sound is a drum kit eligible for acoustic drum-kit mapping.
+pub(super) fn is_drum_kit_source(source: &Source) -> bool {
+    match source {
+        Source::Font(p) => p.bank == 128,
+        Source::Builtin(id) | Source::BuiltinChoice { id, .. } => auris_synth::is_drum_kit(id),
+        Source::Patch { sound, .. } => {
+            auris_synth::is_drum_kit(&sound.instrument_id)
+                || sound
+                    .soundfont
+                    .as_ref()
+                    .is_some_and(|font| font.bank == 128)
+        }
+        Source::Clap { .. } | Source::Vst3 { .. } => false,
     }
 }
 

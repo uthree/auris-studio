@@ -52,7 +52,7 @@ fn map(voice: &Path) -> VoiceMap {
 
 fn map_window(app: &Entity<AurisApp>, cx: &mut VisualTestContext) -> VisualTestContext {
     let handle = app.read_with(cx, |app, _| {
-        app.auxiliary_windows[&crate::auxiliary_window::Surface::VoiceMap]
+        app.auxiliary_windows[&crate::auxiliary_window::Surface::TimbreMap]
     });
     VisualTestContext::from_window(handle.into(), cx)
 }
@@ -118,7 +118,7 @@ fn an_installation_with_no_voices_opens_an_empty_map_and_edits_nothing(cx: &mut 
         assert!(
             !this
                 .auxiliary_windows
-                .contains_key(&crate::auxiliary_window::Surface::VoiceMap)
+                .contains_key(&crate::auxiliary_window::Surface::TimbreMap)
         );
     });
 }

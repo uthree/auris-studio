@@ -504,6 +504,7 @@ pub fn model(language: Language, panels: &PanelLayout, state: MenuState) -> Vec<
                 actions::FindVoices,
                 "track.find_voices",
             ),
+            command(t(Key::CmdFindDrums), actions::FindDrums, "track.find_drums"),
             command(
                 t(Key::CmdNextSpeaker),
                 actions::NextSingerSpeaker,

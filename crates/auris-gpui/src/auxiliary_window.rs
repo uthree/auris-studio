@@ -18,7 +18,6 @@ pub(crate) enum Surface {
     Typing,
     Analysis,
     TimbreMap,
-    VoiceMap,
     Visualizer,
     VideoExport,
 }
@@ -37,8 +36,7 @@ impl Surface {
             Self::Plugin => app.plugin_window.is_some(),
             Self::Typing => app.session.musical_typing(),
             Self::Analysis => app.analysis_panel,
-            Self::TimbreMap => app.timbre_map.open,
-            Self::VoiceMap => app.voice_map.open,
+            Self::TimbreMap => app.timbre_map.open || app.voice_map.open || app.drum_map.open,
             Self::Visualizer => app.visualizer.open,
             Self::VideoExport => app.video_export.open,
         }
@@ -63,8 +61,7 @@ impl Surface {
                 .unwrap_or_default(),
             Self::Typing => app.t(Key::CmdMusicalTyping).to_owned(),
             Self::Analysis => app.t(Key::AnalysisTitle).to_owned(),
-            Self::TimbreMap => app.t(Key::TimbreMap).to_owned(),
-            Self::VoiceMap => app.t(Key::VoiceMap).to_owned(),
+            Self::TimbreMap => app.t(Key::SoundMap).to_owned(),
             Self::Visualizer => app.t(Key::VisualizerTitle).to_owned(),
             Self::VideoExport => app.t(Key::VideoExportTitle).to_owned(),
         }
@@ -81,8 +78,7 @@ impl Surface {
             }
             Self::Typing => app.stop_musical_typing(),
             Self::Analysis => app.analysis_panel = false,
-            Self::TimbreMap => app.close_timbre_map(),
-            Self::VoiceMap => app.close_voice_map(),
+            Self::TimbreMap => app.close_sound_map(),
             Self::Visualizer => app.close_visualizer(),
             Self::VideoExport => app.video_export.open = false,
         }
@@ -126,7 +122,7 @@ fn open_surface(app: WeakEntity<AurisApp>, surface: Surface, cx: &mut App) {
         }
         Surface::Typing => size(px(680.), px(340.)),
         Surface::Analysis => size(px(540.), px(650.)),
-        Surface::TimbreMap | Surface::VoiceMap => size(px(1120.), px(720.)),
+        Surface::TimbreMap => size(px(1120.), px(720.)),
         Surface::Visualizer => {
             let preferred = size(px(780.), px(620.));
             cx.primary_display().map_or(preferred, |display| {
@@ -149,7 +145,7 @@ fn open_surface(app: WeakEntity<AurisApp>, surface: Surface, cx: &mut App) {
                 Surface::Typing => size(px(640.), px(340.)),
                 Surface::Visualizer => size(px(480.), px(520.)),
                 Surface::VideoExport => size(px(640.), px(480.)),
-                Surface::TimbreMap | Surface::VoiceMap => size(px(640.), px(540.)),
+                Surface::TimbreMap => size(px(640.), px(540.)),
                 _ => size(px(320.), px(240.)),
             }),
             focus: true,
@@ -264,7 +260,6 @@ impl AurisApp {
             Surface::Typing,
             Surface::Analysis,
             Surface::TimbreMap,
-            Surface::VoiceMap,
             Surface::Visualizer,
             Surface::VideoExport,
         ]);
@@ -321,7 +316,6 @@ impl AurisApp {
             | Surface::Typing
             | Surface::Analysis
             | Surface::TimbreMap
-            | Surface::VoiceMap
             | Surface::Visualizer
             | Surface::VideoExport),
         ) = current
@@ -395,12 +389,14 @@ impl Render for AuxiliaryWindow {
                     .unwrap_or_else(|| div().into_any_element()),
                 Surface::Visualizer => app.render_visualizer(window, cx),
                 Surface::VideoExport => app.render_video_export(window, cx),
-                Surface::TimbreMap => app
-                    .render_timbre_map(window, cx)
-                    .unwrap_or_else(|| div().into_any_element()),
-                Surface::VoiceMap => app
-                    .render_voice_map(window, cx)
-                    .unwrap_or_else(|| div().into_any_element()),
+                Surface::TimbreMap => if app.voice_map.open {
+                    app.render_voice_map(window, cx)
+                } else if app.drum_map.open {
+                    app.render_drum_map(window, cx)
+                } else {
+                    app.render_timbre_map(window, cx)
+                }
+                .unwrap_or_else(|| div().into_any_element()),
             };
             let overlays = app.render_document_overlays(window, cx);
             if !surface.wanted(app) {

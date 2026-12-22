@@ -313,7 +313,9 @@ pub mod tool_help {
             | "measure_voice_range"
             | "inspect_singer" => &["singing-backends"],
             "edit_timeline" => &["song-timeline"],
-            "setup_tracks" | "set_drum_assignment" => &["drums", "physical-instruments"],
+            "setup_tracks" | "set_drum_assignment" | "search_drums" => {
+                &["drums", "physical-instruments"]
+            }
             "generate_phrase" | "generate_phrases" | "accompaniment" | "edit_recipe" => {
                 &["composition", "agent-accompaniment"]
             }
