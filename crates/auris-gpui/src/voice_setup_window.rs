@@ -12,7 +12,7 @@ use auris_session::{
     DiffSingerSetup, LeapSingerCheck, LeapSingerSetup, VoicevoxCatalog, VoicevoxEngineError,
     VoicevoxSetup, VoicevoxStyle, VoicevoxSupervisor, check_leapsinger_setup,
     fetch_voicevox_catalog, read_leapsinger_setup, write_diffsinger_config,
-    write_leapsinger_manifest, write_voicevox_connection,
+    write_leapsinger_manifest, write_voicevox_connection, write_voicevox_connection_with_catalog,
 };
 use gpui::{
     AnyElement, App, Bounds, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent, Render,
@@ -1279,8 +1279,11 @@ impl VoiceSetupWindow {
                     catalog
                         .validate_styles(&setup)
                         .map_err(|error| error.to_string())?;
+                    write_voicevox_connection_with_catalog(&setup, catalog)
+                        .map_err(|error| error.to_string())
+                } else {
+                    write_voicevox_connection(&setup).map_err(|error| error.to_string())
                 }
-                write_voicevox_connection(&setup).map_err(|error| error.to_string())
             });
         self.finish_save(result, None, cx);
     }

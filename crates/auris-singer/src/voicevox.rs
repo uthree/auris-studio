@@ -1322,6 +1322,49 @@ impl SingingBackend for VoicevoxBackend {
         crate::is_voicevox_core(&self.config.url)
     }
 
+    fn voicevox_connection(&self) -> Option<(&str, u32)> {
+        if crate::is_voicevox_core(&self.config.url) {
+            return None;
+        }
+        let query_id = self
+            .config
+            .styles
+            .first()
+            .map_or(6000, |style| style.query_style_id);
+        Some((self.config.url.as_str(), query_id))
+    }
+
+    fn merge_voicevox_styles(&mut self, extra: Vec<(String, u32, u32)>) -> usize {
+        let mut added = 0usize;
+        for (name, query_style_id, decode_style_id) in extra {
+            if self.config.styles.len() >= MAX_COLLECTION_ITEMS {
+                break;
+            }
+            if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
+                continue;
+            }
+            if self.config.styles.iter().any(|existing| {
+                existing.name == name
+                    || (existing.query_style_id == query_style_id
+                        && existing.decode_style_id == decode_style_id)
+            }) {
+                continue;
+            }
+            let id = self.config.styles.len() as u32;
+            self.config.styles.push(VoicevoxStyle {
+                name: name.clone(),
+                query_style_id,
+                decode_style_id,
+            });
+            self.info.speaker_to_id.insert(name, id);
+            added += 1;
+        }
+        if added > 0 {
+            self.info.n_speakers = self.config.styles.len() as u32;
+        }
+        added
+    }
+
     fn automatic_access_safe(&self) -> bool {
         self.automatic_access_safe
     }

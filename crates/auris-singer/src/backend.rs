@@ -161,6 +161,15 @@ pub trait SingingBackend: Send {
     fn uses_voicevox_core(&self) -> bool {
         false
     }
+    /// The HTTP Engine URL and preferred melody query style ID for a VOICEVOX connection.
+    fn voicevox_connection(&self) -> Option<(&str, u32)> {
+        None
+    }
+    /// Appends additional VOICEVOX `(name, query_style_id, decode_style_id)` entries discovered
+    /// from the live Engine, skipping duplicates. Returns how many new styles were added.
+    fn merge_voicevox_styles(&mut self, _extra: Vec<(String, u32, u32)>) -> usize {
+        0
+    }
     /// Sings frames, reporting progress as `(completed chunks, total chunks)`.
     ///
     /// Sample score-bearing frames with the sources in [`Self::capabilities`]: host-owned
@@ -363,6 +372,17 @@ impl VoiceModel {
     /// Whether this connection needs the app's local CORE model installation.
     pub fn uses_voicevox_core(&self) -> bool {
         self.backend.uses_voicevox_core()
+    }
+
+    /// The HTTP Engine URL and preferred melody query style ID for a VOICEVOX connection.
+    pub fn voicevox_connection(&self) -> Option<(&str, u32)> {
+        self.backend.voicevox_connection()
+    }
+
+    /// Appends additional VOICEVOX `(name, query_style_id, decode_style_id)` entries discovered
+    /// from the live Engine, skipping duplicates. Returns how many new styles were added.
+    pub fn merge_voicevox_styles(&mut self, extra: Vec<(String, u32, u32)>) -> usize {
+        self.backend.merge_voicevox_styles(extra)
     }
 
     /// Sings frames and returns mono samples at [`VoiceInfo::sample_rate`].
