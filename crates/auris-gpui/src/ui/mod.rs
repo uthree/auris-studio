@@ -131,6 +131,7 @@ mod tuning_ui;
 pub(crate) mod voice_policy;
 pub(crate) mod voicevox_form;
 pub(crate) use roll_note::AUDITION_VELOCITY;
+pub(crate) mod drum_map;
 pub(crate) mod recording_ui;
 mod recovery_ui;
 pub mod root;

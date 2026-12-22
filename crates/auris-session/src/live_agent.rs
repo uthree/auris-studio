@@ -336,6 +336,10 @@ pub struct BatchLyricWrite {
     pub from: Option<usize>,
 }
 
+fn default_drum_search_limit() -> usize {
+    10
+}
+
 /// Targets on the voice map's axes in [`Command::SearchVoices`], each 0..1.
 #[derive(
     Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
@@ -1041,6 +1045,34 @@ pub enum Command {
         #[serde(default)]
         refresh: bool,
     },
+    /// Search and rank drum kits acoustically across built-in drum machines, loaded SoundFont
+    /// bank-128 kits and saved drum patches. Supports name filtering, acoustic resemblance to a
+    /// returned kit (`like`), and 0..1 targets on brightness, low-end weight, decay length and
+    /// noise. Copy any returned `id` directly into `set_instrument` or `setup_tracks`.
+    SearchDrums {
+        /// Words that must all occur in the kit name, library or tags.
+        #[serde(default)]
+        name: Option<String>,
+        /// A drum kit `id` returned by `search_drums`: rank other kits by acoustic resemblance.
+        #[serde(default)]
+        like: Option<String>,
+        /// Optional 0..1 targets on brightness, weight, decay and noise.
+        #[serde(default)]
+        targets: crate::DrumTargets,
+        /// Restrict results to one sound origin.
+        #[serde(default)]
+        source: Option<crate::SoundSource>,
+        /// Case-insensitive library name substring filter.
+        #[serde(default)]
+        library: Option<String>,
+        /// Maximum results, 1..50; defaults to 10.
+        #[serde(default = "default_drum_search_limit")]
+        #[schemars(range(min = 1, max = 50))]
+        limit: usize,
+        /// Rescan the library catalog before measuring drum kits.
+        #[serde(default)]
+        refresh: bool,
+    },
     /// Patch, replace, ornament (trill/tremolo/roll/grace/flam), or shape (velocity/gate/timing/groove ramp/arch) notes atomically in 1..16 clips. For patch and replace, bar is the 1-based song bar (as in add_clip, not counted from the clip), beat is 1-based within that bar in the meter's beat (quarter in 4/4, eighth in 6/8), fractional for subdivisions (2.5 offbeat, 2.25 sixteenth, 2.333 triplet), and length_beats counts the same beat. Attacks must sit on a straight subdivision down to an eighth of a beat or a triplet down to a sixth; anything between is refused with the nearest choices, so use swing/humanize performance for feel. Velocity is normalized 0..1, never MIDI 0..127; for example {"pitch":60,"bar":5,"beat":1,"length_beats":1,"velocity":0.75}. Use input {"kind":"inline","edits":[...]} or {"kind":"file","source_path":"/absolute/notes.json"}, never both. Edits are typed objects, not JSON strings; expected_revision belongs at the top level. Read read_notes first and supply its revision. Patch indices address original storage order. Preserves recipes, curves, metadata on updated notes and performance. Identical replacements are no-ops.
     /// To write repeated strokes or pickups use an inline edit such as `{"kind":"ornament","clip":1,"figure":"trill","step_ticks":120,"indices":[0,2]}`. Use storage indices from read_notes, or omit indices for all notes. Optional min_ticks filters by length. Trill and grace take a signed semitone interval (default +2). Tremolo, roll and flam repeat the original pitch. This rewrites selected notes within their original time span. Use only on instruments or drums.
     EditNotes {
@@ -1310,6 +1342,7 @@ impl Command {
             | Self::Listen { .. }
             | Self::ReadNotes { .. }
             | Self::SearchInstruments { .. }
+            | Self::SearchDrums { .. }
             | Self::SearchInstrumentsBatch { .. }
             | Self::InstrumentDiagnostics { .. }
             | Self::Render { .. }
@@ -2105,6 +2138,26 @@ impl Session {
             Command::SearchInstruments { request, refresh } => {
                 self.sound_library_job(plugin_paths).run(request, refresh)
             }
+            Command::SearchDrums {
+                name,
+                like,
+                targets,
+                source,
+                library,
+                limit,
+                refresh,
+            } => self.search_drum_kits(
+                crate::DrumSearchQuery {
+                    name: name.as_deref(),
+                    like: like.as_deref(),
+                    targets,
+                    source,
+                    library: library.as_deref(),
+                    limit,
+                    refresh,
+                },
+                plugin_paths,
+            ),
             Command::EditNotes {
                 expected_revision,
                 edits,

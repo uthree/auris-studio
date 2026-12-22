@@ -554,8 +554,60 @@ impl AurisApp {
     }
 
     /// Opens the finder, scanning the library the first time.
+    /// Opens the unified sound map on the tab matching the currently selected track kind
+    /// (voices for a singer track, drums for a drum track, melodic sounds otherwise).
+    pub(crate) fn open_sound_map(&mut self, cx: &mut Context<Self>) {
+        let kind = self
+            .selected_track
+            .and_then(|id| self.project().track(id))
+            .map(|track| &track.kind);
+        match kind {
+            Some(TrackKind::Singer(_)) => self.open_voice_map(cx),
+            Some(TrackKind::Drum(_)) => self.open_drum_map(cx),
+            _ => self.open_timbre_map(cx),
+        }
+    }
+
+    /// Closes the unified sound map window, stopping any active scan or audition across tabs.
+    pub(crate) fn close_sound_map(&mut self) {
+        self.close_timbre_map();
+        self.close_voice_map();
+        self.close_drum_map();
+    }
+
+    /// Renders the shared tab switcher at the top-left of the unified sound map window.
+    pub(crate) fn render_sound_map_tabs(
+        &self,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        SegmentedControl::new(
+            "sound-map-tabs",
+            [
+                Segment::label(self.t(Key::SoundMapTabSounds)),
+                Segment::label(self.t(Key::SoundMapTabVoices)),
+                Segment::label(self.t(Key::SoundMapTabDrums)),
+            ],
+            selected,
+        )
+        .size(ControlSize::Small)
+        .on_select(cx.listener(|this, tab: &usize, _, cx| {
+            match *tab {
+                0 => this.open_timbre_map(cx),
+                1 => this.open_voice_map(cx),
+                2 => this.open_drum_map(cx),
+                _ => {}
+            }
+            cx.notify();
+        }))
+        .into_any_element()
+    }
+
     pub(crate) fn open_timbre_map(&mut self, cx: &mut Context<Self>) {
+        self.close_voice_map();
+        self.close_drum_map();
         self.timbre_map.open = true;
+        self.raise_auxiliary = Some(crate::auxiliary_window::Surface::TimbreMap);
         if self.timbre_map.map.is_none() && self.timbre_map.control.is_none() {
             self.scan_timbre_map(false, cx);
         }
@@ -1815,35 +1867,42 @@ impl AurisApp {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .justify_end()
+                        .justify_between()
                         .gap(spacing.sm)
                         .p(spacing.md)
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(if busy {
-                            Button::new("timbre-cancel", self.t(Key::Cancel))
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.timbre_map.cancel();
-                                    cx.notify();
-                                }))
-                        } else {
-                            Button::new("timbre-rescan", self.t(Key::TimbreMapRescan))
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.scan_timbre_map(true, cx);
-                                    cx.notify();
-                                }))
-                        })
+                        .child(self.render_sound_map_tabs(0, cx))
                         .child(
-                            Button::new("timbre-close", self.t(Key::Close))
-                                .ghost()
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_timbre_map();
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(spacing.sm)
+                                .child(if busy {
+                                    Button::new("timbre-cancel", self.t(Key::Cancel))
+                                        .size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.timbre_map.cancel();
+                                            cx.notify();
+                                        }))
+                                } else {
+                                    Button::new("timbre-rescan", self.t(Key::TimbreMapRescan))
+                                        .size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.scan_timbre_map(true, cx);
+                                            cx.notify();
+                                        }))
+                                })
+                                .child(
+                                    Button::new("timbre-close", self.t(Key::Close))
+                                        .ghost()
+                                        .size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_sound_map();
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .child(
@@ -2565,10 +2624,10 @@ mod tests {
             if crate::app::AurisApp::wants_menu_bar() {
                 utility.simulate_keystrokes("tab");
             }
-            // Rescan, Close, four views, left and right. AI naming sits under the map with the
-            // legend it names, so it no longer comes first.
+            // Three map tabs, Rescan, Close, four views, left and right. AI naming sits under the
+            // map with the legend it names, so it no longer comes first.
             let _ = configured;
-            utility.simulate_keystrokes("tab tab tab tab tab tab tab tab");
+            utility.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab tab");
             utility.simulate_keystrokes("space");
             utility.simulate_event(gpui::KeyUpEvent {
                 keystroke: gpui::Keystroke::parse("space").unwrap(),

@@ -220,8 +220,10 @@ fn pick_source_index(series: &[Vec<usize>], point: Option<PlotPoint>) -> Option<
 impl AurisApp {
     /// Opens Find Voices, scanning the installed voices the first time in this run.
     pub(crate) fn open_voice_map(&mut self, cx: &mut Context<Self>) {
+        self.close_timbre_map();
+        self.close_drum_map();
         self.voice_map.open = true;
-        self.raise_auxiliary = Some(crate::auxiliary_window::Surface::VoiceMap);
+        self.raise_auxiliary = Some(crate::auxiliary_window::Surface::TimbreMap);
         if self.voice_map.map.is_none() && self.voice_map.control.is_none() {
             self.scan_voice_map(false, cx);
         }
@@ -1011,35 +1013,42 @@ impl AurisApp {
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .justify_end()
+                        .justify_between()
                         .gap(spacing.sm)
                         .p(spacing.md)
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(if busy {
-                            Button::new("voice-cancel", self.t(Key::Cancel))
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.voice_map.cancel();
-                                    cx.notify();
-                                }))
-                        } else {
-                            Button::new("voice-rescan", self.t(Key::VoiceMapRescan))
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.scan_voice_map(true, cx);
-                                    cx.notify();
-                                }))
-                        })
+                        .child(self.render_sound_map_tabs(1, cx))
                         .child(
-                            Button::new("voice-close", self.t(Key::Close))
-                                .ghost()
-                                .size(ControlSize::Small)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.close_voice_map();
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(spacing.sm)
+                                .child(if busy {
+                                    Button::new("voice-cancel", self.t(Key::Cancel))
+                                        .size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.voice_map.cancel();
+                                            cx.notify();
+                                        }))
+                                } else {
+                                    Button::new("voice-rescan", self.t(Key::VoiceMapRescan))
+                                        .size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.scan_voice_map(true, cx);
+                                            cx.notify();
+                                        }))
+                                })
+                                .child(
+                                    Button::new("voice-close", self.t(Key::Close))
+                                        .ghost()
+                                        .size(ControlSize::Small)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_sound_map();
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 )
                 .child(

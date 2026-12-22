@@ -1016,6 +1016,7 @@ pub const LIVE_READ_ONLY_TOOLS: &[&str] = &[
     "instrument_diagnostics",
     "search_instruments",
     "search_instruments_batch",
+    "search_drums",
     "list_voices",
     "search_voices",
     "measure_voice_range",

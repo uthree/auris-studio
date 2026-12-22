@@ -107,6 +107,8 @@ actions!(
         ChooseSingerVoice,
         /// Open Find Voices: every installed voice placed by how it sounds.
         FindVoices,
+        /// Open Find Drums: every measurable drum kit placed by how it sounds.
+        FindDrums,
         NextSingerSpeaker,
         /// Render the selected singer track through its voice model.
         Sing,
@@ -581,6 +583,7 @@ bindable! {
         // of seconds is a command to reach for on purpose, the way balancing is.
         "track.choose_voice",   GroupTrack,     CmdChooseVoice,        ""            => ChooseSingerVoice;
         "track.find_voices",    GroupTrack,     CmdFindVoices,         ""            => FindVoices;
+        "track.find_drums",     GroupTrack,     CmdFindDrums,          ""            => FindDrums;
         "track.next_speaker",   GroupTrack,     CmdNextSpeaker,        ""            => NextSingerSpeaker;
         "track.sing",           GroupTrack,     CmdSing,               ""            => Sing;
         "track.add_audio",      GroupTrack,     CmdAddAudioTrack,      "secondary-shift-t" => AddAudioTrack;

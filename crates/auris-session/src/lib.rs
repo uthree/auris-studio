@@ -230,6 +230,10 @@ pub use session::{
     DrumKitAnalysis, DrumProbeFont, DrumProbeRequest, DrumProbeSample, DrumScanOptions,
     DrumVoiceAnalysis, probe_drum_request,
 };
+pub use session::{
+    DrumKitAxes, DrumKitCharacter, DrumKitCluster, DrumKitMap, DrumKitPoint, DrumMapJob,
+    DrumPreviewJob, DrumPreviewKind, DrumSearchQuery, DrumTargets,
+};
 pub use session::{InstrumentParamChange, InstrumentParamEdit};
 pub use session::{MissingAsset, MissingAssetKind, PreparedAudioSource, prepare_audio_source};
 pub use session::{MusicalClipAnalysis, RenderedSpectrogramJob, SpectrogramJob};

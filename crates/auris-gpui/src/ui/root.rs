@@ -593,6 +593,13 @@ impl AurisApp {
                             cx.notify();
                         },
                     ))
+                    .on_action(Self::window_listener(
+                        cx,
+                        |this, _: &actions::FindDrums, _, cx| {
+                            this.open_drum_map(cx);
+                            cx.notify();
+                        },
+                    ))
                     .on_action(Self::window_listener(cx, Self::on_next_singer_speaker))
                     .on_action(Self::window_listener(cx, Self::on_sing))
                     .on_action(Self::window_listener(cx, Self::on_collect_assets))
