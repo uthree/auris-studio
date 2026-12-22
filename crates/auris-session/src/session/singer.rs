@@ -2765,17 +2765,17 @@ fn loaded_voice(model: VoiceModel, stamp: Option<VoiceStamp>) -> LoadedVoice {
 }
 
 fn expand_voicevox_singers(model: &mut VoiceModel, access: VoicePathAccess) {
+    // Only explicit user-driven loads may contact a live VOICEVOX Engine; automatic/agent
+    // background loads must stay offline and read only the manifest's saved styles.
+    if !matches!(access, VoicePathAccess::Explicit) {
+        return;
+    }
     let Some((url, preferred_query_id)) = model
         .voicevox_connection()
         .map(|(url, query_id)| (url.to_owned(), query_id))
     else {
         return;
     };
-    if matches!(access, VoicePathAccess::Automatic)
-        && !auris_singer::automatic_voicevox_url_safe(&url)
-    {
-        return;
-    }
     let Ok(catalog) = crate::voice_setup::fetch_voicevox_catalog(&url) else {
         return;
     };
