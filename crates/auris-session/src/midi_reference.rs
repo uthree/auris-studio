@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use auris_core::time::{SignatureMap, TICKS_PER_QUARTER, TempoMap};
+use auris_core::time::{SignatureMap, TICKS_PER_QUARTER, TempoMap, Ticks};
 use auris_core::{MidiClip, Note};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,21 @@ pub struct MidiReference {
     pub tracks: Vec<ReferenceTrack>,
 }
 
+/// One program change (with its active bank select, if any) in a conversational MIDI score.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReferenceProgramChange {
+    /// Position in ticks at `ticks_per_quarter` resolution, relative to the reference origin.
+    pub tick: Ticks,
+    /// Zero-based MIDI program number (0–127).
+    pub program: u8,
+    /// Bank Select MSB (CC#0, 0–127), if selected on the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_msb: Option<u8>,
+    /// Bank Select LSB (CC#32, 0–127), if selected on the channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_lsb: Option<u8>,
+}
+
 /// One part in a conversational score.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ReferenceTrack {
@@ -60,6 +75,9 @@ pub struct ReferenceTrack {
     pub name: String,
     /// Zero-based MIDI channel (9 conventionally denotes percussion).
     pub channel: u8,
+    /// Program changes and active bank selects from the source MIDI, ordered by tick.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub program_changes: Vec<ReferenceProgramChange>,
     /// Exact notes and per-note lyrics; positions are relative to the reference origin.
     pub notes: Vec<Note>,
 }
@@ -137,6 +155,7 @@ impl MidiReference {
             tracks: vec![ReferenceTrack {
                 name,
                 channel: 0,
+                program_changes: vec![],
                 notes: vec![],
             }],
         }
@@ -190,6 +209,16 @@ impl MidiReference {
                     .map(|t| ReferenceTrack {
                         name: t.name,
                         channel: t.channel,
+                        program_changes: t
+                            .program_changes
+                            .into_iter()
+                            .map(|pc| ReferenceProgramChange {
+                                tick: pc.tick,
+                                program: pc.program,
+                                bank_msb: pc.bank_msb,
+                                bank_lsb: pc.bank_lsb,
+                            })
+                            .collect(),
                         notes: t.notes,
                     })
                     .collect(),
@@ -225,6 +254,13 @@ impl MidiReference {
         }
         for track in &self.tracks {
             if track.channel > 15
+                || track.program_changes.iter().any(|pc| {
+                    pc.program > 127
+                        || pc.bank_msb.is_some_and(|v| v > 127)
+                        || pc.bank_lsb.is_some_and(|v| v > 127)
+                        || pc.tick.0 < 0
+                        || pc.tick.0 > TICKS_PER_QUARTER * 1_000_000
+                })
                 || track.notes.iter().any(|n| {
                     n.pitch > 127
                         || !n.velocity.is_finite()
@@ -383,6 +419,61 @@ mod tests {
         assert_eq!(track.notes[0].pitch, 64);
         assert_eq!(track.notes[0].length, Ticks(960));
         assert_eq!(track.notes[0].lyric, "la");
+        assert!(track.program_changes.is_empty());
+        let encoded = String::from_utf8(score.encode().unwrap()).unwrap();
+        assert!(!encoded.contains("program_changes"));
+    }
+
+    #[test]
+    fn standard_midi_preserves_program_changes_and_bank_selects() {
+        let mut track = Vec::new();
+        track.extend_from_slice(&[0x00, 0xFF, 0x03, 0x07]);
+        track.extend_from_slice(b"Strings");
+        track.extend_from_slice(&[0x00, 0xB1, 0x00, 0x08]); // CC#0 MSB = 8
+        track.extend_from_slice(&[0x00, 0xB1, 0x20, 0x02]); // CC#32 LSB = 2
+        track.extend_from_slice(&[0x00, 0xC1, 40]); // Program Change = 40
+        track.extend_from_slice(&[0x00, 0x91, 60, 100]);
+        track.extend_from_slice(&[0x83, 0x60, 0x81, 60, 0]);
+        track.extend_from_slice(&[0x00, 0xC1, 48]); // Mid-track Program Change = 48
+        track.extend_from_slice(&[0x00, 0x91, 64, 100]);
+        track.extend_from_slice(&[0x83, 0x60, 0x81, 64, 0]);
+        track.extend_from_slice(&[0x00, 0xFF, 0x2F, 0x00]);
+        let mut bytes = b"MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\xE0MTrk".to_vec();
+        bytes.extend_from_slice(&(track.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&track);
+
+        let score = MidiReference::decode(Path::new("strings.mid"), &bytes).unwrap();
+        assert_eq!(
+            score.tracks[0].program_changes,
+            vec![
+                ReferenceProgramChange {
+                    tick: Ticks(0),
+                    program: 40,
+                    bank_msb: Some(8),
+                    bank_lsb: Some(2),
+                },
+                ReferenceProgramChange {
+                    tick: Ticks(960),
+                    program: 48,
+                    bank_msb: Some(8),
+                    bank_lsb: Some(2),
+                },
+            ]
+        );
+        let encoded = score.encode().unwrap();
+        let roundtrip = MidiReference::decode(Path::new("strings.auris-midi"), &encoded).unwrap();
+        assert_eq!(roundtrip, score);
+
+        // Out-of-range program / bank values are rejected.
+        let mut invalid = score.clone();
+        invalid.tracks[0].program_changes[0].program = 128;
+        assert!(invalid.encode().is_err());
+        let mut invalid = score.clone();
+        invalid.tracks[0].program_changes[0].bank_msb = Some(128);
+        assert!(invalid.encode().is_err());
+        let mut invalid = score;
+        invalid.tracks[0].program_changes[0].bank_lsb = Some(128);
+        assert!(invalid.encode().is_err());
     }
 
     #[test]
