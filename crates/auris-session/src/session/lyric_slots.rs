@@ -155,6 +155,22 @@ pub(crate) fn grouped_reading(texts: &[&str], sizes: &[usize], word_starts: &[us
     out
 }
 
+/// Zero-based mora indices where whitespace-separated words begin in a kana reading.
+pub(crate) fn explicit_word_starts(reading: &str) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut offset = 0usize;
+    for chunk in reading.split_whitespace() {
+        let Some(moras) = split_kana_moras(chunk) else {
+            return Vec::new();
+        };
+        if !moras.is_empty() {
+            starts.push(offset);
+            offset += moras.len();
+        }
+    }
+    starts
+}
+
 /// A kana reading's moras, pronounced the way the dictionary hears the written text.
 ///
 /// Kana spells a long o as おう and a long e as えい — りょうて, せんせい — and 言う as いう,
@@ -181,6 +197,7 @@ pub(crate) fn spoken_reading(
         .map(|mora| mora.phonemes)
         .collect();
     let plain = split_kana_lyric(reading)?;
+    let word_starts = explicit_word_starts(reading);
     let pairs = align_moras(&plain, &heard);
     for (at, &pair) in pairs.iter().enumerate() {
         let Some(with) = pair else { continue };
@@ -188,8 +205,15 @@ pub(crate) fn spoken_reading(
         // matched alongside it says both are in the same word.
         let beside = (at > 0 && with > 0 && pairs[at - 1] == Some(with - 1))
             || pairs.get(at + 1) == Some(&Some(with + 1));
-        // Where the words of a written は or へ end, the reading's own spaces say better.
-        if beside && matches!(plain[at].0.as_str(), "う" | "い") {
+        let written = plain[at].0.as_str();
+        // A space right before は/へ explicitly marks a word start (e.g. "わたしは はしる"),
+        // so keep its written reading there; elsewhere trust the kanji text's particle reading.
+        let explicit_word_start = at > 0 && word_starts.contains(&at);
+        let dictionary_particle = at > 0
+            && !explicit_word_start
+            && ((written == "は" && heard[with].as_slice() == ["w", "a"])
+                || (written == "へ" && heard[with].as_slice() == ["e"]));
+        if beside && (matches!(written, "う" | "い") || dictionary_particle) {
             moras[at].1.clone_from(&heard[with]);
         }
     }
@@ -505,6 +529,9 @@ mod tests {
         assert_eq!(sung("目を見て言うよ", "めをみていうよ")[4], ["j", "ɯ"]);
         // The space in the reading still says はしる is a verb, whatever the dictionary hears.
         assert_eq!(sung("私は はしる", "わたしは はしる")[4], ["h", "a"]);
+        // Without spaces in the reading, kanji text still identifies particle は.
+        assert_eq!(sung("今日は晴れた", "きょうははれた")[2], ["w", "a"]);
+        assert_eq!(sung("今日は晴れた", "きょうははれた")[3], ["h", "a"]);
         // Another reading of a word is sung as given.
         assert_eq!(sung("永遠", "とわ"), [["t", "o"], ["w", "a"]]);
         // Without a dictionary there is nothing to ask.

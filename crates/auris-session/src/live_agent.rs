@@ -845,7 +845,7 @@ pub enum Command {
         /// Exact speaker name; omit for the voice's default. Unknown names are refused with available names.
         speaker: Option<String>,
     },
-    /// Write original lyrics (kanji/mixed script/original expression, never hiragana readings) across a singer clip's notes in time order; text also populates the song-wide lyrics lane used for video export captions, while optional reading carries kana pronunciation. Keep original kanji/kana spelling in text for display; supply optional kana reading separately for pronunciation, including without a dictionary. The clip name becomes its complete written lyrics without abbreviation. Optional from is a zero-based storage index from read_notes; omit to start at the earliest note. Without reading, kana is split into moras and other text requires the installed Japanese dictionary. Kana is read as a phrase: particles は/へ sing wa/e where they end a space-separated word or the dictionary identifies them, so separate words with spaces (きみは わらう); write わ/え in reading only to force it. Insufficient note slots are refused without editing; later unfilled notes keep their words. Also writes the filled notes' span into the song-wide lyrics annotation in original spelling, one line per text line when each line's moras fill its notes; edit_lyrics refines it. Returns filled count, available notes, full clip name and annotated lines; one transaction. Use read_notes to verify before sing.
+    /// Write original lyrics (kanji/mixed script/original expression, never hiragana readings) across a singer clip's notes in time order; text also populates the song-wide lyrics lane used for video export captions, while optional reading carries kana pronunciation. Keep original kanji/kana spelling in text for display; supply optional kana reading separately for pronunciation, including without a dictionary. The clip name becomes its complete written lyrics without abbreviation. Optional from is a zero-based storage index from read_notes; omit to start at the earliest note. Without reading, kana is split into moras and other text requires the installed Japanese dictionary. In reading, write sung Japanese pronunciation so particles and long vowels are never misread when no dictionary is loaded: write particles は/へ as わ/え (or separate words with spaces like きみは わらう), and write sung long /oo/ vowels as お or ー (e.g. 今日→きょお/きょー, しよう→しよお/しよー, 行こう→いこお/いこー; keep う where sung /ou/ like おもう). Run analyze_lyrics with fit when mora counts are not yet verified to get '|'-grouped note_reading. Insufficient note slots are refused without editing; later unfilled notes keep their words. Also writes the filled notes' span into the song-wide lyrics annotation in original spelling, one line per text line when each line's moras fill its notes; edit_lyrics refines it. Returns filled count, available notes, full clip name and annotated lines; one transaction. Use read_notes to verify before sing.
     WriteLyrics {
         /// Stable singer clip ID.
         clip: u64,
@@ -1196,7 +1196,7 @@ pub enum Command {
         operations: Vec<BatchClipEdit>,
     },
 
-    /// Write lyrics across 1..16 singer clips atomically ({clip, text, reading?, from?}): put original lyric expression (kanji/mixed script, never hiragana-only readings) in text because it populates the song-wide lyrics lane used for video export, and put kana pronunciation in reading.
+    /// Write lyrics across 1..16 singer clips atomically ({clip, text, reading?, from?}): put original lyric expression (kanji/mixed script, never hiragana-only readings) in text because it populates the song-wide lyrics lane used for video export, and put sung kana pronunciation in reading. In reading, write particles は/へ as わ/え (or separate words with spaces) and sung long /oo/ as お or ー (e.g. 今日→きょお, しよう→しよお) so they are never misread without a dictionary; '|'-grouped note_reading from analyze_lyrics is supported.
     WriteLyricsBatch {
         /// Lyric writes, 1..16.
         #[schemars(
@@ -1965,7 +1965,13 @@ impl Session {
                     Ok(written) => written,
                     Err(failure) => {
                         self.end_transaction();
-                        return Err(error(failure));
+                        let mut detail = error(failure);
+                        detail.push_str(&self.lyric_write_error_hint(
+                            &text,
+                            reading.as_deref(),
+                            indices.len(),
+                        ));
+                        return Err(detail);
                     }
                 };
                 let lines = self.written_lyric_lines(
@@ -1990,6 +1996,13 @@ impl Session {
                 });
                 if written.sokuon_rests > 0 {
                     answer["sokuon_rests"] = written.sokuon_rests.into();
+                }
+                if written.filled < indices.len() {
+                    answer["unfilled_notes"] = (indices.len() - written.filled).into();
+                }
+                let hints = self.lyric_pronunciation_hints(ClipId(clip), &written.filled_indices);
+                if !hints.is_empty() {
+                    answer["pronunciation_hints"] = hints.into();
                 }
                 if let Some(warnings) = self.singer_score_warnings(track) {
                     answer["score_warnings"] = warnings;
@@ -2716,35 +2729,11 @@ impl Session {
                                 item.clip,
                                 indices.len()
                             );
-                            let readings: Vec<_> = item
-                                .reading
-                                .iter()
-                                .map(|kana| crate::lyric_harness::PhraseReading {
-                                    phrase: 1,
-                                    kana: kana.clone(),
-                                })
-                                .collect();
-                            let fit = (1..=256).contains(&indices.len()).then_some(
-                                crate::lyric_harness::PhraseFit {
-                                    phrase: 1,
-                                    notes: indices.len(),
-                                },
-                            );
-                            if let Some(fit) = fit
-                                && let Ok(analysis) =
-                                    self.analyze_lyrics_fitted(&item.text, &readings, &[fit])
-                                && analysis.phrases.len() == 1
-                                && let Some(phrase) = analysis.phrases.first()
-                            {
-                                if let Some(nr) = &phrase.note_reading {
-                                    detail.push_str(&format!("; suggested note_reading: {nr}"));
-                                } else if let Some(fit) = &phrase.fit
-                                    && !fit.melody_options.is_empty()
-                                    && let Ok(opts) = serde_json::to_string(&fit.melody_options)
-                                {
-                                    detail.push_str(&format!("; melody_options: {opts}"));
-                                }
-                            }
+                            detail.push_str(&self.lyric_write_error_hint(
+                                &item.text,
+                                item.reading.as_deref(),
+                                indices.len(),
+                            ));
                             errors.push(detail);
                             continue;
                         }
@@ -2767,6 +2756,14 @@ impl Session {
                     });
                     if written.sokuon_rests > 0 {
                         entry["sokuon_rests"] = written.sokuon_rests.into();
+                    }
+                    if written.filled < indices.len() {
+                        entry["unfilled_notes"] = (indices.len() - written.filled).into();
+                    }
+                    let hints =
+                        self.lyric_pronunciation_hints(ClipId(item.clip), &written.filled_indices);
+                    if !hints.is_empty() {
+                        entry["pronunciation_hints"] = hints.into();
                     }
                     out.push(entry);
                 }
@@ -2857,6 +2854,97 @@ impl Session {
             response["lyric_accent"] = serde_json::to_value(&accent).map_err(|e| e.to_string())?;
         }
         Ok(response.to_string())
+    }
+
+    /// Suggest a `note_reading` or `melody_options` when a lyric write does not fit its notes.
+    fn lyric_write_error_hint(
+        &self,
+        text: &str,
+        reading: Option<&str>,
+        available: usize,
+    ) -> String {
+        let readings: Vec<_> = reading
+            .into_iter()
+            .map(|kana| crate::lyric_harness::PhraseReading {
+                phrase: 1,
+                kana: kana.to_owned(),
+            })
+            .collect();
+        let fit = (1..=256)
+            .contains(&available)
+            .then_some(crate::lyric_harness::PhraseFit {
+                phrase: 1,
+                notes: available,
+            });
+        if let Some(fit) = fit
+            && let Ok(analysis) = self.analyze_lyrics_fitted(text, &readings, &[fit])
+            && analysis.phrases.len() == 1
+            && let Some(phrase) = analysis.phrases.first()
+            && let Some(fit) = &phrase.fit
+        {
+            if fit.verdict == crate::lyric_harness::FitVerdict::Fits
+                && let Some(nr) = &phrase.note_reading
+            {
+                return format!("; suggested note_reading: {nr}");
+            }
+            if !fit.melody_options.is_empty()
+                && let Ok(opts) = serde_json::to_string(&fit.melody_options)
+            {
+                return format!("; melody_options: {opts}");
+            }
+        }
+        String::new()
+    }
+
+    /// Surface actionable Japanese pronunciation hints when no dictionary is loaded and the
+    /// written notes retain ambiguous orthography (non-initial は/へ or /o/+/u/).
+    fn lyric_pronunciation_hints(&self, clip: ClipId, filled_indices: &[usize]) -> Vec<String> {
+        if self.japanese_dictionary().is_some() {
+            return Vec::new();
+        }
+        let Some(target) = self.midi_clip(clip) else {
+            return Vec::new();
+        };
+        let mut saw_ha = false;
+        let mut saw_he = false;
+        let mut saw_ou = false;
+        let mut prev_ends_o = false;
+        for (pos, &index) in filled_indices.iter().enumerate() {
+            let Some(note) = target.notes.get(index) else {
+                continue;
+            };
+            let lyric = note.lyric.trim();
+            if pos > 0 {
+                if matches!(lyric, "は" | "ハ") && note.phonemes == ["h", "a"] {
+                    saw_ha = true;
+                }
+                if matches!(lyric, "へ" | "ヘ") && note.phonemes == ["h", "e"] {
+                    saw_he = true;
+                }
+                if prev_ends_o && matches!(lyric, "う" | "ウ") && note.phonemes == ["ɯ"] {
+                    saw_ou = true;
+                }
+            }
+            if note
+                .phonemes
+                .windows(2)
+                .any(|pair| pair[0] == "o" && pair[1] == "ɯ")
+            {
+                saw_ou = true;
+            }
+            prev_ends_o = note.phonemes.last().is_some_and(|p| p == "o");
+        }
+        let mut hints = Vec::new();
+        if saw_ha {
+            hints.push("No Japanese dictionary is loaded: non-initial 'は' was stored as /ha/. If it is the topic particle, write 'わ' or add a space after は in reading.".into());
+        }
+        if saw_he {
+            hints.push("No Japanese dictionary is loaded: non-initial 'へ' was stored as /he/. If it is the direction particle, write 'え' or add a space after へ in reading.".into());
+        }
+        if saw_ou {
+            hints.push("No Japanese dictionary is loaded: 'う' after an /o/ vowel was stored as /u/. For sung long /oo/ (e.g. 今日→きょお, しよう→しよお, 行こう→いこお), write 'お' or 'ー' in reading.".into());
+        }
+        hints
     }
 
     /// Compact inline warnings returned after writing lyrics so issues are caught before `sing`.
@@ -3973,6 +4061,120 @@ mod tests {
 
         let refused = session.agent_command(assign(true, None)).unwrap_err();
         assert!(refused.starts_with("remap_clips needs"), "{refused}");
+    }
+
+    #[test]
+    fn analyze_lyrics_note_reading_preserves_word_spaces_for_particle_wa() {
+        let mut session = session();
+        let track = session.add_singer_track("Vocal");
+        let clip = session
+            .add_midi_clip(track, "Line", Ticks::ZERO, Ticks::QUARTER * 6)
+            .unwrap();
+        let notes = (0..6)
+            .map(|i| Note::new(60, Ticks::QUARTER * i, Ticks::QUARTER))
+            .collect();
+        session.replace_notes(clip, notes).unwrap();
+
+        let analysis: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(Command::AnalyzeLyrics {
+                    text: "君は笑う".into(),
+                    readings: vec![crate::lyric_harness::PhraseReading {
+                        phrase: 1,
+                        kana: "きみは わらう".into(),
+                    }],
+                    fit: vec![crate::lyric_harness::PhraseFit {
+                        phrase: 1,
+                        notes: 6,
+                    }],
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        let note_reading = analysis["phrases"][0]["note_reading"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(note_reading, "き|み|は| わ|ら|う");
+
+        let reply: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(Command::WriteLyrics {
+                    clip: clip.0,
+                    text: "君は笑う".into(),
+                    reading: Some(note_reading),
+                    from: None,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(reply.get("pronunciation_hints").is_none(), "{reply}");
+        let clip_notes = &session.midi_clip(clip).unwrap().notes;
+        assert_eq!(clip_notes[2].phonemes, ["w", "a"]);
+    }
+
+    #[test]
+    fn write_lyrics_reports_pronunciation_hints_unfilled_notes_and_fit_options() {
+        let mut session = session();
+        let track = session.add_singer_track("Vocal");
+        let clip = session
+            .add_midi_clip(track, "Line", Ticks::ZERO, Ticks::QUARTER * 8)
+            .unwrap();
+        let notes = (0..8)
+            .map(|i| Note::new(60, Ticks::QUARTER * i, Ticks::QUARTER))
+            .collect();
+        session.replace_notes(clip, notes).unwrap();
+
+        // Without a dictionary, unspaced は and /ou/ trigger actionable pronunciation hints,
+        // and leftover notes are surfaced as unfilled_notes.
+        let reply: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(Command::WriteLyrics {
+                    clip: clip.0,
+                    text: "今日はしよう".into(),
+                    reading: Some("きょうはしよう".into()),
+                    from: None,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply["filled"], 6);
+        assert_eq!(reply["available"], 8);
+        assert_eq!(reply["unfilled_notes"], 2);
+        let hints = reply["pronunciation_hints"].as_array().unwrap();
+        assert!(hints.iter().any(|h| h.as_str().unwrap().contains("'は'")));
+        assert!(hints.iter().any(|h| h.as_str().unwrap().contains("'う'")));
+
+        // Writing sung pronunciation (わ and お) clears hints and stores /oo/ and /wa/.
+        let fixed: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(Command::WriteLyrics {
+                    clip: clip.0,
+                    text: "今日はしよう".into(),
+                    reading: Some("きょおわ しよお".into()),
+                    from: None,
+                })
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(fixed.get("pronunciation_hints").is_none(), "{fixed}");
+        let clip_notes = &session.midi_clip(clip).unwrap().notes;
+        assert_eq!(clip_notes[0].phonemes, ["kʲ", "o"]);
+        assert_eq!(clip_notes[1].phonemes, ["o"]);
+        assert_eq!(clip_notes[2].phonemes, ["w", "a"]);
+        assert_eq!(clip_notes[4].phonemes, ["j", "o"]);
+        assert_eq!(clip_notes[5].phonemes, ["o"]);
+
+        // Single-clip write_lyrics also surfaces melody_options when moras exceed notes.
+        let err = session
+            .agent_command(Command::WriteLyrics {
+                clip: clip.0,
+                text: "さくらさいたさくらさいた".into(),
+                reading: Some("さくらさいたさくらさいた".into()),
+                from: None,
+            })
+            .unwrap_err();
+        assert!(err.contains("melody_options"), "{err}");
     }
 }
 
