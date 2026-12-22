@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "auris-agent"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-session",
  "auris-toolbox",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "auris-analysis"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "auris-onnx",
@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "auris-clap"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "clack-extensions",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "auris-cli"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-i18n",
  "auris-session",
@@ -820,7 +820,7 @@ dependencies = [
 
 [[package]]
 name = "auris-compose"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "serde",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "auris-core"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "base64 0.23.1",
  "schemars",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "auris-dsp"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "ndarray",
@@ -851,7 +851,7 @@ dependencies = [
 
 [[package]]
 name = "auris-engine"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "cpal",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "auris-gpu"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "auris-dsp",
@@ -877,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "auris-gpui"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "alacritty_terminal",
  "atelier",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "auris-i18n"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "atelier-i18n",
  "serde",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "auris-io"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "flac-codec",
@@ -943,7 +943,7 @@ dependencies = [
 
 [[package]]
 name = "auris-mcp"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-session",
  "auris-toolbox",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "auris-mobile"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -983,7 +983,7 @@ dependencies = [
 
 [[package]]
 name = "auris-onnx"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "ort",
  "thiserror 2.0.21",
@@ -991,7 +991,7 @@ dependencies = [
 
 [[package]]
 name = "auris-sampler"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "auris-dsp",
@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "auris-session"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "atelier-bridge",
  "auris-analysis",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "auris-singer"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "auris-onnx",
@@ -1070,7 +1070,7 @@ dependencies = [
 
 [[package]]
 name = "auris-synth"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "auris-dsp",
@@ -1081,7 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "auris-toolbox"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "atelier-bridge",
  "auris-session",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "auris-update-helper"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "hex",
  "serde",
@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "auris-video"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "auris-dsp",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "auris-vocal"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "jpreprocess",
@@ -1141,7 +1141,7 @@ dependencies = [
 
 [[package]]
 name = "auris-vst3"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "auris-core",
  "crossbeam-queue",

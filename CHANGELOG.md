@@ -7,6 +7,66 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.30.0 — 2026-12-22
+
+**SSOT parameter tooltips and piano-roll dynamics, a live MCP status bar indicator, Japanese lyric
+pronunciation fixes, extended Android editing and workflows, and Atelier shared foundations.**
+Built-in instruments, effects and performance processors now share single-source descriptions across
+desktop hover tooltips and agent inspection; piano rolls gain a dynamic marking strip and pitch-register
+velocity tilt; live MCP connections show directly in the status bar; attached MIDI references carry
+Program Change and Bank Select events; Japanese vocal pronunciation and alignment improve without an
+installed dictionary; Android adds track timeline zooming, gestures and workflow refinements; and
+shared bridge, timeline and workspace infrastructure moves into `uthree/atelier`.
+
+### Live MCP, agent tooling, and Japanese lyrics
+
+* **Live MCP connection indicator**: adds heartbeat/disconnect presence tracking in `auris-mcp --live`
+  and `auris-gpui::live_bridge` (excluding internal `workshop-*` subagents) with a localized status
+  bar badge showing connected clients and active tool execution.
+* **Japanese lyric pronunciation and alignment**: resolves kanji-derived particle readings (`は` →
+  `/wa/`, `へ` → `/e/`) and compound `へは`/`へも` particles, preserves explicit word-boundary spaces
+  in `analyze_lyrics`, unifies `write_lyrics` / `write_lyrics_batch` error hints with
+  `unfilled_notes` and non-destructive `pronunciation_hints`, and updates agent tool guidance to use
+  `edit_vocal_notes` and sung kana pronunciation in `reading`.
+* **Program Change and Bank Select in MIDI references**: records channel Program Change events with
+  active Bank Select MSB (`CC#0`) and LSB (`CC#32`) in attached MIDI references while keeping existing
+  DAW track import behavior unchanged (`#424`).
+* **On-demand agent documentation and `mixer_graph`**: adds curated `tool_help` examples and
+  `related_docs` links, sharpens first-sentence tool descriptions without splitting `e.g.`/`i.e.`,
+  expands `mixer_graph add_effect` parameter summaries from 16 to 24 controls with `choices` and
+  `description`, clarifies original lyric spelling for video captions, and fixes preset names in
+  `LIVE_MCP_INSTRUCTIONS`.
+
+### Inspector tooltips, dynamics, and performance
+
+* **SSOT parameter descriptions and hover tooltips**: adds `ParamDescriptor::description` across all
+  performance processors, physical instruments, and all 21 built-in effects (14 in `auris-dsp` and 7
+  resonators in `auris-synth`), with complete Japanese translations in `auris-i18n` and desktop
+  inspector hover tooltips.
+* **Piano-roll dynamic markings and pitch-register tilt**: adds score-level `DynamicMark` markings
+  (`ppp`..`fff`, `sfz`, `fp`, `<`, `>`) with `roll-dynamics` strip editing, move/copy/split/join/loop/
+  freeze/Undo support, optional continuous CC11 derivation, `edit_dynamics` agent tooling, and
+  `Interpretation.register` velocity tilt (`Project::FORMAT_VERSION` 43 → 44, backward compatible with
+  27..=43).
+
+### Android editor and workflows
+
+* **Extended Android track editing and controls**: adds a track timeline with shared desktop controls,
+  recording inputs, synchronized section/chord/lyric lanes, playhead follow, two-finger scrolling and
+  independent time/row zoom; piano-roll two-finger pitch scroll, vertical pinch zoom, one-beat loop
+  clear and ruler bar-line snapping; plus drum editor, MIDI learn, split view, session recovery,
+  locally installed CLAP discovery, archive/file-picker, appearance (system light/dark Glass palette),
+  and VOICEVOX/DiffSinger/LeapSinger policy link improvements.
+
+### Shared foundations (`uthree/atelier`)
+
+* **Atelier repository rename and shared crates**: updates repository URLs from
+  `uthree/design-language` to `uthree/atelier`, adopts `atelier-bridge`, `atelier::timeline`, and
+  `atelier::workspace` (removing duplicated bridge, timeline, dock and tab-bar code), and adopts
+  data-driven `atelier-bridge` external agent APIs with `CliPaths` migration from legacy fixed CLI
+  path fields so new coding agents surface automatically across menus, settings, launchers, and AI
+  Workshop.
+
 ## 0.29.0 — 2026-12-20
 
 **A live MCP bridge with an embedded CLI agent terminal and parallel AI Workshop, an Android GPUI
