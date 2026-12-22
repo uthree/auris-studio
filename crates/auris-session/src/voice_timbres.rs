@@ -566,7 +566,13 @@ impl VoiceMapJob {
                 Ok(Some(result)) => result,
                 Ok(None) => return Err(auris_singer::SingError::Cancelled.into()),
                 Err(error) => {
-                    failures.push(fail(error.to_string()));
+                    if !self.refresh && !kept.is_empty() {
+                        control.total.fetch_add(kept.len(), Ordering::Relaxed);
+                        control.completed.fetch_add(kept.len(), Ordering::Relaxed);
+                        points.extend(kept.into_iter().map(VoicePoint::from_entry));
+                    } else {
+                        failures.push(fail(error.to_string()));
+                    }
                     continue;
                 }
             };

@@ -7,47 +7,60 @@ use std::{
 
 fn request(listener: &TcpListener) -> (TcpStream, String, serde_json::Value) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    let mut stream = loop {
-        match listener.accept() {
-            Ok((s, _)) => break s,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(Instant::now() < deadline, "singing request did not arrive");
-                std::thread::sleep(Duration::from_millis(5));
+    loop {
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((s, _)) => break s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "singing request did not arrive");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
             }
-            Err(e) => panic!("{e}"),
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 4096];
+        let end = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
+            if let Some(at) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
+                break at + 4;
+            }
+        };
+        let header = String::from_utf8_lossy(&bytes[..end]);
+        let mut parts = header.split_whitespace();
+        let method = parts.next().unwrap_or_default();
+        let path = parts.next().unwrap().to_string();
+        // Voice loading may probe `/version` or `/singers` before synthesis; decline those
+        // gracefully so the fixture still serves the subsequent synthesis POSTs.
+        if method.eq_ignore_ascii_case("GET") {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            continue;
         }
-    };
-    stream.set_nonblocking(false).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
-    let mut bytes = Vec::new();
-    let mut chunk = [0; 4096];
-    let end = loop {
-        let n = stream.read(&mut chunk).unwrap();
-        assert!(n > 0);
-        bytes.extend_from_slice(&chunk[..n]);
-        if let Some(at) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
-            break at + 4;
+        let length: usize = header
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse().unwrap())
+            })
+            .unwrap();
+        while bytes.len() < end + length {
+            let n = stream.read(&mut chunk).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&chunk[..n]);
         }
-    };
-    let header = String::from_utf8_lossy(&bytes[..end]);
-    let path = header.split_whitespace().nth(1).unwrap().to_string();
-    let length: usize = header
-        .lines()
-        .find_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse().unwrap())
-        })
-        .unwrap();
-    while bytes.len() < end + length {
-        let n = stream.read(&mut chunk).unwrap();
-        assert!(n > 0);
-        bytes.extend_from_slice(&chunk[..n]);
+        let body = serde_json::from_slice(&bytes[end..end + length]).unwrap();
+        return (stream, path, body);
     }
-    let body = serde_json::from_slice(&bytes[end..end + length]).unwrap();
-    (stream, path, body)
 }
 
 fn reply(mut stream: TcpStream, kind: &str, body: &[u8]) {
