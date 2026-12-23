@@ -14,7 +14,7 @@ pub(crate) use atelier_bridge::launcher::{
 };
 pub(crate) use atelier_bridge::launcher::{
     LaunchPlan, LaunchRequest, PreparedLaunch, SubagentPlan as WorkshopSubagentPlan,
-    SubagentRequest, is_cli_available, prepare_interactive_launch, prepare_subagent_launch,
+    SubagentRequest, prepare_interactive_launch, prepare_subagent_launch,
 };
 use auris_i18n::{Key, Language};
 #[cfg(test)]
@@ -26,7 +26,7 @@ use auris_session::external_mcp::{
 use auris_session::external_mcp::{
     LIVE_TOOL_SAFETY_CATALOG, McpRegistration, auris_mcp_server_spec, find_mcp_binary,
 };
-use auris_session::{ExternalAgentApp, ReasoningEffort};
+use auris_session::{CliPaths, ExternalAgentApp, ReasoningEffort};
 use gpui::{ClipboardItem, Context};
 
 use crate::app::AurisApp;
@@ -193,6 +193,17 @@ fn toml_basic_string(raw: &str) -> String {
     raw.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Apply the same Windows Codex resolution as the interactive and Workshop launchers.
+pub(crate) fn is_cli_available(app: ExternalAgentApp, paths: &CliPaths) -> bool {
+    if cfg!(windows) && app == ExternalAgentApp::CodexCli {
+        return atelier_bridge::launcher::is_cli_available(
+            app,
+            &auris_agent::launch_cli_paths(paths.clone()),
+        );
+    }
+    atelier_bridge::launcher::is_cli_available(app, paths)
+}
+
 impl AurisApp {
     /// Captures the live-bridge context snapshot of this open tab for handing off to an external
     /// coding agent.
@@ -234,7 +245,7 @@ impl AurisApp {
         launch_dir: &Path,
     ) -> Result<PreparedLaunch, String> {
         let spec = auris_mcp_server_spec(find_mcp_binary());
-        let cli_paths = self.settings.agent.cli_paths();
+        let cli_paths = auris_agent::launch_cli_paths(self.settings.agent.cli_paths());
         prepare_interactive_launch(
             app,
             &LaunchRequest {
@@ -261,7 +272,7 @@ impl AurisApp {
         prompt: String,
     ) -> Result<WorkshopSubagentPlan, String> {
         let spec = auris_mcp_server_spec(find_mcp_binary());
-        let cli_paths = self.settings.agent.cli_paths();
+        let cli_paths = auris_agent::launch_cli_paths(self.settings.agent.cli_paths());
         prepare_subagent_launch(
             app,
             &SubagentRequest {

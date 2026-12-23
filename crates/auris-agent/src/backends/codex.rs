@@ -31,6 +31,20 @@ struct Rpc {
     deferred: VecDeque<Value>,
 }
 
+/// Runtime paths for terminal availability checks and launches. On Windows npm
+/// puts shell shims on PATH, while the launcher needs the native Codex binary.
+/// Leave saved overrides untouched and let the launcher try its own fallbacks.
+pub fn launch_cli_paths(mut paths: auris_session::CliPaths) -> auris_session::CliPaths {
+    if cfg!(windows)
+        && paths.get("codex").is_empty()
+        && let Ok(program) = detect_executable()
+        && let Some(path) = program.to_str()
+    {
+        paths.set("codex", path);
+    }
+    paths
+}
+
 pub(crate) fn executable(prefs: &auris_session::AgentPreferences) -> Result<PathBuf, String> {
     if !prefs.codex_path.trim().is_empty() {
         let path = PathBuf::from(prefs.codex_path.trim());
@@ -45,6 +59,10 @@ pub(crate) fn executable(prefs: &auris_session::AgentPreferences) -> Result<Path
         }
         return Ok(native_payload(&path).unwrap_or(path));
     }
+    detect_executable()
+}
+
+fn detect_executable() -> Result<PathBuf, String> {
     let mut directories: Vec<_> =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
     // An application opened from Finder inherits launchd's PATH, which has none of the
@@ -972,6 +990,54 @@ mod tests {
         assert_eq!(event["cached_input"], 1800);
         assert_eq!(event["output"], 70);
         assert_eq!(event["reasoning"], 30);
+    }
+
+    #[test]
+    fn terminal_codex_paths_respect_explicit_overrides() {
+        let mut prefs = auris_session::AgentPreferences::default();
+        prefs.set_cli_path("codex", "custom/codex.exe");
+        prefs.set_cli_path("claude", "custom/claude.exe");
+        let paths = launch_cli_paths(prefs.cli_paths());
+        assert_eq!(paths.get("codex"), "custom/codex.exe");
+        assert_eq!(paths.get("claude"), "custom/claude.exe");
+    }
+
+    #[test]
+    fn terminal_codex_paths_find_the_windows_npm_binary() {
+        if !cfg!(windows) {
+            return;
+        }
+        let Some((triple, platform)) = native_target() else {
+            return;
+        };
+        // Isolate PATH in a child so parallel tests keep their environment.
+        const FIXTURE: &str = "AURIS_TEST_CODEX_NPM_ROOT";
+        if let Some(root) = std::env::var_os(FIXTURE) {
+            let prefs = auris_session::AgentPreferences::default();
+            let paths = launch_cli_paths(prefs.cli_paths());
+            assert_eq!(Path::new(paths.get("codex")), Path::new(&root));
+            assert!(prefs.cli_paths().get("codex").is_empty());
+            return;
+        }
+
+        let npm = tempfile::tempdir().unwrap();
+        let binary = npm
+            .path()
+            .join("node_modules/@openai/codex/node_modules/@openai")
+            .join(platform)
+            .join("vendor")
+            .join(triple)
+            .join("bin/codex.exe");
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, []).unwrap();
+        std::fs::write(npm.path().join("codex.cmd"), []).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("terminal_codex_paths_find_the_windows_npm_binary")
+            .env("PATH", npm.path())
+            .env(FIXTURE, binary)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]
