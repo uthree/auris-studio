@@ -399,7 +399,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("reed_stiffness", 0.32),
                             ("breath_noise", 0.07),
                             ("attack", 0.12),
-                            ("level", -3.8),
+                            ("level", 3.7),
                         ],
                     ),
                     (

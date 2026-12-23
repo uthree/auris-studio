@@ -599,3 +599,57 @@ fn solo_singer_centres_output_and_legato_slurs_on_a_single_voice() {
             > windowed(&out[0][27_000..35_000], f64::from(pitch_to_hz(64.0))) * 4.0
     );
 }
+
+#[test]
+fn envelope_pitches_across_factory_voice_sizes_remain_finite_for_long_holds() {
+    for rate in [8_000.0_f64, 22_050.0, 44_100.0, 48_000.0] {
+        for (size, tone) in [
+            (0.46_f32, 0.787636_f32),
+            (0.24, 0.3),
+            (0.65, 0.2),
+            (0.85, 0.18),
+        ] {
+            for pitch in [36_u8, 60, 84] {
+                let mut choir = Choir::new();
+                choir.set_param_by_key("voice_size", size);
+                choir.set_param_by_key("tone", tone);
+                choir.set_param_by_key("vowel", 1.0);
+                choir.prepare(&PrepareContext::new(rate, 512, 2));
+                let mut block = AudioBuffer::stereo(512, rate);
+                let hold_blocks = ((4.0 * rate) as usize) / 512;
+                let tail_blocks = ((4.0 * rate) as usize) / 512;
+                for b in 0..(hold_blocks + tail_blocks) {
+                    block.set_frame_count(512);
+                    block.clear();
+                    let events: &[NoteEvent] = if b == 0 {
+                        &[NoteEvent::note_on(0, pitch, 100.0 / 127.0)]
+                    } else if b == hold_blocks {
+                        &[NoteEvent::NoteOff {
+                            frame: 0,
+                            key: pitch,
+                        }]
+                    } else {
+                        &[]
+                    };
+                    choir.process(
+                        events,
+                        &mut block,
+                        &ProcessContext {
+                            sample_rate: rate,
+                            block_frames: 512,
+                            playhead_samples: (b * 512) as u64,
+                            bpm: 120.0,
+                            is_playing: true,
+                            is_offline: true,
+                        },
+                    );
+                    assert!(
+                        block.channel(0).iter().all(|s| s.is_finite())
+                            && block.channel(1).iter().all(|s| s.is_finite()),
+                        "non-finite output at rate={rate}, size={size}, pitch={pitch}, block={b}"
+                    );
+                }
+            }
+        }
+    }
+}

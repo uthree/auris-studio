@@ -403,9 +403,9 @@ impl Model {
             Self::Violin => 1.123,
             Self::Mallet => 0.634,
             Self::Bell => 0.329,
-            Self::Clarinet => 2.160,
-            Self::TinWhistle => 2.700,
-            Self::Brass => 1.200,
+            Self::Clarinet => 2.481,
+            Self::TinWhistle => 2.903,
+            Self::Brass => 1.294,
             Self::Harp => 0.718,
             Self::Timpani => 0.473,
         }

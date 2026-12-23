@@ -47,6 +47,8 @@ pub(crate) struct Chest {
     pub(crate) full: f32,
     /// Whether a breath is being taken with the note still to be played.
     snatching: bool,
+    /// Seconds spent blowing the player's most recent note, for rapid-passage IOI pacing.
+    held: f32,
 }
 
 impl Default for Chest {
@@ -54,6 +56,7 @@ impl Default for Chest {
         Self {
             full: 1.0,
             snatching: false,
+            held: 0.0,
         }
     }
 }
@@ -140,9 +143,9 @@ impl Lungs {
     }
 
     /// Gives the note at `pitch` on `voice` to a player, and returns both the share of the
-    /// pressure they can start it with and an articulation `agility` in `[0, 1]` derived from how
-    /// briefly the player rested since their previous note (`0` from a long rest, approaching `1`
-    /// in rapid tongued runs).
+    /// pressure they can start it with and an articulation `agility` in `[0, 1]` derived from the
+    /// inter-onset interval (`last_hold + rest`) and staccato brevity (`0` on cantabile melodies
+    /// or after a long rest, approaching `1` in rapid sixteenth-note / staccato runs).
     pub(crate) fn start_paced(&mut self, voice: usize, pitch: f32, tick: f32) -> (f32, f32) {
         let Some((player, rested)) = self.section.take(voice, pitch) else {
             return (1.0, 0.0);
@@ -150,11 +153,18 @@ impl Lungs {
         let Some(chest) = self.chests.get_mut(player) else {
             return (1.0, 0.0);
         };
+        let last_hold = std::mem::take(&mut chest.held);
         let mut agility = 0.0;
         if let Some(rested) = rested {
-            let seconds = rested as f32 * tick;
-            chest.rest(seconds);
-            agility = ((0.26 - seconds) / 0.22).clamp(0.0, 1.0);
+            let rest_sec = rested as f32 * tick;
+            chest.rest(rest_sec);
+            if last_hold > 0.0 {
+                let ioi = (last_hold + rest_sec).max(0.03);
+                let pace = ((0.30 - ioi) / (0.30 - 0.12)).clamp(0.0, 1.0);
+                let staccato = ((0.16 - last_hold) / (0.16 - 0.05)).clamp(0.0, 1.0)
+                    * ((0.26 - rest_sec) / 0.22).clamp(0.0, 1.0);
+                agility = pace.max(staccato * 0.85);
+            }
         }
         (chest.pressure(), agility)
     }
@@ -230,8 +240,12 @@ impl Lungs {
         let Some(chest) = self.chests.get_mut(player) else {
             return Air::ENDLESS;
         };
+        if asked {
+            chest.held += seconds;
+        }
         let Some(capacity) = capacity else {
-            *chest = Chest::default();
+            chest.full = 1.0;
+            chest.snatching = false;
             return Air::ENDLESS;
         };
         let again = if asked {
@@ -410,5 +424,27 @@ mod tests {
             let air = lungs.blow(0, 0.004, None, true, tick);
             assert_eq!(air, Air::ENDLESS);
         }
+    }
+
+    #[test]
+    fn agility_distinguishes_rapid_tongued_runs_from_cantabile_melodies() {
+        let tick = 0.001;
+        let mut lungs = Lungs::default();
+        lungs.prepare(2);
+        assert_eq!(lungs.start_paced(0, 72.0, tick).1, 0.0);
+        // Cantabile 420 ms note followed by a 50 ms breath articulation: IOI = 470 ms -> calm.
+        for _ in 0..420 {
+            lungs.blow(0, 0.001, Some(4.0), true, tick);
+        }
+        lungs.release(0);
+        (0..50).for_each(|_| lungs.tick());
+        assert_eq!(lungs.start_paced(0, 74.0, tick).1, 0.0);
+        // Rapid 90 ms sixteenth note followed by a 30 ms tongue gap: IOI = 120 ms -> agile.
+        for _ in 0..90 {
+            lungs.blow(0, 0.001, Some(4.0), true, tick);
+        }
+        lungs.release(0);
+        (0..30).for_each(|_| lungs.tick());
+        assert!(lungs.start_paced(0, 76.0, tick).1 > 0.9);
     }
 }

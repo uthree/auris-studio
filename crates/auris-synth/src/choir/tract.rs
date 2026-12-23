@@ -95,33 +95,33 @@ impl Delay {
         let y1 = at(whole);
         let y2 = at(whole + 1);
         let linear = y1 + (y2 - y1) * frac;
-        if whole == 0 {
+        // `read` runs before `push`, so `at(1)` is the newest sample in the ring and `at(0)` is
+        // `DELAY_CAPACITY` samples old; `whole - 1` is therefore causal only once `whole >= 2`.
+        // At `delay = 2.0`, linear (`whole = 1, frac -> 1`) and cubic (`whole = 2, frac = 0`)
+        // meet continuously at `at(2)`.
+        if whole < 2 {
             return linear;
         }
-        // Causal four-point cubic Lagrange interpolation preserves upper vocal-tract formants on
-        // short soprano tube sections; blend smoothly from linear between 1 and 2 samples so
-        // `whole - 1` never steps onto the unwritten head slot.
         let y0 = at(whole - 1);
         let y3 = at(whole + 2);
         let c0 = -frac * (frac - 1.0) * (frac - 2.0) * (1.0 / 6.0);
         let c1 = (frac + 1.0) * (frac - 1.0) * (frac - 2.0) * 0.5;
         let c2 = -(frac + 1.0) * frac * (frac - 2.0) * 0.5;
         let c3 = (frac + 1.0) * frac * (frac - 1.0) * (1.0 / 6.0);
-        // Bound the cubic estimate within the four stencilled samples so rapid waveguide length
-        // sweeps cannot amplify step discontinuities in the passive scattering loop.
+        // Bound the cubic estimate within the four stencilled samples without `f32::clamp`, which
+        // panics if an upstream caller feeds non-finite state.
         let low = y0.min(y1).min(y2).min(y3);
         let high = y0.max(y1).max(y2).max(y3);
-        let cubic = (c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3).clamp(low, high);
-        if delay >= 2.0 {
-            cubic
+        let raw = c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3;
+        if !raw.is_finite() || !low.is_finite() || !high.is_finite() {
+            0.0
         } else {
-            let blend = (delay - 1.0).clamp(0.0, 1.0);
-            linear + (cubic - linear) * blend
+            raw.max(low).min(high)
         }
     }
 
     fn push(&mut self, value: f32) {
-        self.samples[self.write] = value;
+        self.samples[self.write] = if value.is_finite() { value } else { 0.0 };
         self.write = (self.write + 1) % DELAY_CAPACITY;
     }
 
