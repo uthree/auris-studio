@@ -226,6 +226,7 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Vibraphone", "ビブラフォン"),
     ("Xylophone", "シロフォン"),
     ("Glockenspiel", "グロッケンシュピール"),
+    ("Celesta", "チェレスタ"),
     ("Kalimba", "カリンバ"),
     ("Music box", "オルゴール"),
     ("Recorder", "リコーダー"),
@@ -1014,6 +1015,7 @@ const CHOICES: &[(&str, &str)] = &[
     ("Vibraphone", "ビブラフォン"),
     ("Xylophone", "シロフォン"),
     ("Glockenspiel", "グロッケンシュピール"),
+    ("Celesta", "チェレスタ"),
     ("Tine", "タイン（金属の舌）"),
     ("Pluck", "指・ピック弾き"),
     ("Slap", "スラップ（サムとプル）"),
@@ -1292,8 +1294,8 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     ),
     // Physical instrument parameters (auris-synth)
     (
-        "Playing technique such as fingered, slap, pop, muted, or harmonics.",
-        "指弾き・スラップ・プル・ミュート・ハーモニクスなどの奏法を切り替えます。",
+        "Playing technique: Pluck, Slap (thumb low, pop high), Thumb, Pop, or Harmonics.",
+        "奏法を切り替えます（通常ピッキング、低音サム／高音プルのスラップ、サム固定、プル固定、ハーモニクス）。",
     ),
     (
         "Playing technique such as normal pluck or harmonics.",

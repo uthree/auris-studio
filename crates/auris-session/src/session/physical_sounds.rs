@@ -82,14 +82,14 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
         15 => (Model::HammeredDulcimer, &[]),
         24 => (
             Model::Guitar,
-            &[("hardness", 0.06), ("position", 0.28), ("damping", 0.12)],
+            &[("hardness", 0.06), ("position", 0.28), ("damping", 0.5)],
         ),
         25 => (
             Model::Guitar,
             &[
                 ("hardness", 0.45),
                 ("position", 0.22),
-                ("decay", 5.5),
+                ("decay", 14.5),
                 ("damping", 0.08),
             ],
         ),
@@ -103,7 +103,12 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
         // An upright is its body; the electric basses are a magnet under the strings.
         32 => (
             Model::Bass,
-            &[("body", 1.0), ("hardness", 0.3), ("position", 0.25)],
+            &[
+                ("body", 1.0),
+                ("hardness", 0.3),
+                ("position", 0.25),
+                ("damping", 0.48),
+            ],
         ),
         33 | 35 => (Model::Bass, &[("hardness", 0.35), ("position", 0.3)]),
         34 => (Model::Bass, &[("hardness", 0.85), ("position", 0.13)]),

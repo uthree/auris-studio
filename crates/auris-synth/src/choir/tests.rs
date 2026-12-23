@@ -516,3 +516,35 @@ fn breathing_singers_do_not_depend_on_the_block_size_and_allocate_nothing() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn upward_pitch_bend_retunes_the_vocal_tract_so_high_vowels_keep_singing() {
+    let mut choir = prepared();
+    choir.set_param_by_key("vowel", 0.0); // "oo" (base F1 ~ 360 Hz)
+    choir.set_param_by_key("ensemble", 0.0);
+    choir.set_param_by_key("vibrato", 0.0);
+    choir.set_param_by_key("breath", 0.0);
+    // Start on G4 (392 Hz), then bend +12 semitones up to G5 (784 Hz).
+    let out = render(
+        &mut choir,
+        48_000,
+        256,
+        1,
+        &[
+            note(0, 67, 0.8),
+            NoteEvent::PitchBend {
+                frame: 12_000,
+                semitones: 12.0,
+            },
+        ],
+    )
+    .remove(0);
+    let tail = &out[28_000..];
+    let g5 = f64::from(pitch_to_hz(79.0));
+    let fundamental = windowed(tail, g5);
+    assert!(
+        rms(tail) > 0.005 && fundamental > 0.003,
+        "upward bend into soprano register stalled: rms={}, g5={fundamental}",
+        rms(tail)
+    );
+}

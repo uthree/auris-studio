@@ -354,7 +354,7 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
                 )
                 .with_choices(Technique::CHOICES)
                 .with_description(
-                    "Playing technique such as fingered, slap, pop, muted, or harmonics.",
+                    "Playing technique: Pluck, Slap (thumb low, pop high), Thumb, Pop, or Harmonics.",
                 ),
             );
         }
@@ -1224,7 +1224,7 @@ impl Engine for Plucked {
             damping: params.at(P_DAMPING),
             body: if electric { 0.0 } else { params.at(P_BODY) },
             release: params.at(P_RELEASE),
-            saddle: if self.model == Model::Guitar {
+            saddle: if matches!(self.model, Model::Guitar | Model::Harp) {
                 params.at(P_PICKUP)
             } else {
                 0.0

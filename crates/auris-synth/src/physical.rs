@@ -1522,7 +1522,16 @@ impl SegmentRenderer for Physical {
             for (mid, side) in mid.iter_mut().zip(side.iter_mut()) {
                 self.expression +=
                     (self.performance.expression - self.expression) * self.expression_step;
-                let gain = self.gain * self.volume * self.expression;
+                // Sustained engines already scale bow speed or breath pressure internally with
+                // expression for physical timbre shading; splitting the gain law with `sqrt`
+                // keeps total loudness linear in CC11 instead of double-attenuating (-12 dB at
+                // 50%) while still reaching silence at zero.
+                let expression = if self.model.is_sustained() {
+                    self.expression.sqrt()
+                } else {
+                    self.expression
+                };
+                let gain = self.gain * self.volume * expression;
                 // Left is `1 - pan` of a note and right `1 + pan`: mid less side, and mid plus.
                 let (to_left, to_right) = ((*mid - *side) * gain, (*mid + *side) * gain);
                 if stereo {

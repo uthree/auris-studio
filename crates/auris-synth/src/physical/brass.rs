@@ -274,27 +274,27 @@ impl Settings {
         let force = ((breath - 0.7) / 0.3).clamp(-1.0, 1.0);
         match self.instrument {
             1 => {
-                // The hand in the horn bell darkens the middle dynamic.
-                // Low, loud notes still need the buzz above the bell resonance.
+                // The hand in the horn bell darkens soft playing and opens up as fortissimo
+                // blows past it; keep mezzo-forte (`force == 0`) anchored to the fitted tone.
                 let low = ((60.0 - pitch) / 12.0).clamp(0.0, 1.0);
                 Radiation {
                     corner: 0.08 + 0.24 * low,
                     resonance: 0.15,
-                    air: -0.42 + 0.35 * force.powi(2) + 0.28 * low,
-                    steepness: 0.62 + 0.38 * force.powi(2),
+                    air: -0.42 + 0.14 * force.min(0.0) + 0.42 * force.max(0.0) + 0.28 * low,
+                    steepness: 0.62 + 0.14 * force.min(0.0) + 0.42 * force.max(0.0),
                     level: 1.0,
                 }
             }
             TROMBONE => {
                 // A narrow peak carries the middle partials at low pressure.
-                // The spectrum broadens as the player blows through it.
+                // The spectrum broadens and steepens as the player blows through it.
                 let register = ((pitch - 50.0) / 12.0).clamp(-1.0, 1.0);
                 Radiation {
                     corner: 0.35 + 0.1 * register,
                     resonance: 0.85 - 0.48 * force,
-                    air: 0.18 + 0.18 * force + 0.3 * register,
-                    steepness: 1.0,
-                    level: 1.0,
+                    air: 0.18 + 0.18 * force.min(0.0) + 0.36 * force.max(0.0) + 0.3 * register,
+                    steepness: 1.0 + 0.20 * force.max(0.0),
+                    level: 1.0 - 0.12 * force.max(0.0),
                 }
             }
             3 => {
@@ -308,13 +308,14 @@ impl Settings {
                 }
             }
             _ => {
-                // The trumpet resonance stands out most in soft low notes.
+                // The trumpet resonance stands out most in soft low notes, while fortissimo
+                // opens the high partials rather than darkening past mezzo-forte.
                 let register = ((pitch - 67.0) / 12.0).clamp(-1.0, 1.0);
                 Radiation {
                     corner: 0.04,
                     resonance: 0.22 - 0.48 * force - 0.18 * register,
-                    air: -0.09 - 0.09 * force,
-                    steepness: 1.0,
+                    air: -0.09 - 0.09 * force.min(0.0) + 0.26 * force.max(0.0),
+                    steepness: 1.0 + 0.18 * force.max(0.0),
                     level: 1.0 + 0.16 * force,
                 }
             }
@@ -351,8 +352,9 @@ struct Wind {
     /// Mouth pressure the player is heading for.
     mouth: f32,
     ramp: f32,
-    /// How much of what the breath carries is turbulence.
+    /// How much of what the breath carries is turbulence, and its one-pole low-pass step.
     noise: f32,
+    hiss_step: f32,
     /// Pole of the two-stage low-pass the bell sends back through, and of the slow high-pass
     /// that keeps the mouth's steady pressure out of the tube.
     pole: f32,
@@ -640,7 +642,7 @@ impl Voice {
         *input = *second;
         let returning = wind.reflection * *held;
         self.mouth += (wind.mouth - self.mouth) * wind.ramp;
-        self.hiss += 0.3 * (self.noise.next() - self.hiss);
+        self.hiss += wind.hiss_step * (self.noise.next() - self.hiss);
         let unloaded = self.mouth * (1.0 + wind.noise * self.hiss) - 2.0 * returning;
         let flow = lip_flow(wind.area * self.lips.max(0.0), unloaded);
         self.blown += flow;
@@ -846,7 +848,7 @@ impl Brass {
         let breath = 2.0
             * settings.pressure
             * (0.15 + 0.85 * voice.velocity)
-            * (0.4 + 0.6 * expression)
+            * (0.62 + 0.38 * expression)
             * performance.breath.clamp(0.0, 1.0)
             * breath_mod;
         let (roll, attack) = if settings.flutter {
@@ -912,6 +914,7 @@ impl Brass {
             },
             ramp: 1.0 - (-1.0 / (time.max(0.001) * internal)).exp(),
             noise: settings.noise * 0.6,
+            hiss_step: 1.0 - lowpass_pole(5_500.0, internal),
             pole,
             blocking,
             reflection,

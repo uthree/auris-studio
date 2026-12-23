@@ -5025,3 +5025,121 @@ fn key_noise_controls_keybed_and_case_knock_independently_of_pedal_noise() {
         "pedal_noise must still sound when key_noise is zero"
     );
 }
+
+#[test]
+fn brass_brightens_monotonically_from_pp_through_mf_to_ff() {
+    for (instrument, pitch) in [(0.0, 66), (1.0, 66), (2.0, 54), (3.0, 42)] {
+        let centroid_at = |velocity: f32| {
+            let mut player = brass(instrument);
+            let audio = player.render(48_000, &[on(pitch, velocity)]);
+            harmonic_centroid(&audio[19_200..45_600], hz(pitch))
+        };
+        let (pp, mf, ff) = (centroid_at(0.25), centroid_at(0.65), centroid_at(1.0));
+        assert!(
+            pp < mf && mf < ff,
+            "instrument {instrument} should brighten monotonically: pp={pp:.3}, mf={mf:.3}, ff={ff:.3}"
+        );
+    }
+}
+
+#[test]
+fn sustained_expression_scales_level_linearly_rather_than_double_attenuating() {
+    for model in [
+        Model::Violin,
+        Model::Clarinet,
+        Model::TinWhistle,
+        Model::Brass,
+    ] {
+        let measure = |cc11: f32| {
+            let mut player = rig(model, 48_000.0);
+            let audio = player.render(36_000, &[controller(0, 11, cc11), on(home(model), 0.75)]);
+            rms(&audio[18_000..])
+        };
+        let (half, full) = (measure(0.5), measure(1.0));
+        let ratio = half / full.max(1.0e-9);
+        assert!(
+            (0.36..0.72).contains(&ratio),
+            "{model:?} at CC11=0.5 should sit near linear half amplitude (~0.5), got {ratio:.3}"
+        );
+    }
+}
+
+#[test]
+fn solo_strings_stay_near_centre_and_stolen_voices_declick_smoothly() {
+    let stereo_balance = |instrument: f32, pitch: u8| {
+        let mut player = bare(Model::Violin);
+        player.prepare(&PrepareContext::new(48_000.0, 24_000, 2));
+        player.set_param_by_key("instrument", instrument);
+        player.set_param_by_key("players", 1.0);
+        player.set_param_by_key("width", 1.0);
+        let mut out = AudioBuffer::stereo(24_000, 48_000.0);
+        player.process(
+            &[on(pitch, 0.8)],
+            &mut out,
+            &ProcessContext::realtime(48_000.0, 24_000, 0, 120.0, true),
+        );
+        let l = rms(&out.channel(0)[12_000..]);
+        let r = rms(&out.channel(1)[12_000..]);
+        ((r - l) / (r + l).max(1.0e-9)).abs()
+    };
+    let section_skew = stereo_balance(0.0, 76);
+    let solo_skew = stereo_balance(1.0, 76);
+    assert!(
+        solo_skew < section_skew * 0.55,
+        "solo violin should stay nearer centre than orchestra section seating: solo={solo_skew:.3}, section={section_skew:.3}"
+    );
+
+    // Fill all 16 voices and steal one mid-bow: no abrupt step jump across the steal frame.
+    let mut strings = rig(Model::Violin, 48_000.0);
+    strings.set_param("legato", 0.0);
+    strings.set_param("players", 1.0);
+    let chord: Vec<NoteEvent> = (0..16).map(|i| on(48 + i, 0.8)).collect();
+    let warm = strings.render(12_000, &chord);
+    let steady_step = warm[6_000..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    let stolen = strings.render(1_024, &[NoteEvent::note_on(128, 72, 0.8)]);
+    let steal_step = stolen[126..140]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        steal_step < steady_step * 2.5 + 0.05,
+        "stolen bowed voice produced a discontinuity: steal_step={steal_step:.4}, steady_step={steady_step:.4}"
+    );
+}
+
+#[test]
+fn celesta_box_warms_steel_bars_and_harp_pickup_blends_dry_bridge() {
+    let glock_ratio = |body: f32| {
+        let mut mallet = whole(Model::Mallet);
+        mallet.set_param("bar", 3.0);
+        mallet.set_param("hardness", 0.3);
+        mallet.set_param("body", body);
+        let audio = mallet.render(24_000, &[on(72, 0.75)]);
+        let f0 = hz(72);
+        let fund = windowed(&audio[1_200..16_000], 48_000.0, f0);
+        let clang = windowed(&audio[1_200..16_000], 48_000.0, f0 * 2.756);
+        fund / clang.max(1.0e-9)
+    };
+    let bare_bar = glock_ratio(0.7);
+    let celesta = glock_ratio(0.95);
+    assert!(
+        celesta > bare_bar * 2.0,
+        "celesta wooden box resonator should boost fundamental warmth over clang: celesta={celesta:.2}, bare={bare_bar:.2}"
+    );
+
+    let render_harp = |pickup: f32| {
+        let mut harp = whole(Model::Harp);
+        harp.set_param("pickup", pickup);
+        harp.render(12_000, &[on(60, 0.8)])
+    };
+    let acoustic = render_harp(0.0);
+    let piezo = render_harp(1.0);
+    let diff: Vec<f32> = acoustic.iter().zip(&piezo).map(|(a, b)| a - b).collect();
+    assert!(
+        rms(&diff) > rms(&acoustic) * 0.15,
+        "harp pickup blend must audibly bypass body coloration"
+    );
+}

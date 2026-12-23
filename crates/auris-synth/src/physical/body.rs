@@ -815,6 +815,9 @@ impl Radiator {
                 self.asleep[index] = false;
             }
         }
+        if self.asleep == [true; 2] {
+            return;
+        }
         let amount = amount.clamp(0.0, 1.0);
         let dry = (1.0 - amount) * self.dry_gain;
         let (mid_awake, side_awake) = (!self.asleep[0], !self.asleep[1]);

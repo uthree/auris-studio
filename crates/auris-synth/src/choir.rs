@@ -181,7 +181,7 @@ impl Singer {
         self.noise ^= self.noise >> 17;
         self.noise ^= self.noise << 5;
         let white = self.noise as i32 as f32 / 2_147_483_648.0;
-        self.noise_memory += (white - self.noise_memory) * 0.05;
+        self.noise_memory += (white - self.noise_memory) * sound.noise_smoothing;
         let turbulence = (white - self.noise_memory) * breath as f32 * sound.aspiration;
         // The closing folds are soft and the tract walls give: the injected flow loses its top.
         let pressure = (z0 * flow) as f32;
@@ -252,6 +252,7 @@ struct Sound {
     lung: f64,
     vibrato: f32,
     width: f32,
+    noise_smoothing: f32,
     source_smoothing: f32,
     smoothing: f32,
     /// How far a singer stopping for a breath gets each sample.
@@ -307,6 +308,7 @@ impl Choir {
                 lung: LUNG_SCALE,
                 vibrato: 0.0,
                 width: 0.0,
+                noise_smoothing: 0.05,
                 source_smoothing: 1.0,
                 smoothing: 1.0,
                 ease: 1.0,
@@ -382,6 +384,7 @@ impl Choir {
         self.sound.vibrato = self.params.at(P_VIBRATO) + self.modulation * 0.3;
         self.sound.width = self.params.at(P_WIDTH);
         self.sound.smoothing = 1.0 - (-1.0 / (sample_rate * 0.02)).exp();
+        self.sound.noise_smoothing = 1.0 - (-TAU * 392.0 / sample_rate).exp();
         self.sound.ease = 1.0 - (-1.0 / (sample_rate * EASES)).exp();
         self.sound.lungs = (self.params.at(P_BREATHING) >= 0.5).then(|| self.params.at(P_LUNGS));
         let cutoff = (800.0 + 7_200.0 * self.params.at(P_TONE)).min(sample_rate * 0.4);
@@ -407,8 +410,9 @@ impl Choir {
         let size = 0.14 + 0.065 * self.params.at(P_SIZE);
         let vowel = self.params.at(P_VOWEL);
         let ensemble = self.sound.ensemble;
+        let bend = self.bend;
         let voice = &mut self.voices[index];
-        let hertz = pitch_to_hz(voice.pitch);
+        let hertz = pitch_to_hz(voice.pitch + bend);
         for (index, singer) in voice.singers.iter_mut().enumerate() {
             let length = size * (1.0 + LENGTH_VARIATION[index] * ensemble);
             let (vowel, length) = tract::tuned(vowel, length, hertz);
@@ -626,7 +630,15 @@ impl SegmentRenderer for Choir {
                 }
             }
             NoteEvent::PitchBend { semitones, .. } => {
-                self.bend = finite_or(semitones, 0.0).clamp(-24.0, 24.0);
+                let next = finite_or(semitones, 0.0).clamp(-24.0, 24.0);
+                if (next - self.bend).abs() > 1.0e-5 {
+                    self.bend = next;
+                    for index in 0..self.voices.len() {
+                        if self.voices[index].envelope.is_active() {
+                            self.shape(index);
+                        }
+                    }
+                }
             }
             NoteEvent::Controller { number, value, .. } => {
                 match number {

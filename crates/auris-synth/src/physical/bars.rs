@@ -168,6 +168,13 @@ fn box_share(body: f32) -> f32 {
     ((body - 0.25) / 0.35).clamp(0.0, 1.0)
 }
 
+/// Above the bare glockenspiel's default (`TUBES = 0.7`), the body control adds a celesta's
+/// individual wooden box resonators under the steel bars: warmer fundamental bloom, slightly
+/// faster energy transfer to the air, and gentler upperclang.
+fn celesta_box(body: f32) -> f32 {
+    ((body - 0.72) / 0.28).clamp(0.0, 1.0)
+}
+
 /// Register and touch at note-on. The curves approximate the relative peaks
 /// of Iowa MIS single strikes and the FreePats boxed kalimba, not absolute SPL.
 struct Strike {
@@ -242,7 +249,9 @@ impl Strike {
                     }
             }
             Bar::Glockenspiel => {
+                let damp_clang = 1.0 - 0.45 * self.box_share;
                 struck
+                    * damp_clang
                     * match mode {
                         1 => 0.25,
                         2 => 1.8 + 2.8 * rolloff(610.0),
@@ -601,8 +610,8 @@ impl Bars {
                         + 0.27 * ((fundamental - 520.0) / 300.0).clamp(0.0, 1.0)
                 }
                 (Bar::Xylophone, _) => 1.4,
-                (Bar::Glockenspiel, 0) => 0.38,
-                (Bar::Glockenspiel, _) => 3.0,
+                (Bar::Glockenspiel, 0) => 0.38 * (1.0 + 0.45 * celesta_box(settings.tubes)),
+                (Bar::Glockenspiel, _) => 3.0 * (1.0 + 0.25 * celesta_box(settings.tubes)),
                 (Bar::Tine, 0) => 0.8 + 0.2 * box_share(settings.tubes),
                 (Bar::Tine, _) => 2.5,
                 _ => 1.0,
@@ -829,6 +838,18 @@ impl Engine for Bars {
                     rate,
                 );
             }
+        } else if bar == Bar::Glockenspiel {
+            let boxed = celesta_box(settings.tubes);
+            if boxed > 0.0 {
+                voice.body_tap.trigger(
+                    note.seed ^ 0xCE1E_57A0,
+                    amplitude * 0.11 * boxed,
+                    240.0,
+                    780.0,
+                    0.010,
+                    rate,
+                );
+            }
         }
         voice.mute.open();
         voice.bar = bar;
@@ -850,9 +871,12 @@ impl Engine for Bars {
             bar,
             fundamental,
             velocity: amplitude,
-            // A boxed thumb piano and a music box share the tine model.
+            // A boxed thumb piano and a music box share the tine model; a celesta adds wooden
+            // box resonators under steel glockenspiel bars when `body` sits above `TUBES`.
             box_share: if bar.is_clamped() {
                 box_share(settings.tubes)
+            } else if bar == Bar::Glockenspiel {
+                celesta_box(settings.tubes)
             } else {
                 0.0
             },
@@ -977,6 +1001,7 @@ impl Engine for Bars {
         self.render_machine(&mut mid[..frames], &mut side[..frames], width);
         let mut bar = [0.0_f32; TICK];
         let tube_gain = self.tube_gain();
+        let celesta_gain = 1.8 * celesta_box(self.settings.tubes);
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let bar = &mut bar[..frames];
             bar.fill(0.0);
@@ -986,6 +1011,13 @@ impl Engine for Bars {
                     motion
                         .first()
                         .map_or(0.0, |m| m[0] * voice.tube * tube_gain)
+                });
+            } else if voice.bar == Bar::Glockenspiel && celesta_gain > 0.0 {
+                voice.rotors.ring_with(bar, |motion| {
+                    voice.tube += voice.tube_step * (1.0 - voice.tube);
+                    motion
+                        .first()
+                        .map_or(0.0, |m| m[0] * voice.tube * celesta_gain)
                 });
             } else {
                 voice.rotors.ring(bar);

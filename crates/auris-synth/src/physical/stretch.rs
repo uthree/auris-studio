@@ -34,8 +34,9 @@ pub(crate) struct Stretch {
     modes: usize,
     /// Whether the longitudinal modes are still loud enough to advance.
     active: bool,
-    /// Transverse partials taken into the products.
+    /// Transverse partials taken into the products, and the ceiling configured at note start.
     partials: usize,
+    max_partials: usize,
     /// Strings of the note, which lie side by side in the phasor pool.
     strings: usize,
     /// Each resonator's feedback: `2 r cos θ` and `r²`.
@@ -56,6 +57,7 @@ impl Default for Stretch {
             modes: 0,
             active: false,
             partials: 0,
+            max_partials: 0,
             strings: 1,
             feedback: [[0.0; 2]; MODES],
             state: [[0.0; 2]; MODES],
@@ -81,6 +83,7 @@ impl Stretch {
         rate: f32,
     ) {
         self.partials = partials.min(PARTIALS);
+        self.max_partials = self.partials;
         self.strings = strings.max(1);
         self.modes = 0;
         self.active = false;
@@ -113,6 +116,12 @@ impl Stretch {
     /// Stops the motion.
     pub(crate) fn reset(&mut self) {
         self.state = [[0.0; 2]; MODES];
+    }
+
+    /// Caps how many transverse partials feed pairwise sum/difference products during upward
+    /// pitch bends so `2 * f_n` stays below Nyquist without resetting resonator state.
+    pub(crate) fn limit_partials(&mut self, allowed: usize) {
+        self.partials = allowed.min(self.max_partials);
     }
 
     /// Whether the note has active longitudinal modes worth stepping.

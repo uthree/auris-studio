@@ -514,7 +514,7 @@ fn calibration_band(hz: f32) -> f32 {
 /// A smooth frequency-dependent rotation spreads those peaks without changing the
 /// gain, frequency or decay of the modes that make up each partial.
 fn bass_bridge_phase(key: f32, hz: f32) -> f32 {
-    if key >= 58.0 || !(250.0..=1500.0).contains(&hz) {
+    if key >= 58.0 || !(180.0..=1500.0).contains(&hz) {
         return 0.0;
     }
     // Full depth through E3; return to the middle register's response at Bb3.
@@ -522,7 +522,7 @@ fn bass_bridge_phase(key: f32, hz: f32) -> f32 {
     let depth = dial(dials::PIANO_BASS_PHASE_DEPTH, 1.0).clamp(0.0, 2.0);
     let strength = 50.0 * depth * (register * register * (3.0 - 2.0 * register));
     let khz = hz * 0.001;
-    let taper = ((khz - 0.25) * 4.0).min((1.5 - khz) * 2.0).clamp(0.0, 1.0);
+    let taper = ((khz - 0.18) * 3.5).min((1.5 - khz) * 2.0).clamp(0.0, 1.0);
     let centered = khz - 0.75;
     (strength * centered * centered) * taper * taper * (3.0 - 2.0 * taper)
 }
@@ -765,11 +765,16 @@ struct Voice {
 impl Voice {
     fn retune(&mut self, cents: f32, rate: f32) {
         let factor = (cents / 1200.0).exp2();
+        let strings = self.strings.max(1);
+        let mut stretch_allowed = 0;
         for index in 0..self.count {
             let (Some(hz), Some(nepers)) = (self.hz.get(index), self.nepers.get(index)) else {
                 break;
             };
             let hz = hz * factor;
+            if index % strings == 0 && hz > 0.0 && hz < rate * 0.22 {
+                stretch_allowed = index / strings + 1;
+            }
             #[cfg(feature = "physical-calibration")]
             if self.coupled.is_striking() {
                 self.coupled.modes[index].tune(hz, rate);
@@ -781,6 +786,7 @@ impl Voice {
             let (cosine, sine) = pole(hz, *nepers, rate);
             self.rotors.turn(index, cosine, sine);
         }
+        self.stretch.limit_partials(stretch_allowed);
     }
 
     /// Adds `nepers` a second to every phasor's decay, or takes it away again.
@@ -2980,7 +2986,7 @@ impl Engine for Struck {
             if bloom_bridge > 0.0 {
                 let mut bridge_bloom = false;
                 for (dst, &src) in bloom_drive[..frames].iter_mut().zip(bus_mid.iter()) {
-                    if src != 0.0 {
+                    if src.abs() > 1.0e-5 {
                         *dst += src * bloom_bridge;
                         bridge_bloom = true;
                     }
@@ -2991,7 +2997,7 @@ impl Engine for Struck {
             if duplex_bridge > 0.0 {
                 let mut bridge_energy = false;
                 for (dst, &src) in duplex_drive[..frames].iter_mut().zip(bus_mid.iter()) {
-                    if src != 0.0 {
+                    if src.abs() > 1.0e-5 {
                         *dst += src * duplex_bridge;
                         bridge_energy = true;
                     }

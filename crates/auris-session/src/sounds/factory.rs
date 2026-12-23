@@ -184,9 +184,9 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                         &[
                             ("hardness", 0.45),
                             ("position", 0.22),
-                            ("decay", 5.5),
+                            ("decay", 14.5),
                             ("damping", 0.08),
-                            ("level", -11.5),
+                            ("level", -13.1),
                         ],
                     ),
                     (
@@ -251,8 +251,9 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("body", 1.0),
                             ("hardness", 0.3),
                             ("position", 0.25),
+                            ("damping", 0.48),
                             ("decay", 7.0),
-                            ("level", -16.8),
+                            ("level", -14.9),
                         ],
                     ),
                     // The hand over the last fret, the bone of the thumb, fresh strings and
@@ -325,6 +326,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                     (
                         "Glockenspiel",
                         &[("bar", 3.0), ("hardness", 0.8), ("level", -11.5)],
+                    ),
+                    (
+                        "Celesta",
+                        &[
+                            ("bar", 3.0),
+                            ("hardness", 0.3),
+                            ("body", 0.95),
+                            ("release", 0.45),
+                            ("level", -16.5),
+                        ],
                     ),
                     (
                         "Kalimba",
@@ -662,7 +673,7 @@ mod tests {
             "Cello" | "Bass choir" | "Trombone" | "Bassoon" => 48,
             "Piccolo" => 86,
             "Tuba" => 36,
-            "Glockenspiel" | "Music box" => 72,
+            "Glockenspiel" | "Celesta" | "Music box" => 72,
             _ => auris_synth::level_reference::register(id),
         }
     }

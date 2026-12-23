@@ -60,7 +60,9 @@ use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 use super::dials;
 use super::waveguide::{Decimator, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
-use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz, touch_position};
+use super::{
+    Declick, Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz, touch_position,
+};
 use crate::ParamBank;
 use crate::players::Players;
 
@@ -900,6 +902,11 @@ struct Voice {
     held: bool,
     pan: f32,
     pan_now: f32,
+    declick_mid: Declick,
+    declick_side: Declick,
+    declick_body: usize,
+    last_mid: f32,
+    last_side: f32,
     mute: Mute,
     bow: Bow,
     /// Control ticks since the note began.
@@ -936,6 +943,11 @@ impl Default for Voice {
             held: false,
             pan: 0.0,
             pan_now: 0.0,
+            declick_mid: Declick::default(),
+            declick_side: Declick::default(),
+            declick_body: 0,
+            last_mid: 0.0,
+            last_side: 0.0,
             mute: Mute::default(),
             bow: Bow::default(),
             age: 0,
@@ -1178,7 +1190,11 @@ impl Bowed {
         voice.evening += 0.2 * (voice.evened - voice.evening);
         let vel_speed = 0.18 + 0.87 * voice.velocity.powf(1.65);
         let speed = if voice.held && !plucked {
-            (0.05 + 0.55 * settings.speed) * vel_speed * attack_shape * expression * voice.evening
+            (0.05 + 0.55 * settings.speed)
+                * vel_speed
+                * attack_shape
+                * expression.sqrt()
+                * voice.evening
         } else {
             0.0
         };
@@ -1490,6 +1506,11 @@ impl Engine for Bowed {
             }
             voice.sounding = false;
             voice.held = false;
+            voice.declick_mid = Declick::default();
+            voice.declick_side = Declick::default();
+            voice.declick_body = 0;
+            voice.last_mid = 0.0;
+            voice.last_side = 0.0;
             voice.mute.open();
             voice.agility = 0.0;
             voice.damped_release = None;
@@ -1625,6 +1646,24 @@ impl Engine for Bowed {
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
+        if note.stolen && voice.sounding {
+            voice.declick_mid = Declick::from(voice.last_mid, rate);
+            voice.declick_side = Declick::from(voice.last_side, rate);
+            voice.declick_body = voice.body.min(3);
+        } else {
+            voice.declick_mid = Declick::default();
+            voice.declick_side = Declick::default();
+            voice.declick_body = body.min(3);
+        }
+        voice.last_mid = 0.0;
+        voice.last_side = 0.0;
+        // An auto-seated section places high and low desks across the stage; an explicitly chosen
+        // solo instrument stays near centre rather than walking across the stage with pitch.
+        let pan = if settings.instrument == 0 {
+            note.pan
+        } else {
+            note.pan * 0.15
+        };
         voice.key = key;
         voice.technique = technique;
         voice.evened = evened;
@@ -1636,8 +1675,8 @@ impl Engine for Bowed {
         voice.count = settings.players;
         voice.sounding = true;
         voice.held = true;
-        voice.pan = note.pan;
-        voice.pan_now = note.pan * width;
+        voice.pan = pan;
+        voice.pan_now = pan * width;
         voice.mute.open();
         voice.age = 0;
         voice.slur_age = 0;
@@ -1872,8 +1911,9 @@ impl Engine for Bowed {
                 DRIVE * (drawn / 0.09).sqrt()
             } / (voice.count as f32).sqrt();
             let bow = voice.bow;
-            used[voice.body] = true;
-            let [bus_mid, bus_side] = &mut buses[voice.body];
+            let body_slot = voice.body.min(3);
+            let prev_slot = voice.declick_body.min(3);
+            used[body_slot] = true;
             for frame in 0..frames {
                 let mut subs = [[0.0_f32; 2]; 4];
                 for sub in subs.iter_mut().take(voice.oversampling) {
@@ -1905,8 +1945,17 @@ impl Engine for Bowed {
                 let seated = voice.spreads[1].next(voice.blockers[1].next(seated)) * gate;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.level = voice.level.max(centre.abs());
-                bus_mid[frame] += centre;
-                bus_side[frame] += centre * voice.pan_now + seated * width;
+                let side_sample = centre * voice.pan_now + seated * width;
+                voice.last_mid = centre;
+                voice.last_side = side_sample;
+                buses[body_slot][0][frame] += centre;
+                buses[body_slot][1][frame] += side_sample;
+                let (fade_mid, fade_side) = (voice.declick_mid.next(), voice.declick_side.next());
+                if fade_mid != 0.0 || fade_side != 0.0 {
+                    used[prev_slot] = true;
+                    buses[prev_slot][0][frame] += fade_mid;
+                    buses[prev_slot][1][frame] += fade_side;
+                }
             }
         }
         for ((body, bus), used) in self.bodies.iter_mut().zip(buses.iter_mut()).zip(used) {
