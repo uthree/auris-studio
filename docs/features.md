@@ -1170,7 +1170,7 @@ as a reverb carries the render past it.
 | `auris.fx.reverb` | Reverb | Freeverb-style comb/all-pass network |
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
-| `auris.fx.guitar_cabinet` | Guitar Cabinet | Coupled cone breakup, open/closed box air resonance and off-axis mic placement (1x12, 2x12, 4x12, 1x15) |
+| `auris.fx.cabinet` | Guitar Cabinet | Coupled cone breakup, open/closed box air resonance and off-axis mic placement (1x12, 2x12, 4x12, 1x10) |
 | `auris.fx.granular` | Granular Cloud | Causal octave-bandlimited grain cloud, crystal shimmer and tempo-synced micro-glitch stutter |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
 | `auris.fx.filter` | Filter | One resonant low-pass, high-pass, band-pass or notch whose cutoff glides, for automated sweeps |

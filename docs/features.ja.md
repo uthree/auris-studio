@@ -457,7 +457,7 @@ SoundFont プレイヤーはフォントを作者が作ったとおりに、固�
 | `auris.fx.reverb` | Reverb | Freeverb型のコム／オールパスネットワーク |
 | `auris.fx.distortion` | Distortion | ソフトクリップ、ハードクリップ、ウェーブフォルダー、ビットクラッシャー |
 | `auris.fx.guitar_amp` | Guitar Amp | 8倍オーバーサンプリング飽和、トーンスタック、開閉スピーカーの色付け |
-| `auris.fx.guitar_cabinet` | Guitar Cabinet | コーン分割振動・開閉キャビネット気柱共鳴・マイク軸ずれ（1x12、2x12、4x12、1x15） |
+| `auris.fx.cabinet` | Guitar Cabinet | コーン分割振動・開閉キャビネット気柱共鳴・マイク軸ずれ（1x12、2x12、4x12、1x10） |
 | `auris.fx.granular` | Granular Cloud | 帯域制限付きグレインクラウド、クリスタルシマー、テンポ同期マイクログリッチ |
 | `auris.fx.limiter` | Limiter | 4倍FIRピーク検出と0.1 dBガードバンドによる先読み |
 | `auris.fx.filter` | Filter | カットオフが滑らかに動くレゾナンス付きのローパス、ハイパス、バンドパス、ノッチ。オートメーションでのスイープ向け |
