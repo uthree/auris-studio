@@ -46,3 +46,44 @@ fn every_instrument_plays_its_phrase_at_the_same_loudness() {
         "more than {TOLERANCE_DB} LU from the target or above -1 dBFS: {outliers:?}\n{table}"
     );
 }
+
+/// How far from its [`target`] each of the organ's four instruments may sit, and how much
+/// headroom it keeps. They are one plugin: choosing another must not ask for the fader.
+const ORGAN_TOLERANCE_DB: f32 = 0.4;
+const ORGAN_PEAK_DBFS: f32 = -1.5;
+
+#[test]
+fn every_organ_and_free_reed_plays_its_phrase_at_the_same_loudness() {
+    use auris_core::Parameterized;
+
+    let id = crate::Organ::ID;
+    let target = target(id);
+    let mut table = String::new();
+    let mut outliers = Vec::new();
+    for (choice, name) in ["Tonewheel", "Pipe", "Accordion", "Harmonica"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut organ = crate::Organ::new();
+        assert!(organ.set_param_by_key("instrument", choice as f32));
+        let rendered = render(&mut organ, &phrase(id));
+        let lufs = integrated_lufs(&rendered).unwrap_or(f32::NEG_INFINITY);
+        let peak = (0..2)
+            .flat_map(|channel| rendered.channel(channel).iter())
+            .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
+        let peak = 20.0 * peak.log10();
+        table.push_str(&format!(
+            "{name:10} {lufs:7.2} LUFS ({:+.2} from {target:.2})  peak {peak:6.2} dBFS\n",
+            lufs - target
+        ));
+        if (lufs - target).abs() > ORGAN_TOLERANCE_DB || peak > ORGAN_PEAK_DBFS {
+            outliers.push(name);
+        }
+    }
+    println!("{table}");
+    assert!(
+        outliers.is_empty(),
+        "more than {ORGAN_TOLERANCE_DB} LU from the target or above {ORGAN_PEAK_DBFS} dBFS: \
+         {outliers:?}\n{table}"
+    );
+}

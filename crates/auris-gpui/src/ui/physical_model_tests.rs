@@ -213,6 +213,7 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
     // have the picture that suits them instead.
     for (id, analysis) in [
         ("auris.physical.clarinet", false),
+        ("auris.physical.saxophone", false),
         ("auris.physical.bass", false),
         ("auris.physical.violin", false),
         ("auris.physical.bell", false),
@@ -221,12 +222,17 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
         ("auris.physical.tin_whistle", false),
         ("auris.physical.brass", false),
         ("auris.physical.harp", false),
+        ("auris.physical.koto", false),
         ("auris.physical.timpani", false),
+        ("auris.physical.electric_piano", false),
+        ("auris.physical.organ", true),
         ("auris.physical.choir", true),
         ("auris.synth.drumkit", true),
+        ("auris.synth.percussion", true),
         ("auris.synth.fm2", true),
         ("auris.synth.chiptune", true),
         ("auris.synth.supersaw", true),
+        ("auris.synth.wavetable", true),
         ("auris.synth.kick_bass", true),
         ("auris.synth.edm_kit", true),
     ] {
@@ -584,11 +590,14 @@ fn each_body_is_drawn_as_the_thing_it_is(cx: &mut gpui::TestAppContext) {
     let (app, cx) = harness::open(cx);
     for (id, geometry) in [
         ("auris.physical.mallet", MotionGeometry::Bar),
+        ("auris.physical.electric_piano", MotionGeometry::Bar),
         ("auris.physical.bell", MotionGeometry::Shell),
         ("auris.physical.clarinet", MotionGeometry::Bore),
+        ("auris.physical.saxophone", MotionGeometry::Bore),
         ("auris.physical.tin_whistle", MotionGeometry::Bore),
         ("auris.physical.brass", MotionGeometry::Bore),
         ("auris.physical.harp", MotionGeometry::String),
+        ("auris.physical.koto", MotionGeometry::String),
         ("auris.physical.timpani", MotionGeometry::Membrane),
         ("auris.physical.choir", MotionGeometry::Tract),
         ("auris.physical.bass", MotionGeometry::String),

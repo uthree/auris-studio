@@ -15,10 +15,15 @@
 //! `auris-dsp` for its formants). The split is the point: adding an instrument means writing a
 //! `process`, not another voice manager. [`DrumKit`] combines distinct percussion voices in one
 //! instrument with struck membrane and metal-plate modes, shared hat choking and optional
-//! mechanical observation. [`SynthPack`] registers every instrument with a
+//! mechanical observation. [`AuxPercussion`] is the kit of everything else that is struck or
+//! shaken — cajon, hand drums, shakers, jingles, wood, bells and triangle — each pad from its own
+//! mechanics. [`SynthPack`] registers every instrument with a
 //! [`PluginRegistry`](auris_core::PluginRegistry).
 //! [`Analog`] is the subtractive synthesiser — a detuned unison stack, sub oscillator and noise
 //! through a resonant low-pass — registered once per [`AnalogPatch`], SuperSaw among them.
+//! [`Wavetable`] is the modern counterpart — morphing band-limited wavetables, sync, folding and
+//! four-operator FM in one voice — registered once per [`WavetablePatch`], an electric piano among
+//! them.
 //! [`ElectroKit`] is the electronic drum machine — every pad a formula of swept sines, noise and
 //! square-wave metal — registered once per [`ElectroStyle`], and [`BoomBass`] plays the same kick
 //! from the keyboard as the trap "808", the club kick bass and a plain sub, one per [`BoomPatch`].
@@ -30,6 +35,9 @@
 //! category and a seed.
 //! [`Choir`] adds a stereo, wordless vocal ensemble: self-oscillating two-mass vocal folds
 //! coupled to physical vocal-tract waveguides, played with ordinary polyphonic MIDI notes.
+//! [`Organ`] is the organs and free reeds — a tonewheel organ, a flue pipe organ, a musette
+//! accordion and a harmonica — as banks of band-limited partials and closed-form reed series
+//! behind one stereo shell.
 //!
 //! # Realtime behaviour
 //!
@@ -66,15 +74,18 @@ pub mod fm2;
 pub mod level_reference;
 pub mod lfo;
 pub mod noisedrum;
+pub mod organ;
 pub mod oscillator;
 pub mod pack;
 pub mod params;
+pub mod percussion;
 pub mod physical;
 pub mod render;
 pub mod resonators;
 pub mod sfx;
 pub mod vocal;
 pub mod voice;
+pub mod wavetable;
 
 mod lungs;
 mod observe;
@@ -100,23 +111,29 @@ pub use drumkit::DrumKit;
 pub use electro::{ElectroKit, ElectroStyle, electro_drum_map};
 pub use fm2::Fm2;
 pub use noisedrum::NoiseDrum;
+pub use organ::Organ;
 pub use oscillator::{Oscillator, Waveform};
 pub use pack::SynthPack;
 pub use params::ParamBank;
+pub use percussion::AuxPercussion;
 pub use physical::{Model, Physical, Quality};
 pub use render::{SegmentRenderer, render_segments, spread_to_all_channels};
 pub use resonators::{
-    BodyKind, BodyResonance, PlateReverb, RotarySpeaker, SpringReverb, SympatheticStrings,
-    TapeEcho, TubeStage, Tuning,
+    BodyKind, BodyResonance, CabinetKind, GuitarCabinet, PlateReverb, RotarySpeaker, SpringReverb,
+    SympatheticStrings, TapeEcho, TubeStage, Tuning,
 };
 pub use sfx::{Sfx, SfxCategory};
 pub use vocal::Vocal;
 pub use voice::{MAX_VOICES, VoiceAllocator, VoiceAssignment, VoiceMask, VoiceSlot, VoiceState};
+pub use wavetable::{Wavetable, WavetablePatch};
 
 /// Whether `id` is one of this crate's drum machines, whose keys choose sounds rather than
 /// pitches.
 pub fn is_drum_kit(id: &str) -> bool {
-    id == DrumKit::ID || id == NoiseDrum::ID || ElectroStyle::from_id(id).is_some()
+    id == DrumKit::ID
+        || id == AuxPercussion::ID
+        || id == NoiseDrum::ID
+        || ElectroStyle::from_id(id).is_some()
 }
 
 /// The map a drum track playing one of this crate's kits starts with, or `None` for an
@@ -133,6 +150,18 @@ pub fn authored_drum_map(id: &str) -> Option<auris_core::DrumMap> {
             (DrumRole::OpenHat, 46),
             (DrumRole::Crash, 49),
             (DrumRole::Tom, 47),
+        ]));
+    }
+    if id == AuxPercussion::ID {
+        // An unplugged groove: cajon under the hands, shaker for the time, tambourine for the
+        // open hat, the open triangle for the accent and the open conga for the fills.
+        return Some(DrumMap::from_voices([
+            (DrumRole::Kick, 36),
+            (DrumRole::Snare, 38),
+            (DrumRole::ClosedHat, 82),
+            (DrumRole::OpenHat, 54),
+            (DrumRole::Crash, 81),
+            (DrumRole::Tom, 63),
         ]));
     }
     ElectroStyle::from_id(id).map(|_| electro_drum_map())

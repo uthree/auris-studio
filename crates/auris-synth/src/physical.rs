@@ -13,11 +13,14 @@
 //! |---|---|---|
 //! | Piano, Hammered Strings | stiff strings in bridge-coupled unisons, on a soundboard | a felt or wooden hammer, solved against the string it strikes |
 //! | Guitar, Electric Guitar, Bass, Harp | a string in two polarisations, on a body or under a pickup | a finger or a pick, let go; on a bass, a thumb thrown at the string and the frets it comes down on |
+//! | Folk Strings | a koto, a shamisen on its drum, or a ukulele's nylon, in two polarisations | a tsume, a bachi or a fingertip, and the shamisen's sawari ridge solved against the string |
 //! | Strings | a travelling-wave string per player, on the body of its register | a bow: stick, slip, and the hysteresis between them |
 //! | Mallet | a tuned bar over a resonator tube | a yarn or rubber mallet's Hertzian contact |
+//! | Electric Piano | a tine under a tonebar, a weighted reed, or a pinned string, heard through its pickup | a rubber or felt tip's Hertzian contact, or a tangent |
 //! | Bell | the paired modes of a shell | a clapper or a hammer |
 //! | Timpani | a head whose modes the kettle's air brings to a fifth, an octave and a tenth | a felt stick, once or in a roll |
 //! | Reeds | an air column closed at the reed, or a cone: a cylinder with its missing tip beside it | the reed as a pressure-controlled valve |
+//! | Saxophone | a wide cone of brass, the mouthpiece standing in for its missing apex | one cane reed rolling shut along a curved facing |
 //! | Whistles, flutes | an air column open at both ends | a jet across the window, delayed by its own flight |
 //! | Brass | a tube whose flare makes its resonances a harmonic series | the lips as a valve the breath pushes open, the wave steepening on its way to the bell |
 //!
@@ -54,7 +57,9 @@ mod bowed;
 mod brass;
 #[cfg(feature = "physical-calibration")]
 mod coupled;
+mod epiano;
 mod flutes;
+mod folk;
 mod hammer;
 mod kettle;
 mod keywork;
@@ -65,6 +70,7 @@ mod piano_table;
 mod plucked;
 mod reeds;
 pub(crate) mod rotors;
+mod sax;
 mod slap;
 mod squeak;
 mod stretch;
@@ -95,9 +101,9 @@ pub(crate) const TICK: usize = 32;
 /// | Model | Draft | Standard | High |
 /// |---|---|---|---|
 /// | Piano, Hammered Strings | half the partials | every partial that can be heard | partials up to the band edge |
-/// | Guitar, Electric Guitar, Bass | half the partials | as the piano | as the piano |
+/// | Guitar, Electric Guitar, Bass, Folk Strings | half the partials | as the piano | as the piano |
 /// | Mallet, Bell | the lowest modes | every mode | as Standard |
-/// | Strings, Reeds, Whistles | the loop at the host rate | the loop at twice the host rate | as Standard |
+/// | Strings, Reeds, Saxophone, Whistles | the loop at the host rate | the loop at twice the host rate | as Standard |
 ///
 /// The bow, the reed and the jet are discontinuous: a string lets go of the bow in a single
 /// sample. Solved at the host rate, what that puts above the band edge folds back onto it as a
@@ -163,6 +169,8 @@ pub enum Model {
     Bell,
     /// Reed woodwinds: a clarinet's cylinder and the cones of the oboe, cor anglais and bassoon.
     Clarinet,
+    /// Saxophones: alto, tenor, soprano and baritone, a single reed on a wide cone of brass.
+    Saxophone,
     /// Whistles and flutes: an air jet across the open end of a pipe — a tin whistle, a
     /// concert flute and a piccolo.
     TinWhistle,
@@ -172,22 +180,30 @@ pub enum Model {
     Harp,
     /// Timpani: a head over a kettle of air, struck with felt.
     Timpani,
+    /// Electric pianos: struck tines, struck reeds and a clavinet's strings, each through the
+    /// pickup that makes its sound.
+    ElectricPiano,
+    /// Japanese and folk plucked strings: a koto, a shamisen with its buzzing nut, a ukulele.
+    Koto,
 }
 
 impl Model {
     /// Every physical instrument, ordered by how it is set going.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Piano,
+        Self::ElectricPiano,
         Self::HammeredDulcimer,
         Self::Guitar,
         Self::ElectricGuitar,
         Self::Bass,
         Self::Harp,
+        Self::Koto,
         Self::Violin,
         Self::Mallet,
         Self::Bell,
         Self::Timpani,
         Self::Clarinet,
+        Self::Saxophone,
         Self::TinWhistle,
         Self::Brass,
     ];
@@ -204,10 +220,13 @@ impl Model {
             Self::Mallet => "auris.physical.mallet",
             Self::Bell => "auris.physical.bell",
             Self::Clarinet => "auris.physical.clarinet",
+            Self::Saxophone => "auris.physical.saxophone",
             Self::TinWhistle => "auris.physical.tin_whistle",
             Self::Brass => "auris.physical.brass",
             Self::Harp => "auris.physical.harp",
             Self::Timpani => "auris.physical.timpani",
+            Self::ElectricPiano => "auris.physical.electric_piano",
+            Self::Koto => "auris.physical.koto",
         }
     }
 
@@ -217,7 +236,7 @@ impl Model {
     pub const fn has_dampers(self) -> bool {
         matches!(
             self,
-            Self::Piano | Self::HammeredDulcimer | Self::Mallet | Self::Bell
+            Self::Piano | Self::ElectricPiano | Self::HammeredDulcimer | Self::Mallet | Self::Bell
         )
     }
 
@@ -238,10 +257,13 @@ impl Model {
             Self::Mallet => "Physical Mallet",
             Self::Bell => "Physical Bell",
             Self::Clarinet => "Physical Reeds",
+            Self::Saxophone => "Physical Saxophone",
             Self::TinWhistle => "Physical Whistles",
             Self::Brass => "Physical Brass",
             Self::Harp => "Physical Harp",
             Self::Timpani => "Physical Timpani",
+            Self::ElectricPiano => "Physical Electric Piano",
+            Self::Koto => "Physical Folk Strings",
         }
     }
 
@@ -262,12 +284,19 @@ impl Model {
             Self::Clarinet => {
                 "Clarinet, oboe, cor anglais, bassoon: a reed valve on a cylinder or a cone of air"
             }
+            Self::Saxophone => {
+                "Alto, tenor, soprano, baritone: a single reed rolling shut on a wide cone of brass"
+            }
             Self::TinWhistle => "Tin whistle, flute, piccolo: an air jet across an open pipe",
             Self::Brass => "Trumpet, horn, trombone and tuba: buzzing lips into a flared tube",
             Self::Harp => "A concert harp: a gut string for every note, plucked by the fingertips",
             Self::Timpani => {
                 "Timpani, kettledrums: a head over a kettle of air, felt sticks, rolls"
             }
+            Self::ElectricPiano => {
+                "Tine and reed electric pianos and a clavinet: struck steel, heard by its pickup"
+            }
+            Self::Koto => "Koto, shamisen, ukulele: tsume, bachi and fingertip, and sawari's buzz",
         }
     }
 
@@ -287,6 +316,7 @@ impl Model {
             Self::Mallet => StereoImage::new(64.5, 31.5, 0.6),
             Self::Bell => StereoImage::new(72.0, 18.0, 0.4),
             Self::Clarinet => StereoImage::new(70.0, 22.0, 0.25),
+            Self::Saxophone => StereoImage::new(62.0, 22.0, 0.22),
             Self::TinWhistle => StereoImage::new(86.0, 12.0, 0.25),
             // The brass sit behind the woodwinds, the tubas and trombones right of centre and
             // the trumpets further.
@@ -295,6 +325,8 @@ impl Model {
             Self::Harp => StereoImage::new(64.0, 34.0, 0.45),
             // The drums stand in a curve at the back, the largest at the timpanist's left.
             Self::Timpani => StereoImage::new(48.0, 12.0, 0.3),
+            Self::ElectricPiano => StereoImage::new(64.5, 36.0, 0.45),
+            Self::Koto => StereoImage::new(64.0, 26.0, 0.28),
         }
     }
 
@@ -309,6 +341,7 @@ impl Model {
         match self {
             Self::Violin => 7.0,
             Self::Clarinet => 19.0,
+            Self::Saxophone => 15.0,
             _ => 12.0,
         }
     }
@@ -317,17 +350,19 @@ impl Model {
     pub const fn is_sustained(self) -> bool {
         matches!(
             self,
-            Self::Violin | Self::Clarinet | Self::TinWhistle | Self::Brass
+            Self::Violin | Self::Clarinet | Self::Saxophone | Self::TinWhistle | Self::Brass
         )
     }
 
     /// What a frontend draws this instrument's bodies as.
     pub const fn geometry(self) -> MotionGeometry {
         match self {
-            Self::Mallet => MotionGeometry::Bar,
+            Self::Mallet | Self::ElectricPiano => MotionGeometry::Bar,
             Self::Timpani => MotionGeometry::Membrane,
             Self::Bell => MotionGeometry::Shell,
-            Self::Clarinet | Self::TinWhistle | Self::Brass => MotionGeometry::Bore,
+            Self::Clarinet | Self::Saxophone | Self::TinWhistle | Self::Brass => {
+                MotionGeometry::Bore
+            }
             _ => MotionGeometry::String,
         }
     }
@@ -337,10 +372,10 @@ impl Model {
         match self {
             Self::Piano => 32,
             Self::HammeredDulcimer | Self::Mallet | Self::Bell => 24,
-            Self::Guitar | Self::ElectricGuitar | Self::Violin => 16,
-            Self::Harp => 24,
+            Self::Guitar | Self::ElectricGuitar | Self::Violin | Self::Koto => 16,
+            Self::Harp | Self::ElectricPiano => 24,
             Self::Timpani => 8,
-            Self::Bass | Self::Clarinet | Self::TinWhistle | Self::Brass => 12,
+            Self::Bass | Self::Clarinet | Self::Saxophone | Self::TinWhistle | Self::Brass => 12,
         }
     }
 
@@ -352,9 +387,12 @@ impl Model {
             }
             Self::Violin => Box::new(bowed::Bowed::new()),
             Self::Mallet => Box::new(bars::Bars::new()),
+            Self::ElectricPiano => Box::new(epiano::ElectricPianos::new()),
             Self::Bell => Box::new(bells::Bells::new()),
             Self::Timpani => Box::new(kettle::Kettle::new()),
+            Self::Koto => Box::new(folk::Folk::new()),
             Self::Clarinet => Box::new(reeds::Reeds::new()),
+            Self::Saxophone => Box::new(sax::Saxophones::new()),
             Self::TinWhistle => Box::new(flutes::Flutes::new()),
             Self::Brass => Box::new(brass::Brass::new()),
         }
@@ -375,9 +413,12 @@ impl Model {
             }
             Self::Violin => bowed::descriptors(),
             Self::Mallet => bars::descriptors(),
+            Self::ElectricPiano => epiano::descriptors(),
             Self::Bell => bells::descriptors(),
             Self::Timpani => kettle::descriptors(),
+            Self::Koto => folk::descriptors(),
             Self::Clarinet => reeds::descriptors(),
+            Self::Saxophone => sax::descriptors(),
             Self::TinWhistle => flutes::descriptors(),
             Self::Brass => brass::descriptors(),
         }
@@ -404,10 +445,13 @@ impl Model {
             Self::Mallet => 0.634,
             Self::Bell => 0.329,
             Self::Clarinet => 2.481,
+            Self::Saxophone => 0.443,
             Self::TinWhistle => 2.903,
             Self::Brass => 1.294,
             Self::Harp => 0.718,
             Self::Timpani => 0.473,
+            Self::ElectricPiano => 0.564,
+            Self::Koto => 1.058,
         }
     }
 }

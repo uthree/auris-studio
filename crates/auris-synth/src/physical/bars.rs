@@ -273,7 +273,7 @@ impl Strike {
 
 /// Shape of bending mode `index` of a beam at `x` along it, from zero to one, scaled to about
 /// one at its largest. Free at both ends, or clamped at zero and free at one.
-fn mode_shape(index: usize, x: f32, clamped: bool) -> f32 {
+pub(super) fn mode_shape(index: usize, x: f32, clamped: bool) -> f32 {
     // Wavenumber times length, and the ratio of the two families of terms.
     let beta = match (clamped, index) {
         (false, 0) => 4.730_04,

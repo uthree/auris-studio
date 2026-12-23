@@ -221,7 +221,7 @@ const EAR_WIDTH: f32 = 0.12;
 const TIP_SHARE: f32 = 0.4;
 
 /// Input admittance of a tube, against its own, from what comes back of a wave sent into it.
-fn admittance(reflected: (f32, f32)) -> (f32, f32) {
+pub(super) fn admittance(reflected: (f32, f32)) -> (f32, f32) {
     let (re, im) = reflected;
     let (top_re, top_im) = (1.0 - re, -im);
     let (bottom_re, bottom_im) = (1.0 + re, im);

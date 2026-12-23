@@ -135,10 +135,12 @@ impl Gesture {
             "auris.physical.guitar"
             | "auris.physical.electric_guitar"
             | "auris.physical.bass"
-            | "auris.physical.harp" => Self::Pluck,
-            "auris.physical.piano" => Self::Key,
+            | "auris.physical.harp"
+            | "auris.physical.koto" => Self::Pluck,
+            "auris.physical.piano" | "auris.physical.electric_piano" => Self::Key,
             "auris.physical.violin"
             | "auris.physical.clarinet"
+            | "auris.physical.saxophone"
             | "auris.physical.tin_whistle"
             | "auris.physical.brass"
             | "auris.physical.choir" => Self::Sustain,
@@ -1429,7 +1431,7 @@ fn tract_areas(voice: Option<&MotionVoice>) -> [f32; 8] {
 }
 
 fn is_drum_model(id: &str) -> bool {
-    id == "auris.synth.drumkit"
+    matches!(id, "auris.synth.drumkit" | "auris.synth.percussion")
 }
 
 /// Whether `id` is played by pad rather than by note: the modelled kit or an electronic one.
@@ -1442,11 +1444,14 @@ fn resting_geometry(id: &str, observed: MotionGeometry) -> MotionGeometry {
     match id {
         "auris.physical.bell" => MotionGeometry::Shell,
         "auris.physical.mallet" => MotionGeometry::Bar,
-        "auris.physical.clarinet" | "auris.physical.tin_whistle" | "auris.physical.brass" => {
-            MotionGeometry::Bore
-        }
+        "auris.physical.clarinet"
+        | "auris.physical.saxophone"
+        | "auris.physical.tin_whistle"
+        | "auris.physical.brass" => MotionGeometry::Bore,
         "auris.physical.choir" => MotionGeometry::Tract,
-        "auris.synth.drumkit" | "auris.physical.timpani" => MotionGeometry::Membrane,
+        "auris.synth.drumkit" | "auris.synth.percussion" | "auris.physical.timpani" => {
+            MotionGeometry::Membrane
+        }
         id if is_oscillator_model(id) => MotionGeometry::Oscillator,
         id if id.starts_with("auris.physical.") => MotionGeometry::String,
         _ => observed,

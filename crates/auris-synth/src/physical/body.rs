@@ -1402,6 +1402,180 @@ pub(crate) const DULCIMER: BodySpec = BodySpec {
     reference: (150.0, 4_000.0),
 };
 
+/// A thirteen-string koto: a hundred and eighty centimetres of paulownia hollowed into a long
+/// arch. The air in it and the bending of the board along its length are low and well apart,
+/// and paulownia is light and loses little, so its many upper modes carry a pick's edge out to
+/// nearly five kilohertz.
+///
+/// The frequencies are chosen for a body of that size, not measured on one.
+pub(crate) const KOTO: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 96.0,
+            q: 9.0,
+            db: 2.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 182.0,
+            q: 13.0,
+            db: 4.0,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 315.0,
+            q: 15.0,
+            db: 3.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 520.0,
+            q: 18.0,
+            db: 1.5,
+            lean: 0.25,
+        },
+    ],
+    crowd: Crowd {
+        span: (640.0, 6_200.0),
+        spacing: (38.0, 96.0),
+        q: (26.0, 40.0),
+        lean: 0.6,
+        seed: 0x0C07_0013,
+        variation: 0.8,
+    },
+    tilt: &[
+        (60.0, -14.0),
+        (92.0, -1.0),
+        (190.0, 0.5),
+        (520.0, 0.0),
+        (1_200.0, -1.0),
+        (2_600.0, 0.5),
+        (4_800.0, -2.0),
+        (7_000.0, -12.0),
+        (10_000.0, -20.0),
+    ],
+    direct_db: -6.0,
+    direct_span: (150.0, 3_200.0),
+    floor_hz: 78.0,
+    ceiling_hz: 7_500.0,
+    reference: (120.0, 4_000.0),
+};
+
+/// A shamisen's *dou*: a square frame with skin stretched over both faces.
+///
+/// It is a drum that a string happens to stand on. The skin's modes are few, broad and spread
+/// far apart, because a light membrane hands its energy to the air at once, and there is no
+/// wooden plate to fill in between them; that is the bark of it.
+pub(crate) const SHAMISEN: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 215.0,
+            q: 7.0,
+            db: 3.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 375.0,
+            q: 9.0,
+            db: 5.0,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 590.0,
+            q: 10.0,
+            db: 5.0,
+            lean: -0.15,
+        },
+        Signature {
+            hz: 1_180.0,
+            q: 8.0,
+            db: 4.0,
+            lean: 0.2,
+        },
+        Signature {
+            hz: 2_150.0,
+            q: 7.0,
+            db: 3.0,
+            lean: -0.25,
+        },
+    ],
+    crowd: Crowd {
+        span: (2_600.0, 7_000.0),
+        spacing: (210.0, 420.0),
+        q: (9.0, 13.0),
+        lean: 0.45,
+        seed: 0x05A3_15E2,
+        variation: 0.6,
+    },
+    tilt: &[
+        (110.0, -14.0),
+        (210.0, 0.0),
+        (600.0, 0.5),
+        (2_200.0, 0.0),
+        (4_200.0, -2.0),
+        (6_500.0, -9.0),
+        (10_000.0, -20.0),
+    ],
+    direct_db: -8.0,
+    direct_span: (240.0, 3_600.0),
+    floor_hz: 150.0,
+    ceiling_hz: 7_800.0,
+    reference: (200.0, 3_500.0),
+};
+
+/// A ukulele: a koa or mahogany box so small that its air resonates where a guitar's top plate
+/// does, warm through the middle and with little to say above three or four kilohertz.
+pub(crate) const UKULELE: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 178.0,
+            q: 11.0,
+            db: 3.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 345.0,
+            q: 14.0,
+            db: 5.0,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 480.0,
+            q: 18.0,
+            db: 1.0,
+            lean: -0.3,
+        },
+        Signature {
+            hz: 620.0,
+            q: 20.0,
+            db: 0.5,
+            lean: 0.3,
+        },
+    ],
+    crowd: Crowd {
+        span: (720.0, 5_200.0),
+        spacing: (55.0, 130.0),
+        q: (24.0, 34.0),
+        lean: 0.6,
+        seed: 0x0A1A_0808,
+        variation: 0.6,
+    },
+    tilt: &[
+        (110.0, -14.0),
+        (175.0, -1.0),
+        (350.0, 1.0),
+        (700.0, 0.5),
+        (1_800.0, -1.0),
+        (3_600.0, -6.0),
+        (6_000.0, -16.0),
+    ],
+    direct_db: -6.0,
+    direct_span: (240.0, 1_800.0),
+    floor_hz: 140.0,
+    ceiling_hz: 3_600.0,
+    reference: (170.0, 2_500.0),
+};
+
 /// An open-backed guitar speaker cabinet: the cone on the air in the box, the box's panels,
 /// and the cone breaking up at the top before it stops moving air at all.
 ///
@@ -1536,6 +1710,9 @@ mod tests {
             &CELLO,
             &CONTRABASS,
             &DULCIMER,
+            &KOTO,
+            &SHAMISEN,
+            &UKULELE,
             &CABINET,
         ] {
             for rate in [8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {

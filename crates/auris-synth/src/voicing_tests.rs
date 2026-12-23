@@ -4,7 +4,7 @@ use auris_core::{Instrument, NoteEvent, Parameterized};
 use auris_dsp::{Biquad, BiquadCoefficients};
 
 use crate::test_support::{Rig, goertzel, rms};
-use crate::{Chiptune, Choir, Fm2, Model, Physical, Vocal};
+use crate::{Chiptune, Choir, Fm2, Model, Organ, Physical, Vocal, Wavetable, WavetablePatch};
 
 #[test]
 fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
@@ -12,9 +12,42 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
     // minimum fundamentals are absolute amplitudes, so the synths play at the level they were
     // measured at rather than at today's default, which `loudness_tests` sets.
     type Probe = (Box<dyn Instrument>, u8, bool, f64, f64);
-    let cases: [Probe; 16] = [
+    let cases: [Probe; 25] = [
         // The piano's C6 sits about 9 dB under C4, as measured on a grand.
         (Box::new(Physical::new(Model::Piano)), 84, true, 0.65, 0.012),
+        (
+            {
+                let mut piano = Physical::new(Model::ElectricPiano);
+                piano.set_param_by_key("instrument", 0.0);
+                Box::new(piano)
+            },
+            76,
+            true,
+            0.38,
+            0.060,
+        ),
+        (
+            {
+                let mut piano = Physical::new(Model::ElectricPiano);
+                piano.set_param_by_key("instrument", 1.0);
+                Box::new(piano)
+            },
+            76,
+            true,
+            0.17,
+            0.080,
+        ),
+        (
+            {
+                let mut piano = Physical::new(Model::ElectricPiano);
+                piano.set_param_by_key("instrument", 2.0);
+                Box::new(piano)
+            },
+            76,
+            true,
+            0.47,
+            0.040,
+        ),
         (
             Box::new(Physical::new(Model::HammeredDulcimer)),
             74,
@@ -37,6 +70,7 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             0.044,
         ),
         (Box::new(Physical::new(Model::Harp)), 79, true, 0.26, 0.050),
+        (Box::new(Physical::new(Model::Koto)), 79, true, 0.65, 0.040),
         (
             Box::new(Physical::new(Model::Mallet)),
             79,
@@ -60,6 +94,13 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             0.13,
         ),
         (
+            Box::new(Physical::new(Model::Saxophone)),
+            76,
+            false,
+            0.80,
+            0.030,
+        ),
+        (
             Box::new(Physical::new(Model::TinWhistle)),
             86,
             false,
@@ -74,6 +115,8 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             0.030,
         ),
         (Box::new(Choir::new()), 72, false, 0.35, 0.030),
+        // The tonewheel organ's upper drawbars and mixture, which is all of its top.
+        (Box::new(Organ::new()), 72, false, 0.32, 0.040),
         (
             {
                 let mut synth = Chiptune::new();
@@ -111,6 +154,27 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             0.078,
         ),
         (Box::new(Vocal::new()), 81, false, 0.48, 0.028),
+        (
+            Box::new(Wavetable::new(WavetablePatch::FmEp)),
+            84,
+            true,
+            0.32,
+            0.10,
+        ),
+        (
+            Box::new(Wavetable::new(WavetablePatch::GlassBell)),
+            84,
+            true,
+            0.77,
+            0.046,
+        ),
+        (
+            Box::new(Wavetable::new(WavetablePatch::FormantLead)),
+            84,
+            false,
+            1.30,
+            0.027,
+        ),
     ];
     let mut failures = Vec::new();
     for (instrument, pitch, attack, ceiling, minimum_fundamental) in cases {

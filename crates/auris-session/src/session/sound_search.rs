@@ -1056,6 +1056,12 @@ impl Session {
                         (auris_synth::Model::TinWhistle, 0) => "Tin Whistle",
                         (auris_synth::Model::TinWhistle, 1) => "Concert Flute",
                         (auris_synth::Model::Violin, 1) => "Solo Violin",
+                        (auris_synth::Model::ElectricPiano, 0) => "Tine Piano",
+                        (auris_synth::Model::ElectricPiano, 1) => "Reed Piano",
+                        (auris_synth::Model::Saxophone, 0) => "Alto Saxophone",
+                        (auris_synth::Model::Saxophone, 1) => "Tenor Saxophone",
+                        (auris_synth::Model::Saxophone, 2) => "Soprano Saxophone",
+                        (auris_synth::Model::Saxophone, 3) => "Baritone Saxophone",
                         _ => label.as_ref(),
                     };
                     let source = if index as f32 == selector.default {

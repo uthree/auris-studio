@@ -28,6 +28,7 @@ const SECONDS: f64 = 10.0;
 fn chord(model: Model, count: usize) -> Vec<u8> {
     let (low, high): (u8, u8) = match model {
         Model::Piano => (33, 96),
+        Model::ElectricPiano => (33, 93),
         Model::HammeredDulcimer => (50, 86),
         Model::Guitar | Model::ElectricGuitar => (40, 84),
         Model::Bass => (28, 55),
@@ -35,10 +36,12 @@ fn chord(model: Model, count: usize) -> Vec<u8> {
         Model::Mallet => (45, 93),
         Model::Bell => (55, 88),
         Model::Clarinet => (50, 86),
+        Model::Saxophone => (49, 80),
         Model::TinWhistle => (72, 96),
         Model::Brass => (52, 82),
         Model::Harp => (36, 96),
         Model::Timpani => (40, 57),
+        Model::Koto => (48, 86),
     };
     (0..count)
         .map(|n| {

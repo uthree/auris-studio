@@ -208,6 +208,7 @@ mod tests {
                 Model::Piano
                 | Model::HammeredDulcimer
                 | Model::Mallet
+                | Model::ElectricPiano
                 | Model::Bell
                 | Model::Timpani => {
                     assert!(
@@ -226,7 +227,7 @@ mod tests {
                     assert!(low < -3.0, "flies back at {low}");
                 }
                 // A reed stands open at rest and is drawn most of the way shut each period.
-                Model::Clarinet => {
+                Model::Clarinet | Model::Saxophone => {
                     assert!(high > 0.7 && high <= 2.0 && low == 0.0, "{low}..{high}");
                 }
                 // Lips are pushed apart by the breath and swing back to touching once a
@@ -234,6 +235,13 @@ mod tests {
                 Model::Brass => assert!(low == 0.0 && high > 0.05, "{low}..{high}"),
                 // A jet swings to both sides of the edge.
                 Model::TinWhistle => assert!(low < -0.3 && high > 0.2, "{low}..{high}"),
+                // The pick's push on the string, or the ridge's: neither can pull.
+                Model::Koto => {
+                    assert!(
+                        low == 0.0 && (0.05..1.6).contains(&high),
+                        "{model:?}: {low}..{high}"
+                    );
+                }
                 // A finger lets go and is gone.
                 Model::Guitar | Model::ElectricGuitar | Model::Bass | Model::Harp => {
                     assert_eq!((low, high), (0.0, 0.0), "{model:?}");
@@ -244,6 +252,7 @@ mod tests {
                 | Model::HammeredDulcimer
                 | Model::Guitar
                 | Model::Harp
+                | Model::Koto
                 | Model::Violin => {
                     assert!(
                         (0.002..0.1).contains(&body),
@@ -258,7 +267,7 @@ mod tests {
 
     #[test]
     fn the_reeds_and_whistles_publish_their_bores_with_a_node_at_the_open_end() {
-        for model in [Model::Clarinet, Model::TinWhistle] {
+        for model in [Model::Clarinet, Model::Saxophone, Model::TinWhistle] {
             // A standing wave passes through nothing twice a period, and a picture taken
             // then says little: the one with the most in it of a few taken in a row.
             let mut rig = Rig::new(Box::new(Physical::new(model)), 48_000.0, 256, 2);

@@ -33,24 +33,51 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
     // The voices General MIDI has no model for still have a nearest family: a choir and a
     // "synth voice" are ensembles of the human throat, and a square lead is what the chiptune
     // voice is. A sawtooth lead is deliberately *not* here — see the timbre test below.
-    if let Some(id) = match patch {
-        52..=53 => Some(auris_synth::Choir::ID),
-        54 => Some(auris_synth::Vocal::ID),
-        80 => Some(auris_synth::Chiptune::ID),
+    if let Some((id, params)) = match patch {
+        16 => Some((auris_synth::Organ::ID, &[][..])),
+        17 => Some((
+            auris_synth::Organ::ID,
+            &[
+                ("percussion", 2.0),
+                ("upper_drawbars", 0.25),
+                ("mixture", 0.1),
+            ][..],
+        )),
+        18 => Some((
+            auris_synth::Organ::ID,
+            &[("drive", 0.65), ("mixture", 0.55)][..],
+        )),
+        19 => Some((auris_synth::Organ::ID, &[("instrument", 1.0)][..])),
+        20 => Some((
+            auris_synth::Organ::ID,
+            &[("instrument", 2.0), ("chorus", 0.08)][..],
+        )),
+        21 | 23 => Some((auris_synth::Organ::ID, &[("instrument", 2.0)][..])),
+        22 => Some((auris_synth::Organ::ID, &[("instrument", 3.0)][..])),
+        52..=53 => Some((auris_synth::Choir::ID, &[][..])),
+        54 => Some((auris_synth::Vocal::ID, &[][..])),
+        80 => Some((auris_synth::Chiptune::ID, &[][..])),
         _ => None,
     } {
-        return Some((id, PluginState::empty()));
+        let mut state = PluginState::empty();
+        for (key, value) in params {
+            state.params.insert((*key).into(), *value);
+        }
+        return Some((id, state));
     }
     let (model, params): (Model, &[(&str, f32)]) = match patch {
         0 | 2 => (Model::Piano, &[]),
         1 => (Model::Piano, &[("hardness", 0.68)]),
         // A honky-tonk is a piano nobody has tuned: its unisons are cents apart.
         3 => (Model::Piano, &[("detune", 7.0), ("hardness", 0.6)]),
-        // Harpsichord and clavinet: a hard, bright attack on strings that do not ring long.
-        6..=7 => (
+        // Tine and reed electric pianos, and the clavinet's tangent-pinned strings.
+        4 => (Model::ElectricPiano, &[("instrument", 0.0)]),
+        5 => (Model::ElectricPiano, &[("instrument", 1.0)]),
+        6 => (
             Model::Piano,
             &[("hardness", 0.9), ("decay", 3.0), ("sympathetic", 0.0)],
         ),
+        7 => (Model::ElectricPiano, &[("instrument", 2.0)]),
         // Celesta and glockenspiel are steel bars; a music box and a kalimba are tongues of
         // metal held at one end, which is the tine.
         8 => (
@@ -159,6 +186,10 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
             &[("players", 4.0), ("bow_pressure", 0.4), ("release", 0.5)],
         ),
         71 => (Model::Clarinet, &[]),
+        64 => (Model::Saxophone, &[("instrument", 2.0)]),
+        65 => (Model::Saxophone, &[]),
+        66 => (Model::Saxophone, &[("instrument", 1.0)]),
+        67 => (Model::Saxophone, &[("instrument", 3.0)]),
         68 => (Model::Clarinet, &[("instrument", 1.0)]),
         69 => (Model::Clarinet, &[("instrument", 2.0)]),
         70 => (Model::Clarinet, &[("instrument", 3.0)]),
@@ -179,6 +210,8 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
         57 => (Model::Brass, &[("instrument", 2.0)]),
         58 => (Model::Brass, &[("instrument", 3.0)]),
         60 => (Model::Brass, &[("instrument", 1.0)]),
+        106 => (Model::Koto, &[("instrument", 1.0)]),
+        107 => (Model::Koto, &[]),
         _ => return None,
     };
     let mut state = PluginState::empty();
@@ -203,9 +236,11 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
 /// without a program rather than with a claim nobody made.
 pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
     (Model::Piano.id(), 0),
+    (Model::ElectricPiano.id(), 4),
     (Model::Mallet.id(), 12),
     (Model::Bell.id(), 14),
     (Model::HammeredDulcimer.id(), 15),
+    (auris_synth::Organ::ID, 16),
     (Model::Guitar.id(), 25),
     (Model::ElectricGuitar.id(), 27),
     (Model::Bass.id(), 33),
@@ -215,9 +250,11 @@ pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
     (auris_synth::Choir::ID, 52),
     (auris_synth::Vocal::ID, 54),
     (Model::Brass.id(), 61),
+    (Model::Saxophone.id(), 65),
     (Model::Clarinet.id(), 71),
     (Model::TinWhistle.id(), 78),
     (auris_synth::Chiptune::ID, 80),
+    (Model::Koto.id(), 107),
 ];
 
 impl Session {
@@ -269,9 +306,7 @@ mod tests {
 
     #[test]
     fn distinct_gm_timbres_are_not_replaced_by_unrelated_physical_models() {
-        for patch in [
-            4, 5, 29, 30, 38, 39, 50, 51, 62, 65, 75, 79, 81, 84, 88, 94, 98,
-        ] {
+        for patch in [29, 30, 38, 39, 50, 51, 62, 75, 79, 81, 84, 88, 94, 98] {
             assert!(
                 native_sound(0, patch).is_none(),
                 "{} needs its GM sound",
@@ -393,6 +428,10 @@ mod tests {
         for (patch, id) in [
             (71, Model::Clarinet.id()),
             (15, Model::HammeredDulcimer.id()),
+            (16, auris_synth::Organ::ID),
+            (19, auris_synth::Organ::ID),
+            (21, auris_synth::Organ::ID),
+            (22, auris_synth::Organ::ID),
             (78, Model::TinWhistle.id()),
             (56, Model::Brass.id()),
             (60, Model::Brass.id()),
@@ -400,6 +439,8 @@ mod tests {
             (47, Model::Timpani.id()),
             (68, Model::Clarinet.id()),
             (70, Model::Clarinet.id()),
+            (65, Model::Saxophone.id()),
+            (66, Model::Saxophone.id()),
             (73, Model::TinWhistle.id()),
         ] {
             let track = session.add_default_instrument_track("Part").unwrap();

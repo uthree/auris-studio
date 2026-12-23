@@ -20,6 +20,7 @@ fn on(frame: u32, pitch: u8) -> NoteEvent {
 fn range(model: Model) -> (u8, u8) {
     match model {
         Model::Piano => (36, 96),
+        Model::ElectricPiano => (40, 88),
         Model::HammeredDulcimer => (55, 81),
         Model::Guitar | Model::ElectricGuitar => (45, 79),
         Model::Bass => (31, 60),
@@ -27,10 +28,12 @@ fn range(model: Model) -> (u8, u8) {
         Model::Mallet => (45, 84),
         Model::Bell => (60, 84),
         Model::Clarinet => (55, 86),
+        Model::Saxophone => (49, 80),
         Model::TinWhistle => (76, 93),
         Model::Brass => (55, 82),
         Model::Harp => (36, 91),
         Model::Timpani => (40, 55),
+        Model::Koto => (50, 84),
     }
 }
 
@@ -69,8 +72,10 @@ fn every_note_sits_where_its_instrument_puts_it_at_every_width() {
                 // a single note a little off its seat; a pipe or a bar has no body to do it.
                 let tolerance = match model {
                     Model::Mallet
+                    | Model::ElectricPiano
                     | Model::Timpani
                     | Model::Clarinet
+                    | Model::Saxophone
                     | Model::TinWhistle
                     | Model::Brass
                     | Model::ElectricGuitar => 0.01,

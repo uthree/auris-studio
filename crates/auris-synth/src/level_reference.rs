@@ -65,6 +65,7 @@ pub fn register(id: &str) -> u8 {
         | "auris.synth.house_bass"
         | "auris.synth.growl_bass"
         | "auris.synth.reese_bass"
+        | "auris.synth.modern_bass"
         | "auris.synth.boom_bass"
         | "auris.synth.kick_bass"
         | "auris.synth.sub_bass" => 36,
