@@ -28,7 +28,7 @@ use auris_agent::workshop::{
 };
 use auris_i18n::{Key, Language};
 use auris_session::prelude::*;
-use auris_session::workshop::{Feedback, Store};
+use auris_session::workshop::{Document, Feedback, ModelChoice, Store};
 use auris_session::{AgentPreferences, ExternalAgentApp, ReasoningEffort, SongIdea, WorkshopDraft};
 use gpui::{
     AnyElement, Bounds, Context, Entity, Hsla, IntoElement, MouseButton, MouseDownEvent, Pixels,
@@ -72,6 +72,20 @@ fn title_of(label: &str) -> String {
 /// inside a vertical scroll viewport without shrinking or overlapping sibling blocks.
 fn transcript_width(body: Pixels, inset: Pixels) -> Pixels {
     (body - inset * 2.0).max(px(0.0)).min(COLUMN_WIDTH)
+}
+
+/// Look up API credentials only through a locally discovered route.
+fn matching_api_model<'a>(
+    models: &'a [ModelOption],
+    choice: &ModelChoice,
+) -> Option<&'a ModelOption> {
+    models.iter().find(|m| {
+        m.name == choice.model
+            && m.connection.as_ref().is_some_and(|route| {
+                route.backend == "rig"
+                    && (choice.provider.is_empty() || choice.provider == route.provider)
+            })
+    })
 }
 
 /// Picks a live fallback model when the remembered model is no longer served by its provider.
@@ -148,6 +162,8 @@ pub(crate) struct WorkshopViewState {
     preferences_loaded: bool,
     /// Models discovered across all installed/configured providers for the dropdown picker.
     pub(crate) models: Vec<ModelOption>,
+    /// Composer CLI remembered for the open conversation.
+    terminal_composer: Option<ExternalAgentApp>,
     /// In-flight background model discovery channel.
     model_receiver: Option<mpsc::Receiver<Result<String, String>>>,
     /// Latest nonfatal model discovery error shown in the composer.
@@ -184,6 +200,7 @@ impl Default for WorkshopViewState {
             preferences: AgentPreferences::default(),
             preferences_loaded: false,
             models: Vec::new(),
+            terminal_composer: None,
             model_receiver: None,
             model_error: None,
             runtime: None,
@@ -207,6 +224,29 @@ impl WorkshopViewState {
         self.snapshot.as_ref().is_some_and(|s| s.planning)
             || self.runners.values().any(|r| !r.finalized)
     }
+
+    fn restore_models(&mut self, doc: &Document, defaults: &AgentPreferences) {
+        self.preferences = defaults.clone();
+        if let Some(choice) = &doc.director_model {
+            self.preferences.backend.clone_from(&choice.backend);
+            self.preferences.model.clone_from(&choice.model);
+            if matches!(choice.backend.as_str(), "" | "rig") {
+                // Reuse only locally configured routes. Older logs have no API dialect.
+                if let Some(model) = matching_api_model(&self.models, choice) {
+                    model.apply_to(&mut self.preferences);
+                } else if !choice.provider.is_empty() && choice.provider != defaults.provider {
+                    self.preferences.provider.clone_from(&choice.provider);
+                    self.preferences.url.clear();
+                    self.preferences.api_key_env.clear();
+                }
+            }
+        }
+        self.terminal_composer = doc.composer_model.as_ref().and_then(|choice| {
+            ExternalAgentApp::subagent_apps()
+                .find(|cli| cli.cli_path_key() == Some(choice.backend.as_str()))
+        });
+    }
+
     /// Returns whether any embedded candidate terminal inside the workshop currently holds focus.
     pub(crate) fn is_candidate_terminal_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         self.active
@@ -426,6 +466,13 @@ impl AurisApp {
         }
         model.apply_to(&mut self.agent_terminal.workshop.preferences);
         let chosen = self.agent_terminal.workshop.preferences.clone();
+        if let Some(runtime) = &self.agent_terminal.workshop.runtime {
+            runtime.send(WorkshopCommand::DirectorModel(ModelChoice {
+                backend: chosen.backend.clone(),
+                provider: chosen.provider.clone(),
+                model: chosen.model.clone(),
+            }));
+        }
         self.settings.agent.backend = chosen.backend;
         self.settings.agent.provider = chosen.provider;
         self.settings.agent.url = chosen.url;
@@ -489,7 +536,7 @@ impl AurisApp {
             "Subagent CLI"
         };
         let paths = self.settings.agent.cli_paths();
-        let selected = self.agent_terminal.selected_cli;
+        let selected = self.selected_workshop_cli();
         let mut menu = ContextMenu::new(at, title);
         for cli in ExternalAgentApp::subagent_apps() {
             let available = is_cli_available(cli, &paths);
@@ -514,7 +561,9 @@ impl AurisApp {
         self.project_chooser = None;
         self.agent_terminal.workshop.active = true;
         if !self.agent_terminal.workshop.busy() {
-            self.agent_terminal.workshop.preferences = self.settings.agent.clone();
+            if self.agent_terminal.workshop.snapshot.is_none() {
+                self.agent_terminal.workshop.preferences = self.settings.agent.clone();
+            }
             self.agent_terminal.workshop.preferences_loaded = true;
             if self.agent_terminal.workshop.models.is_empty()
                 && self.agent_terminal.workshop.model_receiver.is_none()
@@ -590,12 +639,30 @@ impl AurisApp {
             match answer.and_then(|text| parse_model_list(&text)) {
                 Ok(models) => {
                     if !self.agent_terminal.workshop.busy()
+                        && self
+                            .agent_terminal
+                            .workshop
+                            .snapshot
+                            .as_ref()
+                            .is_none_or(|s| s.document.director_model.is_none())
                         && let Some(index) =
                             fallback_model(&models, &self.agent_terminal.workshop.preferences)
                     {
                         models[index].apply_to(&mut self.agent_terminal.workshop.preferences);
                     }
-                    self.agent_terminal.workshop.models = models;
+                    let state = &mut self.agent_terminal.workshop;
+                    if let Some(choice) = state
+                        .snapshot
+                        .as_ref()
+                        .and_then(|s| s.document.director_model.as_ref())
+                        && matches!(choice.backend.as_str(), "" | "rig")
+                        && state.preferences.model == choice.model
+                        && state.preferences.backend == choice.backend
+                        && let Some(model) = matching_api_model(&models, choice)
+                    {
+                        model.apply_to(&mut state.preferences);
+                    }
+                    state.models = models;
                     self.agent_terminal.workshop.model_error = None;
                 }
                 Err(error) => {
@@ -624,6 +691,12 @@ impl AurisApp {
                 self.session.stop_output_preview();
                 self.agent_terminal.workshop.clear_runners(cx);
                 self.agent_terminal.workshop.choice_picks = None;
+            }
+            if switched_thread || self.agent_terminal.workshop.snapshot.is_none() {
+                self.agent_terminal
+                    .workshop
+                    .restore_models(&snapshot.document, &self.settings.agent);
+                self.agent_terminal.workshop.model_error = None;
             }
             self.agent_terminal.workshop.snapshot = Some(snapshot);
         }
@@ -684,6 +757,9 @@ impl AurisApp {
         let id = candidate.id;
         let target_id = format!("workshop-c{id}");
         let cli = self.resolve_workshop_cli();
+        if self.agent_terminal.workshop.terminal_composer.is_none() {
+            self.choose_workshop_composer(cli);
+        }
 
         // Create an isolated headless project owner for this candidate.
         let candidate_app = cx.new(AurisApp::new_workshop_candidate);
@@ -743,7 +819,27 @@ impl AurisApp {
         cx.notify();
     }
 
+    pub(crate) fn choose_workshop_composer(&mut self, cli: ExternalAgentApp) {
+        self.agent_terminal.workshop.terminal_composer = Some(cli);
+        if let Some(runtime) = &self.agent_terminal.workshop.runtime {
+            runtime.send(WorkshopCommand::ComposerModel(ModelChoice {
+                backend: cli.cli_path_key().unwrap_or_default().into(),
+                ..Default::default()
+            }));
+        }
+    }
+
+    fn selected_workshop_cli(&self) -> ExternalAgentApp {
+        self.agent_terminal
+            .workshop
+            .terminal_composer
+            .unwrap_or(self.agent_terminal.selected_cli)
+    }
+
     fn resolve_workshop_cli(&self) -> ExternalAgentApp {
+        if let Some(cli) = self.agent_terminal.workshop.terminal_composer {
+            return cli;
+        }
         let paths = self.settings.agent.cli_paths();
         if is_cli_available(self.agent_terminal.selected_cli, &paths) {
             self.agent_terminal.selected_cli
@@ -1549,7 +1645,7 @@ impl AurisApp {
         let has_rounds = snapshot.is_some_and(|s| !s.document.rounds.is_empty());
 
         if !has_messages && !has_rounds {
-            let cli_name = cli_short_label(self.agent_terminal.selected_cli);
+            let cli_name = cli_short_label(self.selected_workshop_cli());
             let heading = if is_ja {
                 "複数の候補曲を聴き比べながら作る AI ワークショップ"
             } else {
@@ -2649,12 +2745,12 @@ impl AurisApp {
         let subagent_label = if is_ja {
             format!(
                 "サブエージェント: {}",
-                cli_short_label(self.agent_terminal.selected_cli)
+                cli_short_label(self.selected_workshop_cli())
             )
         } else {
             format!(
                 "Subagent: {}",
-                cli_short_label(self.agent_terminal.selected_cli)
+                cli_short_label(self.selected_workshop_cli())
             )
         };
 
@@ -2686,7 +2782,7 @@ impl AurisApp {
                 })),
         );
 
-        let subagent_cli = self.agent_terminal.selected_cli;
+        let subagent_cli = self.selected_workshop_cli();
         let effort_supported = !cli_effort_choices(subagent_cli).is_empty();
         let effort_label = self.composer_effort_button_label(subagent_cli, is_ja);
         let effort_tip = if !effort_supported {
@@ -2720,7 +2816,7 @@ impl AurisApp {
                 .tooltip(effort_tip)
                 .disabled(!effort_supported)
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                    let cli = this.agent_terminal.selected_cli;
+                    let cli = this.selected_workshop_cli();
                     this.open_composer_effort_menu(event.position(), cli);
                     cx.notify();
                 })),
@@ -3058,6 +3154,41 @@ mod tests {
         });
     }
 
+    #[test]
+    fn switching_conversations_restores_both_pickers_without_changing_defaults() {
+        let mut state = WorkshopViewState::default();
+        let defaults = AgentPreferences {
+            backend: "codex".into(),
+            model: "current".into(),
+            ..Default::default()
+        };
+        let saved = Document {
+            director_model: Some(ModelChoice {
+                backend: "claude".into(),
+                model: "director".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        state.restore_models(&saved, &defaults);
+        assert_eq!(state.preferences.model, "director");
+        assert_eq!(state.preferences.backend, "claude");
+        state.restore_models(
+            &Document {
+                composer_model: Some(ModelChoice {
+                    backend: "codex".into(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &defaults,
+        );
+        assert_eq!(state.terminal_composer, Some(ExternalAgentApp::CodexCli));
+        assert_eq!(state.preferences.model, "current");
+        state.restore_models(&saved, &defaults);
+        assert!(state.terminal_composer.is_none());
+    }
+
     #[gpui::test]
     fn workshop_model_and_subagent_dropdowns_update_selection_and_persist(
         cx: &mut gpui::TestAppContext,
@@ -3113,7 +3244,7 @@ mod tests {
         );
         paint(&app, cx);
         app.read_with(cx, |this, _| {
-            assert_eq!(this.agent_terminal.selected_cli, ExternalAgentApp::CodexCli);
+            assert_eq!(this.selected_workshop_cli(), ExternalAgentApp::CodexCli);
         });
 
         // Choosing composer effort persists to settings while keeping director effort fixed.

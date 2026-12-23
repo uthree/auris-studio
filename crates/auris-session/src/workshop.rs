@@ -285,10 +285,28 @@ pub struct Round {
     pub candidates: Vec<Candidate>,
 }
 
+/// A Workshop picker selection. Connection credentials and paths stay in settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelChoice {
+    /// Runtime identifier, such as "claude" or "codex".
+    pub backend: String,
+    /// API dialect for a configured network model.
+    pub provider: String,
+    /// Provider model ID, empty when the terminal CLI chooses its own model.
+    pub model: String,
+}
+
 /// Provider-independent workshop state, separate from score undo history.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Document {
+    /// Last selected conversation model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub director_model: Option<ModelChoice>,
+    /// Independently selected candidate composer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub composer_model: Option<ModelChoice>,
     /// Host-assigned workshop thread identity; older histories use `default` when loaded.
     pub thread_id: String,
     /// Optional user-assigned title, otherwise derived from the first request.

@@ -1,8 +1,8 @@
 //! Conversational song director and bounded, independently cancellable composers.
 
 use auris_session::workshop::{
-    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, InputProject, Message, Preferences, Round,
-    Selection, Store,
+    CHECKPOINT_DOCUMENT, Candidate, Direction, Document, InputProject, Message, ModelChoice,
+    Preferences, Round, Selection, Store,
 };
 use auris_session::{AgentPreferences, Session, SessionOptions, Settings, SongCandidate, SongIdea};
 use serde_json::json;
@@ -221,6 +221,10 @@ pub enum Command {
     DeleteThread(String),
     /// Record explicit human feedback for one finished candidate without starting model work.
     Feedback(String, u64, auris_session::workshop::Feedback),
+    /// Remember the director selected in the current conversation.
+    DirectorModel(ModelChoice),
+    /// Select the independent composer for the current conversation.
+    ComposerModel(ModelChoice),
     /// Submit one natural-language message with model settings captured at submission.
     Send(String, Box<AgentPreferences>, Vec<PathBuf>),
     /// [`Command::Send`] aimed at an exact conversation, which need not be the open one: a
@@ -979,6 +983,22 @@ impl Owner {
             error = Some(e);
             Document::default()
         });
+        if document.director_model.is_none()
+            && document.composer_model.is_none()
+            && let Some(choice) = document
+                .rounds
+                .iter()
+                .rev()
+                .flat_map(|r| r.candidates.iter().rev())
+                .find_map(|c| composer_log::last_model(&store.candidate_path(c.id)))
+        {
+            // The old shared picker used one model for both roles. A rig model
+            // has no matching terminal CLI, so restore only its director.
+            if !matches!(choice.backend.as_str(), "" | "rig") {
+                document.composer_model = Some(choice.clone());
+            }
+            document.director_model = Some(choice);
+        }
         let threads = store.threads().unwrap_or_else(|e| {
             error.get_or_insert(e);
             Vec::new()
@@ -1167,7 +1187,9 @@ impl Owner {
         for command in commands.try_iter() {
             if matches!(
                 command,
-                Command::ThreadDraft(..)
+                Command::DirectorModel(..)
+                    | Command::ComposerModel(..)
+                    | Command::ThreadDraft(..)
                     | Command::Feedback(..)
                     | Command::NewThread
                     | Command::OpenThread(_)
@@ -1546,6 +1568,8 @@ impl Owner {
     }
     fn command(&mut self, command: Command) {
         match command {
+            Command::DirectorModel(choice) => self.snapshot.document.director_model = Some(choice),
+            Command::ComposerModel(choice) => self.snapshot.document.composer_model = Some(choice),
             Command::ViaRelay(request) => self.dispatch(*request.command, request.route),
             other => self.dispatch(other, Route::Configured),
         }
@@ -1567,6 +1591,13 @@ impl Owner {
             self.snapshot.document.draft_attachments = attachments.clone();
         }
         self.route = route;
+        if self.external_composers {
+            self.snapshot.document.director_model = Some(ModelChoice {
+                backend: prefs.backend.clone(),
+                provider: prefs.provider.clone(),
+                model: prefs.model.clone(),
+            });
+        }
         self.prefs = prefs;
         // The conversation keeps its own copies of project attachments for composers to use.
         let (projects, attachments): (Vec<_>, Vec<_>) = attachments
@@ -4104,6 +4135,34 @@ mod tests {
     }
 
     #[test]
+    fn legacy_picker_uses_last_assignment_and_skips_a_truncated_tail() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::new(directory.path().into());
+        let candidate = assignment();
+        let folder = store.candidate_path(candidate.id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut document = store.load().unwrap();
+        document.rounds.push(Round {
+            after_message: 0,
+            candidates: vec![candidate],
+        });
+        store.save(&document).unwrap();
+        std::fs::write(
+            folder.join(composer_log::FILE),
+            r#"{"kind":"assignment","value":{"backend":"codex","model":"a"}}
+{"kind":"assignment","value":{"backend":"claude","model":"b"}}
+{"kind":"assignment""#,
+        )
+        .unwrap();
+        let (events, _) = mpsc::channel();
+        let owner = Owner::new(store, Settings::default(), events);
+        let doc = &owner.snapshot.document;
+        assert_eq!(doc.director_model.as_ref().unwrap().model, "b");
+        assert_eq!(doc.director_model, doc.composer_model);
+    }
+
+    #[test]
     fn closing_immediately_after_feedback_keeps_the_rating_and_scoped_draft() {
         use super::*;
         let directory = tempfile::tempdir().unwrap();
@@ -4153,6 +4212,13 @@ mod tests {
         let store = Store::new(directory.path().into());
         let (sender, _) = mpsc::channel();
         let mut owner = Owner::new(store.clone(), Settings::default(), sender);
+        let choice = ModelChoice {
+            backend: "codex".into(),
+            model: "saved".into(),
+            ..Default::default()
+        };
+        owner.command(Command::DirectorModel(choice.clone()));
+        owner.command(Command::ComposerModel(choice.clone()));
         owner.command(Command::ThreadDraft(
             "default".into(),
             "Original draft".into(),
@@ -4161,6 +4227,8 @@ mod tests {
         owner.command(Command::NewThread);
         let second = owner.snapshot.document.thread_id.clone();
         assert_ne!(second, "default");
+        assert!(owner.snapshot.document.director_model.is_none());
+        assert!(owner.snapshot.document.composer_model.is_none());
         owner.command(Command::ThreadDraft(
             "default".into(),
             "Stale late draft".into(),
@@ -4175,6 +4243,14 @@ mod tests {
         owner.command(Command::RenameThread(second.clone(), "Second song".into()));
         owner.command(Command::OpenThread("default".into()));
         assert_eq!(owner.snapshot.document.draft, "Original draft");
+        assert_eq!(
+            owner.snapshot.document.director_model.as_ref(),
+            Some(&choice)
+        );
+        assert_eq!(
+            owner.snapshot.document.composer_model.as_ref(),
+            Some(&choice)
+        );
         owner.command(Command::ArchiveThread(second.clone(), true));
         assert!(
             owner
