@@ -7,7 +7,12 @@ const PIPE: f32 = 1.0;
 const ACCORDION: f32 = 2.0;
 const HARMONICA: f32 = 3.0;
 const MELODICA: f32 = 4.0;
-const KINDS: [f32; 5] = [TONEWHEEL, PIPE, ACCORDION, HARMONICA, MELODICA];
+const CATHEDRAL: f32 = 5.0;
+const COMBO: f32 = 6.0;
+const HOUSE: f32 = 7.0;
+const KINDS: [f32; 8] = [
+    TONEWHEEL, PIPE, ACCORDION, HARMONICA, MELODICA, CATHEDRAL, COMBO, HOUSE,
+];
 
 fn note(frame: u32, pitch: u8, velocity: f32) -> NoteEvent {
     NoteEvent::note_on(frame, pitch, velocity)
@@ -150,7 +155,7 @@ fn the_parameters_are_the_documented_ones() {
     assert_eq!(organ.descriptor().name, "Physical Organ");
     assert_eq!(organ.descriptor().category, PluginCategory::Synth);
     let expected: [(&str, &str, f32, f32, f32); 14] = [
-        ("instrument", "Instrument", 0.0, 4.0, 0.0),
+        ("instrument", "Instrument", 0.0, 7.0, 0.0),
         ("sub_drawbars", "Sub Drawbars", 0.0, 1.0, 0.55),
         ("foundation", "Foundation", 0.0, 1.0, 0.90),
         ("upper_drawbars", "Upper Drawbars", 0.0, 1.0, 0.45),
@@ -183,7 +188,16 @@ fn the_parameters_are_the_documented_ones() {
     };
     assert_eq!(
         choices("instrument"),
-        ["Tonewheel", "Pipe", "Accordion", "Harmonica", "Melodica"]
+        [
+            "Tonewheel",
+            "Pipe",
+            "Accordion",
+            "Harmonica",
+            "Melodica",
+            "Cathedral",
+            "Combo",
+            "House"
+        ]
     );
     assert_eq!(
         choices("percussion"),
@@ -1572,7 +1586,7 @@ fn playing_automating_and_observing_allocate_nothing() {
             organ.reset();
             organ.process(&chord, &mut buffer, &context);
             // Another instrument is a parameter like any other.
-            organ.set_param_by_key("instrument", (kind + 1.0) % 4.0);
+            organ.set_param_by_key("instrument", (kind + 1.0) % (KINDS.len() as f32));
             organ.process(&chord, &mut buffer, &context);
         });
         assert_eq!(allocations, 0, "kind {kind}");
@@ -1774,5 +1788,154 @@ fn a_melodica_opens_from_table_hose_to_direct_mouthpiece_and_shares_breath() {
     assert!(
         four < one * 2.05 && four > one * 1.2,
         "shared breath should gently compress a full chord: single={one:.4}, chord={four:.4}"
+    );
+}
+
+#[test]
+fn cathedral_drive_adds_lingual_reed_brass_and_high_mixtures_break_in_treble() {
+    let reed_brilliance = |drive: f32| {
+        let mut organ = prepared(CATHEDRAL);
+        set(
+            &mut organ,
+            &[
+                ("drive", drive),
+                ("mixture", 0.0),
+                ("click", 0.0),
+                ("chorus", 0.0),
+                ("vibrato", 0.0),
+            ],
+        );
+        let audio = mono(&mut organ, 36_000, &[note(0, 57, 0.85)]);
+        let steady = &audio[12_000..32_000];
+        let f0 = f64::from(pitch_to_hz(57.0));
+        let high: f64 = (7..=14).map(|h| windowed(steady, f0 * h as f64)).sum();
+        high / windowed(steady, f0).max(1.0e-12)
+    };
+    let plein_jeu = reed_brilliance(0.0);
+    let grand_tutti = reed_brilliance(1.0);
+    assert!(
+        grand_tutti > plein_jeu * 2.5,
+        "cathedral reed stops should add strong brass upper harmonics: flue={plein_jeu:.4}, tutti={grand_tutti:.4}"
+    );
+
+    // Above C6 the Plein Jeu mixture breaks back so the twelfth partial drops out in favour
+    // of lower octave/fifth reinforcements.
+    let mut treble = prepared(CATHEDRAL);
+    set(
+        &mut treble,
+        &[
+            ("sub_drawbars", 0.0),
+            ("foundation", 0.0),
+            ("upper_drawbars", 0.0),
+            ("mixture", 1.0),
+            ("drive", 0.0),
+            ("click", 0.0),
+            ("chorus", 0.0),
+            ("vibrato", 0.0),
+        ],
+    );
+    let audio = mono(&mut treble, 24_000, &[note(0, 84, 0.85)]);
+    let f0 = f64::from(pitch_to_hz(84.0));
+    assert!(
+        windowed(&audio[8_000..], f0 * 2.0) > windowed(&audio[8_000..], f0 * 8.0) * 3.0,
+        "cathedral mixture should break back in the top octave"
+    );
+}
+
+#[test]
+fn combo_organ_sweeps_from_flute_to_nasal_rc_reed_with_divide_down_tabs() {
+    let nasal_ratio = |drive: f32| {
+        let mut organ = prepared(COMBO);
+        set(
+            &mut organ,
+            &[
+                ("drive", drive),
+                ("click", 0.0),
+                ("percussion", 0.0),
+                ("chorus", 0.0),
+                ("vibrato", 0.0),
+            ],
+        );
+        let audio = mono(&mut organ, 24_000, &[note(0, 60, 0.85)]);
+        let steady = &audio[6_000..22_000];
+        let f0 = f64::from(pitch_to_hz(60.0));
+        let reed_band: f64 = (5..=12).map(|h| windowed(steady, f0 * h as f64)).sum();
+        reed_band / windowed(steady, f0).max(1.0e-12)
+    };
+    let flute = nasal_ratio(0.0);
+    let reed = nasal_ratio(1.0);
+    assert!(
+        reed > flute * 2.2,
+        "combo Reed/Booster setting should emphasize upper nasal harmonics over Flute: flute={flute:.4}, reed={reed:.4}"
+    );
+}
+
+#[test]
+fn house_organ_locks_sub_phase_in_mono_and_retriggers_twelfth_percussion_on_every_note() {
+    // Sub-octave (0.5 * f0) stays centred in mono (zero side component) even with wide stereo
+    // ensemble chorus on the upper chord harmonics.
+    let mut organ = prepared(HOUSE);
+    set(
+        &mut organ,
+        &[
+            ("sub_drawbars", 1.0),
+            ("foundation", 0.9),
+            ("upper_drawbars", 0.85),
+            ("chorus", 0.65),
+            ("width", 1.0),
+            ("click", 0.0),
+            ("vibrato", 0.0),
+        ],
+    );
+    let stereo = render(&mut organ, 24_000, 512, 2, &[note(0, 48, 0.9)]);
+    let side: Vec<f32> = stereo[0]
+        .iter()
+        .zip(&stereo[1])
+        .map(|(l, r)| (r - l) * 0.5)
+        .collect();
+    let mid: Vec<f32> = stereo[0]
+        .iter()
+        .zip(&stereo[1])
+        .map(|(l, r)| (r + l) * 0.5)
+        .collect();
+    let sub_hz = 0.5 * f64::from(pitch_to_hz(48.0));
+    let sub_mid = windowed(&mid[6_000..22_000], sub_hz);
+    let sub_side = windowed(&side[6_000..22_000], sub_hz);
+    assert!(sub_mid > 0.02, "sub-bass should be strong: {sub_mid}");
+    assert!(
+        sub_side < sub_mid * 0.01,
+        "house sub-bass must remain dead-centre mono: mid={sub_mid}, side={sub_side}"
+    );
+    assert!(
+        rms(&side[6_000..22_000]) > rms(&mid[6_000..22_000]) * 0.08,
+        "upper chord harmonics should spread in stereo"
+    );
+
+    // Unlike a single-trigger B3, house organ percussion triggers on legato notes too.
+    let mut legato_organ = prepared(HOUSE);
+    set(
+        &mut legato_organ,
+        &[
+            ("percussion", 2.0),
+            ("sub_drawbars", 0.0),
+            ("foundation", 0.0),
+            ("upper_drawbars", 0.0),
+            ("mixture", 0.0),
+            ("click", 0.0),
+            ("chorus", 0.0),
+            ("vibrato", 0.0),
+        ],
+    );
+    let legato = mono(
+        &mut legato_organ,
+        24_000,
+        &[note(0, 60, 0.9), note(12_000, 64, 0.9)],
+    );
+    let twelfth_e4 = f64::from(pitch_to_hz(64.0 + 19.0));
+    let early = windowed(&legato[12_200..13_400], twelfth_e4);
+    let late = windowed(&legato[18_000..19_200], twelfth_e4);
+    assert!(
+        early > 0.015 && early > late * 4.0,
+        "second legato note should still trigger woody twelfth percussion: early={early}, late={late}"
     );
 }

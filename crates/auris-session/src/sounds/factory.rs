@@ -6,7 +6,7 @@ use auris_core::{Effect, Instrument, PluginState};
 use auris_dsp::{GranularCloud, TransientShaper};
 use auris_synth::{
     AuxPercussion, BotanicalKit, Choir, DrumKit, GuitarCabinet, Model, Organ, Physical,
-    RotarySpeaker, TubeStage,
+    PlateReverb, RotarySpeaker, SpringReverb, TubeStage,
 };
 
 use super::{SoundPreset, SoundPresetEffect};
@@ -267,16 +267,123 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                                 ("level", -9.01),
                             ],
                         ),
+                        (
+                            "Cathedral reed trumpet",
+                            &[
+                                ("instrument", 5.0),
+                                ("sub_drawbars", 0.65),
+                                ("foundation", 0.95),
+                                ("upper_drawbars", 0.78),
+                                ("mixture", 0.42),
+                                ("drive", 0.85),
+                                ("click", 0.50),
+                                ("chorus", 0.42),
+                                ("release", 0.14),
+                                ("level", -14.52),
+                            ],
+                        ),
+                        (
+                            "60s combo organ",
+                            &[
+                                ("instrument", 6.0),
+                                ("sub_drawbars", 0.48),
+                                ("foundation", 0.88),
+                                ("upper_drawbars", 0.76),
+                                ("mixture", 0.58),
+                                ("percussion", 1.0),
+                                ("drive", 0.72),
+                                ("click", 0.48),
+                                ("chorus", 0.28),
+                                ("vibrato", 0.14),
+                                ("release", 0.025),
+                                ("level", -16.75),
+                            ],
+                        ),
+                        (
+                            "90s house organ",
+                            &[
+                                ("instrument", 7.0),
+                                ("sub_drawbars", 0.88),
+                                ("foundation", 0.92),
+                                ("upper_drawbars", 0.86),
+                                ("mixture", 0.18),
+                                ("percussion", 2.0),
+                                ("click", 0.58),
+                                ("drive", 0.28),
+                                ("chorus", 0.42),
+                                ("vibrato", 0.0),
+                                ("attack", 0.002),
+                                ("release", 0.055),
+                                ("level", -13.79),
+                            ],
+                        ),
                     ],
                 ),
-                &[(
-                    "Rotary rock organ",
-                    &[("drive", 0.55), ("mixture", 0.45), ("level", -11.9)],
-                    vec![insert_effect(
-                        RotarySpeaker::new(),
-                        &[("speed", 2.0), ("drive", 0.35), ("mix", 1.0)],
-                    )],
-                )],
+                &[
+                    (
+                        "Rotary rock organ",
+                        &[("drive", 0.55), ("mixture", 0.45), ("level", -11.9)],
+                        vec![insert_effect(
+                            RotarySpeaker::new(),
+                            &[("speed", 2.0), ("drive", 0.35), ("mix", 1.0)],
+                        )],
+                    ),
+                    (
+                        "Cathedral grand tutti",
+                        &[
+                            ("instrument", 5.0),
+                            ("sub_drawbars", 0.88),
+                            ("foundation", 0.95),
+                            ("upper_drawbars", 0.82),
+                            ("mixture", 0.78),
+                            ("drive", 0.78),
+                            ("click", 0.45),
+                            ("chorus", 0.55),
+                            ("release", 0.22),
+                            ("level", -12.69),
+                        ],
+                        vec![insert_effect(
+                            PlateReverb::new(),
+                            &[
+                                ("decay", 3.6),
+                                ("damping", 0.32),
+                                ("size", 1.5),
+                                ("predelay", 28.0),
+                                ("mix", 0.34),
+                                ("width", 1.0),
+                            ],
+                        )],
+                    ),
+                    (
+                        "Psychedelic combo organ",
+                        &[
+                            ("instrument", 6.0),
+                            ("sub_drawbars", 0.42),
+                            ("foundation", 0.85),
+                            ("upper_drawbars", 0.82),
+                            ("mixture", 0.72),
+                            ("percussion", 2.0),
+                            ("drive", 0.88),
+                            ("click", 0.55),
+                            ("chorus", 0.45),
+                            ("vibrato", 0.18),
+                            ("release", 0.030),
+                            ("level", -17.26),
+                        ],
+                        vec![insert_effect(
+                            SpringReverb::new(),
+                            &[
+                                ("decay", 2.2),
+                                ("length", 1.15),
+                                ("dispersion", 0.72),
+                                ("drive_db", 4.5),
+                                ("tone", 4_800.0),
+                                ("mix", 0.28),
+                                ("width", 0.85),
+                            ],
+                        )],
+                    ),
+                ],
             ),
             with_effects(
                 family(
@@ -1062,6 +1169,19 @@ pub(crate) fn factory_sound_tags(name: &str) -> &'static str {
         "Forest floor kit" => "botanica organic forest leaves twigs wood bamboo ambient foley",
         "Botanica petal piano" => "botanica petalcore felt piano granular shimmer cloud ambient",
         "Botanica crystal guitar" => "botanica petalcore guitar granular crystal shimmer acoustic",
+        "Cathedral grand tutti" => {
+            "organ pipe cathedral tutti bombarde trumpet baroque gothic artcore full"
+        }
+        "Cathedral reed trumpet" => {
+            "organ pipe cathedral reed trumpet chamade bombarde baroque brassy"
+        }
+        "60s combo organ" => "organ combo transistor vox continental farfisa 60s garage surf retro",
+        "Psychedelic combo organ" => {
+            "organ combo transistor farfisa vox psychedelic 60s spring garage rock"
+        }
+        "90s house organ" => {
+            "organ house m1 organ 2 uk garage deep house chord bass fifth percussive 90s"
+        }
         _ => "",
     }
 }

@@ -1,6 +1,6 @@
 //! Sample-free organs and free reeds behind one sixteen-note stereo instrument.
 //!
-//! Four instruments share the shell, chosen by the `instrument` parameter:
+//! Eight instruments share the shell, chosen by the `instrument` parameter:
 //!
 //! * **Tonewheel** — an electromagnetic tonewheel organ. Nine drawbar wheels per key run at the
 //!   frequencies the generator's gear train gives them (`wheel_hz`), so a fifth above the key is
@@ -18,6 +18,16 @@
 //!   high reed beside them.
 //! * **Harmonica** — one reed (and an octave reed under it) played into cupped hands, with a
 //!   scooped, breathy onset and a vibrato that blooms once the note is settled.
+//! * **Melodica** — breath-shared free reeds morphing continuously between a corrugated table hose
+//!   and a direct short mouthpiece.
+//! * **Cathedral** — a grand Plein Jeu and lingual reed organ: Montre, Bourdon, Prestant and
+//!   octave-breaking Fourniture/Cymbale mixtures sounded alongside brass Bombarde 16', Trompette
+//!   8' and Clairon 4' reed ranks in a wide divided case.
+//! * **Combo** — a 1960s divide-down transistor combo organ: top-octave equal-tempered pulse-saw
+//!   staircase tabs (16', 8', 4' and IV Mixture), parallel Flute and nasal RC Reed filter
+//!   voicing, diode key-gate click and fast electronic vibrato.
+//! * **House** — a 1990s club chord-and-bass organ: phase-locked mono sub-octave, hollow twelfth
+//!   and fifth harmonic stack, stereo ensemble detuning and polyphonic per-note woody percussion.
 //!
 //! Everything a voice plays is either a bank of sine partials read from one shared table or a
 //! reed's closed-form series, both band-limited against the sample rate, so no waveform is
@@ -75,6 +85,9 @@ const INSTRUMENTS: &[Cow<'static, str>] = &[
     Cow::Borrowed("Accordion"),
     Cow::Borrowed("Harmonica"),
     Cow::Borrowed("Melodica"),
+    Cow::Borrowed("Cathedral"),
+    Cow::Borrowed("Combo"),
+    Cow::Borrowed("House"),
 ];
 
 const PERCUSSIONS: &[Cow<'static, str>] = &[
@@ -83,7 +96,7 @@ const PERCUSSIONS: &[Cow<'static, str>] = &[
     Cow::Borrowed("3rd Harmonic"),
 ];
 
-/// Which of the five instruments is playing.
+/// Which of the eight instruments is playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Tonewheel,
@@ -91,6 +104,9 @@ enum Kind {
     Accordion,
     Harmonica,
     Melodica,
+    Cathedral,
+    Combo,
+    House,
 }
 
 impl Kind {
@@ -100,6 +116,9 @@ impl Kind {
             2 => Self::Accordion,
             3 => Self::Harmonica,
             4 => Self::Melodica,
+            5 => Self::Cathedral,
+            6 => Self::Combo,
+            7 => Self::House,
             _ => Self::Tonewheel,
         }
     }
@@ -112,11 +131,14 @@ impl Kind {
             Self::Accordion => 0.1444,
             Self::Harmonica => 0.8518,
             Self::Melodica => 0.5851,
+            Self::Cathedral => 0.1422,
+            Self::Combo => 0.8673,
+            Self::House => 0.7055,
         }
     }
 
     /// Hertz of the vibrato: the scanner's rotation, a tremulant, a bellows shake, a throat,
-    /// or breath modulation into a melodica tube.
+    /// breath modulation into a melodica tube, or a transistor top-octave LFO.
     fn vibrato_hz(self) -> f32 {
         match self {
             Self::Tonewheel => 6.9,
@@ -124,6 +146,9 @@ impl Kind {
             Self::Accordion => 5.6,
             Self::Harmonica => 5.2,
             Self::Melodica => 5.4,
+            Self::Cathedral => 4.9,
+            Self::Combo => 6.4,
+            Self::House => 5.8,
         }
     }
 
@@ -131,7 +156,9 @@ impl Kind {
     fn modulation(self) -> f32 {
         match self {
             Self::Harmonica => 0.6,
-            Self::Melodica => 0.35,
+            Self::Melodica | Self::Combo => 0.35,
+            Self::Cathedral => 0.22,
+            Self::House => 0.25,
             _ => 0.3,
         }
     }
@@ -140,8 +167,10 @@ impl Kind {
     /// shaken bellows move the wind.
     fn tremolo(self) -> f32 {
         match self {
-            Self::Tonewheel => 0.0,
+            Self::Tonewheel | Self::House => 0.0,
             Self::Pipe => 0.8,
+            Self::Cathedral => 0.65,
+            Self::Combo => 0.35,
             Self::Accordion => 1.2,
             Self::Harmonica => 0.6,
             Self::Melodica => 0.95,
@@ -393,6 +422,68 @@ const RANKS: [Rank; 6] = [
     },
 ];
 
+/// Grand cathedral flue foundation: Sub-Bourdon/Contrebasse 16', Montre 8', and Prestant 4'.
+/// The high Fourniture/Cymbale Plein Jeu mixture breaks back by octaves in the treble.
+const CATHEDRAL_FLUES: [Rank; 3] = [
+    Rank {
+        group: G_SUB,
+        level: 0.72,
+        cents: -2.8,
+        spread: 1.2,
+        harmonics: &[(0.5, 1.0), (1.0, 0.28), (1.5, 0.22), (2.5, 0.07)],
+    },
+    Rank {
+        group: G_FOUNDATION,
+        level: 1.0,
+        cents: 0.0,
+        spread: 1.0,
+        harmonics: &[
+            (1.0, 1.0),
+            (2.0, 0.62),
+            (3.0, 0.44),
+            (4.0, 0.28),
+            (5.0, 0.17),
+            (6.0, 0.11),
+            (8.0, 0.06),
+        ],
+    },
+    Rank {
+        group: G_UPPER,
+        level: 0.78,
+        cents: 4.4,
+        spread: 0.92,
+        harmonics: &[
+            (2.0, 1.0),
+            (4.0, 0.58),
+            (6.0, 0.34),
+            (8.0, 0.18),
+            (10.0, 0.09),
+        ],
+    },
+];
+
+const CATHEDRAL_MIXTURE_LOW: &[(f32, f32)] = &[
+    (3.0, 0.72),
+    (4.0, 0.85),
+    (6.0, 0.65),
+    (8.0, 0.52),
+    (12.0, 0.32),
+];
+const CATHEDRAL_MIXTURE_MID: &[(f32, f32)] = &[
+    (2.0, 0.65),
+    (3.0, 0.78),
+    (4.0, 0.68),
+    (6.0, 0.48),
+    (8.0, 0.28),
+];
+const CATHEDRAL_MIXTURE_HIGH: &[(f32, f32)] = &[
+    (1.5, 0.55),
+    (2.0, 0.72),
+    (3.0, 0.58),
+    (4.0, 0.42),
+    (6.0, 0.22),
+];
+
 /// Level of the air noise at a pipe's mouth as it starts to speak.
 const CHIFF: f32 = 9.0;
 /// How far a pipe's upper harmonics overshoot while it finds its note, at full Key Click.
@@ -592,12 +683,14 @@ struct Voice {
     ping: f32,
     ping_fall: f32,
     percussion: f32,
+    percussion_fall: f32,
     /// Vibrato arriving once the note is settled.
     bloom: f32,
     bloom_wait: u32,
     bloom_step: f32,
     /// Pitch the note starts under and how far it stays under, as shares of its frequency.
     scoop: f32,
+    scoop_fall: f32,
     droop: f32,
 
     /// Samples after the key moves at which each contact follows it.
@@ -639,10 +732,12 @@ impl Voice {
             ping: 0.0,
             ping_fall: 0.0,
             percussion: 0.0,
+            percussion_fall: 0.0,
             bloom: 1.0,
             bloom_wait: 0,
             bloom_step: 0.0,
             scoop: 0.0,
+            scoop_fall: 0.0,
             droop: 0.0,
             contact: [0; WHEELS],
             click_age: 0,
@@ -706,90 +801,95 @@ impl Voice {
         let bloom = self.bloom * self.bloom * (3.0 - 2.0 * self.bloom);
         let hertz =
             self.hertz * control.pitch * (1.0 + bloom * control.vibrato + self.scoop + self.droop);
-        self.scoop = settle(self.scoop * control.scoop_fall);
+        self.scoop = settle(self.scoop * self.scoop_fall);
         let base = hertz * control.step;
         self.slow += (1.0 - self.slow) * self.slow_rate;
         let amplitude = envelope * self.gain * (1.0 + bloom * control.tremolo);
 
         let (mut mid, mut side, mut click) = (0.0_f32, 0.0_f32, 0.0_f32);
-        match control.kind {
-            Kind::Tonewheel | Kind::Pipe => {
-                let mut gains = control.dials.gains;
-                gains[usize::from(G_PERCUSSION)] = self.percussion;
-                self.percussion = settle(self.percussion * control.percussion_fall);
-                self.fast += (1.0 - self.fast) * control.fast_rate;
-                let fast = self.fast * (1.0 + self.ping);
-                self.ping = settle(self.ping * self.ping_fall);
-                let clicking = self.click_left > 0;
-                let count = self.count.min(MAX_PARTIALS);
-                for (index, partial) in self.partials[..count].iter_mut().enumerate() {
-                    let guard = ((control.guard_top - partial.ratio * hertz) * control.guard_scale)
-                        .clamp(0.0, 1.0);
-                    partial.phase = partial.phase.wrapping_add((partial.ratio * base) as u32);
-                    let wave = sine.sin(partial.phase);
-                    let level = partial.weight
-                        * gains[usize::from(partial.group) % GROUPS]
-                        * (1.0 + control.dials.bright * partial.speech)
-                        * guard;
-                    let value = wave * level * (self.slow + (fast - self.slow) * partial.speech);
-                    mid += value;
-                    side += value * partial.spread;
-                    if clicking && index < WHEELS {
-                        let since = self.click_age.wrapping_sub(self.contact[index]);
-                        let hit = if since == 0 {
-                            1.0
-                        } else if since == control.bounce[0] {
-                            BOUNCES[0].1
-                        } else if since == control.bounce[1] {
-                            BOUNCES[1].1
-                        } else {
-                            0.0
-                        };
-                        // A contact switches its wheel on wherever the wheel is in its turn.
-                        click += hit * level * (0.35 + 0.65 * wave.abs()).copysign(wave);
-                    }
-                }
-                if clicking {
-                    self.click_left -= 1;
-                    self.click_age = self.click_age.saturating_add(1);
+        if self.count > 0 {
+            let mut gains = control.dials.gains;
+            gains[usize::from(G_PERCUSSION)] = self.percussion;
+            self.percussion = settle(self.percussion * self.percussion_fall);
+            self.fast += (1.0 - self.fast) * control.fast_rate;
+            let fast = self.fast * (1.0 + self.ping);
+            self.ping = settle(self.ping * self.ping_fall);
+            let clicking = self.click_left > 0;
+            let count = self.count.min(MAX_PARTIALS);
+            for (index, partial) in self.partials[..count].iter_mut().enumerate() {
+                let guard = ((control.guard_top - partial.ratio * hertz) * control.guard_scale)
+                    .clamp(0.0, 1.0);
+                partial.phase = partial.phase.wrapping_add((partial.ratio * base) as u32);
+                let wave = sine.sin(partial.phase);
+                let level = partial.weight
+                    * gains[usize::from(partial.group) % GROUPS]
+                    * (1.0 + control.dials.bright * partial.speech)
+                    * guard;
+                let value = wave * level * (self.slow + (fast - self.slow) * partial.speech);
+                mid += value;
+                side += value * partial.spread;
+                if clicking && index < WHEELS {
+                    let since = self.click_age.wrapping_sub(self.contact[index]);
+                    let hit = if since == 0 {
+                        1.0
+                    } else if since == control.bounce[0] {
+                        BOUNCES[0].1
+                    } else if since == control.bounce[1] {
+                        BOUNCES[1].1
+                    } else {
+                        0.0
+                    };
+                    // A contact switches its wheel on wherever the wheel is in its turn.
+                    click += hit * level * (0.35 + 0.65 * wave.abs()).copysign(wave);
                 }
             }
-            Kind::Accordion | Kind::Harmonica | Kind::Melodica => {
-                if self.age.is_multiple_of(REED_TICK) {
-                    self.tune(control, hertz);
-                }
-                for reed in &mut self.reed[..self.reeds.min(MAX_REEDS)] {
-                    reed.phase = reed.phase.wrapping_add((reed.ratio * base) as u32);
-                    let (sin, cos) = (sine.sin(reed.phase), sine.cos(reed.phase));
-                    let last = reed.phase.wrapping_mul(reed.count);
-                    let (last_sin, last_cos) = (sine.sin(last), sine.cos(last));
-                    // The sum of `tilt^k e^(ik phase)` over the whole harmonics, in closed form:
-                    // `z (1 - z^n) / (1 - z)` with `z = tilt e^(i phase)`.
-                    let (real, imaginary) = (reed.tilt * cos, reed.tilt * sin);
-                    let (open_real, open_imaginary) =
-                        (1.0 - reed.power * last_cos, -reed.power * last_sin);
-                    let over_real = real * open_real - imaginary * open_imaginary;
-                    let over_imaginary = real * open_imaginary + imaginary * open_real;
-                    let (under_real, under_imaginary) = (1.0 - real, -imaginary);
-                    let scale = 1.0 / (under_real * under_real + under_imaginary * under_imaginary);
-                    let series_real =
-                        (over_real * under_real + over_imaginary * under_imaginary) * scale;
-                    let series_imaginary =
-                        (over_imaginary * under_real - over_real * under_imaginary) * scale;
-                    // The next harmonic up, as much of it as the band has room for.
-                    let top_real = reed.top * (last_cos * cos - last_sin * sin);
-                    let top_imaginary = reed.top * (last_sin * cos + last_cos * sin);
-                    let value = (REED_SKEW.0 * (series_real + top_real)
-                        + REED_SKEW.1 * (series_imaginary + top_imaginary))
-                        * reed.norm
-                        * reed.weight
-                        * control.dials.gains[usize::from(reed.group) % GROUPS];
-                    mid += value;
-                    side += value * reed.pan;
-                }
-                mid *= self.slow;
-                side *= self.slow;
+            if clicking {
+                self.click_left -= 1;
+                self.click_age = self.click_age.saturating_add(1);
             }
+        }
+        if self.reeds > 0 {
+            if self.age.is_multiple_of(REED_TICK) {
+                self.tune(control, hertz);
+            }
+            let (mut reed_mid, mut reed_side) = (0.0_f32, 0.0_f32);
+            let reed_mix = control.dials.reed_mix;
+            for reed in &mut self.reed[..self.reeds.min(MAX_REEDS)] {
+                reed.phase = reed.phase.wrapping_add((reed.ratio * base) as u32);
+                let (sin, cos) = (sine.sin(reed.phase), sine.cos(reed.phase));
+                let last = reed.phase.wrapping_mul(reed.count);
+                let (last_sin, last_cos) = (sine.sin(last), sine.cos(last));
+                // The sum of `tilt^k e^(ik phase)` over the whole harmonics, in closed form:
+                // `z (1 - z^n) / (1 - z)` with `z = tilt e^(i phase)`.
+                let (real, imaginary) = (reed.tilt * cos, reed.tilt * sin);
+                let (open_real, open_imaginary) =
+                    (1.0 - reed.power * last_cos, -reed.power * last_sin);
+                let over_real = real * open_real - imaginary * open_imaginary;
+                let over_imaginary = real * open_imaginary + imaginary * open_real;
+                let (under_real, under_imaginary) = (1.0 - real, -imaginary);
+                let scale = 1.0 / (under_real * under_real + under_imaginary * under_imaginary);
+                let series_real =
+                    (over_real * under_real + over_imaginary * under_imaginary) * scale;
+                let series_imaginary =
+                    (over_imaginary * under_real - over_real * under_imaginary) * scale;
+                // The next harmonic up, as much of it as the band has room for.
+                let top_real = reed.top * (last_cos * cos - last_sin * sin);
+                let top_imaginary = reed.top * (last_sin * cos + last_cos * sin);
+                let group_gain = if reed.group == G_AUX {
+                    control.dials.gains[usize::from(G_AUX)]
+                } else {
+                    control.dials.gains[usize::from(reed.group) % GROUPS] * reed_mix
+                };
+                let value = (REED_SKEW.0 * (series_real + top_real)
+                    + REED_SKEW.1 * (series_imaginary + top_imaginary))
+                    * reed.norm
+                    * reed.weight
+                    * group_gain;
+                reed_mid += value;
+                reed_side += value * reed.pan;
+            }
+            mid += reed_mid * self.slow;
+            side += reed_side * self.slow;
         }
 
         if self.burst > 0.0 || self.breath > 0.0 {
@@ -837,9 +937,11 @@ struct Dials {
     chorus: f32,
     /// How much the wind brightens a pipe's upper harmonics.
     bright: f32,
+    /// Balance of lingual reeds or divide-down staircase tabs against flue/flute partials.
+    reed_mix: f32,
     /// Hertz over which a reed's harmonics fall by a factor of `e`, under full pressure.
     roll: f32,
-    /// How far the hands around the harmonica are open.
+    /// How far the hands around the harmonica are open (or mouthpiece / reed-filter blend).
     cup: f32,
     width: f32,
     /// Semitones of vibrato.
@@ -852,6 +954,7 @@ impl Dials {
         drive: 0.0,
         chorus: 0.0,
         bright: 0.0,
+        reed_mix: 1.0,
         roll: 1_000.0,
         cup: 0.0,
         width: 0.0,
@@ -954,6 +1057,13 @@ pub struct Organ {
     cup: [[Biquad; 3]; 2],
     /// The melodica's flexible table hose and direct short mouthpiece resonances.
     melodica: [[Biquad; 3]; 2],
+    /// Conical brass shallot flare and stone-vault warmth for the cathedral organ.
+    cathedral: [[Biquad; 3]; 2],
+    /// Parallel warm Flute and nasal RC Reed/Booster filters for the 60s combo organ.
+    combo_flute: [[Biquad; 3]; 2],
+    combo_reed: [[Biquad; 3]; 2],
+    /// Club sub-weight and low-mid clarity shaping for the 90s house organ.
+    house: [[Biquad; 3]; 2],
     observer: Observer,
 }
 
@@ -1032,6 +1142,10 @@ impl Organ {
             formants: [[Biquad::default(); 3]; 2],
             cup: [[Biquad::default(); 3]; 2],
             melodica: [[Biquad::default(); 3]; 2],
+            cathedral: [[Biquad::default(); 3]; 2],
+            combo_flute: [[Biquad::default(); 3]; 2],
+            combo_reed: [[Biquad::default(); 3]; 2],
+            house: [[Biquad::default(); 3]; 2],
             observer: Observer::default(),
         };
         organ.set_rate(48_000.0);
@@ -1101,6 +1215,42 @@ impl Organ {
             ]
             .map(Biquad::new),
         ];
+        let cathedral_voicing = [
+            BiquadCoefficients::peaking(rate, 145.0, 0.85, 2.4),
+            BiquadCoefficients::peaking(rate, 1_280.0, 1.25, 3.6),
+            BiquadCoefficients::lowpass(rate, 9_200.0, 0.72),
+        ];
+        self.cathedral = [
+            cathedral_voicing.map(Biquad::new),
+            cathedral_voicing.map(Biquad::new),
+        ];
+        let combo_flute_voicing = [
+            BiquadCoefficients::peaking(rate, 420.0, 1.0, 2.5),
+            BiquadCoefficients::lowpass(rate, 1_850.0, 0.78),
+            BiquadCoefficients::lowpass(rate, 4_200.0, 0.70),
+        ];
+        self.combo_flute = [
+            combo_flute_voicing.map(Biquad::new),
+            combo_flute_voicing.map(Biquad::new),
+        ];
+        let combo_reed_voicing = [
+            BiquadCoefficients::highpass(rate, 240.0, 0.75),
+            BiquadCoefficients::peaking(rate, 1_360.0, 1.7, 6.0),
+            BiquadCoefficients::peaking(rate, 2_950.0, 1.9, 5.2),
+        ];
+        self.combo_reed = [
+            combo_reed_voicing.map(Biquad::new),
+            combo_reed_voicing.map(Biquad::new),
+        ];
+        let house_voicing = [
+            BiquadCoefficients::peaking(rate, 92.0, 0.85, 2.2),
+            BiquadCoefficients::peaking(rate, 360.0, 1.15, -2.4),
+            BiquadCoefficients::lowpass(rate, 10_500.0, 0.72),
+        ];
+        self.house = [
+            house_voicing.map(Biquad::new),
+            house_voicing.map(Biquad::new),
+        ];
     }
 
     /// Reads the parameters and the controllers into where the controls are heading.
@@ -1158,6 +1308,30 @@ impl Organ {
                 target.roll = 900.0 + 1_700.0 * mixture + 900.0 * drive;
                 target.cup = upper;
             }
+            Kind::Cathedral => {
+                // Drive brings the brass Bombarde, Trompette and Clairon lingual reeds forward
+                // from a pure Plein Jeu flue registration into a blazing Grand Choeur tutti.
+                target.bright = (drive - 0.15) * 1.1;
+                target.reed_mix = 0.22 + 1.05 * drive;
+                target.roll = 1_150.0 + 2_300.0 * drive + 1_350.0 * mixture;
+            }
+            Kind::Combo => {
+                // Drive sweeps from the warm Vox Flute voice to the nasal RC Reed / Farfisa
+                // Multi-Tone Booster tabs; Chorus layers dual-generator ensemble drift.
+                target.bright = 0.35 * drive;
+                target.reed_mix = 0.38 + 0.78 * drive;
+                target.gains[usize::from(G_AUX)] =
+                    (0.65 * law(foundation) + 0.45 * law(upper)) * (chorus * 2.2).min(1.0) * 0.34;
+                target.roll = 1_350.0 + 2_400.0 * mixture + 1_850.0 * drive;
+                target.cup = (0.28 + 0.72 * drive).clamp(0.0, 1.0);
+            }
+            Kind::House => {
+                // Stereo 90s ensemble chorus widens the chord harmonics while leaving the 16'
+                // sub-bass dead-centre mono.
+                target.bright = 0.4 * drive;
+                target.gains[usize::from(G_AUX)] =
+                    (0.55 * law(foundation) + 0.55 * law(upper)) * chorus * 0.42;
+            }
         }
         self.target = target;
         self.tremolo = kind.tremolo();
@@ -1195,6 +1369,10 @@ impl Organ {
             .iter_mut()
             .chain(&mut self.cup)
             .chain(&mut self.melodica)
+            .chain(&mut self.cathedral)
+            .chain(&mut self.combo_flute)
+            .chain(&mut self.combo_reed)
+            .chain(&mut self.house)
             .flatten()
         {
             filter.reset();
@@ -1247,8 +1425,10 @@ impl Organ {
         voice.flow = 0.0;
         (voice.slow, voice.slow_rate, voice.fast) = (1.0, 1.0, 1.0);
         (voice.ping, voice.percussion) = (0.0, 0.0);
+        voice.percussion_fall = control.percussion_fall;
         (voice.bloom, voice.bloom_wait) = (1.0, 0);
         (voice.scoop, voice.droop) = (0.0, 0.0);
+        voice.scoop_fall = control.scoop_fall;
         (voice.click_left, voice.click_scale) = (0, 0.0);
         (voice.burst, voice.breath, voice.noise_spread) = (0.0, 0.0, 0.0);
         voice.noise = shuffle(&mut random) | 1;
@@ -1477,6 +1657,306 @@ impl Organ {
                     .set_coefficients(BiquadCoefficients::bandpass(rate, 2_550.0, 1.1));
                 voice.gain = velocity.powf(0.75);
             }
+            Kind::Cathedral => {
+                // Grand Plein Jeu flue ranks plus Bombarde 16', Trompette 8' and Clairon 4'
+                // lingual brass reeds, with keyboard mixture breaks in the upper octaves.
+                let mut stray = [0.0_f32; GROUPS];
+                for cents in &mut stray {
+                    *cents = (unit(&mut random) - 0.5) * 1.5 * chorus;
+                }
+                let together = shuffle(&mut random);
+                for rank in &CATHEDRAL_FLUES {
+                    let cents = rank.cents * chorus + stray[usize::from(rank.group) % GROUPS];
+                    let tuning = (cents / 1_200.0).exp2();
+                    for &(harmonic, level) in rank.harmonics {
+                        let speech = ((2.0 * harmonic).log2() / 4.0).clamp(0.0, 1.0);
+                        voice.partial(
+                            Partial {
+                                phase: 0,
+                                ratio: harmonic * tuning,
+                                weight: rank.level * level,
+                                group: rank.group,
+                                spread: rank.spread,
+                                speech,
+                                shown: harmonic,
+                            },
+                            fresh(scramble(together ^ (2.0 * harmonic) as u32)),
+                        );
+                    }
+                }
+                let mixture_harmonics = if pitch < 72.0 {
+                    CATHEDRAL_MIXTURE_LOW
+                } else if pitch < 84.0 {
+                    CATHEDRAL_MIXTURE_MID
+                } else {
+                    CATHEDRAL_MIXTURE_HIGH
+                };
+                let mix_cents = 5.8 * chorus + stray[usize::from(G_MIXTURE)];
+                let mix_tuning = (mix_cents / 1_200.0).exp2();
+                for &(harmonic, level) in mixture_harmonics {
+                    let speech = ((2.0 * harmonic).log2() / 4.0).clamp(0.0, 1.0);
+                    voice.partial(
+                        Partial {
+                            phase: 0,
+                            ratio: harmonic * mix_tuning,
+                            weight: 0.72 * level,
+                            group: G_MIXTURE,
+                            spread: 0.68,
+                            speech,
+                            shown: harmonic,
+                        },
+                        fresh(scramble(together ^ (4.0 * harmonic) as u32 ^ 0x51a7)),
+                    );
+                }
+                let chest = if key.rem_euclid(2) == 0 { -1.0 } else { 1.0 };
+                let reed_cents = 3.2 * chorus;
+                for (ratio, weight, group, pan, shown) in [
+                    (
+                        (reed_cents / 1_200.0).exp2(),
+                        0.82,
+                        G_FOUNDATION,
+                        0.32 * chest,
+                        1.0,
+                    ),
+                    (
+                        0.5 * (-0.8 * reed_cents / 1_200.0).exp2(),
+                        0.72,
+                        G_SUB,
+                        -0.38 * chest,
+                        0.5,
+                    ),
+                    (
+                        2.0 * (1.1 * reed_cents / 1_200.0).exp2(),
+                        0.58,
+                        G_UPPER,
+                        0.24 * chest,
+                        2.0,
+                    ),
+                ] {
+                    voice.free_reed(
+                        Reed {
+                            ratio,
+                            weight,
+                            group,
+                            pan,
+                            shown,
+                            ..Reed::default()
+                        },
+                        fresh(shuffle(&mut random)),
+                    );
+                }
+                let outward = ((84.0 - pitch) / 60.0).clamp(0.0, 1.0);
+                voice.pan = chest * (0.28 + 0.52 * outward);
+                voice.flow = 0.55 + 1.35 * low;
+                (voice.slow, voice.fast) = (0.0, 0.0);
+                voice.slow_rate = easing(sample_rate, 0.016 + 0.042 * low);
+                voice.ping = 1.35 * click * (0.55 + 0.85 * drive);
+                voice.ping_fall = fall(sample_rate, 0.015 + 0.022 * low);
+                voice.burst = 1.0;
+                voice.burst_fall = fall(sample_rate, 0.016 + 0.028 * low);
+                voice.noise_gain = 7.5 * (0.55 + 0.85 * drive);
+                voice.noise_spread = 1.0;
+                let shallot = (2.2 * hertz).clamp(280.0, 0.28 * sample_rate);
+                voice
+                    .filter
+                    .set_coefficients(BiquadCoefficients::bandpass(rate, shallot, 2.4));
+                voice.gain = velocity.powf(0.32);
+            }
+            Kind::Combo => {
+                // Top-octave divide-down transistor organ: locked octaves and equal-tempered IV
+                // mixture tabs, parallel warm Flute partials and nasal pulse-saw divider series.
+                let base_phase = shuffle(&mut random);
+                for (semitones, harmonic, weight, group, spread) in [
+                    (0, 1.0, 0.82, G_FOUNDATION, -0.08),
+                    (12, 2.0, 0.62, G_UPPER, 0.10),
+                    (19, 3.0, 0.72, G_MIXTURE, -0.26),
+                    (24, 4.0, 0.80, G_MIXTURE, 0.28),
+                    (31, 6.0, 0.58, G_MIXTURE, -0.34),
+                    (36, 8.0, 0.48, G_MIXTURE, 0.36),
+                ] {
+                    let ratio = (semitones as f32 / 12.0).exp2();
+                    voice.partial(
+                        Partial {
+                            phase: 0,
+                            ratio,
+                            weight,
+                            group,
+                            spread,
+                            speech: 1.0,
+                            shown: harmonic,
+                        },
+                        fresh(base_phase.wrapping_mul(harmonic as u32)),
+                    );
+                }
+                if percussion != 0 {
+                    let (p1, h1, p2, h2) = if percussion == 2 {
+                        ((19.0_f32 / 12.0).exp2(), 3.0, (31.0_f32 / 12.0).exp2(), 6.0)
+                    } else {
+                        (2.0, 2.0, 4.0, 4.0)
+                    };
+                    voice.partial(
+                        Partial {
+                            ratio: p1,
+                            weight: 0.95,
+                            group: G_PERCUSSION,
+                            spread: 0.14,
+                            speech: 1.0,
+                            shown: h1,
+                            ..Partial::default()
+                        },
+                        fresh(base_phase),
+                    );
+                    voice.partial(
+                        Partial {
+                            ratio: p2,
+                            weight: 0.42,
+                            group: G_PERCUSSION,
+                            spread: -0.14,
+                            speech: 1.0,
+                            shown: h2,
+                            ..Partial::default()
+                        },
+                        fresh(base_phase.wrapping_shl(1)),
+                    );
+                    voice.percussion = 0.55 + 0.45 * velocity;
+                    voice.percussion_fall = fall(sample_rate, 0.052);
+                }
+                let cents = 6.5 * chorus;
+                for (ratio, weight, group, pan, shown) in [
+                    (0.5, 0.92, G_SUB, -0.10, 0.5),
+                    (1.0, 1.0, G_FOUNDATION, 0.06, 1.0),
+                    (2.0, 0.78, G_UPPER, -0.12, 2.0),
+                    ((cents / 1_200.0).exp2(), 0.72, G_AUX, 0.62, 1.0),
+                    (
+                        2.0 * (-0.9 * cents / 1_200.0).exp2(),
+                        0.58,
+                        G_AUX,
+                        -0.62,
+                        2.0,
+                    ),
+                ] {
+                    voice.free_reed(
+                        Reed {
+                            ratio,
+                            weight,
+                            group,
+                            pan,
+                            shown,
+                            ..Reed::default()
+                        },
+                        fresh(base_phase),
+                    );
+                }
+                voice.pan = 0.85;
+                voice.seat = ((pitch - 64.0) / 30.0).clamp(-1.0, 1.0) * 0.16;
+                // Silver-wire transistor diode-gate switch transient.
+                voice.move_contacts(
+                    &mut random,
+                    0.0007 + 0.0008 * (1.0 - velocity),
+                    0.75,
+                    control,
+                );
+                voice.gain = velocity.powf(0.25);
+            }
+            Kind::House => {
+                // 1990s M1-style club organ: deterministic phase-locked mono sub-octave, hollow
+                // equal-tempered fifth and twelfth stack, stereo ensemble detuning and per-note
+                // woody percussive knock.
+                let fifth = (7.0_f32 / 12.0).exp2();
+                let twelfth = (19.0_f32 / 12.0).exp2();
+                let larigot = (31.0_f32 / 12.0).exp2();
+                let ninth_top = (26.0_f32 / 12.0).exp2();
+                let punch_phase = QUARTER / 3;
+                for (ratio, shown, weight, group, spread, phase) in [
+                    (0.5, 0.5, 1.18, G_SUB, 0.0, 0),
+                    (1.0, 1.0, 0.26, G_SUB, 0.0, punch_phase),
+                    (1.0, 1.0, 1.0, G_FOUNDATION, 0.0, 0),
+                    (2.0, 2.0, 0.18, G_FOUNDATION, 0.10, punch_phase),
+                    (fifth, 1.5, 0.58, G_UPPER, -0.22, punch_phase),
+                    (twelfth, 3.0, 1.08, G_UPPER, 0.26, 0),
+                    (4.0, 4.0, 0.50, G_MIXTURE, -0.32, punch_phase),
+                    (ninth_top, 4.5, 0.26, G_MIXTURE, 0.36, 0),
+                    (larigot, 6.0, 0.56, G_MIXTURE, -0.38, punch_phase),
+                ] {
+                    voice.partial(
+                        Partial {
+                            phase: 0,
+                            ratio,
+                            weight,
+                            group,
+                            spread,
+                            speech: 1.0,
+                            shown,
+                        },
+                        fresh(phase),
+                    );
+                }
+                let cents = 9.0 * chorus;
+                let (up, down) = ((cents / 1_200.0).exp2(), (-0.93 * cents / 1_200.0).exp2());
+                let chorus_phase = shuffle(&mut random);
+                for (ratio, shown, weight, spread, offset) in [
+                    (up, 1.0, 0.90, 0.78, 0_u32),
+                    (down, 1.0, 0.90, -0.78, QUARTER),
+                    (twelfth * down, 3.0, 0.78, 0.78, QUARTER / 2),
+                    (twelfth * up, 3.0, 0.78, -0.78, 3 * (QUARTER / 2)),
+                ] {
+                    voice.partial(
+                        Partial {
+                            phase: 0,
+                            ratio,
+                            weight,
+                            group: G_AUX,
+                            spread,
+                            speech: 1.0,
+                            shown,
+                        },
+                        fresh(chorus_phase.wrapping_add(offset)),
+                    );
+                }
+                if percussion != 0 {
+                    let knocks: &[(f32, f32, f32, f32)] = if percussion == 2 {
+                        &[(twelfth, 3.0, 1.48, 0.14), (larigot, 6.0, 0.54, -0.18)]
+                    } else {
+                        &[
+                            (2.0, 2.0, 1.32, 0.12),
+                            (twelfth, 3.0, 0.72, -0.16),
+                            (4.0, 4.0, 0.44, 0.18),
+                        ]
+                    };
+                    for &(ratio, shown, weight, spread) in knocks {
+                        voice.partial(
+                            Partial {
+                                phase: 0,
+                                ratio,
+                                weight,
+                                group: G_PERCUSSION,
+                                spread,
+                                speech: 1.0,
+                                shown,
+                            },
+                            fresh(punch_phase),
+                        );
+                    }
+                    voice.percussion = 0.65 + 0.55 * velocity;
+                    voice.percussion_fall = fall(sample_rate, 0.036);
+                }
+                // Keep `seat = 0.0` so the 16' sub-octave (`spread = 0.0`) remains strictly
+                // dead-centre mono on every key while upper chord harmonics spread in stereo.
+                voice.pan = 0.85;
+                voice.seat = 0.0;
+                // Tight woody attack pitch thump and 1.45 kHz transient knock.
+                voice.scoop = 0.011 * click * (0.45 + 0.55 * velocity);
+                voice.scoop_fall = fall(sample_rate, 0.0042);
+                voice.burst = 1.0;
+                voice.burst_fall = fall(sample_rate, 0.0055);
+                voice.noise_gain = 3.4;
+                voice.noise_spread = 0.18;
+                let knock_hz = (1_450.0 + 350.0 * drive).min(0.32 * sample_rate);
+                voice
+                    .filter
+                    .set_coefficients(BiquadCoefficients::bandpass(rate, knock_hz, 2.1));
+                voice.gain = velocity.powf(0.55);
+            }
         }
         voice.envelope.trigger();
     }
@@ -1488,9 +1968,14 @@ impl Organ {
             return;
         };
         voice.envelope.release();
-        if control.kind == Kind::Tonewheel {
+        if matches!(control.kind, Kind::Tonewheel | Kind::Combo) {
             let mut random = seed(voice.pitch, clock) ^ 0x5bd1_e995;
-            voice.move_contacts(&mut random, RELEASE_CONTACT_SECONDS, RELEASE_CLICK, control);
+            let scale = if control.kind == Kind::Combo {
+                RELEASE_CLICK * 0.65
+            } else {
+                RELEASE_CLICK
+            };
+            voice.move_contacts(&mut random, RELEASE_CONTACT_SECONDS, scale, control);
         }
     }
 
@@ -1504,6 +1989,7 @@ impl Organ {
         approach(&mut dials.drive, target.drive, smoothing);
         approach(&mut dials.chorus, target.chorus, smoothing);
         approach(&mut dials.bright, target.bright, smoothing);
+        approach(&mut dials.reed_mix, target.reed_mix, smoothing);
         approach(&mut dials.roll, target.roll, smoothing);
         approach(&mut dials.cup, target.cup, smoothing);
         approach(&mut dials.width, target.width, smoothing);
@@ -1522,7 +2008,7 @@ impl Organ {
         } else {
             (self.bend_now / 12.0).exp2()
         };
-        if matches!(self.kind, Kind::Pipe | Kind::Melodica) {
+        if matches!(self.kind, Kind::Pipe | Kind::Cathedral | Kind::Melodica) {
             // A regulator (or one player's breath shared across held melodica keys) holds the
             // pressure against demand, sagging gently when a full chord arrives together.
             let sudden = self.demand - self.demand_slow;
@@ -1530,7 +2016,7 @@ impl Organ {
             let steady = SAG.0 * self.demand / (1.0 + 0.1 * self.demand);
             let onset = SAG.1 * sudden.max(0.0) / (1.0 + 0.05 * sudden.max(0.0));
             self.wind += ((1.0 - steady - onset).max(0.6) - self.wind) * self.wind_rate;
-            if self.kind == Kind::Pipe {
+            if matches!(self.kind, Kind::Pipe | Kind::Cathedral) {
                 pitch *= 1.0 - SAG_PITCH * (1.0 - self.wind);
             }
         }
@@ -1615,6 +2101,34 @@ impl Organ {
                     sum.side * 0.42 * breath_share + presence * 0.20,
                 )
             }
+            Kind::Cathedral => {
+                let wind = self.wind * self.wind;
+                let [mid_formant, side_formant] = &mut self.cathedral;
+                let mid = chain(mid_formant, sum.mid * wind);
+                let side = chain(side_formant, sum.side * wind);
+                self.scanner_at = (self.scanner_at + 1) & (self.scanner.len() - 1);
+                self.scanner[self.scanner_at] = mid;
+                let vault_delay = (0.0032 * self.control.sample_rate).max(2.0);
+                let vault = self.tap(vault_delay) * 0.20 * self.control.dials.chorus;
+                (mid, side + vault)
+            }
+            Kind::Combo => {
+                let clicks = self.click_filter.process_sample(sum.click);
+                let driven_mid = self.saturate((sum.mid + clicks) * 0.36);
+                let side_in = sum.side * 0.36;
+                let [flute_mid, flute_side] = &mut self.combo_flute;
+                let [reed_mid, reed_side] = &mut self.combo_reed;
+                let (fm, fs) = (chain(flute_mid, driven_mid), chain(flute_side, side_in));
+                let (rm, rs) = (chain(reed_mid, driven_mid), chain(reed_side, side_in));
+                let bite = self.control.dials.cup.clamp(0.0, 1.0);
+                (fm + (rm - fm) * bite, fs + (rs - fs) * bite)
+            }
+            Kind::House => {
+                let driven_mid = self.saturate(sum.mid * 0.40);
+                let side_in = sum.side * 0.40;
+                let [house_mid, house_side] = &mut self.house;
+                (chain(house_mid, driven_mid), chain(house_side, side_in))
+            }
         }
     }
 
@@ -1650,33 +2164,31 @@ impl Organ {
                 upper += level.abs();
             }
         };
-        match self.kind {
-            Kind::Tonewheel | Kind::Pipe => {
-                for partial in &voice.partials[..voice.count.min(MAX_PARTIALS)] {
-                    let group = usize::from(partial.group) % GROUPS;
-                    let gain = if group == usize::from(G_PERCUSSION) {
-                        voice.percussion
-                    } else {
-                        dials.gains[group]
-                    };
-                    let level = partial.weight * gain * (1.0 + dials.bright * partial.speech);
-                    add(partial.shown, level, 0.0);
-                }
-            }
-            Kind::Accordion | Kind::Harmonica | Kind::Melodica => {
-                for reed in &voice.reed[..voice.reeds.min(MAX_REEDS)] {
-                    let gain =
-                        reed.weight * reed.norm * dials.gains[usize::from(reed.group) % GROUPS];
-                    let mut level = gain;
-                    for harmonic in 1..=16 {
-                        level *= reed.tilt;
-                        add(
-                            reed.shown * harmonic as f32,
-                            level,
-                            REED_SKEW.0.atan2(REED_SKEW.1),
-                        );
-                    }
-                }
+        for partial in &voice.partials[..voice.count.min(MAX_PARTIALS)] {
+            let group = usize::from(partial.group) % GROUPS;
+            let gain = if group == usize::from(G_PERCUSSION) {
+                voice.percussion
+            } else {
+                dials.gains[group]
+            };
+            let level = partial.weight * gain * (1.0 + dials.bright * partial.speech);
+            add(partial.shown, level, 0.0);
+        }
+        for reed in &voice.reed[..voice.reeds.min(MAX_REEDS)] {
+            let group_gain = if reed.group == G_AUX {
+                dials.gains[usize::from(G_AUX)]
+            } else {
+                dials.gains[usize::from(reed.group) % GROUPS] * dials.reed_mix
+            };
+            let gain = reed.weight * reed.norm * group_gain;
+            let mut level = gain;
+            for harmonic in 1..=16 {
+                level *= reed.tilt;
+                add(
+                    reed.shown * harmonic as f32,
+                    level,
+                    REED_SKEW.0.atan2(REED_SKEW.1),
+                );
             }
         }
         let loudest = modes.iter().fold(0.0_f32, |a, b| a.max(*b));
@@ -1700,7 +2212,7 @@ impl Organ {
             geometry: MotionGeometry::Oscillator,
             active: self.allocator.active_count(),
             expression: self.expression,
-            pressure: if self.kind == Kind::Pipe {
+            pressure: if matches!(self.kind, Kind::Pipe | Kind::Cathedral) {
                 self.wind
             } else {
                 self.control.pressure
@@ -1733,10 +2245,11 @@ impl Organ {
 
 fn descriptors() -> Vec<ParamDescriptor> {
     vec![
-        ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 4.0, 0.0)
+        ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 7.0, 0.0)
             .with_choices(INSTRUMENTS)
             .with_description(
-                "Tonewheel organ, flue pipe organ, musette accordion or harmonica. Changing it \
+                "Tonewheel organ, flue pipe organ, musette accordion, harmonica, melodica, \
+                 cathedral reed tutti, 60s transistor combo organ or 90s house organ. Changing it \
                  stops the notes that are sounding.",
             ),
         ParamDescriptor::percent(P_SUB, "sub_drawbars", "Sub Drawbars", 0.55).with_description(

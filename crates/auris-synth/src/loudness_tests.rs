@@ -60,9 +60,18 @@ fn every_organ_and_free_reed_plays_its_phrase_at_the_same_loudness() {
     let target = target(id);
     let mut table = String::new();
     let mut outliers = Vec::new();
-    for (choice, name) in ["Tonewheel", "Pipe", "Accordion", "Harmonica", "Melodica"]
-        .into_iter()
-        .enumerate()
+    for (choice, name) in [
+        "Tonewheel",
+        "Pipe",
+        "Accordion",
+        "Harmonica",
+        "Melodica",
+        "Cathedral",
+        "Combo",
+        "House",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let mut organ = crate::Organ::new();
         assert!(organ.set_param_by_key("instrument", choice as f32));
