@@ -464,6 +464,7 @@ struct Voice {
     blown: f32,
     /// The share of the breath asked for that the player's chest keeps up.
     support: f32,
+    agility: f32,
     level: f32,
 }
 
@@ -509,6 +510,7 @@ impl Default for Voice {
             spoke: 0,
             blown: 0.0,
             support: 1.0,
+            agility: 0.0,
             level: 0.0,
         }
     }
@@ -742,15 +744,17 @@ impl Reeds {
         let (body, colour, trim) = settings.radiation(fundamental, breath, rate);
         voice.radiation[0].set_coefficients(body);
         voice.radiation[1].set_coefficients(colour);
-        // A rolled tongue lets the breath through and stops it faster than a note is begun.
+        // A rolled tongue lets the breath through and stops it faster than a note is begun; rapid
+        // detached runs keep air poised behind the tongue so tongued notes speak briskly.
+        let brisk_attack = settings.attack * (1.0 - 0.42 * voice.agility);
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
             (
                 super::flutter(seconds, rolls, FLUTTER),
-                settings.attack.min(super::FLUTTER_TURN),
+                brisk_attack.min(super::FLUTTER_TURN),
             )
         } else {
-            (1.0, settings.attack)
+            (1.0, brisk_attack)
         };
         let blowing = voice.held && voice.support > 0.0;
         let time = if blowing {
@@ -816,16 +820,23 @@ impl Reeds {
         // A note is started with a little more breath than a soft one is held with, more of
         // it the lower the note, whose bore takes longer to answer.
         // Never so much more than the note is held with that it starts with an accent.
-        let kick = (dial(dials::REED_KICK, KICK) * (KICK_HZ / fundamental).clamp(0.5, 2.5))
+        let mut kick = (dial(dials::REED_KICK, KICK) * (KICK_HZ / fundamental).clamp(0.5, 2.5))
             .min(5.0 * over + 0.04);
+        if settings.instrument == 1 {
+            // Double-reed oboe upper-register pianissimo needs a slightly firmer initial breath
+            // cushion so the conical bore speaks promptly rather than hesitating.
+            kick = kick.max(0.09);
+        }
         let over = over + (kick - over).max(0.0) * (-seconds / KICK_SECONDS).exp();
+        let tongued_pressure = if cane.conical {
+            (0.68 + 0.18 * voice.agility).min(0.86)
+        } else {
+            (TONGUED + 0.32 * voice.agility).min(0.65)
+        };
         if start && !voice.slurred {
             // The tongue holds the reed shut while the breath gathers behind it, and lets go
-            // with a little of it already there: the note grows from the first wave that
-            // sends down the bore, quickly but from nearly nothing. Measured against a
-            // recorded clarinet, that is how its notes begin at every dynamic; a tongue that
-            // let go at the full playing pressure began each one with a bark.
-            voice.mouth = TONGUED * threshold;
+            // with air poised behind the tip (closer to threshold on a pinched double reed).
+            voice.mouth = tongued_pressure * threshold;
         }
         let under = (FLUTTER_UNDER * threshold).min(FLUTTER_SPARE * over) * (1.0 - roll) / FLUTTER;
         voice.wind = Wind {
@@ -953,7 +964,9 @@ impl Engine for Reeds {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
-        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
+        let (support, agility) = self
+            .lungs
+            .start_paced(index, note.pitch, TICK as f32 / rate);
         self.finger(index, note);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
@@ -974,6 +987,7 @@ impl Engine for Reeds {
         voice.spoke = 0;
         voice.blown = 0.0;
         voice.support = support;
+        voice.agility = agility;
         voice.level = 1.0;
         voice.decimator.reset();
         voice.blocker = DcBlocker::new(12.0, rate);
@@ -985,7 +999,9 @@ impl Engine for Reeds {
         if let Some(voice) = self.voices.get_mut(index).filter(|_| !stolen) {
             voice.gain = voice.wind.gain;
             // A start on a voice still sounding was not tongued; this one was.
+            let poised = voice.mouth;
             voice.tongue(self.settings.cane.seed);
+            voice.mouth = poised;
         }
     }
 
@@ -995,6 +1011,9 @@ impl Engine for Reeds {
         };
         if !voice.sounding {
             return false;
+        }
+        if (note.pitch - voice.key).abs() >= 0.5 {
+            voice.ear.clear();
         }
         voice.key = note.pitch;
         voice.velocity = note.velocity;

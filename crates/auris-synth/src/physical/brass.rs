@@ -294,7 +294,7 @@ impl Settings {
                     resonance: 0.85 - 0.48 * force,
                     air: 0.18 + 0.18 * force.min(0.0) + 0.36 * force.max(0.0) + 0.3 * register,
                     steepness: 1.0 + 0.20 * force.max(0.0),
-                    level: 1.0 - 0.12 * force.max(0.0),
+                    level: 1.0 - 0.14 * force.max(0.0),
                 }
             }
             3 => {
@@ -527,6 +527,7 @@ struct Voice {
     blown: f32,
     /// The share of the pressure asked for that the player's chest keeps up.
     support: f32,
+    agility: f32,
     level: f32,
 }
 
@@ -575,6 +576,7 @@ impl Default for Voice {
             spoke: 0,
             blown: 0.0,
             support: 1.0,
+            agility: 0.0,
             level: 0.0,
         }
     }
@@ -851,14 +853,15 @@ impl Brass {
             * (0.62 + 0.38 * expression)
             * performance.breath.clamp(0.0, 1.0)
             * breath_mod;
+        let brisk_attack = settings.attack * (1.0 - 0.42 * voice.agility);
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
             (
                 super::flutter(seconds, rolls, FLUTTER),
-                settings.attack.min(super::FLUTTER_TURN),
+                brisk_attack.min(super::FLUTTER_TURN),
             )
         } else {
-            (1.0, settings.attack)
+            (1.0, brisk_attack)
         };
         let time = if voice.held && voice.support > 0.0 {
             attack
@@ -1007,7 +1010,9 @@ impl Engine for Brass {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
-        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
+        let (support, agility) = self
+            .lungs
+            .start_paced(index, note.pitch, TICK as f32 / rate);
         self.finger(index, note);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
@@ -1028,6 +1033,7 @@ impl Engine for Brass {
         voice.spoke = 0;
         voice.blown = 0.0;
         voice.support = support;
+        voice.agility = agility;
         voice.level = 1.0;
         voice.decimator.reset();
         voice.blocker = self.settings.output_highpass(rate);
@@ -1038,6 +1044,7 @@ impl Engine for Brass {
         self.conduct(index, true);
         if let Some(voice) = self.voices.get_mut(index).filter(|_| !stolen) {
             voice.gain = voice.wind.gain;
+            voice.mouth = 0.30 * voice.agility * voice.wind.mouth;
             voice.tongue();
         }
     }
@@ -1048,6 +1055,9 @@ impl Engine for Brass {
         };
         if !voice.sounding {
             return false;
+        }
+        if (note.pitch - voice.key).abs() >= 0.5 {
+            voice.ear.clear();
         }
         voice.key = note.pitch;
         voice.velocity = note.velocity;

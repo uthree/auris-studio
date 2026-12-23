@@ -389,7 +389,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("reed_stiffness", 0.32),
                             ("breath_noise", 0.07),
                             ("attack", 0.12),
-                            ("level", 3.7),
+                            ("level", -3.8),
                         ],
                     ),
                     (
@@ -434,7 +434,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 Physical::new(Model::Harp),
                 &[
                     ("Concert harp", &[]),
-                    ("Harp harmonics", &[("technique", 1.0), ("level", -3.1)]),
+                    ("Harp harmonics", &[("technique", 1.0), ("level", -4.2)]),
                     // Plucked nearer the soundboard with the nail's edge: près de la table.
                     (
                         "Bright harp",
@@ -508,7 +508,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("voice_size", 0.24),
                             ("tone", 0.3),
                             ("vowel", 1.0),
-                            ("level", -6.5),
+                            ("level", -7.7),
                         ],
                     ),
                     (

@@ -32,6 +32,19 @@ impl Pedals {
         *self = Self::default();
     }
 
+    /// Whether the pedal bank is still within its initial diatonic setup notes.
+    pub(super) fn is_fresh(&self) -> bool {
+        self.played <= 7
+    }
+
+    /// Sounding MIDI pitch of diatonic string `letter` (`0..7`, C to B) in the octave starting
+    /// at `octave_c`, given the current pedal notch (natural while unset).
+    pub(super) fn tuned_pitch(&self, octave_c: u8, letter: usize) -> u8 {
+        let natural = NATURALS[letter.min(6)];
+        let accidental = self.set[letter.min(6)].unwrap_or(0);
+        (i32::from(octave_c) + i32::from(natural) + i32::from(accidental)).clamp(12, 120) as u8
+    }
+
     /// The note at `key`, a MIDI key, is played. Returns the letter whose pedal had to move for
     /// it, from C at zero, if one did.
     pub(super) fn play(&mut self, key: f32) -> Option<usize> {

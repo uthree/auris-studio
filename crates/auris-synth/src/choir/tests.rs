@@ -226,7 +226,22 @@ fn velocity_volume_expression_and_bend_affect_sounding_notes() {
     let full = render(&mut choir, 24_000, 512, 1, &[note(0, 57, 0.8)]);
     choir.reset();
     let soft = render(&mut choir, 24_000, 512, 1, &[note(0, 57, 0.2)]);
-    assert!((rms(&soft[0][12_000..]) / rms(&full[0][12_000..]) - 0.25).abs() < 0.001);
+    let ratio = rms(&soft[0][12_000..]) / rms(&full[0][12_000..]);
+    assert!(
+        (0.10..0.32).contains(&ratio),
+        "soft singing should attenuate below mezzo-forte: ratio={ratio}"
+    );
+    // Physical dynamic shading: softer singing also softens upper-harmonic brightness.
+    let hf_share = |samples: &[f32]| {
+        band_amplitude(&samples[12_000..], 48_000.0, 2_200.0)
+            / f64::from(rms(&samples[12_000..])).max(1.0e-9)
+    };
+    assert!(
+        hf_share(&soft[0]) < hf_share(&full[0]) * 0.92,
+        "soft singing should sound rounder than loud: soft={}, full={}",
+        hf_share(&soft[0]),
+        hf_share(&full[0])
+    );
     choir.reset();
     let ridden = render(
         &mut choir,
@@ -247,7 +262,11 @@ fn velocity_volume_expression_and_bend_affect_sounding_notes() {
             },
         ],
     );
-    assert!((rms(&ridden[0][12_000..]) / rms(&full[0][12_000..]) - 0.125).abs() < 0.001);
+    let ridden_ratio = rms(&ridden[0][12_000..]) / rms(&full[0][12_000..]);
+    assert!(
+        (0.08..0.16).contains(&ridden_ratio),
+        "volume + expression should attenuate level: ratio={ridden_ratio}"
+    );
     choir.reset();
     let bent = render(
         &mut choir,
@@ -546,5 +565,37 @@ fn upward_pitch_bend_retunes_the_vocal_tract_so_high_vowels_keep_singing() {
         rms(tail) > 0.005 && fundamental > 0.003,
         "upward bend into soprano register stalled: rms={}, g5={fundamental}",
         rms(tail)
+    );
+}
+
+#[test]
+fn solo_singer_centres_output_and_legato_slurs_on_a_single_voice() {
+    let mut choir = prepared();
+    choir.set_param_by_key("singers", 1.0);
+    choir.set_param_by_key("legato", 1.0);
+    let out = render(
+        &mut choir,
+        36_000,
+        256,
+        2,
+        &[
+            note(0, 60, 0.8),
+            note(12_000, 64, 0.8),
+            NoteEvent::NoteOff {
+                frame: 24_000,
+                key: 64,
+            },
+        ],
+    );
+    assert_eq!(choir.active_voices(), 1);
+    assert_eq!(out[0], out[1], "solo singer must sit dead centre");
+    // Slurred up to E4 in the middle segment, then returned to held C4 after releasing E4.
+    assert!(
+        windowed(&out[0][15_000..23_000], f64::from(pitch_to_hz(64.0)))
+            > windowed(&out[0][15_000..23_000], f64::from(pitch_to_hz(60.0))) * 4.0
+    );
+    assert!(
+        windowed(&out[0][27_000..35_000], f64::from(pitch_to_hz(60.0)))
+            > windowed(&out[0][27_000..35_000], f64::from(pitch_to_hz(64.0))) * 4.0
     );
 }

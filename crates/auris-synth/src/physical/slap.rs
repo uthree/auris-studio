@@ -397,10 +397,15 @@ impl Slap {
         let hardness = blow.hardness.clamp(0.0, 1.0);
         let dwell = SOFTEST_THUMB * (HARDEST_THUMB / SOFTEST_THUMB).powf(hardness);
         let turn = PI / dwell;
+        // Lighter upper strings have lower modal mass and higher metres-per-unit conversion; ease
+        // thumb impact speed slightly above open E1 (41.2 Hz, never exceeding 1.0 so the thumb's
+        // physical kinetic energy budget on the lowest string is strictly conserved).
+        let string_trim = (open / 41.2).clamp(1.0, 2.6).powf(-0.18);
         self.thumb.mass = dialled(dials::SLAP_THUMB_MASS, THUMB_MASS);
         self.thumb.at = blow.contact;
         self.thumb.place = 0.0;
-        self.thumb.speed = -dialled(dials::SLAP_THUMB_SPEED, THUMB_SPEED) * blow.velocity;
+        self.thumb.speed =
+            -dialled(dials::SLAP_THUMB_SPEED, THUMB_SPEED) * blow.velocity * string_trim;
         self.thumb.stiffness = self.thumb.mass * turn * turn;
         self.thumb.loss = 2.0 * dialled(dials::SLAP_FLESH, FLESH) * self.thumb.mass * turn;
         self.bounce = dialled(dials::SLAP_BOUNCE, BOUNCE);

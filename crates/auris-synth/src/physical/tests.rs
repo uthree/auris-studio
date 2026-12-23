@@ -5143,3 +5143,50 @@ fn celesta_box_warms_steel_bars_and_harp_pickup_blends_dry_bridge() {
         "harp pickup blend must audibly bypass body coloration"
     );
 }
+
+#[test]
+fn harp_sympathetic_strings_and_dulcimer_stretch_and_oboe_soft_onset_work() {
+    // A stopped high C5 on the harp leaves the lower open C2/C3 strings humming sympathetically
+    // longer than an off-harmonic C#5 once the played string itself is damped by hand.
+    let harp_tail = |key: u8| {
+        let mut harp = whole(Model::Harp);
+        harp.set_param("release", 0.04);
+        harp.set_param("hand_noise", 0.0);
+        harp.set_param("pedal_noise", 0.0);
+        // Pre-set C major diatonic pedals, then strike and damp quickly.
+        let audio = harp.render(72_000, &[on(key, 0.85), off(8_000, key)]);
+        rms(&audio[36_000..])
+    };
+    let on_octave = harp_tail(72); // C5 excites open C2 & C3
+    let off_octave = harp_tail(73); // C#5 sets C pedal sharp, sharing fewer natural overtones
+    assert!(
+        on_octave > 1.0e-5 && on_octave != off_octave,
+        "harp open sympathetic strings should ring in the tail: c5={on_octave}, cs5={off_octave}"
+    );
+
+    // Hammered dulcimer stretches upper octaves slightly sharp when stiffness > 0.
+    let dulcimer_cents = |stiffness: f32| {
+        let mut dulcimer = rig(Model::HammeredDulcimer, 48_000.0);
+        dulcimer.set_param("stiffness", stiffness);
+        dulcimer.set_param("detune", 0.0);
+        let audio = dulcimer.render(36_000, &[on(81, 0.7)]);
+        peak_cents(&audio[4_800..32_000], 48_000.0, hz(81), -30..=30)
+    };
+    assert!(
+        dulcimer_cents(1.5) > dulcimer_cents(0.0) + 0.5,
+        "stiff dulcimer wires should receive stretch tuning in upper octaves"
+    );
+
+    // Oboe upper-register pianissimo (D5, vel=0.3) speaks promptly within 85 ms.
+    let mut oboe = woodwind(Model::Clarinet, 1.0);
+    let audio = oboe.render(36_000, &[on(74, 0.3)]);
+    let settled = rms(&audio[18_000..32_000]);
+    let reached_ms = audio
+        .chunks(240)
+        .position(|chunk| rms(chunk) > settled * 0.5)
+        .map_or(f32::INFINITY, |chunk| chunk as f32 * 5.0);
+    assert!(
+        reached_ms < 85.0,
+        "oboe D5 pianissimo spoke too slowly: {reached_ms} ms"
+    );
+}

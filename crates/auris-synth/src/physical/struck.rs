@@ -1771,10 +1771,6 @@ impl Struck {
     /// `docs/piano-stretch-tuning.md` reads both pianos off their sound.
     fn tune_keyboard(&mut self) {
         self.tuned_for = self.settings.stiffness;
-        if !self.is_piano() {
-            self.stretch = [0.0; 128];
-            return;
-        }
         /// The octave that is laid first: A3 to A4.
         const A3: usize = 57;
         const A4: usize = 69;
@@ -1978,11 +1974,13 @@ impl Struck {
         let damper = self.damper(key) * damped;
         let drive = DRIVE / rate;
         // Each string's stiffness against the unison's, about zero across the strings. A wound
-        // string's two planes are one wire, and stand together.
-        let gauge: [f64; STRINGS] = if stringing.planes || !self.is_piano() {
+        // string's two planes are one wire, and stand together; a dulcimer's plain wires share
+        // the same physics at a gentler course spread.
+        let course_scale = if self.is_piano() { 1.0 } else { 0.4 };
+        let gauge: [f64; STRINGS] = if stringing.planes {
             [0.0; STRINGS]
         } else {
-            let spread = f64::from(dial(dials::SPREAD, SPREAD));
+            let spread = f64::from(dial(dials::SPREAD, SPREAD)) * course_scale;
             let drawn: [f64; STRINGS] = std::array::from_fn(|string| {
                 f64::from(seeded(u32::from(voice.key), 0x5EED + string as u32)) - 0.5
             });
@@ -1990,10 +1988,10 @@ impl Struck {
             std::array::from_fn(|string| 2.0 * spread * (drawn[string] - mean))
         };
         // Where a tuner left each string of the unison, about zero across the strings.
-        let scatter: [f64; STRINGS] = if stringing.planes || !self.is_piano() {
+        let scatter: [f64; STRINGS] = if stringing.planes {
             [0.0; STRINGS]
         } else {
-            let cents = f64::from(dial(dials::SCATTER, SCATTER as f32));
+            let cents = f64::from(dial(dials::SCATTER, SCATTER as f32)) * course_scale;
             let drawn: [f64; STRINGS] = std::array::from_fn(|string| {
                 f64::from(seeded(u32::from(voice.key), 0x7E57 + string as u32)) - 0.5
             });
@@ -2654,11 +2652,13 @@ impl Engine for Struck {
         }
         #[cfg(not(feature = "physical-calibration"))]
         voice.hammer.throw(blow, rate);
-        if piano {
-            let grain = dial(dials::PIANO_FELT_GRAIN, FELT_GRAIN);
-            let seed = note.seed.wrapping_mul(0x9E37_79B9) ^ u32::from(string);
-            voice.hammer.set_grain(grain, seed, rate);
-        }
+        let grain = if piano {
+            dial(dials::PIANO_FELT_GRAIN, FELT_GRAIN)
+        } else {
+            0.35 * FELT_GRAIN
+        };
+        let seed = note.seed.wrapping_mul(0x9E37_79B9) ^ u32::from(string);
+        voice.hammer.set_grain(grain, seed, rate);
         if let Some(key) = Sympathetic::key(previous_key).filter(|_| was_sounding) {
             self.sympathetic.busy[key] = self.sympathetic.busy[key].saturating_sub(1);
         }

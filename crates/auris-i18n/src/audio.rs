@@ -796,6 +796,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Bow Position", "弓の位置"),
     ("Instrument", "楽器"),
     ("Players", "奏者の人数"),
+    ("Singers", "歌い手の人数"),
     ("Resonator Tubes", "共鳴管"),
     ("Sympathetic Resonance", "共鳴弦の響き"),
     ("Damper Noise", "ダンパーノイズ"),

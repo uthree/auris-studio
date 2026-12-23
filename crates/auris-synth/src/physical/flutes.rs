@@ -280,6 +280,7 @@ struct Voice {
     blown: f32,
     /// The share of the breath asked for that the player's chest keeps up.
     support: f32,
+    agility: f32,
     level: f32,
 }
 
@@ -324,6 +325,7 @@ impl Default for Voice {
             spoke: 0,
             blown: 0.0,
             support: 1.0,
+            agility: 0.0,
             level: 0.0,
         }
     }
@@ -527,14 +529,15 @@ impl Flutes {
             (pipe.corner_hz * (fundamental / 600.0).powf(pipe.corner_law)).max(2.5 * fundamental);
         let pole = lowpass_pole(corner, internal);
         // A rolled tongue lets the breath through and stops it faster than a note is begun.
+        let brisk_attack = settings.attack * (1.0 - 0.42 * voice.agility);
         let (roll, attack) = if settings.flutter {
             let rolls = super::FLUTTER_HZ + 2.0 * (voice.vibrato_rate - 5.0);
             (
                 super::flutter(seconds, rolls, FLUTTER),
-                settings.attack.min(super::FLUTTER_TURN),
+                brisk_attack.min(super::FLUTTER_TURN),
             )
         } else {
-            (1.0, settings.attack)
+            (1.0, brisk_attack)
         };
         let breath = breath * roll;
         let blowing = voice.held && voice.support > 0.0;
@@ -602,15 +605,14 @@ impl Flutes {
         // A tongued start: the first moments of a note are blown harder, which is the chiff.
         let chiff = 1.0 + 1.2 * (-seconds / 0.03).exp();
         let steady_air = if whistle { 0.0585 } else { 0.045 };
+        let over_factor = ((pipe.over + pipe.over_law * drive * breath * breath)
+            * (1.0 - FLUTTER_UNDER * (1.0 - roll) / FLUTTER))
+            .max(1.015);
         voice.wind = Wind {
             breath: if blowing { breath } else { 0.0 },
             ramp: 1.0 - (-1.0 / (time.max(0.001) * internal)).exp(),
             offset,
-            gain: threshold
-                * (pipe.over + pipe.over_law * drive * breath * breath)
-                * chiff
-                * (1.0 - FLUTTER_UNDER * (1.0 - roll) / FLUTTER)
-                * performance.speaking(),
+            gain: threshold * over_factor * chiff * performance.speaking(),
             // No jet is perfectly smooth, and it is the roughness that starts a pipe sounding.
             // Smoothing takes most of white noise away, and the gain here puts back what is
             // left of it at the level the control names.
@@ -704,7 +706,9 @@ impl Engine for Flutes {
         let rate = self.rate;
         let oversampling = self.oversampling(quality);
         let width = self.performance.width;
-        let support = self.lungs.start(index, note.pitch, TICK as f32 / rate);
+        let (support, agility) = self
+            .lungs
+            .start_paced(index, note.pitch, TICK as f32 / rate);
         self.finger(index, note);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
@@ -724,6 +728,7 @@ impl Engine for Flutes {
         voice.spoke = 0;
         voice.blown = 0.0;
         voice.support = support;
+        voice.agility = agility;
         voice.level = 1.0;
         voice.decimator.reset();
         voice.blocker = DcBlocker::new(12.0, rate);
@@ -735,7 +740,8 @@ impl Engine for Flutes {
         if let Some(voice) = self.voices.get_mut(index).filter(|_| !stolen) {
             voice.loudness = voice.wind.loudness;
             // The tongue lets the breath go all at once, and the first of it into the pipe is
-            // what the note grows from: the chiff.
+            // what the note grows from: the chiff (and a poised jet in brisk runs).
+            voice.breath = 0.30 * voice.agility * voice.wind.breath;
             voice.kick = PUFF * voice.wind.breath;
         }
     }

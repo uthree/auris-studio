@@ -1224,11 +1224,16 @@ impl Bowed {
         let release = voice
             .damped_release
             .map_or(settings.release, |damped| settings.release.min(damped));
-        let ring = if voice.held {
+        let stopped_damping = if plucked {
+            0.65 + 0.35 * stopped(voice.body, fundamental)
+        } else {
+            1.0
+        };
+        let ring = (if voice.held {
             RING_PERIODS
         } else {
             release.max(0.01) * fundamental
-        };
+        }) * stopped_damping;
         // A string nobody is bowing turns freely, and each of its partials feels the whole of
         // the filter's delay at its own frequency.
         let filter_share = if plucked { 1.0 } else { FILTER_SHARE };
@@ -1305,9 +1310,18 @@ impl Bowed {
         for player in voice.players.iter_mut().take(voice.count) {
             if tremolo {
                 player.tremolo = (player.tremolo + player.tremolo_rate / ticks_per_second).fract();
-                player.stroke = if player.tremolo < 0.5 { 1.0 } else { -1.0 };
+                let next_stroke = if player.tremolo < 0.5 { 1.0 } else { -1.0 };
+                if !start && next_stroke != player.stroke {
+                    player.stroke = next_stroke;
+                    player.turning = TREMOLO_TURN.min(0.45 * turn);
+                } else {
+                    player.stroke = next_stroke;
+                }
             } else if changes && held && !plucked && !start {
                 player.draw(tick, hair, TURN_LONG * turn, lean);
+            }
+            if tremolo {
+                player.turning = (player.turning - tick).max(0.0);
             }
             // The bow's speed sways through the stroke, and the hand's weight goes with it; the less
             // so the harder a player is pushing toward the bridge, where the string holds least.

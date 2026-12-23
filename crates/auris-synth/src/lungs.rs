@@ -88,6 +88,11 @@ impl Chest {
         false
     }
 
+    /// Whether this singer or player is currently drawing a breath mid-note.
+    pub(crate) fn is_snatching(&self) -> bool {
+        self.snatching
+    }
+
     /// The share of the pressure asked for that the chest can still keep up.
     pub(crate) fn pressure(&self) -> f32 {
         if self.snatching {
@@ -134,20 +139,32 @@ impl Lungs {
         self.chests.fill(Chest::default());
     }
 
+    /// Gives the note at `pitch` on `voice` to a player, and returns both the share of the
+    /// pressure they can start it with and an articulation `agility` in `[0, 1]` derived from how
+    /// briefly the player rested since their previous note (`0` from a long rest, approaching `1`
+    /// in rapid tongued runs).
+    pub(crate) fn start_paced(&mut self, voice: usize, pitch: f32, tick: f32) -> (f32, f32) {
+        let Some((player, rested)) = self.section.take(voice, pitch) else {
+            return (1.0, 0.0);
+        };
+        let Some(chest) = self.chests.get_mut(player) else {
+            return (1.0, 0.0);
+        };
+        let mut agility = 0.0;
+        if let Some(rested) = rested {
+            let seconds = rested as f32 * tick;
+            chest.rest(seconds);
+            agility = ((0.26 - seconds) / 0.22).clamp(0.0, 1.0);
+        }
+        (chest.pressure(), agility)
+    }
+
     /// Gives the note at `pitch` on `voice` to a player, and returns the share of the pressure
     /// they can start it with: none, while they are in the middle of a breath. `tick` is the
     /// length of a control tick in seconds.
+    #[allow(dead_code)]
     pub(crate) fn start(&mut self, voice: usize, pitch: f32, tick: f32) -> f32 {
-        let Some((player, rested)) = self.section.take(voice, pitch) else {
-            return 1.0;
-        };
-        let Some(chest) = self.chests.get_mut(player) else {
-            return 1.0;
-        };
-        if let Some(rested) = rested {
-            chest.rest(rested as f32 * tick);
-        }
-        chest.pressure()
+        self.start_paced(voice, pitch, tick).0
     }
 
     /// The note on `voice` has moved to `pitch` under a slur.
@@ -280,22 +297,34 @@ impl Inhale {
         self.aim > 0.0 || self.gain > 1.0e-7
     }
 
+    /// Advances the breath hiss by one sample so frame-interleaved engines remain strictly
+    /// independent of host buffer boundaries.
+    pub(crate) fn next_sample(&mut self) -> f32 {
+        if !self.is_sounding() {
+            return 0.0;
+        }
+        self.noise ^= self.noise << 13;
+        self.noise ^= self.noise >> 17;
+        self.noise ^= self.noise << 5;
+        let white = self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        self.gain += (self.aim - self.gain) * self.follow;
+        let out = self.gain * self.filter.process_sample(white);
+        if self.aim == 0.0 && self.gain <= 1.0e-7 {
+            self.gain = 0.0;
+            self.filter.reset();
+        }
+        out
+    }
+
     /// Adds the hiss to `mid`.
     pub(crate) fn render(&mut self, mid: &mut [f32]) {
         if !self.is_sounding() {
             return;
         }
         for sample in mid.iter_mut() {
-            self.noise ^= self.noise << 13;
-            self.noise ^= self.noise >> 17;
-            self.noise ^= self.noise << 5;
-            let white = self.noise as f32 / u32::MAX as f32 * 2.0 - 1.0;
-            self.gain += (self.aim - self.gain) * self.follow;
-            *sample += self.gain * self.filter.process_sample(white);
+            *sample += self.next_sample();
             // Decided sample by sample, so that where a block ends changes nothing.
-            if self.aim == 0.0 && self.gain <= 1.0e-7 {
-                self.gain = 0.0;
-                self.filter.reset();
+            if !self.is_sounding() {
                 break;
             }
         }
