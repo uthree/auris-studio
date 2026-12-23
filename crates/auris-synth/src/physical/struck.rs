@@ -2452,6 +2452,15 @@ impl Engine for Struck {
         // The string that sounds: the nearest to the pitch, which is the key's own unless a
         // tuning moved it.
         let string = super::nearest_key(note.pitch);
+        // When a hammer meets a course that is still vibrating (for instance under the sustain
+        // pedal or in rapid repetition), the felt pad absorbs part of the existing swing without
+        // stepping its phase or breaking NoteOff voice ordering.
+        let contact_absorb = decay_rate(0.28) * (0.4 + 0.6 * note.velocity);
+        for other in 0..self.voices.len() {
+            if other != index && self.voices[other].sounding && self.voices[other].key == string {
+                self.voices[other].damp(contact_absorb, rate);
+            }
+        }
         let fundamental = hertz(key + self.stretch[usize::from(string)] / 100.0);
         let stiffness = self.inharmonicity(key);
         let strings = self.stringing(fundamental, 1.0, false).strings;

@@ -60,6 +60,15 @@ const P_TECHNIQUE: u32 = 8;
 const P_BREATHING: u32 = 9;
 const P_LUNGS: u32 = 10;
 const P_KEY_NOISE: u32 = 11;
+const P_MUTE: u32 = 12;
+
+/// Bell mute options, ordered from open bell to stem-out Harmon mute.
+const MUTES: &[std::borrow::Cow<'static, str>] = &[
+    std::borrow::Cow::Borrowed("Open"),
+    std::borrow::Cow::Borrowed("Straight"),
+    std::borrow::Cow::Borrowed("Cup"),
+    std::borrow::Cow::Borrowed("Harmon"),
+];
 
 /// The instruments, in parameter-value order.
 const INSTRUMENTS: &[std::borrow::Cow<'static, str>] = &[
@@ -105,8 +114,8 @@ const STEEPEST: f32 = 1.5;
 /// had ten to thirty decibels too much from four to sixteen kilohertz, and was heard as a
 /// train of clicks.
 const AIR_STAGES: usize = 3;
-/// The room the trip to the bell is given, as a power of two.
-const CARRY: usize = 2_048;
+/// The room the trip to the bell is given, as a power of two (sized for 4x High oversampling).
+const CARRY: usize = 4_096;
 
 /// What makes one brass instrument sound unlike another.
 ///
@@ -246,6 +255,7 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         lungs::breathing(P_BREATHING, false),
         lungs::capacity(P_LUNGS),
         ParamDescriptor::percent(P_KEY_NOISE, "key_noise", "Key Noise", KEY_NOISE),
+        ParamDescriptor::new(P_MUTE, "mute", "Mute", 0.0, 3.0, 0.0).with_choices(MUTES),
     ]
 }
 
@@ -263,6 +273,7 @@ struct Settings {
     lungs: Option<f32>,
     /// How loud the keys or valves are heard, from none to all a close microphone hears.
     key_noise: f32,
+    mute: usize,
 }
 
 impl Settings {
@@ -272,7 +283,7 @@ impl Settings {
     fn radiation(&self, pitch: f32, breath: f32) -> Radiation {
         // At the default pressure, pp, mf and ff give about 0.4, 0.7 and 1.0.
         let force = ((breath - 0.7) / 0.3).clamp(-1.0, 1.0);
-        match self.instrument {
+        let mut rad = match self.instrument {
             1 => {
                 // The hand in the horn bell darkens soft playing and opens up as fortissimo
                 // blows past it; keep mezzo-forte (`force == 0`) anchored to the fitted tone.
@@ -319,13 +330,52 @@ impl Settings {
                     level: 1.0 + 0.16 * force,
                 }
             }
+        };
+        match self.mute {
+            1 => {
+                // Straight mute: narrows the bell exit, attenuating low harmonics while sharpening
+                // the metallic 2-4 kHz formant.
+                rad.corner += 0.85;
+                rad.resonance += 0.70;
+                rad.air += 0.35;
+                rad.steepness *= 1.25;
+                rad.level *= 1.32;
+            }
+            2 => {
+                // Cup mute: absorbs direct high-frequency radiation above the mute's nasal band.
+                rad.corner += 0.65;
+                rad.resonance += 0.30;
+                rad.air -= 0.85;
+                rad.steepness *= 0.85;
+                rad.level *= 1.42;
+            }
+            3 => {
+                // Stem-out Harmon mute: cork-sealed bell radiating solely through the narrow
+                // central aperture, carving out the fundamental and adding an intense upper buzz.
+                rad.corner += 1.35;
+                rad.resonance += 1.05;
+                rad.air += 0.45;
+                rad.steepness *= 1.45;
+                rad.level *= 2.10;
+            }
+            _ => {}
         }
+        rad
     }
 
     fn output_highpass(&self, rate: f32) -> DcBlocker {
         // The lowest tuba notes radiate little of the fundamental compared
-        // to the rest of the wave. Use the output pole for this extra slope.
-        DcBlocker::new(if self.instrument == 3 { 100.0 } else { 12.0 }, rate)
+        // to the rest of the wave; a corked Harmon mute likewise strips low fundamentals.
+        let hz = if self.mute == 3 {
+            420.0
+        } else if self.mute > 0 {
+            180.0
+        } else if self.instrument == 3 {
+            100.0
+        } else {
+            12.0
+        };
+        DcBlocker::new(hz, rate)
     }
 
     fn bore(&self) -> Bore {
@@ -501,7 +551,7 @@ struct Voice {
     trim: f32,
     ear: Ear,
     oversampling: usize,
-    decimator: Decimator,
+    decimator: [Decimator; 2],
     blocker: DcBlocker,
     key: f32,
     slid: f32,
@@ -554,7 +604,7 @@ impl Default for Voice {
             trim: 0.0,
             ear: Ear::default(),
             oversampling: 1,
-            decimator: Decimator::default(),
+            decimator: std::array::from_fn(|_| Decimator::default()),
             blocker: DcBlocker::default(),
             key: 60.0,
             slid: 60.0,
@@ -798,6 +848,8 @@ impl Brass {
     fn oversampling(&self, quality: Quality) -> usize {
         if quality == Quality::Draft || self.rate >= 88_200.0 {
             1
+        } else if quality == Quality::High {
+            4
         } else {
             2
         }
@@ -954,7 +1006,7 @@ impl Brass {
 impl Engine for Brass {
     fn prepare(&mut self, rate: f32, voices: usize) {
         self.rate = rate;
-        let internal = if rate >= 88_200.0 { rate } else { rate * 2.0 };
+        let internal = if rate >= 88_200.0 { rate } else { rate * 4.0 };
         let longest = (internal / LOWEST_HZ).ceil() as usize;
         self.voices = (0..voices)
             .map(|_| {
@@ -986,7 +1038,7 @@ impl Engine for Brass {
     }
 
     fn configure(&mut self, params: &ParamBank) {
-        let previous = self.settings.instrument;
+        let previous = (self.settings.instrument, self.settings.mute);
         self.settings = Settings {
             instrument: params.at(P_INSTRUMENT).round().clamp(0.0, 3.0) as usize,
             pressure: params.at(P_PRESSURE),
@@ -998,8 +1050,9 @@ impl Engine for Brass {
             flutter: params.at(P_TECHNIQUE) >= 0.5,
             lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
             key_noise: params.at(P_KEY_NOISE),
+            mute: params.at(P_MUTE).round().clamp(0.0, 3.0) as usize,
         };
-        if previous != self.settings.instrument {
+        if previous != (self.settings.instrument, self.settings.mute) {
             for voice in &mut self.voices {
                 voice.blocker = self.settings.output_highpass(self.rate);
             }
@@ -1035,7 +1088,9 @@ impl Engine for Brass {
         voice.support = support;
         voice.agility = agility;
         voice.level = 1.0;
-        voice.decimator.reset();
+        for stage in &mut voice.decimator {
+            stage.reset();
+        }
         voice.blocker = self.settings.output_highpass(rate);
         voice.noise.seed(note.seed);
         voice.vibrato = 0.0;
@@ -1123,10 +1178,16 @@ impl Engine for Brass {
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let target = voice.pan * width;
             for (to_mid, to_side) in mid.iter_mut().zip(side.iter_mut()).take(frames) {
-                let heard = if voice.oversampling == 2 {
+                let heard = if voice.oversampling == 4 {
+                    let (s0, s1) = (voice.step(), voice.step());
+                    let first = voice.decimator[1].process(s0, s1);
+                    let (s2, s3) = (voice.step(), voice.step());
+                    let second = voice.decimator[1].process(s2, s3);
+                    voice.decimator[0].process(first, second)
+                } else if voice.oversampling == 2 {
                     let first = voice.step();
                     let second = voice.step();
-                    voice.decimator.process(first, second)
+                    voice.decimator[0].process(first, second)
                 } else {
                     voice.step()
                 };

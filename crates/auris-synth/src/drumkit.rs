@@ -42,6 +42,11 @@ const P_SNARE_TUNE: u32 = 10;
 const P_SNARE_WIRES: u32 = 11;
 const P_ROOM: u32 = 12;
 const P_DRIVE: u32 = 13;
+const P_TOM_TUNE: u32 = 14;
+const P_TOM_DECAY: u32 = 15;
+
+/// MIDI Foot Controller (CC 4): continuous hi-hat pedal closure (`0.0` = open, `1.0` = closed).
+const CC_HAT_PEDAL: u8 = 4;
 
 /// Seconds above which a band's second decay represents room/ring rather than a stick transient.
 const ROOM_SECOND_T30_MIN: f32 = 0.15;
@@ -543,7 +548,7 @@ impl Hit {
         }
     }
 
-    /// Mean level of the diffuse field, for the motion display.
+    ///Mean level of the diffuse field, for the motion display.
     fn field_energy(&self) -> f32 {
         self.field_level
             .iter()
@@ -551,6 +556,19 @@ impl Hit {
             .map(|(level, bloom)| level * (1.0 - bloom))
             .sum::<f32>()
             / BANDS as f32
+    }
+
+    /// Absorbs part of an already ringing plate's energy continuously when the stick strikes the
+    /// same cymbal again or the foot closes the hi-hat pedal, preventing wash buildup without clicks.
+    fn absorb_contact(&mut self, extra_exponent: f32, extra_t30: f32, rate: f32) {
+        let power = 1.0 + extra_exponent.max(0.0);
+        for band in 0..BANDS {
+            self.field_loss[band] = self.field_loss[band].powf(power);
+            self.second_loss[band] = self.second_loss[band].powf(power);
+        }
+        self.tail_loss = self.tail_loss.powf(power);
+        self.lines.dampen(extra_exponent);
+        self.resonators.dampen(extra_t30, rate);
     }
 
     fn next_stereo(&mut self) -> (f32, f32) {
@@ -673,6 +691,9 @@ pub struct DrumKit {
     motion_frames: usize,
     /// Where on the head a frontend touched, from the centre out, waiting for its strike.
     touch: Option<f32>,
+    /// Continuous hi-hat pedal closure from CC 4 (`0.0` = open, `1.0` = tightly closed), or `None`
+    /// when no pedal controller has been sent so standard GM keys 42/44/46 retain exact defaults.
+    hat_pedal: Option<f32>,
     pad_audio: [[Vec<f32>; PAD_COUNT]; 2],
     radiation: [[[Biquad; 12]; PAD_COUNT]; 2],
     radiation_kill: [usize; PAD_COUNT],
@@ -726,6 +747,10 @@ impl DrumKit {
             ParamDescriptor::new(P_ROOM, "room", "Room", 0.0, 1.5, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::percent(P_DRIVE, "drive", "Drive", 0.0),
+            ParamDescriptor::new(P_TOM_TUNE, "tom_tune", "Tom Tune", -6.0, 6.0, 0.0)
+                .with_unit(ParamUnit::Semitones),
+            ParamDescriptor::new(P_TOM_DECAY, "tom_decay", "Tom Decay", 0.25, 2.0, 1.0)
+                .with_unit(ParamUnit::Percent),
         ]);
         let gain = db_to_gain(params.at(P_LEVEL));
         Self {
@@ -740,6 +765,7 @@ impl DrumKit {
             motion: MotionCapture::default(),
             motion_frames: 0,
             touch: None,
+            hat_pedal: None,
             pad_audio: std::array::from_fn(|_| std::array::from_fn(|_| Vec::new())),
             radiation: std::array::from_fn(|_| {
                 std::array::from_fn(|_| std::array::from_fn(|_| Biquad::default()))
@@ -785,6 +811,16 @@ impl DrumKit {
                     if hit.pad.is_hat() {
                         hit.amplitude.kill();
                     }
+                }
+            }
+        } else if matches!(pad, Pad::Crash | Pad::Ride) {
+            // When a stick lands again on an already vibrating cymbal, physical contact absorbs
+            // part of the previous wash so eighth-note riding does not pile up unbounded energy.
+            let extra = 0.75 + 0.65 * velocity;
+            let extra_t30 = 0.45 - 0.20 * velocity;
+            for voice in &mut self.voices {
+                if voice.current.amplitude.is_active() && voice.current.pitch == pitch {
+                    voice.current.absorb_contact(extra, extra_t30, self.rate);
                 }
             }
         }
@@ -847,10 +883,25 @@ impl DrumKit {
         };
         let damping = (self.params.at(P_DAMPING) - 0.35 + calibrated.damping).clamp(0.0, 1.0);
         voice.current.contact = position;
+        let hat_factor = match (pad, self.hat_pedal) {
+            (Pad::ClosedHat, Some(pedal)) if pitch != 44 => {
+                // Lifting the hi-hat pedal opens a closed-hat key continuously toward half/full open.
+                let openness = (1.0 - pedal).clamp(0.0, 1.0);
+                1.0 + 3.6 * openness * openness
+            }
+            (Pad::OpenHat, Some(pedal)) => {
+                // Pressing the pedal tightens an open-hat strike down toward a closed chick.
+                let openness = (1.0 - pedal).clamp(0.0, 1.0);
+                0.15 + 0.85 * openness * openness
+            }
+            _ => 1.0,
+        };
         let pad_decay = if pad.is_metal() {
-            self.params.at(P_CYMBAL_DECAY)
+            self.params.at(P_CYMBAL_DECAY) * hat_factor
         } else if pad == Pad::Kick {
             self.params.at(P_KICK_DECAY)
+        } else if pad == Pad::Tom {
+            self.params.at(P_TOM_DECAY)
         } else {
             1.0
         };
@@ -891,6 +942,7 @@ impl DrumKit {
         let semitones = match pad {
             Pad::Kick => self.params.at(P_KICK_TUNE),
             Pad::Snare if pitch != 39 => self.params.at(P_SNARE_TUNE),
+            Pad::Tom => self.params.at(P_TOM_TUNE),
             _ => 0.0,
         };
         if semitones.abs() > 1e-6 {
@@ -1023,6 +1075,24 @@ impl SegmentRenderer for DrumKit {
                 value,
                 ..
             } => self.touch = Some(value),
+            NoteEvent::Controller {
+                number: CC_HAT_PEDAL,
+                value,
+                ..
+            } => {
+                let pedal = finite_or(value, 0.0).clamp(0.0, 1.0);
+                self.hat_pedal = Some(pedal);
+                if pedal > 0.35 {
+                    let squeeze = (pedal - 0.35) / 0.65;
+                    let extra = 2.5 * squeeze * squeeze;
+                    let extra_t30 = (0.18 - 0.14 * squeeze).max(0.03);
+                    for voice in &mut self.voices {
+                        if voice.current.amplitude.is_active() && voice.current.pad.is_hat() {
+                            voice.current.absorb_contact(extra, extra_t30, self.rate);
+                        }
+                    }
+                }
+            }
             NoteEvent::PitchBend { .. } | NoteEvent::Controller { .. } => {}
         }
     }
@@ -1215,6 +1285,7 @@ impl Instrument for DrumKit {
             section.reset();
         }
         self.touch = None;
+        self.hat_pedal = None;
         self.strike = 0;
         self.motion_frames = 0;
         self.publish_motion();
@@ -1789,6 +1860,8 @@ mod tests {
                     "snare_wires",
                     "room",
                     "drive",
+                    "tom_tune",
+                    "tom_decay",
                 ] {
                     kit.set_param_by_key(key, value);
                 }
@@ -1807,5 +1880,63 @@ mod tests {
             kit.prepare(&PrepareContext::new(rate, 256, 2));
             assert_eq!(monitor.read().unwrap().active, 0);
         }
+    }
+
+    #[test]
+    fn tom_controls_hihat_pedal_cc4_and_cymbal_restrike_damping_work() {
+        // Tom tune and tom decay adjust toms without altering kick or snare.
+        let default_tom = sound(45);
+        let default_kick = sound(36);
+        let mut tuned_kit = rig(256);
+        tuned_kit.set_param("tom_tune", 5.0);
+        tuned_kit.set_param("tom_decay", 0.35);
+        let short_high_tom = tuned_kit.render(48_000, &[hit(0, 45)]);
+        tuned_kit.instrument.reset();
+        assert_eq!(tuned_kit.render(48_000, &[hit(0, 36)]), default_kick);
+        assert!(rms(&short_high_tom[9_600..24_000]) < rms(&default_tom[9_600..24_000]) * 0.55);
+        let peak_hz = |audio: &[f32]| {
+            (55..220)
+                .max_by(|a, b| {
+                    band_amplitude(&audio[6_000..16_000], 48_000.0, f64::from(*a)).total_cmp(
+                        &band_amplitude(&audio[6_000..16_000], 48_000.0, f64::from(*b)),
+                    )
+                })
+                .unwrap()
+        };
+        assert!(peak_hz(&short_high_tom) > peak_hz(&default_tom) + 18);
+
+        // CC 4 (Foot Controller) continuously varies hi-hat openness and tightens open hats.
+        let hat_tail = |pedal: f32| {
+            let mut hat_kit = rig(256);
+            let audio = hat_kit.render(
+                24_000,
+                &[
+                    NoteEvent::Controller {
+                        frame: 0,
+                        number: CC_HAT_PEDAL,
+                        value: pedal,
+                    },
+                    hit(0, 42),
+                ],
+            );
+            rms(&audio[6_000..18_000])
+        };
+        let open_pedal = hat_tail(0.0);
+        let half_pedal = hat_tail(0.5);
+        let tight_pedal = hat_tail(1.0);
+        assert!(
+            open_pedal > half_pedal * 1.4 && half_pedal > tight_pedal * 1.3,
+            "CC4 should interpolate hi-hat sustain: open={open_pedal}, half={half_pedal}, tight={tight_pedal}"
+        );
+
+        // Repeated crash strikes absorb part of the previous wash rather than summing 8x power.
+        let single_crash = rig(256).render(96_000, &[hit(0, 49)]);
+        let eight_hits: Vec<NoteEvent> = (0..8).map(|i| hit(i * 6_000, 49)).collect();
+        let repeated_crash = rig(256).render(96_000, &eight_hits);
+        let tail_ratio = rms(&repeated_crash[48_000..72_000]) / rms(&single_crash[6_000..30_000]);
+        assert!(
+            tail_ratio < 1.85,
+            "repeated cymbal wash accumulated excessively: ratio={tail_ratio:.2}"
+        );
     }
 }

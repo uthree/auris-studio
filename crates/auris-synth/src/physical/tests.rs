@@ -2725,6 +2725,7 @@ fn every_technique_control_starts_on_the_way_the_instrument_was_always_played() 
         (Model::Brass, 2),
         (Model::Harp, 2),
         (Model::Timpani, 2),
+        (Model::Bell, 2),
     ] {
         let instrument = Physical::new(model);
         let technique = instrument.descriptor_for_key("technique").unwrap();
@@ -2732,13 +2733,8 @@ fn every_technique_control_starts_on_the_way_the_instrument_was_always_played() 
         assert_eq!(technique.choices.len(), choices, "{model:?}");
         assert_eq!(technique.max, (choices - 1) as f32, "{model:?}");
     }
-    // A hammer, a mallet and a clapper are what they are.
-    for model in [
-        Model::Piano,
-        Model::HammeredDulcimer,
-        Model::Mallet,
-        Model::Bell,
-    ] {
+    // A hammer and a bar mallet are what they are.
+    for model in [Model::Piano, Model::HammeredDulcimer, Model::Mallet] {
         assert!(Physical::new(model).param_by_key("technique").is_none());
     }
 }
@@ -5188,5 +5184,79 @@ fn harp_sympathetic_strings_and_dulcimer_stretch_and_oboe_soft_onset_work() {
     assert!(
         reached_ms < 85.0,
         "oboe D5 pianissimo spoke too slowly: {reached_ms} ms"
+    );
+}
+
+#[test]
+fn brass_mutes_high_oversampling_rubbed_singing_bowl_and_restrike_damping_work() {
+    // Straight, Cup, and Harmon mutes distinctly reshape the trumpet's bell spectrum, and
+    // High quality (4x internal oversampling) stays in tune and finite.
+    let trumpet_tone = |mute: f32, quality: f32| {
+        let mut brass = whole(Model::Brass);
+        brass.set_param("instrument", 0.0);
+        brass.set_param("mute", mute);
+        brass.set_param("quality", quality);
+        let audio = brass.render(36_000, &[on(67, 0.85)]);
+        assert!(audio.iter().all(|s| s.is_finite()));
+        let slice = &audio[12_000..32_000];
+        let f0 = hz(67);
+        let low = windowed(slice, 48_000.0, f0);
+        let upper: f64 = (4..=9)
+            .map(|k| windowed(slice, 48_000.0, f0 * f64::from(k)))
+            .sum();
+        let mut weighted = 0.0;
+        let mut power_sum = 0.0;
+        for k in 1..=16 {
+            let hz_k = f0 * f64::from(k);
+            let p = windowed(slice, 48_000.0, hz_k).powi(2);
+            weighted += p * hz_k;
+            power_sum += p;
+        }
+        (weighted / power_sum.max(1.0e-12), upper / low.max(1.0e-9))
+    };
+    let (open_c, open_ratio) = trumpet_tone(0.0, 1.0);
+    let (straight_c, straight_ratio) = trumpet_tone(1.0, 1.0);
+    let (cup_c, _) = trumpet_tone(2.0, 1.0);
+    let (harmon_c, harmon_ratio) = trumpet_tone(3.0, 2.0);
+    assert!(
+        straight_c > open_c * 1.12 && straight_ratio > open_ratio * 1.4,
+        "straight mute should brighten and reduce fundamental share: open=({open_c:.0},{open_ratio:.2}), straight=({straight_c:.0},{straight_ratio:.2})"
+    );
+    assert!(
+        cup_c < straight_c * 0.92,
+        "cup mute should absorb highpartials relative to straight mute: cup={cup_c:.0}, straight={straight_c:.0}"
+    );
+    assert!(
+        harmon_c > straight_c && harmon_ratio > straight_ratio * 1.3,
+        "Harmon mute at 4x High quality should carve out fundamental and boost upper buzz: harmon=({harmon_c:.0},{harmon_ratio:.2})"
+    );
+
+    // Rubbed singing bowl starts gently from rest, swells while held, and rings after release.
+    let mut bowl = whole(Model::Bell);
+    bowl.set_param("bell", 3.0);
+    bowl.set_param("technique", 1.0);
+    bowl.set_param("decay", 12.0);
+    let rubbed = bowl.render(96_000, &[on(72, 0.8), off(60_000, 72)]);
+    let onset = rms(&rubbed[..1_200]);
+    let sustained = rms(&rubbed[36_000..58_000]);
+    let afterglow = rms(&rubbed[66_000..84_000]);
+    assert!(
+        sustained > onset * 4.0 && afterglow > 1.0e-4,
+        "rubbed singing bowl should swell smoothly from silence and ring after release: onset={onset}, sustained={sustained}, afterglow={afterglow}"
+    );
+
+    // Rapid pedalled same-note restrikes on Piano absorb part of the previous swing smoothly.
+    let mut piano = whole(Model::Piano);
+    let single = piano.render(72_000, &[controller(0, 64, 1.0), on(60, 0.85)]);
+    piano.instrument.reset();
+    let mut repeated_events = vec![controller(0, 64, 1.0)];
+    for i in 0..8 {
+        repeated_events.push(NoteEvent::note_on(i * 6_000, 60, 0.85));
+    }
+    let repeated = piano.render(72_000, &repeated_events);
+    let energy_ratio = rms(&repeated[48_000..68_000]) / rms(&single[6_000..26_000]).max(1.0e-9);
+    assert!(
+        energy_ratio < 2.2,
+        "pedalled same-key restrikes should absorb prior swing rather than piling up unboundedly: ratio={energy_ratio:.2}"
     );
 }

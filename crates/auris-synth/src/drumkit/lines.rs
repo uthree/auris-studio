@@ -166,6 +166,21 @@ impl Lines {
         output
     }
 
+    /// Multiplies every active line's pole radius by `(-loss * extra_exponent).exp()` without
+    /// stepping phase or amplitude: a stick touching an already ringing cymbal, or a foot
+    /// tightening an open hi-hat.
+    pub(super) fn dampen(&mut self, extra_exponent: f32) {
+        if extra_exponent <= 0.0 {
+            return;
+        }
+        let count = self.ends[BANDS - 1];
+        for line in 0..count {
+            let shrink = (-self.loss[line] * extra_exponent).exp();
+            self.cosine[line] *= shrink;
+            self.sine[line] *= shrink;
+        }
+    }
+
     /// Whether `band` has lines; one that has none leaves its whole share to the noise.
     pub(super) fn carries(&self, band: usize) -> bool {
         let start = if band == 0 { 0 } else { self.ends[band - 1] };

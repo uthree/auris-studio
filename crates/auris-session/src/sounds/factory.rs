@@ -302,6 +302,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("level", -4.0),
                         ],
                     ),
+                    (
+                        "Rubbed singing bowl",
+                        &[
+                            ("bell", 3.0),
+                            ("technique", 1.0),
+                            ("hardness", 0.35),
+                            ("decay", 14.0),
+                            ("level", -4.1),
+                        ],
+                    ),
                 ],
             ),
             family(
@@ -458,6 +468,8 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 Physical::new(Model::Brass),
                 &[
                     ("Trumpet", &[]),
+                    ("Muted trumpet", &[("mute", 1.0), ("level", -13.7)]),
+                    ("Harmon trumpet", &[("mute", 3.0), ("level", -15.6)]),
                     ("French horn", &[("instrument", 1.0)]),
                     ("Trombone", &[("instrument", 2.0)]),
                     ("Tuba", &[("instrument", 3.0)]),

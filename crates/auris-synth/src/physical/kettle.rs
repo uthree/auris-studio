@@ -467,6 +467,20 @@ impl Engine for Kettle {
     fn start(&mut self, index: usize, note: &Note, quality: Quality) {
         let (rate, settings) = (self.rate, self.settings);
         let pitch = note.pitch;
+        let contact_absorb = decay_rate(0.25) * (0.4 + 0.6 * note.velocity);
+        let shrink = (-contact_absorb / rate).exp();
+        for other in 0..self.voices.len() {
+            if other != index
+                && self.voices[other].sounding
+                && (self.voices[other].pitch - pitch).abs() < 0.5
+            {
+                let v = &mut self.voices[other];
+                for nepers in v.nepers.iter_mut().take(v.modes) {
+                    *nepers += contact_absorb;
+                }
+                v.rotors.shrink(shrink);
+            }
+        }
         // The note written is the one heard, which is the first ringing mode's.
         let fundamental = hertz(pitch);
         let contact = match note.touch {

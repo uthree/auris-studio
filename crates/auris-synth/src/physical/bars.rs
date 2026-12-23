@@ -751,6 +751,20 @@ impl Engine for Bars {
         let (rate, settings) = (self.rate, self.settings);
         let bar = settings.bar;
         let pitch = note.pitch;
+        let contact_absorb = decay_rate(0.22) * (0.4 + 0.6 * note.velocity);
+        let shrink = (-contact_absorb / rate).exp();
+        for other in 0..self.voices.len() {
+            if other != index
+                && self.voices[other].sounding
+                && (self.voices[other].pitch - pitch).abs() < 0.5
+            {
+                let v = &mut self.voices[other];
+                for nepers in v.nepers.iter_mut().take(v.modes) {
+                    *nepers += contact_absorb;
+                }
+                v.rotors.shrink(shrink);
+            }
+        }
         let fundamental = hertz(pitch);
         // A tine is plucked at its tip; a bar is struck between its middle and an end.
         let contact = match (note.touch, bar.is_clamped()) {

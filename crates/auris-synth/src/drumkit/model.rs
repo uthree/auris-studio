@@ -266,6 +266,16 @@ impl Resonators {
         self.glide = glide.clamp(0.0, 1.0);
     }
 
+    /// Accelerates modal decay continuously without phase discontinuity when a stick touches an
+    /// already ringing plate or a hi-hat pedal closes.
+    pub(super) fn dampen(&mut self, extra_t30: f32, rate: f32) {
+        let shrink = (-1.5 * std::f32::consts::LN_10 / (extra_t30.max(1.0e-3) * rate)).exp();
+        for mode in self.modes.iter_mut().take(self.count) {
+            mode.radius *= shrink;
+            mode.second_radius *= shrink;
+        }
+    }
+
     pub(super) fn soften_ride_strike(&mut self) {
         // The axisymmetric modes at 2.65 and 12.36 kHz dominate this reduced plate.
         // Attenuate their excitation after energy normalization so the removed energy

@@ -172,9 +172,10 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
             &[("jet_shape", 0.12), ("breath_noise", 0.06)],
         ),
         78 => (Model::TinWhistle, &[]),
-        // The brass: one model with the instrument named. A muted trumpet is a trumpet until
-        // the model has mutes, and a section is its trumpets.
-        56 | 59 | 61 => (Model::Brass, &[("instrument", 0.0)]),
+        // The brass: one model with the instrument named. A muted trumpet puts a straight mute
+        // in the bell, and a section is its trumpets.
+        56 | 61 => (Model::Brass, &[("instrument", 0.0)]),
+        59 => (Model::Brass, &[("instrument", 0.0), ("mute", 1.0)]),
         57 => (Model::Brass, &[("instrument", 2.0)]),
         58 => (Model::Brass, &[("instrument", 3.0)]),
         60 => (Model::Brass, &[("instrument", 1.0)]),
@@ -301,6 +302,11 @@ mod tests {
             let (_, state) = native_sound(0, patch).unwrap();
             assert!(!state.params.contains_key("technique"));
         }
+        let (muted_id, muted_state) = native_sound(0, 59).unwrap();
+        assert_eq!(muted_id, Model::Brass.id());
+        assert_eq!(muted_state.params.get("mute"), Some(&1.0));
+        let (_, open_state) = native_sound(0, 56).unwrap();
+        assert!(!open_state.params.contains_key("mute"));
     }
 
     #[test]

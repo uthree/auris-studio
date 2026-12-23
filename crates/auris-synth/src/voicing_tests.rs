@@ -4,7 +4,7 @@ use auris_core::{Instrument, NoteEvent, Parameterized};
 use auris_dsp::{Biquad, BiquadCoefficients};
 
 use crate::test_support::{Rig, goertzel, rms};
-use crate::{Chiptune, Fm2, Model, Physical, Vocal};
+use crate::{Chiptune, Choir, Fm2, Model, Physical, Vocal};
 
 #[test]
 fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
@@ -12,9 +12,16 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
     // minimum fundamentals are absolute amplitudes, so the synths play at the level they were
     // measured at rather than at today's default, which `loudness_tests` sets.
     type Probe = (Box<dyn Instrument>, u8, bool, f64, f64);
-    let cases: [Probe; 9] = [
+    let cases: [Probe; 16] = [
         // The piano's C6 sits about 9 dB under C4, as measured on a grand.
         (Box::new(Physical::new(Model::Piano)), 84, true, 0.65, 0.012),
+        (
+            Box::new(Physical::new(Model::HammeredDulcimer)),
+            74,
+            true,
+            0.85,
+            0.008,
+        ),
         (
             Box::new(Physical::new(Model::Guitar)),
             85,
@@ -29,6 +36,15 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             0.80,
             0.044,
         ),
+        (Box::new(Physical::new(Model::Harp)), 79, true, 0.26, 0.050),
+        (
+            Box::new(Physical::new(Model::Mallet)),
+            79,
+            true,
+            0.18,
+            0.080,
+        ),
+        (Box::new(Physical::new(Model::Bell)), 76, true, 0.82, 0.028),
         (
             Box::new(Physical::new(Model::Violin)),
             85,
@@ -41,8 +57,23 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             77,
             false,
             0.23,
-            0.15,
+            0.13,
         ),
+        (
+            Box::new(Physical::new(Model::TinWhistle)),
+            86,
+            false,
+            0.30,
+            0.085,
+        ),
+        (
+            Box::new(Physical::new(Model::Brass)),
+            72,
+            false,
+            1.45,
+            0.030,
+        ),
+        (Box::new(Choir::new()), 72, false, 0.35, 0.030),
         (
             {
                 let mut synth = Chiptune::new();
