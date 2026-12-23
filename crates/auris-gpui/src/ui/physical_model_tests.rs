@@ -118,9 +118,21 @@ fn every_model_is_played_the_way_the_instrument_is() {
     assert_eq!(Gesture::of("auris.physical.harp"), Gesture::Pluck);
     assert_eq!(Gesture::of("auris.physical.timpani"), Gesture::Strike);
     assert_eq!(Gesture::of("auris.physical.piano"), Gesture::Key);
+    assert_eq!(Gesture::of("auris.physical.harpsichord"), Gesture::Key);
     assert_eq!(Gesture::of("auris.physical.violin"), Gesture::Sustain);
+    assert_eq!(Gesture::of("auris.physical.erhu"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.clarinet"), Gesture::Sustain);
+    assert_eq!(Gesture::of("auris.physical.shakuhachi"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.brass"), Gesture::Sustain);
+    assert_eq!(Gesture::of("auris.physical.handpan"), Gesture::Strike);
+    assert_eq!(
+        resting_geometry("auris.physical.handpan", MotionGeometry::String),
+        MotionGeometry::Shell
+    );
+    assert_eq!(
+        resting_geometry("auris.physical.shakuhachi", MotionGeometry::String),
+        MotionGeometry::Bore
+    );
     assert_eq!(
         resting_geometry("auris.physical.brass", MotionGeometry::String),
         MotionGeometry::Bore
@@ -216,10 +228,13 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
         ("auris.physical.saxophone", false),
         ("auris.physical.bass", false),
         ("auris.physical.violin", false),
+        ("auris.physical.erhu", false),
         ("auris.physical.bell", false),
+        ("auris.physical.handpan", false),
         ("auris.physical.mallet", false),
         ("auris.physical.hammered_dulcimer", false),
         ("auris.physical.tin_whistle", false),
+        ("auris.physical.shakuhachi", false),
         ("auris.physical.brass", false),
         ("auris.physical.harp", false),
         ("auris.physical.koto", false),
@@ -229,6 +244,7 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
         ("auris.physical.choir", true),
         ("auris.synth.drumkit", true),
         ("auris.synth.percussion", true),
+        ("auris.synth.botanical_kit", true),
         ("auris.synth.fm2", true),
         ("auris.synth.chiptune", true),
         ("auris.synth.supersaw", true),

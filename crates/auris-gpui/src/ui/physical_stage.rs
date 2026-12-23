@@ -51,9 +51,11 @@ pub(super) const GRAND_ASPECT: f32 = 1.6;
 pub(crate) fn body_plate(id: &str) -> Option<f32> {
     match id {
         "auris.physical.piano" => Some(GRAND_ASPECT),
+        "auris.physical.harpsichord" => Some(2.0),
         "auris.physical.hammered_dulcimer" => Some(2.2),
         "auris.physical.guitar" | "auris.physical.bass" => Some(1.25),
         "auris.physical.violin" => Some(1.7),
+        "auris.physical.erhu" => Some(1.4),
         // A harp's soundboard is long and narrow, running the length of its strings.
         "auris.physical.harp" => Some(4.0),
         "auris.physical.koto" => Some(3.2),
@@ -193,12 +195,14 @@ impl Exciter {
             "auris.physical.piano"
             | "auris.physical.electric_piano"
             | "auris.physical.hammered_dulcimer" => Some(Self::Hammer),
-            "auris.physical.mallet" | "auris.physical.bell" | "auris.physical.timpani" => {
-                Some(Self::Mallet)
-            }
-            "auris.physical.violin" => Some(Self::Bow),
+            "auris.physical.mallet"
+            | "auris.physical.bell"
+            | "auris.physical.handpan"
+            | "auris.physical.harpsichord"
+            | "auris.physical.timpani" => Some(Self::Mallet),
+            "auris.physical.violin" | "auris.physical.erhu" => Some(Self::Bow),
             "auris.physical.clarinet" | "auris.physical.saxophone" => Some(Self::Reed),
-            "auris.physical.tin_whistle" => Some(Self::Jet),
+            "auris.physical.tin_whistle" | "auris.physical.shakuhachi" => Some(Self::Jet),
             "auris.physical.brass" => Some(Self::Lips),
             _ => None,
         }

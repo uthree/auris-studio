@@ -12,7 +12,7 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
     // minimum fundamentals are absolute amplitudes, so the synths play at the level they were
     // measured at rather than at today's default, which `loudness_tests` sets.
     type Probe = (Box<dyn Instrument>, u8, bool, f64, f64);
-    let cases: [Probe; 25] = [
+    let cases: [Probe; 29] = [
         // The piano's C6 sits about 9 dB under C4, as measured on a grand.
         (Box::new(Physical::new(Model::Piano)), 84, true, 0.65, 0.012),
         (
@@ -72,6 +72,13 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
         (Box::new(Physical::new(Model::Harp)), 79, true, 0.26, 0.050),
         (Box::new(Physical::new(Model::Koto)), 79, true, 0.65, 0.040),
         (
+            Box::new(Physical::new(Model::Harpsichord)),
+            79,
+            true,
+            0.52,
+            0.070,
+        ),
+        (
             Box::new(Physical::new(Model::Mallet)),
             79,
             true,
@@ -80,12 +87,20 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
         ),
         (Box::new(Physical::new(Model::Bell)), 76, true, 0.82, 0.028),
         (
+            Box::new(Physical::new(Model::Handpan)),
+            76,
+            true,
+            0.30,
+            0.050,
+        ),
+        (
             Box::new(Physical::new(Model::Violin)),
             85,
             false,
             0.85,
             0.012,
         ),
+        (Box::new(Physical::new(Model::Erhu)), 85, false, 0.75, 0.040),
         (
             Box::new(Physical::new(Model::Clarinet)),
             77,
@@ -106,6 +121,13 @@ fn bright_instruments_reduce_upper_midrange_without_losing_the_note() {
             false,
             0.30,
             0.085,
+        ),
+        (
+            Box::new(Physical::new(Model::Shakuhachi)),
+            79,
+            false,
+            0.45,
+            0.070,
         ),
         (
             Box::new(Physical::new(Model::Brass)),

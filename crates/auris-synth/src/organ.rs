@@ -74,6 +74,7 @@ const INSTRUMENTS: &[Cow<'static, str>] = &[
     Cow::Borrowed("Pipe"),
     Cow::Borrowed("Accordion"),
     Cow::Borrowed("Harmonica"),
+    Cow::Borrowed("Melodica"),
 ];
 
 const PERCUSSIONS: &[Cow<'static, str>] = &[
@@ -82,13 +83,14 @@ const PERCUSSIONS: &[Cow<'static, str>] = &[
     Cow::Borrowed("3rd Harmonic"),
 ];
 
-/// Which of the four instruments is playing.
+/// Which of the five instruments is playing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Tonewheel,
     Pipe,
     Accordion,
     Harmonica,
+    Melodica,
 }
 
 impl Kind {
@@ -97,6 +99,7 @@ impl Kind {
             1 => Self::Pipe,
             2 => Self::Accordion,
             3 => Self::Harmonica,
+            4 => Self::Melodica,
             _ => Self::Tonewheel,
         }
     }
@@ -108,16 +111,19 @@ impl Kind {
             Self::Pipe => 0.1512,
             Self::Accordion => 0.1444,
             Self::Harmonica => 0.8518,
+            Self::Melodica => 0.5851,
         }
     }
 
-    /// Hertz of the vibrato: the scanner's rotation, a tremulant, a bellows shake, a throat.
+    /// Hertz of the vibrato: the scanner's rotation, a tremulant, a bellows shake, a throat,
+    /// or breath modulation into a melodica tube.
     fn vibrato_hz(self) -> f32 {
         match self {
             Self::Tonewheel => 6.9,
             Self::Pipe => 5.3,
             Self::Accordion => 5.6,
             Self::Harmonica => 5.2,
+            Self::Melodica => 5.4,
         }
     }
 
@@ -125,6 +131,7 @@ impl Kind {
     fn modulation(self) -> f32 {
         match self {
             Self::Harmonica => 0.6,
+            Self::Melodica => 0.35,
             _ => 0.3,
         }
     }
@@ -137,6 +144,7 @@ impl Kind {
             Self::Pipe => 0.8,
             Self::Accordion => 1.2,
             Self::Harmonica => 0.6,
+            Self::Melodica => 0.95,
         }
     }
 }
@@ -746,7 +754,7 @@ impl Voice {
                     self.click_age = self.click_age.saturating_add(1);
                 }
             }
-            Kind::Accordion | Kind::Harmonica => {
+            Kind::Accordion | Kind::Harmonica | Kind::Melodica => {
                 if self.age.is_multiple_of(REED_TICK) {
                     self.tune(control, hertz);
                 }
@@ -944,6 +952,8 @@ pub struct Organ {
     formants: [[Biquad; 3]; 2],
     /// The harmonica's hands, closed and open.
     cup: [[Biquad; 3]; 2],
+    /// The melodica's flexible table hose and direct short mouthpiece resonances.
+    melodica: [[Biquad; 3]; 2],
     observer: Observer,
 }
 
@@ -1021,6 +1031,7 @@ impl Organ {
             demand_rate: 1.0,
             formants: [[Biquad::default(); 3]; 2],
             cup: [[Biquad::default(); 3]; 2],
+            melodica: [[Biquad::default(); 3]; 2],
             observer: Observer::default(),
         };
         organ.set_rate(48_000.0);
@@ -1071,6 +1082,22 @@ impl Organ {
                 BiquadCoefficients::peaking(rate, 850.0, 1.5, 5.0),
                 BiquadCoefficients::peaking(rate, 2_200.0, 2.0, 7.0),
                 BiquadCoefficients::lowpass(rate, 6_000.0, 0.7),
+            ]
+            .map(Biquad::new),
+        ];
+        self.melodica = [
+            // Flexible corrugated table tube: warm hollow nasal resonances and rolled-off top.
+            [
+                BiquadCoefficients::peaking(rate, 760.0, 1.7, 5.5),
+                BiquadCoefficients::peaking(rate, 1_820.0, 2.1, 6.5),
+                BiquadCoefficients::lowpass(rate, 4_600.0, 0.75),
+            ]
+            .map(Biquad::new),
+            // Short direct mouthpiece and shallow ABS plastic chamber: crisp, intimate presence.
+            [
+                BiquadCoefficients::peaking(rate, 1_180.0, 1.4, 4.5),
+                BiquadCoefficients::peaking(rate, 2_850.0, 1.8, 6.0),
+                BiquadCoefficients::lowpass(rate, 8_400.0, 0.72),
             ]
             .map(Biquad::new),
         ];
@@ -1125,6 +1152,12 @@ impl Organ {
                 target.roll = 600.0 + 1_400.0 * mixture + 500.0 * drive;
                 target.cup = 0.85 * upper;
             }
+            Kind::Melodica => {
+                target.gains[usize::from(G_SUB)] = 0.22 * sub * sub;
+                target.gains[usize::from(G_AUX)] = law(foundation) * (chorus * 2.5).min(1.0) * 0.32;
+                target.roll = 900.0 + 1_700.0 * mixture + 900.0 * drive;
+                target.cup = upper;
+            }
         }
         self.target = target;
         self.tremolo = kind.tremolo();
@@ -1157,7 +1190,13 @@ impl Organ {
         self.scanner.fill(0.0);
         self.scanner_at = 0;
         self.click_filter.reset();
-        for filter in self.formants.iter_mut().chain(&mut self.cup).flatten() {
+        for filter in self
+            .formants
+            .iter_mut()
+            .chain(&mut self.cup)
+            .chain(&mut self.melodica)
+            .flatten()
+        {
             filter.reset();
         }
         (self.dc_in, self.dc_out) = (0.0, 0.0);
@@ -1400,6 +1439,44 @@ impl Organ {
                     .set_coefficients(BiquadCoefficients::bandpass(rate, 1_900.0, 0.7));
                 voice.gain = velocity;
             }
+            Kind::Melodica => {
+                let cents = 7.5 * chorus * ((60.0 - pitch) / 36.0).exp2().clamp(0.6, 1.6);
+                for (ratio, weight, group, pan, shown) in [
+                    (1.0, 1.0, G_FOUNDATION, 0.0, 1.0),
+                    ((cents / 1_200.0).exp2(), 0.75, G_AUX, 0.42, 1.0),
+                    (0.5, 0.85, G_SUB, -0.14, 0.5),
+                ] {
+                    let reed = Reed {
+                        ratio,
+                        weight,
+                        group,
+                        pan,
+                        shown,
+                        ..Reed::default()
+                    };
+                    voice.free_reed(reed, fresh(shuffle(&mut random)));
+                }
+                voice.pan = 0.65;
+                voice.seat = ((pitch - 65.0) / 28.0).clamp(-1.0, 1.0) * 0.18;
+                voice.flow = 0.35 + 0.35 * low;
+                voice.slow = 0.0;
+                voice.slow_rate = easing(sample_rate, 0.006 + 0.010 * low);
+                voice.scoop = -(0.0022 + 0.0038 * velocity);
+                voice.droop = -0.0014 * velocity;
+                voice.bloom = 0.0;
+                voice.bloom_wait = (0.09 * sample_rate) as u32;
+                voice.bloom_step = 1.0 / (0.20 * sample_rate).max(1.0);
+                // Tongued breath puff and plastic pallet-valve lift transient.
+                voice.burst = 1.0;
+                voice.burst_fall = fall(sample_rate, 0.009);
+                voice.breath = 0.06;
+                voice.noise_gain = 2.6;
+                voice.noise_spread = 0.25;
+                voice
+                    .filter
+                    .set_coefficients(BiquadCoefficients::bandpass(rate, 2_550.0, 1.1));
+                voice.gain = velocity.powf(0.75);
+            }
         }
         voice.envelope.trigger();
     }
@@ -1445,15 +1522,17 @@ impl Organ {
         } else {
             (self.bend_now / 12.0).exp2()
         };
-        if self.kind == Kind::Pipe {
-            // A regulator holds the pressure against what the pipes take, but not at once: a
-            // chord that arrives together finds the wind short for a moment.
+        if matches!(self.kind, Kind::Pipe | Kind::Melodica) {
+            // A regulator (or one player's breath shared across held melodica keys) holds the
+            // pressure against demand, sagging gently when a full chord arrives together.
             let sudden = self.demand - self.demand_slow;
             self.demand_slow = settle(self.demand_slow + sudden * self.demand_rate);
             let steady = SAG.0 * self.demand / (1.0 + 0.1 * self.demand);
             let onset = SAG.1 * sudden.max(0.0) / (1.0 + 0.05 * sudden.max(0.0));
             self.wind += ((1.0 - steady - onset).max(0.6) - self.wind) * self.wind_rate;
-            pitch *= 1.0 - SAG_PITCH * (1.0 - self.wind);
+            if self.kind == Kind::Pipe {
+                pitch *= 1.0 - SAG_PITCH * (1.0 - self.wind);
+            }
         }
         self.control.pitch = pitch;
     }
@@ -1523,6 +1602,19 @@ impl Organ {
                 let air = open - closed;
                 (closed + air * cup, air * HAND_SPREAD)
             }
+            Kind::Melodica => {
+                // Shared breath compresses chords gently when several pallet valves open together.
+                let breath_share = 1.0 / (1.0 + 0.14 * (self.demand - 1.0).max(0.0)).sqrt();
+                let reed = self.saturate(sum.mid * 0.42 * breath_share);
+                let [hose, direct] = &mut self.melodica;
+                let (hose, direct) = (chain(hose, reed), chain(direct, reed));
+                let mouthpiece = self.control.dials.cup.clamp(0.0, 1.0);
+                let presence = direct - hose;
+                (
+                    hose + presence * mouthpiece,
+                    sum.side * 0.42 * breath_share + presence * 0.20,
+                )
+            }
         }
     }
 
@@ -1571,7 +1663,7 @@ impl Organ {
                     add(partial.shown, level, 0.0);
                 }
             }
-            Kind::Accordion | Kind::Harmonica => {
+            Kind::Accordion | Kind::Harmonica | Kind::Melodica => {
                 for reed in &voice.reed[..voice.reeds.min(MAX_REEDS)] {
                     let gain =
                         reed.weight * reed.norm * dials.gains[usize::from(reed.group) % GROUPS];
@@ -1641,7 +1733,7 @@ impl Organ {
 
 fn descriptors() -> Vec<ParamDescriptor> {
     vec![
-        ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 3.0, 0.0)
+        ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 4.0, 0.0)
             .with_choices(INSTRUMENTS)
             .with_description(
                 "Tonewheel organ, flue pipe organ, musette accordion or harmonica. Changing it \

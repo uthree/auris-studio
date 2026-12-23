@@ -1576,6 +1576,325 @@ pub(crate) const UKULELE: BodySpec = BodySpec {
     reference: (170.0, 2_500.0),
 };
 
+/// An erhu's *qintong*: a hexagonal tube of hardwood a hand long, python skin stretched over
+/// its front, its back open.
+///
+/// The bridge stands on the skin, not on wood. A skin nine centimetres across hands what it is
+/// given to the air at once, so its modes — the membrane's (0,1), (1,1), (2,1) and (0,2), the
+/// air inside lowering the first of them — are broad, few and far apart, and behind them the
+/// tube is a quarter-wave resonator on the air the skin closes it with. Nothing radiates under
+/// the skin's first mode, which is why an erhu's low notes are heard by their harmonics, and
+/// together the two put a formant between 900 Hz and 3 kHz where a violin's body is recessed:
+/// the nasal, sung quality of the instrument.
+pub(crate) const ERHU: BodySpec = BodySpec {
+    signature: &[
+        // The skin's (0,1), lowered by the air it has to move.
+        Signature {
+            hz: 430.0,
+            q: 7.0,
+            db: 2.5,
+            lean: 0.0,
+        },
+        // The tube's own quarter wave.
+        Signature {
+            hz: 770.0,
+            q: 8.0,
+            db: 4.5,
+            lean: 0.05,
+        },
+        // (1,1).
+        Signature {
+            hz: 905.0,
+            q: 11.0,
+            db: 5.0,
+            lean: -0.2,
+        },
+        // (2,1) and (0,2), a semitone apart.
+        Signature {
+            hz: 1_205.0,
+            q: 12.0,
+            db: 5.5,
+            lean: 0.3,
+        },
+        Signature {
+            hz: 1_300.0,
+            q: 10.0,
+            db: 4.0,
+            lean: -0.1,
+        },
+        Signature {
+            hz: 1_520.0,
+            q: 12.0,
+            db: 3.0,
+            lean: 0.35,
+        },
+        Signature {
+            hz: 1_980.0,
+            q: 11.0,
+            db: 3.5,
+            lean: -0.35,
+        },
+        Signature {
+            hz: 2_480.0,
+            q: 10.0,
+            db: 5.0,
+            lean: 0.3,
+        },
+        Signature {
+            hz: 2_900.0,
+            q: 9.0,
+            db: 4.0,
+            lean: -0.3,
+        },
+    ],
+    crowd: Crowd {
+        span: (3_250.0, 7_500.0),
+        spacing: (260.0, 480.0),
+        q: (9.0, 13.0),
+        lean: 0.5,
+        seed: 0x0E2B_5C1A,
+        variation: 0.8,
+    },
+    tilt: &[
+        (190.0, -15.0),
+        (290.0, -8.0),
+        (430.0, -2.0),
+        (700.0, 1.5),
+        (900.0, 3.5),
+        (1_300.0, 4.0),
+        (2_000.0, 2.5),
+        (2_800.0, 3.5),
+        (3_600.0, -1.0),
+        (5_000.0, -7.0),
+        (7_000.0, -14.0),
+        (10_000.0, -24.0),
+    ],
+    direct_db: -9.0,
+    direct_span: (400.0, 3_200.0),
+    floor_hz: 250.0,
+    ceiling_hz: 6_800.0,
+    reference: (400.0, 3_500.0),
+};
+
+/// A morin khuur's box: a trapezoid of spruce and birch two hands deep, with sound holes in
+/// its top.
+///
+/// Larger than a violin and shallower than a cello for its size, so its air sounds near 160 Hz
+/// and its plates fill the octaves above with wood rather than with a bridge hill: warm from
+/// 160 Hz to 1.8 kHz and falling away steadily after.
+pub(crate) const MORIN_KHUUR: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 162.0,
+            q: 10.0,
+            db: 4.5,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 246.0,
+            q: 13.0,
+            db: 5.0,
+            lean: 0.15,
+        },
+        Signature {
+            hz: 330.0,
+            q: 15.0,
+            db: 3.5,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 428.0,
+            q: 17.0,
+            db: 4.0,
+            lean: 0.25,
+        },
+        Signature {
+            hz: 560.0,
+            q: 19.0,
+            db: 2.0,
+            lean: -0.3,
+        },
+        Signature {
+            hz: 705.0,
+            q: 20.0,
+            db: 1.0,
+            lean: 0.35,
+        },
+        Signature {
+            hz: 880.0,
+            q: 22.0,
+            db: 1.5,
+            lean: -0.4,
+        },
+    ],
+    crowd: Crowd {
+        span: (1_000.0, 5_400.0),
+        spacing: (58.0, 118.0),
+        q: (22.0, 32.0),
+        lean: 0.65,
+        seed: 0x30B1_4C02,
+        variation: 1.2,
+    },
+    tilt: &[
+        (80.0, -13.0),
+        (115.0, -5.0),
+        (160.0, 1.0),
+        (250.0, 3.5),
+        (420.0, 3.0),
+        (700.0, 1.5),
+        (1_100.0, 0.0),
+        (1_800.0, -2.5),
+        (2_600.0, -6.5),
+        (4_000.0, -11.5),
+        (6_000.0, -18.0),
+        (9_000.0, -26.0),
+    ],
+    direct_db: -8.0,
+    direct_span: (170.0, 1_600.0),
+    floor_hz: 92.0,
+    ceiling_hz: 4_200.0,
+    reference: (150.0, 1_800.0),
+};
+
+/// A hurdy-gurdy's body: a vaulted back of staves like a lute's under a flat top that carries
+/// the wheel, the keybox and both bridges.
+///
+/// The bowl's air sounds low and the top is small and heavily loaded, so the plate modes are
+/// spread through the middle, where the instrument's boxy, reedy colour lies, and it stays
+/// bright to five kilohertz: the band the buzzing bridge is heard in.
+pub(crate) const HURDY_GURDY: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 138.0,
+            q: 9.0,
+            db: 3.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 222.0,
+            q: 13.0,
+            db: 4.0,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 305.0,
+            q: 15.0,
+            db: 2.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 392.0,
+            q: 16.0,
+            db: 3.5,
+            lean: 0.25,
+        },
+        Signature {
+            hz: 520.0,
+            q: 18.0,
+            db: 3.0,
+            lean: -0.3,
+        },
+        Signature {
+            hz: 655.0,
+            q: 18.0,
+            db: 1.5,
+            lean: 0.35,
+        },
+        Signature {
+            hz: 810.0,
+            q: 20.0,
+            db: 3.0,
+            lean: -0.4,
+        },
+    ],
+    crowd: Crowd {
+        span: (920.0, 7_200.0),
+        spacing: (64.0, 150.0),
+        q: (20.0, 30.0),
+        lean: 0.6,
+        seed: 0x6D1E_77A5,
+        variation: 1.0,
+    },
+    tilt: &[
+        (95.0, -14.0),
+        (138.0, -2.0),
+        (220.0, 1.5),
+        (400.0, 2.0),
+        (800.0, 3.0),
+        (1_500.0, 2.5),
+        (2_500.0, 1.5),
+        (3_800.0, 0.0),
+        (5_200.0, -5.0),
+        (7_500.0, -13.0),
+        (10_000.0, -22.0),
+    ],
+    direct_db: -8.0,
+    direct_span: (200.0, 3_000.0),
+    floor_hz: 108.0,
+    ceiling_hz: 7_000.0,
+    reference: (150.0, 4_000.0),
+};
+
+/// A harpsichord's soundboard: three millimetres of spruce, a third of a piano's, over a closed
+/// case with a rose cut in it.
+///
+/// So light a board answers a wire at once and lets it go as quickly: its modes are broad, the
+/// air in the case is heard under the lowest of them, and they stay close together and strong
+/// up to where a quill's edge is, well past where a piano's ribs have divided it.
+///
+/// The frequencies are chosen for a board of that size, not measured on one.
+pub(crate) const HARPSICHORD: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 86.0,
+            q: 7.0,
+            db: 0.5,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 142.0,
+            q: 9.0,
+            db: 2.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 214.0,
+            q: 10.0,
+            db: 1.5,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 305.0,
+            q: 12.0,
+            db: 1.0,
+            lean: -0.15,
+        },
+    ],
+    crowd: Crowd {
+        span: (380.0, 9_000.0),
+        spacing: (32.0, 105.0),
+        q: (18.0, 32.0),
+        lean: 0.5,
+        seed: 0x0C1A_7EC1,
+        variation: 0.6,
+    },
+    tilt: &[
+        (45.0, -14.0),
+        (80.0, -3.0),
+        (150.0, -1.5),
+        (900.0, 0.0),
+        (2_600.0, 3.5),
+        (5_000.0, 3.0),
+        (8_000.0, -2.5),
+        (12_000.0, -13.0),
+    ],
+    direct_db: -5.0,
+    direct_span: (130.0, 6_000.0),
+    floor_hz: 55.0,
+    ceiling_hz: 11_000.0,
+    reference: (110.0, 5_000.0),
+};
+
 /// An open-backed guitar speaker cabinet: the cone on the air in the box, the box's panels,
 /// and the cone breaking up at the top before it stops moving air at all.
 ///
@@ -1711,8 +2030,12 @@ mod tests {
             &CONTRABASS,
             &DULCIMER,
             &KOTO,
+            &HARPSICHORD,
             &SHAMISEN,
             &UKULELE,
+            &ERHU,
+            &MORIN_KHUUR,
+            &HURDY_GURDY,
             &CABINET,
         ] {
             for rate in [8_000.0, 44_100.0, 48_000.0, 96_000.0, 192_000.0] {
@@ -1819,7 +2142,7 @@ mod tests {
             let asked = f64::from(spec.tilt_db(hz, 1.0)) - 20.0 * f64::from(body.average).log10();
             10.0 * body.power_at(hz).log10() - asked
         };
-        for spec in [&SOUNDBOARD, &GUITAR, &VIOLIN, &DULCIMER] {
+        for spec in [&SOUNDBOARD, &GUITAR, &VIOLIN, &DULCIMER, &HARPSICHORD] {
             let body = prepared(spec, 1.0, 48_000.0);
             let mut hz = spec.reference.0 * 0.75;
             while hz < 5_000.0 {

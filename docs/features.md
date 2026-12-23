@@ -1082,8 +1082,10 @@ drawn on — in all four colour schemes, which is checked rather than eyeballed.
 
 ## Physical instruments
 
-The library includes **Physical Piano, Hammered Strings, Guitar, Electric Guitar, Bass,
-Strings, Mallet, Bell, Reeds and Whistles**, with no sample files to install. New melodic
+The library includes **Physical Piano, Electric Piano, Harpsichord, Organ, Hammered Strings, Guitar,
+Electric Guitar, Bass, Harp, Folk Plucked, Strings, Folk Bowed, Mallet, Handpan, Bell, Timpani,
+Reeds, Saxophone, Whistles, Bamboo Flute and Brass**, plus **Physical Choir, Physical Drums,
+Physical Percussion and Botanical Foley Kit**, with no sample files to install. New melodic
 tracks start on Physical Piano. Each is a model of the instrument itself — a hammer's felt, a
 bow's pressure, a reed's stiffness — and its editor shows the strings, the soundboard and what
 excites them as it plays.
@@ -1168,6 +1170,8 @@ as a reverb carries the render past it.
 | `auris.fx.reverb` | Reverb | Freeverb-style comb/all-pass network |
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
+| `auris.fx.guitar_cabinet` | Guitar Cabinet | Coupled cone breakup, open/closed box air resonance and off-axis mic placement (1x12, 2x12, 4x12, 1x15) |
+| `auris.fx.granular` | Granular Cloud | Causal octave-bandlimited grain cloud, crystal shimmer and tempo-synced micro-glitch stutter |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
 | `auris.fx.filter` | Filter | One resonant low-pass, high-pass, band-pass or notch whose cutoff glides, for automated sweeps |
 | `auris.fx.ring_mod` | Ring Modulator | Multiplies by a sine carrier: every partial becomes a pair either side of it |

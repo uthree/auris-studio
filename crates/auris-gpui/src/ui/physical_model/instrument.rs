@@ -41,14 +41,14 @@ impl Kind {
     pub(super) fn of(id: &str) -> Option<Self> {
         Some(match id {
             "auris.physical.bass" => Bass,
-            "auris.physical.violin" => Violin,
+            "auris.physical.violin" | "auris.physical.erhu" => Violin,
             "auris.physical.harp" | "auris.physical.koto" => Harp,
             "auris.physical.hammered_dulcimer" => Dulcimer,
             "auris.physical.mallet" | "auris.physical.electric_piano" => Mallet,
-            "auris.physical.bell" => Bell,
+            "auris.physical.bell" | "auris.physical.handpan" => Bell,
             "auris.physical.timpani" => Timpani,
             "auris.physical.clarinet" | "auris.physical.saxophone" => Wind(BoreEnd::Reed),
-            "auris.physical.tin_whistle" => Wind(BoreEnd::Fipple),
+            "auris.physical.tin_whistle" | "auris.physical.shakuhachi" => Wind(BoreEnd::Fipple),
             "auris.physical.brass" => Wind(BoreEnd::Bell),
             "auris.physical.choir" => Choir,
             id if is_drum_model(id) => Kit,

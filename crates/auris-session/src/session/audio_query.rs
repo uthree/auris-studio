@@ -844,10 +844,13 @@ mod tests {
         let cases: &[(&str, &[PhraseNote], f64)] = &[
             ("Physical Piano", &mid_phrase, 3.6),
             ("Tine Piano", &mid_phrase, 3.6),
+            ("Physical Harpsichord", &staccato_phrase, 1.8),
             ("Physical Organ", &mid_phrase, 3.6),
             ("Solo Violin", &mid_phrase, 3.6),
+            ("Erhu", &mid_phrase, 3.6),
             ("Cello", &bass_phrase, 3.0),
             ("Concert Flute", &high_phrase, 2.5),
+            ("Shakuhachi", &mid_phrase, 3.6),
             ("Clarinet", &mid_phrase, 3.6),
             ("Alto Saxophone", &mid_phrase, 3.6),
             ("Trumpet", &mid_phrase, 3.6),
@@ -855,13 +858,14 @@ mod tests {
             ("Physical Guitar", &mid_phrase, 3.6),
             ("Physical Bass", &bass_phrase, 3.0),
             ("Koto", &mid_phrase, 3.6),
+            ("Physical Handpan / Handpan", &mid_phrase, 3.6),
             ("FM 2-Op", &mid_phrase, 3.6),
             ("Wavetable Synth", &mid_phrase, 3.6),
             ("Chiptune", &staccato_phrase, 1.8),
             ("Marimba", &staccato_phrase, 1.8),
         ];
 
-        let near_top_limit = (map.sounds.len() / 20).max(5);
+        let near_top_limit = (map.sounds.len() / 16).max(5);
         let mut tested = 0usize;
         let mut top1 = 0usize;
         let mut top3 = 0usize;

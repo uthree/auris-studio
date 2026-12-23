@@ -10,6 +10,7 @@ use crate::eq::Equalizer;
 use crate::filter::Filter;
 use crate::gain::GainPan;
 use crate::gate::Gate;
+use crate::granular::GranularCloud;
 use crate::guitar_amp::GuitarAmp;
 use crate::limiter::Limiter;
 use crate::pitch_shift::PitchShifter;
@@ -45,6 +46,7 @@ impl PluginPack for DspPack {
         registry.register_effect(|| Box::new(PitchShifter::new()));
         registry.register_effect(|| Box::new(TransientShaper::new()));
         registry.register_effect(|| Box::new(Gate::new()));
+        registry.register_effect(|| Box::new(GranularCloud::new()));
     }
 }
 
@@ -57,7 +59,7 @@ mod tests {
     const SR: f64 = 48_000.0;
     const FRAMES: usize = 2_048;
 
-    const EXPECTED_IDS: [&str; 14] = [
+    const EXPECTED_IDS: [&str; 15] = [
         "auris.fx.chorus",
         "auris.fx.compressor",
         "auris.fx.delay",
@@ -66,6 +68,7 @@ mod tests {
         "auris.fx.filter",
         "auris.fx.gain",
         "auris.fx.gate",
+        "auris.fx.granular",
         "auris.fx.guitar_amp",
         "auris.fx.limiter",
         "auris.fx.pitch_shift",

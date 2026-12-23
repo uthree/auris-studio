@@ -210,6 +210,7 @@ mod tests {
                 | Model::Mallet
                 | Model::ElectricPiano
                 | Model::Bell
+                | Model::Handpan
                 | Model::Timpani => {
                     assert!(
                         low == 0.0 && (0.05..1.5).contains(&high),
@@ -219,7 +220,7 @@ mod tests {
                 // A string under a bow moves at the bow's speed while it is gripped, and
                 // flies back several times faster when it lets go. As the bow slows at the end
                 // of a note the string is still going at the speed of a moment before.
-                Model::Violin => {
+                Model::Violin | Model::Erhu => {
                     assert!(
                         (0.8..2.5).contains(&high),
                         "gripped at {high} of the bow's speed"
@@ -235,8 +236,10 @@ mod tests {
                 Model::Brass => assert!(low == 0.0 && high > 0.05, "{low}..{high}"),
                 // A jet swings to both sides of the edge.
                 Model::TinWhistle => assert!(low < -0.3 && high > 0.2, "{low}..{high}"),
-                // The pick's push on the string, or the ridge's: neither can pull.
-                Model::Koto => {
+                // So does this one, but its edge stands well to one side of the jet.
+                Model::Shakuhachi => assert!(low < -0.3 && high > 0.1, "{low}..{high}"),
+                // The pick's push on the string, a quill's, or the ridge's: none can pull.
+                Model::Koto | Model::Harpsichord => {
                     assert!(
                         low == 0.0 && (0.05..1.6).contains(&high),
                         "{model:?}: {low}..{high}"
@@ -253,7 +256,9 @@ mod tests {
                 | Model::Guitar
                 | Model::Harp
                 | Model::Koto
-                | Model::Violin => {
+                | Model::Harpsichord
+                | Model::Violin
+                | Model::Erhu => {
                     assert!(
                         (0.002..0.1).contains(&body),
                         "{model:?}: its body swings {body}"
@@ -267,7 +272,12 @@ mod tests {
 
     #[test]
     fn the_reeds_and_whistles_publish_their_bores_with_a_node_at_the_open_end() {
-        for model in [Model::Clarinet, Model::Saxophone, Model::TinWhistle] {
+        for model in [
+            Model::Clarinet,
+            Model::Saxophone,
+            Model::TinWhistle,
+            Model::Shakuhachi,
+        ] {
             // A standing wave passes through nothing twice a period, and a picture taken
             // then says little: the one with the most in it of a few taken in a row.
             let mut rig = Rig::new(Box::new(Physical::new(model)), 48_000.0, 256, 2);

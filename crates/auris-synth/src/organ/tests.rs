@@ -6,7 +6,8 @@ const TONEWHEEL: f32 = 0.0;
 const PIPE: f32 = 1.0;
 const ACCORDION: f32 = 2.0;
 const HARMONICA: f32 = 3.0;
-const KINDS: [f32; 4] = [TONEWHEEL, PIPE, ACCORDION, HARMONICA];
+const MELODICA: f32 = 4.0;
+const KINDS: [f32; 5] = [TONEWHEEL, PIPE, ACCORDION, HARMONICA, MELODICA];
 
 fn note(frame: u32, pitch: u8, velocity: f32) -> NoteEvent {
     NoteEvent::note_on(frame, pitch, velocity)
@@ -149,7 +150,7 @@ fn the_parameters_are_the_documented_ones() {
     assert_eq!(organ.descriptor().name, "Physical Organ");
     assert_eq!(organ.descriptor().category, PluginCategory::Synth);
     let expected: [(&str, &str, f32, f32, f32); 14] = [
-        ("instrument", "Instrument", 0.0, 3.0, 0.0),
+        ("instrument", "Instrument", 0.0, 4.0, 0.0),
         ("sub_drawbars", "Sub Drawbars", 0.0, 1.0, 0.55),
         ("foundation", "Foundation", 0.0, 1.0, 0.90),
         ("upper_drawbars", "Upper Drawbars", 0.0, 1.0, 0.45),
@@ -182,7 +183,7 @@ fn the_parameters_are_the_documented_ones() {
     };
     assert_eq!(
         choices("instrument"),
-        ["Tonewheel", "Pipe", "Accordion", "Harmonica"]
+        ["Tonewheel", "Pipe", "Accordion", "Harmonica", "Melodica"]
     );
     assert_eq!(
         choices("percussion"),
@@ -1726,4 +1727,52 @@ fn a_release_is_as_long_as_it_is_set_and_a_killed_note_is_silent() {
         );
         assert_eq!(organ.active_voices(), 0);
     }
+}
+
+#[test]
+fn a_melodica_opens_from_table_hose_to_direct_mouthpiece_and_shares_breath() {
+    let high_ratio = |mouthpiece: f32| {
+        let mut organ = prepared(MELODICA);
+        set(
+            &mut organ,
+            &[
+                ("upper_drawbars", mouthpiece),
+                ("click", 0.0),
+                ("vibrato", 0.0),
+            ],
+        );
+        let audio = mono(&mut organ, 24_000, &[note(0, 65, 0.8)]);
+        let steady = &audio[6_000..22_000];
+        let f0 = f64::from(pitch_to_hz(65.0));
+        let top: f64 = (8..=12).map(|h| windowed(steady, f0 * h as f64)).sum();
+        top / windowed(steady, f0).max(1.0e-12)
+    };
+    let hose = high_ratio(0.0);
+    let direct = high_ratio(1.0);
+    assert!(
+        direct > hose * 1.45,
+        "direct mouthpiece should pass more upper reed harmonics than table hose: hose={hose:.4}, direct={direct:.4}"
+    );
+
+    // Four keys sharing one breath play slightly below four independent single-key passes.
+    let mut single = prepared(MELODICA);
+    set(&mut single, &[("click", 0.0), ("vibrato", 0.0)]);
+    let one = rms(&mono(&mut single, 16_000, &[note(0, 60, 0.85)])[4_000..15_000]);
+
+    let mut chord = prepared(MELODICA);
+    set(&mut chord, &[("click", 0.0), ("vibrato", 0.0)]);
+    let four = rms(&mono(
+        &mut chord,
+        16_000,
+        &[
+            note(0, 60, 0.85),
+            note(0, 64, 0.85),
+            note(0, 67, 0.85),
+            note(0, 72, 0.85),
+        ],
+    )[4_000..15_000]);
+    assert!(
+        four < one * 2.05 && four > one * 1.2,
+        "shared breath should gently compress a full chord: single={one:.4}, chord={four:.4}"
+    );
 }

@@ -73,10 +73,7 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
         // Tine and reed electric pianos, and the clavinet's tangent-pinned strings.
         4 => (Model::ElectricPiano, &[("instrument", 0.0)]),
         5 => (Model::ElectricPiano, &[("instrument", 1.0)]),
-        6 => (
-            Model::Piano,
-            &[("hardness", 0.9), ("decay", 3.0), ("sympathetic", 0.0)],
-        ),
+        6 => (Model::Harpsichord, &[]),
         7 => (Model::ElectricPiano, &[("instrument", 2.0)]),
         // Celesta and glockenspiel are steel bars; a music box and a kalimba are tongues of
         // metal held at one end, which is the tine.
@@ -202,6 +199,8 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
             Model::TinWhistle,
             &[("jet_shape", 0.12), ("breath_noise", 0.06)],
         ),
+        75 => (Model::Shakuhachi, &[("instrument", 2.0)]),
+        77 => (Model::Shakuhachi, &[]),
         78 => (Model::TinWhistle, &[]),
         // The brass: one model with the instrument named. A muted trumpet puts a straight mute
         // in the bell, and a section is its trumpets.
@@ -212,6 +211,7 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
         60 => (Model::Brass, &[("instrument", 1.0)]),
         106 => (Model::Koto, &[("instrument", 1.0)]),
         107 => (Model::Koto, &[]),
+        114 => (Model::Handpan, &[]),
         _ => return None,
     };
     let mut state = PluginState::empty();
@@ -237,6 +237,7 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<(&'static str, Plugi
 pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
     (Model::Piano.id(), 0),
     (Model::ElectricPiano.id(), 4),
+    (Model::Harpsichord.id(), 6),
     (Model::Mallet.id(), 12),
     (Model::Bell.id(), 14),
     (Model::HammeredDulcimer.id(), 15),
@@ -252,9 +253,11 @@ pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
     (Model::Brass.id(), 61),
     (Model::Saxophone.id(), 65),
     (Model::Clarinet.id(), 71),
+    (Model::Shakuhachi.id(), 77),
     (Model::TinWhistle.id(), 78),
     (auris_synth::Chiptune::ID, 80),
     (Model::Koto.id(), 107),
+    (Model::Handpan.id(), 114),
 ];
 
 impl Session {
@@ -306,7 +309,7 @@ mod tests {
 
     #[test]
     fn distinct_gm_timbres_are_not_replaced_by_unrelated_physical_models() {
-        for patch in [29, 30, 38, 39, 50, 51, 62, 75, 79, 81, 84, 88, 94, 98] {
+        for patch in [29, 30, 38, 39, 50, 51, 62, 79, 81, 84, 88, 94, 98] {
             assert!(
                 native_sound(0, patch).is_none(),
                 "{} needs its GM sound",
@@ -442,6 +445,10 @@ mod tests {
             (65, Model::Saxophone.id()),
             (66, Model::Saxophone.id()),
             (73, Model::TinWhistle.id()),
+            (6, Model::Harpsichord.id()),
+            (75, Model::Shakuhachi.id()),
+            (77, Model::Shakuhachi.id()),
+            (114, Model::Handpan.id()),
         ] {
             let track = session.add_default_instrument_track("Part").unwrap();
             session.forget_history();

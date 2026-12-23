@@ -1589,14 +1589,39 @@ impl SoundLibraryJob {
             .iter()
             .filter(|s| s.matches(&words) && filter.matches(s))
             .collect::<Vec<_>>();
-        // Prefer a named member to a family-only match (Whistle vs Physical Whistles).
+        // Prefer an exact member or bare instrument name ("Harp", "Concert Flute") over a
+        // compound cousin ("Glass Harp", "Pan Flute"), and any named member over a family-only
+        // match ("Whistle" vs "Physical Whistles").
         if !words.is_empty() {
+            let query = words.join(" ");
             matches.sort_by_key(|s| {
-                !(matches!(s.source, Source::Builtin(_) | Source::BuiltinChoice { .. })
-                    && s.name.rsplit_once(" / ").is_some_and(|(_, label)| {
-                        let label = label.to_lowercase();
-                        words.iter().all(|word| label.contains(word))
-                    }))
+                if !matches!(s.source, Source::Builtin(_) | Source::BuiltinChoice { .. }) {
+                    return 4_u8;
+                }
+                let own = match s.name.rsplit_once(" / ") {
+                    Some((_, label)) => label.to_lowercase(),
+                    None => s
+                        .name
+                        .strip_prefix("Physical ")
+                        .unwrap_or(&s.name)
+                        .to_lowercase(),
+                };
+                if own == query {
+                    0
+                } else if own
+                    .strip_prefix("concert ")
+                    .or_else(|| own.strip_prefix("solo "))
+                    == Some(query.as_str())
+                {
+                    1
+                } else if s.name.rsplit_once(" / ").is_some_and(|(_, label)| {
+                    let label = label.to_lowercase();
+                    words.iter().all(|word| label.contains(word))
+                }) {
+                    2
+                } else {
+                    3
+                }
             });
         }
         if offset > matches.len() {

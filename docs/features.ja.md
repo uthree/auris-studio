@@ -421,7 +421,7 @@ DAWは静かに失敗することがある。移動したSoundFontはセッシ�
 <a id="physical-instruments"></a>
 ## 物理楽器
 
-ライブラリーには **Physical Piano、Hammered Strings、Guitar、Electric Guitar、Bass、Strings、Mallet、Bell、Reeds、Whistles** があり、サンプルファイルのインストールは不要である。新しいメロディートラックはPhysical Pianoで始まる。どれもハンマーのフェルト、弓圧、リードの硬さといった楽器そのもののモデルで、エディターには演奏中の弦、響板、励振の様子が表示される。[physical instruments](physical-instruments.ja.md) を参照する。
+ライブラリーには **Physical Piano、Electric Piano、Harpsichord、Organ、Hammered Strings、Guitar、Electric Guitar、Bass、Harp、Folk Plucked、Strings、Folk Bowed、Mallet、Handpan、Bell、Timpani、Reeds、Saxophone、Whistles、Bamboo Flute、Brass** に加え、**Physical Choir、Physical Drums、Physical Percussion、Botanical Foley Kit** があり、サンプルファイルのインストールは不要である。新しいメロディートラックはPhysical Pianoで始まる。どれもハンマーのフェルト、弓圧、リードの硬さといった楽器そのもののモデルで、エディターには演奏中の弦、響板、励振の様子が表示される。[physical instruments](physical-instruments.ja.md) を参照する。
 
 <a id="importing-a-soundfont-of-your-own"></a>
 ## 自分のSoundFontをインポートする
@@ -457,6 +457,8 @@ SoundFont プレイヤーはフォントを作者が作ったとおりに、固�
 | `auris.fx.reverb` | Reverb | Freeverb型のコム／オールパスネットワーク |
 | `auris.fx.distortion` | Distortion | ソフトクリップ、ハードクリップ、ウェーブフォルダー、ビットクラッシャー |
 | `auris.fx.guitar_amp` | Guitar Amp | 8倍オーバーサンプリング飽和、トーンスタック、開閉スピーカーの色付け |
+| `auris.fx.guitar_cabinet` | Guitar Cabinet | コーン分割振動・開閉キャビネット気柱共鳴・マイク軸ずれ（1x12、2x12、4x12、1x15） |
+| `auris.fx.granular` | Granular Cloud | 帯域制限付きグレインクラウド、クリスタルシマー、テンポ同期マイクログリッチ |
 | `auris.fx.limiter` | Limiter | 4倍FIRピーク検出と0.1 dBガードバンドによる先読み |
 | `auris.fx.filter` | Filter | カットオフが滑らかに動くレゾナンス付きのローパス、ハイパス、バンドパス、ノッチ。オートメーションでのスイープ向け |
 | `auris.fx.ring_mod` | Ring Modulator | サイン波のキャリアを掛け合わせ、各倍音をキャリアの上下2つに分ける |

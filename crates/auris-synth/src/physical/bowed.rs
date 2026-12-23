@@ -107,8 +107,8 @@ const DESK_FORMANTS: [((f32, f32), (f32, f32)); PLAYERS] = [
 const DESK_SCALE: [f32; 4] = [1.0, 0.72, 0.42, 0.24];
 /// Friction of rosin at rest and in a fast slide, and the sliding speed at which it has fallen
 /// half-way from one to the other.
-const GRIP: f32 = 0.8;
-const SLIDE: f32 = 0.3;
+pub(super) const GRIP: f32 = 0.8;
+pub(super) const SLIDE: f32 = 0.3;
 const KNEE: f32 = 0.05;
 /// The lightest and the heaviest bow the pressure control asks for, as shares of the most a
 /// string takes at the bow's speed and place. Measured on this string: under the first it
@@ -469,7 +469,7 @@ struct Settings {
 /// `GRIP * force`. Sliding, it is where the friction curve — falling from `GRIP` toward `SLIDE`
 /// as the slide quickens — meets the string, which is the root of a quadratic. Between the two
 /// thresholds both are possible, and the string goes on doing whichever it was.
-fn friction(wanted: f32, force: f32, stuck: &mut bool, rough: f32) -> f32 {
+pub(super) fn friction(wanted: f32, force: f32, stuck: &mut bool, rough: f32) -> f32 {
     if force <= 0.0 {
         *stuck = false;
         return 0.0;
@@ -814,7 +814,7 @@ impl Player {
 /// First-order allpasses in a row: they hold the low frequencies back more than the high ones,
 /// and change no frequency's level.
 #[derive(Clone, Debug)]
-struct Spread {
+pub(super) struct Spread {
     states: [f32; SPREAD_STAGES],
     stages: usize,
     coefficient: f32,
@@ -832,7 +832,7 @@ impl Default for Spread {
 
 impl Spread {
     /// Spreads a note at `hz` over its share of the period, at `rate`.
-    fn reset(&mut self, hz: f32, rate: f32) {
+    pub(super) fn reset(&mut self, hz: f32, rate: f32) {
         // A stage that holds the lowest frequencies back `d` samples has the coefficient
         // (1 - d) / (1 + d).
         let delay = SPREAD_STAGE * rate;
@@ -842,7 +842,7 @@ impl Spread {
     }
 
     #[inline]
-    fn next(&mut self, mut sample: f32) -> f32 {
+    pub(super) fn next(&mut self, mut sample: f32) -> f32 {
         let a = self.coefficient;
         for state in self.states.iter_mut().take(self.stages) {
             let out = a * sample + *state;

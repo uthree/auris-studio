@@ -79,6 +79,7 @@ mod tests {
             "auris.fx.filter",
             "auris.fx.ring_mod",
             "auris.fx.pitch_shift",
+            "auris.fx.granular",
             "auris.fx.transient",
             "auris.fx.gate",
         ] {

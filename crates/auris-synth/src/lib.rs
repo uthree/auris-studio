@@ -35,6 +35,8 @@
 //! category and a seed.
 //! [`Choir`] adds a stereo, wordless vocal ensemble: self-oscillating two-mass vocal folds
 //! coupled to physical vocal-tract waveguides, played with ordinary polyphonic MIDI notes.
+//! [`BotanicalKit`] is the kit of things that were never drums — water drops, a hollow log,
+//! bamboo, twigs, seeds, leaves, pebbles and glass — for beats made of foley.
 //! [`Organ`] is the organs and free reeds — a tonewheel organ, a flue pipe organ, a musette
 //! accordion and a harmonica — as banks of band-limited partials and closed-form reed series
 //! behind one stereo shell.
@@ -66,6 +68,7 @@
 
 pub mod analog;
 pub mod boom;
+pub mod botanical;
 pub mod chiptune;
 pub mod choir;
 pub mod drumkit;
@@ -105,6 +108,7 @@ mod voicing_tests;
 
 pub use analog::{Analog, AnalogPatch};
 pub use boom::{BoomBass, BoomPatch};
+pub use botanical::BotanicalKit;
 pub use chiptune::Chiptune;
 pub use choir::Choir;
 pub use drumkit::DrumKit;
@@ -132,6 +136,7 @@ pub use wavetable::{Wavetable, WavetablePatch};
 pub fn is_drum_kit(id: &str) -> bool {
     id == DrumKit::ID
         || id == AuxPercussion::ID
+        || id == BotanicalKit::ID
         || id == NoiseDrum::ID
         || ElectroStyle::from_id(id).is_some()
 }
@@ -162,6 +167,18 @@ pub fn authored_drum_map(id: &str) -> Option<auris_core::DrumMap> {
             (DrumRole::OpenHat, 54),
             (DrumRole::Crash, 81),
             (DrumRole::Tom, 63),
+        ]));
+    }
+    if id == BotanicalKit::ID {
+        // A petalcore groove: a mallet on a hollow log under a finger snap, a seed pod for the
+        // time and dry leaves for the open hat, glass rods for the accent and water for the fills.
+        return Some(DrumMap::from_voices([
+            (DrumRole::Kick, 36),
+            (DrumRole::Snare, 38),
+            (DrumRole::ClosedHat, 42),
+            (DrumRole::OpenHat, 46),
+            (DrumRole::Crash, 49),
+            (DrumRole::Tom, 47),
         ]));
     }
     ElectroStyle::from_id(id).map(|_| electro_drum_map())

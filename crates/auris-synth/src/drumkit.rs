@@ -716,7 +716,7 @@ impl DrumKit {
             ParamDescriptor::percent(P_HARDNESS, "hardness", "Beater hardness", 0.65),
             ParamDescriptor::percent(P_POSITION, "position", "Strike position", 0.6),
             ParamDescriptor::percent(P_DAMPING, "damping", "Damping", 0.35),
-            ParamDescriptor::new(P_DECAY, "decay", "Resonance decay", 0.5, 2.0, 1.0)
+            ParamDescriptor::new(P_DECAY, "decay", "Resonance decay", 0.25, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::new(
                 P_CYMBAL_DECAY,
@@ -740,14 +740,14 @@ impl DrumKit {
             ParamDescriptor::new(P_KICK_DECAY, "kick_decay", "Kick Decay", 0.25, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::percent(P_KICK_CLICK, "kick_click", "Kick Click", 0.0),
-            ParamDescriptor::new(P_SNARE_TUNE, "snare_tune", "Snare Tone", -6.0, 8.0, 0.0)
+            ParamDescriptor::new(P_SNARE_TUNE, "snare_tune", "Snare Tone", -6.0, 12.0, 0.0)
                 .with_unit(ParamUnit::Semitones),
             ParamDescriptor::new(P_SNARE_WIRES, "snare_wires", "Snare Snap", 0.0, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::new(P_ROOM, "room", "Room", 0.0, 1.5, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::percent(P_DRIVE, "drive", "Drive", 0.0),
-            ParamDescriptor::new(P_TOM_TUNE, "tom_tune", "Tom Tune", -6.0, 6.0, 0.0)
+            ParamDescriptor::new(P_TOM_TUNE, "tom_tune", "Tom Tune", -6.0, 10.0, 0.0)
                 .with_unit(ParamUnit::Semitones),
             ParamDescriptor::new(P_TOM_DECAY, "tom_decay", "Tom Decay", 0.25, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),

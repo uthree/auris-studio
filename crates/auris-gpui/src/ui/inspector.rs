@@ -1987,6 +1987,7 @@ fn sound_artwork(
         match id {
             "auris.physical.piano"
             | "auris.physical.electric_piano"
+            | "auris.physical.harpsichord"
             | "auris.physical.organ"
             | "auris.synth.fm_ep" => SoundIcon::Piano,
             "auris.physical.guitar"
@@ -1998,17 +1999,20 @@ fn sound_artwork(
             | "auris.synth.boom_bass"
             | "auris.synth.kick_bass"
             | "auris.synth.sub_bass" => SoundIcon::Bass,
-            "auris.physical.violin" => SoundIcon::Strings,
+            "auris.physical.violin" | "auris.physical.erhu" => SoundIcon::Strings,
             "auris.physical.clarinet"
             | "auris.physical.saxophone"
             | "auris.physical.tin_whistle"
+            | "auris.physical.shakuhachi"
             | "auris.physical.brass" => SoundIcon::Wind,
             "auris.physical.mallet"
             | "auris.physical.hammered_dulcimer"
             | "auris.physical.bell"
+            | "auris.physical.handpan"
             | "auris.synth.glass_bell" => SoundIcon::Bell,
             "auris.synth.drumkit"
             | "auris.synth.percussion"
+            | "auris.synth.botanical_kit"
             | "auris.physical.timpani"
             | "auris.synth.noisedrum"
             | "auris.synth.electro_kit"
