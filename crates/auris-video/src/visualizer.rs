@@ -364,7 +364,7 @@ impl VisualizerOverlay {
             if let Some(cap) =
                 Rect::from_xywh(bx as f32, by as f32, bar_w as f32, cap_h.min(bar_h) as f32)
             {
-                frame.fill_rect(cap, &paint, Transform::identity(), None);
+                crate::render::fill_bar(frame, cap, &paint);
             }
         }
     }

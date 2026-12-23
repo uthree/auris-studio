@@ -746,6 +746,17 @@ fn backdrop(style: &NoteRollStyle, background: Option<&BackgroundImage>) -> Pixm
     pixmap
 }
 
+/// tiny-skia 0.11's antialiased rectangle fast path asserts when two partial
+/// columns surround zero whole columns. Keep fractional coverage via a path.
+pub(crate) fn fill_bar(frame: &mut Pixmap, bar: Rect, paint: &Paint) {
+    if bar.width() < 2.0 {
+        let path = PathBuilder::from_rect(bar);
+        frame.fill_path(&path, paint, FillRule::Winding, Transform::identity(), None);
+    } else {
+        frame.fill_rect(bar, paint, Transform::identity(), None);
+    }
+}
+
 /// Draws the piano-roll style velocity bar horizontally across the middle of a note.
 #[allow(clippy::too_many_arguments)]
 fn draw_velocity_bar(
@@ -776,7 +787,7 @@ fn draw_velocity_bar(
         filled as f32,
         bar_h as f32,
     ) {
-        frame.fill_rect(bar, paint, Transform::identity(), None);
+        fill_bar(frame, bar, paint);
     }
 }
 
@@ -1453,6 +1464,31 @@ mod tests {
             (onset - 1.5).abs() < 0.08,
             "the sound starts after the lead-in: {onset}"
         );
+    }
+
+    #[test]
+    fn minimum_velocity_bar_straddles_two_pixel_columns() {
+        let mut frame = Pixmap::new(16, 16).unwrap();
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        // The 1.6 px inset puts the one-pixel bar at x = 1.6..2.6.
+        draw_velocity_bar(
+            0.0,
+            0.0,
+            12.0,
+            10.0,
+            0.01,
+            (0.0, 0.0, 0.0),
+            1.0,
+            &mut paint,
+            &mut frame,
+        );
+        for x in [1, 2] {
+            assert!((1..204).contains(&frame.pixel(x, 4).unwrap().alpha()));
+        }
+        assert_eq!(frame.pixel(3, 4).unwrap().alpha(), 0);
     }
 
     #[test]
