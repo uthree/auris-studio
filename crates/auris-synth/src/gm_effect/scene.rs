@@ -251,12 +251,12 @@ impl Seashore {
             let body = Wave::swell(wave.phase, 0.38, 5.5);
             let foam = Wave::swell(wave.phase, 0.44, 3.2);
             wave.body
-                .tune((220.0 + 1_300.0 * body) * self.bright, 0.6, self.rate);
+                .tune((340.0 + 1_080.0 * body) * self.bright, 0.83, self.rate);
             // The hiss darkens as the water runs back over the sand.
             wave.foam
                 .tune((1_700.0 + 3_300.0 * foam) * self.bright, 0.45, self.rate);
-            wave.body_target = 1.5 * body * wave.strength;
-            wave.foam_target = 0.42 * foam * wave.strength;
+            wave.body_target = 1.30 * body * wave.strength;
+            wave.foam_target = 0.43 * foam * wave.strength;
             spray += 0.13 * foam * wave.strength;
         }
         self.spray_target = spray;
@@ -271,7 +271,7 @@ impl Seashore {
         self.countdown -= 1;
 
         let noise = self.rng.white() * self.scale;
-        let rumble = self.rumble.next(noise).0 * 0.9;
+        let rumble = self.rumble.next(noise).0 * 0.09;
         let (mut left, mut right) = (rumble, rumble);
         for wave in &mut self.waves {
             wave.body_gain += (wave.body_target - wave.body_gain) * self.smoothing;
@@ -455,11 +455,12 @@ struct Telephone {
 
 impl Telephone {
     fn new(octaves: f32, rate: f32, rng: Rng) -> Self {
-        const RATIOS: [f32; PARTIALS] = [1.0, 1.98, 2.77, 4.18, 5.63];
-        const LEVELS: [f32; PARTIALS] = [0.2, 0.16, 0.13, 0.075, 0.04];
-        const RING: [f32; PARTIALS] = [0.24, 0.17, 0.12, 0.07, 0.04];
-        let pitch = (octaves * 0.5).exp2();
-        let base = (980.0 * pitch).min(rate * TOP / 1.25);
+        const RATIOS: [f32; PARTIALS] = [1.0, 1.98, 2.77, 4.18, 5.72];
+        // The clapper excites the upper bending modes much more than the rim fundamental.
+        const LEVELS: [f32; PARTIALS] = [0.058, 0.072, 0.069, 0.115, 0.31];
+        const RING: [f32; PARTIALS] = [0.13, 0.11, 0.09, 0.075, 0.064];
+        let pitch = (octaves * 0.23).exp2();
+        let base = (1_048.0 * pitch).min(rate * TOP / 1.25);
         let mut gongs = [[Mode::default(); PARTIALS]; 2];
         for (gong, tuning) in gongs.iter_mut().zip([1.0, 1.235]) {
             for (partial, mode) in gong.iter_mut().enumerate() {
@@ -567,8 +568,8 @@ impl Helicopter {
             pulse_sharpness: 1.0 / (0.0026 / bright * blade_hz).min(0.09),
             slap_sharpness: 1.0 / (0.013 / bright * blade_hz).min(0.13),
             cabin: Svf::new(92.0 * bright, 1.6, rate),
-            slap: Svf::new(520.0 * bright, 0.55, rate),
-            wash: Svf::new(850.0 * bright, 0.6, rate),
+            slap: Svf::new(360.0 * bright, 1.5, rate),
+            wash: Svf::new(520.0 * bright, 0.72, rate),
             side: Svf::new(1_300.0 * bright, 0.5, rate),
             tail_phase: 0.0,
             tail_step: blade_hz * 5.37 / rate,
@@ -595,16 +596,16 @@ impl Helicopter {
         let y = offset * self.slap_sharpness;
         let slap_env = (-0.5 * y * y).exp() * self.level;
 
-        let thump = 0.4 * pulse + 1.1 * self.cabin.next(pulse).1;
+        let thump = 0.18 * pulse + 0.43 * self.cabin.next(pulse).1;
         let noise = self.rng.white() * self.scale;
         let slap = self.slap.next(noise).1 * (0.06 + 1.5 * slap_env);
-        let wash = self.wash.next(self.rng.white() * self.scale).0 * (0.16 + 0.22 * slap_env);
+        let wash = self.wash.next(self.rng.white() * self.scale).0 * (0.70 + 0.5 * slap_env);
         let side = self.side.next(self.rng.white() * self.scale).1 * (0.05 + 0.13 * slap_env);
 
         self.tail_phase = (self.tail_phase + self.tail_step).fract();
         let (sin, cos) = (self.tail_phase * TAU).sin_cos();
         // sin + 0.5 sin(2x) + 0.35 sin(3x), from one evaluation.
-        let tail = 0.055 * (sin * (1.0 + cos) + 0.35 * sin * (4.0 * cos * cos - 1.0));
+        let tail = 0.033 * (sin * (1.0 + cos) + 0.35 * sin * (4.0 * cos * cos - 1.0));
         self.whine_phase = (self.whine_phase + self.whine_step).fract();
         let whine = 0.012 * (self.whine_phase * TAU).sin();
 
@@ -651,6 +652,7 @@ struct Applause {
     swell: f32,
     swell_rate: f32,
     crowd: Svf,
+    air: [Svf; 2],
     side: Svf,
     flutter: f32,
     flutter_rate: f32,
@@ -663,7 +665,7 @@ impl Applause {
             let distance = rng.range(0.0, 1.0);
             Clapper {
                 // Flat palms are bright, cupped ones hollow.
-                frequency: 1_350.0 * bright * rng.range(-0.9, 0.9).exp2(),
+                frequency: 970.0 * bright * rng.range(-0.9, 0.9).exp2(),
                 q: rng.range(0.8, 2.2),
                 level: 1.15 - 0.8 * distance,
                 fade: decay(rng.range(0.0045, 0.011), rate),
@@ -673,13 +675,15 @@ impl Applause {
         Self {
             rng,
             rate,
-            scale: noise_scale(rate),
+            // The resonances pass more noise power as their bandwidth grows up the keyboard.
+            scale: noise_scale(rate) / bright.clamp(1.0, (rate / 8_000.0).max(1.0)).sqrt(),
             clappers,
             claps: [Clap::default(); CLAPS],
             until_clap: 0.0,
             swell: 0.3,
             swell_rate: 1.0 - decay(0.35, rate),
-            crowd: Svf::new(1_500.0 * bright, 0.55, rate),
+            crowd: Svf::new(1_000.0 * bright, 0.7, rate),
+            air: [Svf::new(3_800.0 * bright, 0.65, rate); 2],
             side: Svf::new(1_900.0 * bright, 0.5, rate),
             flutter: 0.3,
             flutter_rate: 1.0 - decay(0.02, rate),
@@ -730,7 +734,8 @@ impl Applause {
             left += value * clap.pan.0;
             right += value * clap.pan.1;
         }
-        (left, right)
+        // The room and audience absorb the sharpest part of each impact.
+        (self.air[0].next(left).0, self.air[1].next(right).0)
     }
 }
 
@@ -781,7 +786,7 @@ impl Gunshot {
         let size = (-octaves * 0.25).exp2();
         let mut reflections = [Reflection::default(); REFLECTIONS];
         let mut time = 0.012;
-        let mut level = 0.65;
+        let mut level = 0.44;
         for reflection in &mut reflections {
             let (left, right) = pan(rng.range(-0.6, 0.6));
             *reflection = Reflection {
@@ -799,8 +804,8 @@ impl Gunshot {
             end: (rate * 3.6) as u32,
             interval: control_interval(rate),
             bright,
-            crack: Svf::new((2_400.0 * bright).min(rate * 0.25), 0.7, rate),
-            crack_level: 1.3,
+            crack: Svf::new((4_800.0 * bright).min(rate * 0.25), 0.7, rate),
+            crack_level: 0.72 * bright.clamp(0.4, 1.6),
             crack_decay: decay(0.004, rate),
             blast: Svf::new(6_000.0 * bright, 0.7, rate),
             blast_level: 2.2,
@@ -809,7 +814,7 @@ impl Gunshot {
             thump_step: 52.0 * bright / rate,
             thump_sweep: 2.6,
             sweep_decay: decay(0.028 * size, rate),
-            thump_level: 1.1,
+            thump_level: 0.175,
             thump_decay: decay(0.085 * size, rate),
             reflections,
             reflected: 0,
@@ -817,7 +822,7 @@ impl Gunshot {
             tail_side: Svf::new(1_100.0 * bright, 0.6, rate),
             tail_target: (0.0, 0.0),
             tail_level: (0.0, 0.0),
-            tail_decay: decay(0.3 * size.sqrt(), rate),
+            tail_decay: decay(0.21 * size.sqrt(), rate),
             tail_attack: 1.0 - decay(0.004, rate),
         }
     }
@@ -830,7 +835,7 @@ impl Gunshot {
         if self.age.is_multiple_of(self.interval) {
             let time = self.age as f32 / self.rate;
             // Hot gas and distance both take the top away first.
-            let blast = 450.0 + 6_500.0 * (-time / 0.022).exp();
+            let blast = 540.0 + 3_850.0 * (-time / 0.022).exp();
             self.blast.tune(blast * self.bright, 0.7, self.rate);
             let tail = 260.0 + 1_500.0 * (-time / 0.45).exp();
             self.tail.tune(tail * self.bright, 0.6, self.rate);
@@ -843,7 +848,7 @@ impl Gunshot {
         }
 
         let noise = self.rng.white() * self.scale;
-        let crack = self.crack.next(noise).2 * self.crack_level;
+        let crack = self.crack.next(noise).1 * self.crack_level;
         let blast = self.blast.next(noise).0 * self.blast_level;
         self.thump_phase = (self.thump_phase + self.thump_step * (1.0 + self.thump_sweep)).fract();
         let thump = (self.thump_phase * TAU).sin() * self.thump_level;

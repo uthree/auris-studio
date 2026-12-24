@@ -30,35 +30,35 @@ const SOUNDS: &[Sound] = &[
         id: "auris.synth.gm_orchestra_hit",
         name: "Orchestra Hit",
         description: "A pitched orchestral accent with a layered attack and tail",
-        trim_db: -8.94,
+        trim_db: -2.25,
     },
     Sound {
         program: 119,
         id: "auris.synth.gm_reverse_cymbal",
         name: "Reverse Cymbal",
         description: "A rising metallic swell that peaks before the cut",
-        trim_db: -8.17,
+        trim_db: -6.96,
     },
     Sound {
         program: 120,
         id: "auris.synth.gm_guitar_fret_noise",
         name: "Guitar Fret Noise",
         description: "Finger friction across wound guitar strings",
-        trim_db: -1.61,
+        trim_db: -1.45,
     },
     Sound {
         program: 121,
         id: "auris.synth.gm_breath_noise",
         name: "Breath Noise",
         description: "An airy breath shaped by vocal tract resonances",
-        trim_db: -2.13,
+        trim_db: -5.68,
     },
     Sound {
         program: 122,
         id: "auris.synth.gm_seashore",
         name: "Seashore",
         description: "Rolling surf and foaming water while the key is held",
-        trim_db: -2.85,
+        trim_db: -2.18,
     },
     Sound {
         program: 123,
@@ -72,28 +72,28 @@ const SOUNDS: &[Sound] = &[
         id: "auris.synth.gm_telephone_ring",
         name: "Telephone Ring",
         description: "A repeating telephone bell while the key is held",
-        trim_db: -11.89,
+        trim_db: -10.76,
     },
     Sound {
         program: 125,
         id: "auris.synth.gm_helicopter",
         name: "Helicopter",
         description: "Pulsing rotor and engine noise while the key is held",
-        trim_db: -7.23,
+        trim_db: -3.58,
     },
     Sound {
         program: 126,
         id: "auris.synth.gm_applause",
         name: "Applause",
         description: "A crowd of overlapping hand claps while the key is held",
-        trim_db: -0.1,
+        trim_db: 3.73,
     },
     Sound {
         program: 127,
         id: "auris.synth.gm_gunshot",
         name: "Gunshot",
         description: "A sharp report followed by a fading rumble",
-        trim_db: -9.45,
+        trim_db: -4.66,
     },
 ];
 
@@ -319,6 +319,46 @@ impl Instrument for Effects {
 mod tests {
     use super::*;
     use crate::test_support::{Rig, count_allocations};
+
+    // Broad guards on the balances found with the recording set. A single
+    // centroid missed the excess bass in the rotor even when it matched.
+    #[test]
+    fn middle_c_keeps_the_recorded_band_balance() {
+        use auris_dsp::{Biquad, BiquadCoefficients};
+        for sound in SOUNDS {
+            let (low, high) = match sound.program {
+                55 => (0.02..0.60, 0.01..0.45),
+                119 => (0.0..0.10, 0.72..1.0),
+                120 => (0.0..0.25, 0.15..0.52),
+                121 => (0.0..0.25, 0.05..0.46),
+                122 => (0.04..0.32, 0.10..0.40),
+                124 => (0.0..0.04, 0.75..1.0),
+                125 => (0.35..0.78, 0.0..0.05),
+                126 => (0.0..0.08, 0.10..0.40),
+                127 => (0.08..0.45, 0.08..0.50),
+                _ => continue,
+            };
+            let mut rig = Rig::new(Box::new(Effects::new(sound)), 48_000.0, 256, 1);
+            let samples = rig.render(144_000, &[NoteEvent::note_on(0, 60, 0.8)]);
+            let power = |x: f32| f64::from(x).powi(2);
+            let total = samples.iter().copied().map(power).sum::<f64>();
+            let fraction = |coefficients| {
+                let mut filter = Biquad::new(coefficients);
+                samples
+                    .iter()
+                    .map(|&x| power(filter.process_sample(x)))
+                    .sum::<f64>()
+                    / total
+            };
+            let bass = fraction(BiquadCoefficients::lowpass(48_000.0, 250.0, 0.707));
+            let treble = fraction(BiquadCoefficients::highpass(48_000.0, 2_000.0, 0.707));
+            assert!(
+                low.contains(&bass) && high.contains(&treble),
+                "{}: bass {bass:.3}, treble {treble:.3}",
+                sound.name
+            );
+        }
+    }
 
     #[test]
     fn a_short_trigger_finishes_a_hit_but_releases_a_loop() {

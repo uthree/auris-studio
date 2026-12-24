@@ -205,28 +205,29 @@ impl Saw {
 }
 
 /// Desks as (ratio to the played note, gain). Octaves and fifths only, so that the hit has no
-/// major or minor of its own and can be transposed over any harmony.
+/// major or minor of its own and can be transposed over any harmony. Most of the weight sits on the
+/// played octave and the one above, where violins and trumpets carry a tutti; basses only support.
 const STRING_DESKS: [(f32, f32); 10] = [
-    (0.25, 0.85),
-    (0.5, 0.8),
-    (0.5, 0.8),
-    (1.0, 0.75),
-    (1.0, 0.75),
-    (1.0, 0.75),
-    (1.5, 0.35),
-    (2.0, 0.6),
-    (2.0, 0.6),
-    (4.0, 0.3),
+    (0.25, 0.18),
+    (0.5, 0.4),
+    (0.5, 0.4),
+    (1.0, 0.7),
+    (1.0, 0.7),
+    (1.0, 0.7),
+    (1.5, 0.4),
+    (2.0, 0.85),
+    (2.0, 0.85),
+    (4.0, 0.65),
 ];
 const BRASS_DESKS: [(f32, f32); SAWS - STRING_DESKS.len()] = [
-    (0.25, 0.8),
-    (0.5, 0.95),
-    (0.75, 0.45),
-    (1.0, 1.0),
-    (1.0, 0.9),
+    (0.5, 0.32),
+    (0.75, 0.22),
+    (1.0, 0.95),
+    (1.0, 0.85),
+    (2.0, 0.95),
 ];
 
-/// A tutti stab: strings and brass over timpani, bass drum and a clash of cymbal.
+/// A tutti stab: strings and brass, with timpani, bass drum and a clash of cymbal behind them.
 struct Orchestra {
     saws: [Saw; SAWS],
     drums: [Mode; DRUM_MODES],
@@ -274,9 +275,9 @@ impl Orchestra {
             }
             let cents = random.between(-1.0, 1.0) * if brass { 5.0 } else { 11.0 };
             let pan = random.between(-1.0, 1.0) * if brass { 0.35 } else { 0.7 };
-            let gain = gain * if brass { 0.13 } else { 0.105 };
+            let gain = gain * if brass { 0.15 } else { 0.115 };
             let (attack, latest) = if brass {
-                (0.011, 0.012)
+                (0.008, 0.012)
             } else {
                 (0.005, 0.016)
             };
@@ -300,14 +301,15 @@ impl Orchestra {
         while drum < 58.0 {
             drum *= 2.0;
         }
-        // (frequency, gain, decay): the preferred timpani modes, then the bass drum.
+        // (frequency, gain, decay): the preferred timpani modes, then the bass drum. The skins
+        // are damped with the stab, so they mark the attack without outlasting the players.
         let shapes = [
-            (drum, 0.34, 0.50),
-            (drum * 1.5, 0.20, 0.38),
-            (drum * 1.99, 0.13, 0.28),
-            (drum * 2.44, 0.08, 0.20),
-            (drum * 2.89, 0.05, 0.15),
-            (47.0, 0.30, 0.16),
+            (drum, 0.095, 0.20),
+            (drum * 1.5, 0.056, 0.15),
+            (drum * 1.99, 0.036, 0.11),
+            (drum * 2.44, 0.022, 0.08),
+            (drum * 2.89, 0.014, 0.06),
+            (47.0, 0.084, 0.065),
         ];
         let drums = shapes.map(|(frequency, gain, seconds)| {
             Mode::new(frequency, decay(seconds, rate), rate, gain, 0.0)
@@ -328,24 +330,24 @@ impl Orchestra {
             time: 0.0,
             settling: 1.0,
             settling_decay: decay(0.022, rate),
-            stab: 0.8,
-            stab_decay: decay(0.17, rate),
-            ring: 0.2,
-            ring_decay: decay(0.55, rate),
+            stab: 0.9,
+            stab_decay: decay(0.14, rate),
+            ring: 0.1,
+            ring_decay: decay(0.40, rate),
             contact: 1.0,
             contact_decay: decay(0.0006, rate),
-            strike: 0.30,
-            strike_decay: decay(0.022, rate),
-            crash: 0.05,
-            crash_decay: decay(0.32, rate),
+            strike: 0.40,
+            strike_decay: decay(0.025, rate),
+            crash: 0.06,
+            crash_decay: decay(0.10, rate),
         }
     }
 
     /// Bow noise fades out of the strings while the brass blooms open and then darkens.
     fn control(&mut self) {
-        let strings = 1_500.0 + 6_500.0 * (-self.time / 0.16).exp();
-        let bloom = (1.0 - (-self.time / 0.020).exp()) * (-self.time / 0.24).exp();
-        let brass = 650.0 + 4_800.0 * bloom;
+        let strings = 1_100.0 + 8_500.0 * (-self.time / 0.20).exp();
+        let bloom = (1.0 - (-self.time / 0.020).exp()) * (-self.time / 0.20).exp();
+        let brass = 700.0 + 9_000.0 * bloom;
         let strings = lowpass(self.rate, strings.max(self.floor), 0.65);
         let brass = lowpass(self.rate, brass.max(self.floor), 0.95);
         for filter in &mut self.string_filters {
@@ -434,9 +436,13 @@ impl ReverseCymbal {
             let position = index as f32 / (CYMBAL_MODES - 1) as f32;
             let frequency =
                 310.0 * pitch * (1.0 + index as f32 * 0.55).powf(1.35) * random.between(0.96, 1.04);
-            let seconds = stretch * (0.75 - 0.45 * position) * random.between(0.85, 1.15);
+            let seconds = stretch * (0.90 - 0.32 * position) * random.between(0.85, 1.15);
             let growth = 1.0 / decay(seconds, rate);
-            let peak = 0.055 * (1.0 - 0.45 * position) * random.between(0.6, 1.2);
+            // The plate radiates poorly below its first few kilohertz, and air and hysteresis take
+            // the top, so the middle modes carry the wash.
+            let hump = position / 0.36;
+            let radiation = 0.25 + hump * (1.0 - hump).exp();
+            let peak = 0.05 * radiation * (-position).exp() * random.between(0.6, 1.2);
             *closing = close / growth;
             *mode = Mode::new(
                 frequency,
@@ -447,15 +453,15 @@ impl ReverseCymbal {
             )
             .placed(random.between(-0.45, 0.45), random.between(-1.1, 1.1));
         }
-        let (bright_time, body_time) = (0.30 * stretch, 0.48 * stretch);
+        let (bright_time, body_time) = (0.50 * stretch, 0.78 * stretch);
         Self {
             modes,
             closing,
             bright_filters: [highpass(rate, 6_200.0 * pitch.min(1.5), 0.6); 2],
-            body_filters: [bandpass(rate, 3_100.0 * pitch, 0.5); 2],
-            bright: 0.20 * (-length / bright_time).exp(),
+            body_filters: [bandpass(rate, 3_300.0 * pitch, 0.5); 2],
+            bright: 0.06 * (-length / bright_time).exp(),
             bright_factor: 1.0 / decay(bright_time, rate),
-            body: 0.12 * (-length / body_time).exp(),
+            body: 0.15 * (-length / body_time).exp(),
             body_factor: 1.0 / decay(body_time, rate),
             close,
             fade: 0.0,
@@ -515,13 +521,13 @@ impl FretNoise {
     fn new(key: u8, rate: f32, random: &mut Random) -> Self {
         let octaves = (f32::from(key) - 60.0) / 12.0;
         let pitch = (octaves * 0.5).exp2().clamp(0.4, 2.4);
-        let windings = 2_150.0 * pitch * random.between(0.92, 1.08);
-        let length = (0.21 * (-octaves * 0.25).exp2()).clamp(0.12, 0.34) * random.between(0.9, 1.1);
+        let windings = 1_300.0 * pitch * random.between(0.92, 1.08);
+        let length = (0.32 * (-octaves * 0.25).exp2()).clamp(0.12, 0.38) * random.between(0.9, 1.1);
         // Air, top and back of a guitar body, struck by the hand.
         let touch = [
-            (108.0, 0.075, 0.045),
-            (205.0, 0.06, 0.035),
-            (410.0, 0.035, 0.022),
+            (108.0, 0.098, 0.045),
+            (205.0, 0.078, 0.035),
+            (410.0, 0.046, 0.022),
         ]
         .map(|(frequency, gain, seconds)| {
             Mode::new(
@@ -536,7 +542,7 @@ impl FretNoise {
         Self {
             touch,
             squeak_filter: bandpass(rate, windings * 1.15, 0.9),
-            scrape_filter: bandpass(rate, (windings * 1.8).max(2_600.0), 0.7),
+            scrape_filter: bandpass(rate, (windings * 1.7).max(1_900.0), 1.0),
             side_filter: bandpass(rate, 4_200.0, 0.6),
             wobble: Drift::new(35.0, rate),
             grain: Drift::new(140.0, rate),
@@ -573,8 +579,8 @@ impl FretNoise {
                 // The second harmonic, sin 2x shifted a quarter turn, with its offset removed.
                 tone += 0.35 * (1.0 - 2.0 * sine * sine);
             }
-            tone *= force * grain * 0.17;
-            noise = random.bipolar() * white * speed * grain * 0.16;
+            tone *= force * grain * 0.12;
+            noise = random.bipolar() * white * speed * grain * 0.27;
             side = random.bipolar() * white * speed * 0.035;
 
             self.progress += self.step;
@@ -596,7 +602,8 @@ impl FretNoise {
     }
 }
 
-/// A breath of air: turbulence shaped by a mouth that closes as the breath runs out.
+/// A breath of air: turbulence that swells as the chest pushes, shaped by a mouth that closes as
+/// the breath runs out.
 struct Breath {
     formants: [Biquad; 3],
     air_filter: Biquad,
@@ -607,10 +614,13 @@ struct Breath {
     interval: u32,
     until_control: u32,
     time: f32,
-    onset: f32,
-    onset_step: f32,
-    level: f32,
-    level_decay: f32,
+    /// Seconds from the start to the strongest flow.
+    swell: f32,
+    /// Seconds from the strongest flow to silence.
+    fall: f32,
+    envelope: f32,
+    /// What is added to the envelope at each sample until the next control update.
+    envelope_step: f32,
 }
 
 impl Breath {
@@ -619,22 +629,32 @@ impl Breath {
         let mouth = (octaves * 0.45).exp2().clamp(0.5, 2.2) * random.between(0.95, 1.05);
         Self {
             formants: [
-                bandpass(rate, 640.0 * mouth, 1.6),
-                bandpass(rate, 1_550.0 * mouth, 2.4),
-                bandpass(rate, 2_750.0 * mouth, 2.8),
+                bandpass(rate, 480.0 * mouth, 1.2),
+                bandpass(rate, 1_200.0 * mouth, 2.0),
+                bandpass(rate, 2_100.0 * mouth, 2.4),
             ],
-            air_filter: bandpass(rate, 5_200.0 * mouth.min(1.5), 0.5),
-            side_filter: bandpass(rate, 3_000.0 * mouth, 0.5),
+            air_filter: bandpass(rate, 3_800.0 * mouth.min(1.5), 0.5),
+            side_filter: bandpass(rate, 1_800.0 * mouth, 0.5),
             turbulence: Drift::new(14.0, rate),
             rate,
             mouth,
             interval: (rate / CONTROL_HZ) as u32,
             until_control: 0,
             time: 0.0,
-            onset: 0.0,
-            onset_step: approach(random.between(0.045, 0.065), rate),
-            level: 1.0,
-            level_decay: decay(random.between(0.27, 0.33), rate),
+            swell: random.between(0.42, 0.48),
+            fall: random.between(0.56, 0.64),
+            envelope: 0.0,
+            envelope_step: 0.0,
+        }
+    }
+
+    /// The flow at `time`: a quarter sine up to the peak, then a raised cosine down to silence.
+    fn flow(&self, time: f32) -> f32 {
+        if time < self.swell {
+            (0.5 * PI * time / self.swell).sin()
+        } else {
+            let fallen = ((time - self.swell) / self.fall).min(1.0);
+            0.5 + 0.5 * (PI * fallen).cos()
         }
     }
 
@@ -644,26 +664,26 @@ impl Breath {
             let open = (-self.time / 0.35).exp();
             self.formants[1].set_coefficients(BiquadCoefficients::bandpass(
                 f64::from(self.rate),
-                self.mouth * (1_150.0 + 400.0 * open),
-                2.4,
+                self.mouth * (950.0 + 250.0 * open),
+                2.0,
             ));
             self.time += self.interval as f32 / self.rate;
+            self.envelope_step = (self.flow(self.time) - self.envelope) / self.interval as f32;
             self.until_control = self.interval;
         }
         self.until_control -= 1;
 
         let flutter = (1.0 + 0.17 * self.turbulence.next(random.bipolar())).clamp(0.4, 1.7);
-        let envelope = self.onset * self.onset * self.level * flutter;
+        let envelope = self.envelope * flutter;
         let noise = random.bipolar() * white * envelope;
         let side = random.bipolar() * white * envelope * 0.12;
         let [low, middle, high] = &mut self.formants;
-        let mid = low.process_sample(noise) * 0.55
-            + middle.process_sample(noise) * 0.50
-            + high.process_sample(noise) * 0.38
-            + self.air_filter.process_sample(noise) * 0.22;
+        let mid = low.process_sample(noise) * 0.75
+            + middle.process_sample(noise) * 0.42
+            + high.process_sample(noise) * 0.09
+            + self.air_filter.process_sample(noise) * 0.012;
         let side = self.side_filter.process_sample(side);
-        self.onset += (1.0 - self.onset) * self.onset_step;
-        self.level *= self.level_decay;
+        self.envelope += self.envelope_step;
         (mid + side, mid - side)
     }
 }
