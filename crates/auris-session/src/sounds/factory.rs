@@ -2,10 +2,14 @@
 
 use std::sync::OnceLock;
 
-use auris_core::{Instrument, PluginState};
-use auris_synth::{Choir, DrumKit, Model, Physical};
+use auris_core::{Effect, Instrument, PluginState};
+use auris_dsp::{GranularCloud, TransientShaper};
+use auris_synth::{
+    AuxPercussion, BotanicalKit, Choir, DrumKit, GuitarCabinet, Model, Organ, Physical,
+    PlateReverb, RotarySpeaker, SpringReverb, TubeStage,
+};
 
-use super::SoundPreset;
+use super::{SoundPreset, SoundPresetEffect};
 
 /// One basic physical instrument and the starting patches derived from it.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +21,43 @@ pub struct SoundFamily {
 }
 
 type Patch<'a> = (&'a str, &'a [(&'a str, f32)]);
+type ChainedPatch<'a> = (&'a str, &'a [(&'a str, f32)], Vec<SoundPresetEffect>);
+
+fn insert_effect(effect: impl Effect, overrides: &[(&str, f32)]) -> SoundPresetEffect {
+    let mut state = PluginState::empty();
+    for param in effect.parameters() {
+        state.params.insert(param.key.to_string(), param.default);
+    }
+    for (key, value) in overrides {
+        state.params.insert((*key).into(), *value);
+    }
+    SoundPresetEffect {
+        effect_id: effect.descriptor().id.to_string(),
+        enabled: true,
+        state,
+        file: None,
+    }
+}
+
+fn with_effects(mut family: SoundFamily, chained: &[ChainedPatch<'_>]) -> SoundFamily {
+    let defaults = family.presets[0].state.clone();
+    let instrument_id = family.instrument_id.clone();
+    for (name, overrides, effects) in chained {
+        let mut state = defaults.clone();
+        for (key, value) in *overrides {
+            state.params.insert((*key).into(), *value);
+        }
+        family.presets.push(SoundPreset {
+            name: (*name).into(),
+            instrument_id: instrument_id.clone(),
+            state,
+            file: None,
+            soundfont: None,
+            effects: effects.clone(),
+        });
+    }
+    family
+}
 
 fn family(instrument: impl Instrument, patches: &[Patch<'_>]) -> SoundFamily {
     let instrument_id = instrument.descriptor().id.to_string();
@@ -24,17 +65,8 @@ fn family(instrument: impl Instrument, patches: &[Patch<'_>]) -> SoundFamily {
     for param in instrument.parameters() {
         defaults.params.insert(param.key.to_string(), param.default);
     }
-    if instrument_id == DrumKit::ID {
-        use auris_core::{DrumMap, DrumRole};
-        DrumMap::from_voices([
-            (DrumRole::Kick, 36),
-            (DrumRole::Snare, 38),
-            (DrumRole::ClosedHat, 42),
-            (DrumRole::OpenHat, 46),
-            (DrumRole::Crash, 49),
-            (DrumRole::Tom, 47),
-        ])
-        .store(&mut defaults);
+    if let Some(map) = auris_synth::authored_drum_map(&instrument_id) {
+        map.store(&mut defaults);
     }
     let presets = patches
         .iter()
@@ -148,83 +180,393 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                     ),
                 ],
             ),
-            family(
-                Physical::new(Model::Piano),
-                &[
-                    ("Grand piano", &[]),
-                    (
-                        "Felt piano",
+            with_effects(
+                family(
+                    Physical::new(Model::Piano),
+                    &[
+                        ("Grand piano", &[]),
+                        (
+                            "Felt piano",
+                            &[
+                                ("hardness", 0.15),
+                                ("damping", 0.2),
+                                ("sympathetic", 0.4),
+                                ("level", -11.2),
+                            ],
+                        ),
+                        (
+                            "Bright piano",
+                            &[("hardness", 0.9), ("position", 0.1), ("level", -12.2)],
+                        ),
+                        (
+                            "Honky-tonk piano",
+                            &[("detune", 7.0), ("hardness", 0.6), ("level", -10.6)],
+                        ),
+                    ],
+                ),
+                &[(
+                    "Botanica petal piano",
+                    &[
+                        ("hardness", 0.16),
+                        ("damping", 0.22),
+                        ("sympathetic", 0.45),
+                        ("level", -7.61),
+                    ],
+                    vec![insert_effect(
+                        GranularCloud::new(),
                         &[
-                            ("hardness", 0.15),
-                            ("damping", 0.2),
-                            ("sympathetic", 0.4),
-                            ("level", -11.2),
+                            ("mode", 0.0),
+                            ("grain_ms", 72.0),
+                            ("density", 22.0),
+                            ("pitch", 12.0),
+                            ("shimmer", 0.55),
+                            ("spray", 140.0),
+                            ("reverse", 0.30),
+                            ("feedback", 0.28),
+                            ("mix", 0.38),
                         ],
-                    ),
-                    (
-                        "Bright piano",
-                        &[("hardness", 0.9), ("position", 0.1), ("level", -12.2)],
-                    ),
-                    (
-                        "Honky-tonk piano",
-                        &[("detune", 7.0), ("hardness", 0.6), ("level", -10.6)],
-                    ),
+                    )],
+                )],
+            ),
+            family(
+                Physical::new(Model::Harpsichord),
+                &[
+                    ("Concert harpsichord", &[]),
+                    ("Full baroque harpsichord", &[("registration", 1.0)]),
+                    ("Virginal single 8'", &[("registration", 2.0)]),
+                    ("Lute stop harpsichord", &[("registration", 3.0)]),
                 ],
             ),
             family(
-                Physical::new(Model::Guitar),
+                Physical::new(Model::ElectricPiano),
                 &[
-                    ("Acoustic guitar", &[]),
+                    ("Tine electric piano", &[]),
                     (
-                        "Nylon guitar",
-                        &[("hardness", 0.06), ("position", 0.28), ("level", -12.0)],
+                        "Suitcase electric piano",
+                        &[("tremolo", 0.55), ("tremolo_rate", 4.2)],
                     ),
-                    (
-                        "Steel guitar",
-                        &[
-                            ("hardness", 0.45),
-                            ("position", 0.22),
-                            ("decay", 5.5),
-                            ("damping", 0.08),
-                            ("level", -11.5),
-                        ],
-                    ),
-                    (
-                        "Muted guitar",
-                        &[
-                            ("hardness", 0.5),
-                            ("damping", 0.8),
-                            ("decay", 0.55),
-                            ("release", 0.06),
-                            ("level", 0.5),
-                        ],
-                    ),
-                    ("Piezo guitar", &[("pickup", 1.0), ("level", -15.5)]),
+                    ("Reed electric piano", &[("instrument", 1.0)]),
+                    ("Funk clavinet", &[("instrument", 2.0)]),
                 ],
             ),
-            family(
-                Physical::new(Model::ElectricGuitar),
+            with_effects(
+                family(
+                    Organ::new(),
+                    &[
+                        ("Tonewheel organ", &[]),
+                        ("Church pipe organ", &[("instrument", 1.0)]),
+                        ("Musette accordion", &[("instrument", 2.0)]),
+                        ("Blues harmonica", &[("instrument", 3.0)]),
+                        ("Melodica", &[("instrument", 4.0)]),
+                        (
+                            "Direct melodica",
+                            &[
+                                ("instrument", 4.0),
+                                ("upper_drawbars", 0.92),
+                                ("click", 0.45),
+                                ("level", -9.01),
+                            ],
+                        ),
+                        (
+                            "Cathedral reed trumpet",
+                            &[
+                                ("instrument", 5.0),
+                                ("sub_drawbars", 0.65),
+                                ("foundation", 0.95),
+                                ("upper_drawbars", 0.78),
+                                ("mixture", 0.42),
+                                ("drive", 0.85),
+                                ("click", 0.50),
+                                ("chorus", 0.42),
+                                ("release", 0.14),
+                                ("level", -14.52),
+                            ],
+                        ),
+                        (
+                            "60s combo organ",
+                            &[
+                                ("instrument", 6.0),
+                                ("sub_drawbars", 0.48),
+                                ("foundation", 0.88),
+                                ("upper_drawbars", 0.76),
+                                ("mixture", 0.58),
+                                ("percussion", 1.0),
+                                ("drive", 0.72),
+                                ("click", 0.48),
+                                ("chorus", 0.28),
+                                ("vibrato", 0.14),
+                                ("release", 0.025),
+                                ("level", -16.75),
+                            ],
+                        ),
+                        (
+                            "90s house organ",
+                            &[
+                                ("instrument", 7.0),
+                                ("sub_drawbars", 0.88),
+                                ("foundation", 0.92),
+                                ("upper_drawbars", 0.86),
+                                ("mixture", 0.18),
+                                ("percussion", 2.0),
+                                ("click", 0.58),
+                                ("drive", 0.28),
+                                ("chorus", 0.42),
+                                ("vibrato", 0.0),
+                                ("attack", 0.002),
+                                ("release", 0.055),
+                                ("level", -13.79),
+                            ],
+                        ),
+                    ],
+                ),
                 &[
-                    ("Clean electric guitar", &[]),
                     (
-                        "Warm electric guitar",
+                        "Rotary rock organ",
+                        &[("drive", 0.55), ("mixture", 0.45), ("level", -11.9)],
+                        vec![insert_effect(
+                            RotarySpeaker::new(),
+                            &[("speed", 2.0), ("drive", 0.35), ("mix", 1.0)],
+                        )],
+                    ),
+                    (
+                        "Cathedral grand tutti",
                         &[
-                            ("tone", 1600.0),
-                            ("pickup_position", 0.26),
-                            ("hardness", 0.12),
-                            ("level", -12.0),
+                            ("instrument", 5.0),
+                            ("sub_drawbars", 0.88),
+                            ("foundation", 0.95),
+                            ("upper_drawbars", 0.82),
+                            ("mixture", 0.78),
+                            ("drive", 0.78),
+                            ("click", 0.45),
+                            ("chorus", 0.55),
+                            ("release", 0.22),
+                            ("level", -12.69),
+                        ],
+                        vec![insert_effect(
+                            PlateReverb::new(),
+                            &[
+                                ("decay", 3.6),
+                                ("damping", 0.32),
+                                ("size", 1.5),
+                                ("predelay", 28.0),
+                                ("mix", 0.34),
+                                ("width", 1.0),
+                            ],
+                        )],
+                    ),
+                    (
+                        "Psychedelic combo organ",
+                        &[
+                            ("instrument", 6.0),
+                            ("sub_drawbars", 0.42),
+                            ("foundation", 0.85),
+                            ("upper_drawbars", 0.82),
+                            ("mixture", 0.72),
+                            ("percussion", 2.0),
+                            ("drive", 0.88),
+                            ("click", 0.55),
+                            ("chorus", 0.45),
+                            ("vibrato", 0.18),
+                            ("release", 0.030),
+                            ("level", -17.26),
+                        ],
+                        vec![insert_effect(
+                            SpringReverb::new(),
+                            &[
+                                ("decay", 2.2),
+                                ("length", 1.15),
+                                ("dispersion", 0.72),
+                                ("drive_db", 4.5),
+                                ("tone", 4_800.0),
+                                ("mix", 0.28),
+                                ("width", 0.85),
+                            ],
+                        )],
+                    ),
+                ],
+            ),
+            with_effects(
+                family(
+                    Physical::new(Model::Guitar),
+                    &[
+                        ("Acoustic guitar", &[]),
+                        (
+                            "Nylon guitar",
+                            &[("hardness", 0.06), ("position", 0.28), ("level", -12.0)],
+                        ),
+                        (
+                            "Steel guitar",
+                            &[
+                                ("hardness", 0.45),
+                                ("position", 0.22),
+                                ("decay", 14.5),
+                                ("damping", 0.08),
+                                ("level", -13.1),
+                            ],
+                        ),
+                        (
+                            "Muted guitar",
+                            &[
+                                ("hardness", 0.5),
+                                ("damping", 0.8),
+                                ("decay", 0.55),
+                                ("release", 0.06),
+                                ("level", 0.5),
+                            ],
+                        ),
+                        ("Piezo guitar", &[("pickup", 1.0), ("level", -15.5)]),
+                    ],
+                ),
+                &[(
+                    "Botanica crystal guitar",
+                    &[("hardness", 0.14), ("position", 0.26), ("level", -9.06)],
+                    vec![insert_effect(
+                        GranularCloud::new(),
+                        &[
+                            ("mode", 1.0),
+                            ("grain_ms", 85.0),
+                            ("density", 24.0),
+                            ("pitch", 12.0),
+                            ("shimmer", 0.65),
+                            ("spray", 160.0),
+                            ("reverse", 0.25),
+                            ("feedback", 0.32),
+                            ("mix", 0.36),
+                        ],
+                    )],
+                )],
+            ),
+            with_effects(
+                family(
+                    Physical::new(Model::ElectricGuitar),
+                    &[
+                        ("Clean electric guitar", &[]),
+                        (
+                            "Warm electric guitar",
+                            &[
+                                ("tone", 1600.0),
+                                ("pickup_position", 0.26),
+                                ("hardness", 0.12),
+                                ("level", -12.0),
+                            ],
+                        ),
+                        (
+                            "Bright electric guitar",
+                            &[
+                                ("tone", 6500.0),
+                                ("pickup_position", 0.08),
+                                ("hardness", 0.4),
+                                ("level", -10.0),
+                            ],
+                        ),
+                        ("Guitar harmonics", &[("technique", 1.0), ("level", -5.5)]),
+                    ],
+                ),
+                &[
+                    (
+                        "Crunch electric guitar",
+                        &[
+                            ("tone", 5200.0),
+                            ("pickup_position", 0.14),
+                            ("hardness", 0.48),
+                            ("level", -9.5),
+                        ],
+                        vec![
+                            insert_effect(
+                                TubeStage::new(),
+                                &[
+                                    ("valve", 0.0),
+                                    ("drive_db", 15.0),
+                                    ("bias", 0.12),
+                                    ("iron", 0.35),
+                                    ("output_db", -4.2),
+                                ],
+                            ),
+                            insert_effect(
+                                GuitarCabinet::new(),
+                                &[
+                                    ("cabinet", 1.0),
+                                    ("mic_position", 0.26),
+                                    ("speaker_drive", 0.25),
+                                    ("air", 0.18),
+                                    ("output_db", 0.55),
+                                ],
+                            ),
                         ],
                     ),
                     (
-                        "Bright electric guitar",
+                        "Overdrive electric guitar",
                         &[
-                            ("tone", 6500.0),
+                            ("tone", 5800.0),
+                            ("pickup_position", 0.10),
+                            ("hardness", 0.62),
+                            ("level", -9.5),
+                        ],
+                        vec![
+                            insert_effect(
+                                TubeStage::new(),
+                                &[
+                                    ("valve", 0.0),
+                                    ("drive_db", 24.0),
+                                    ("bias", 0.18),
+                                    ("iron", 0.45),
+                                    ("output_db", -7.4),
+                                ],
+                            ),
+                            insert_effect(
+                                GuitarCabinet::new(),
+                                &[
+                                    ("cabinet", 2.0),
+                                    ("mic_position", 0.28),
+                                    ("speaker_drive", 0.38),
+                                    ("air", 0.16),
+                                    ("output_db", 5.9),
+                                ],
+                            ),
+                        ],
+                    ),
+                    (
+                        "Rock distortion guitar",
+                        &[
+                            ("tone", 6400.0),
                             ("pickup_position", 0.08),
-                            ("hardness", 0.4),
-                            ("level", -10.0),
+                            ("hardness", 0.78),
+                            ("damping", 0.18),
+                            ("level", -9.5),
+                        ],
+                        vec![
+                            insert_effect(
+                                TubeStage::new(),
+                                &[
+                                    ("valve", 0.0),
+                                    ("drive_db", 24.0),
+                                    ("bias", 0.15),
+                                    ("iron", 0.30),
+                                    ("output_db", -3.0),
+                                ],
+                            ),
+                            insert_effect(
+                                TubeStage::new(),
+                                &[
+                                    ("valve", 0.0),
+                                    ("drive_db", 22.0),
+                                    ("bias", 0.22),
+                                    ("iron", 0.55),
+                                    ("output_db", -8.8),
+                                ],
+                            ),
+                            insert_effect(
+                                GuitarCabinet::new(),
+                                &[
+                                    ("cabinet", 2.0),
+                                    ("mic_position", 0.22),
+                                    ("speaker_drive", 0.52),
+                                    ("air", 0.14),
+                                    ("output_db", 10.45),
+                                ],
+                            ),
                         ],
                     ),
-                    ("Guitar harmonics", &[("technique", 1.0), ("level", -5.5)]),
                 ],
             ),
             family(
@@ -251,8 +593,9 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("body", 1.0),
                             ("hardness", 0.3),
                             ("position", 0.25),
+                            ("damping", 0.48),
                             ("decay", 7.0),
-                            ("level", -16.8),
+                            ("level", -14.9),
                         ],
                     ),
                     // The hand over the last fret, the bone of the thumb, fresh strings and
@@ -301,6 +644,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("level", -4.0),
                         ],
                     ),
+                    (
+                        "Rubbed singing bowl",
+                        &[
+                            ("bell", 3.0),
+                            ("technique", 1.0),
+                            ("hardness", 0.35),
+                            ("decay", 14.0),
+                            ("level", -4.1),
+                        ],
+                    ),
                 ],
             ),
             family(
@@ -327,6 +680,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                         &[("bar", 3.0), ("hardness", 0.8), ("level", -11.5)],
                     ),
                     (
+                        "Celesta",
+                        &[
+                            ("bar", 3.0),
+                            ("hardness", 0.3),
+                            ("body", 0.95),
+                            ("release", 0.45),
+                            ("level", -16.5),
+                        ],
+                    ),
+                    (
                         "Kalimba",
                         &[
                             ("bar", 4.0),
@@ -342,6 +705,16 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("hardness", 0.85),
                             ("body", 0.2),
                             ("level", -11.0),
+                        ],
+                    ),
+                    (
+                        "Toy piano",
+                        &[
+                            ("bar", 5.0),
+                            ("hardness", 0.72),
+                            ("body", 0.65),
+                            ("release", 0.25),
+                            ("level", -11.59),
                         ],
                     ),
                     (
@@ -362,6 +735,19 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("level", 6.0),
                         ],
                     ),
+                ],
+            ),
+            family(
+                Physical::new(Model::Handpan),
+                &[
+                    ("Handpan", &[]),
+                    ("Steel tongue drum", &[("instrument", 1.0)]),
+                    ("Struck glass harp", &[("instrument", 2.0)]),
+                    (
+                        "Bowed glass harp",
+                        &[("instrument", 2.0), ("technique", 1.0)],
+                    ),
+                    ("Rubbed handpan", &[("technique", 1.0)]),
                 ],
             ),
             family(
@@ -394,6 +780,20 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 ],
             ),
             family(
+                Physical::new(Model::Saxophone),
+                &[
+                    ("Alto saxophone", &[]),
+                    ("Tenor saxophone", &[("instrument", 1.0)]),
+                    ("Soprano saxophone", &[("instrument", 2.0)]),
+                    ("Baritone saxophone", &[("instrument", 3.0)]),
+                    (
+                        "Growl tenor sax",
+                        &[("instrument", 1.0), ("technique", 1.0), ("level", -12.72)],
+                    ),
+                    ("Subtone alto sax", &[("technique", 2.0), ("level", -8.03)]),
+                ],
+            ),
+            family(
                 Physical::new(Model::HammeredDulcimer),
                 &[
                     ("Hammered dulcimer", &[]),
@@ -423,12 +823,31 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 Physical::new(Model::Harp),
                 &[
                     ("Concert harp", &[]),
-                    ("Harp harmonics", &[("technique", 1.0), ("level", -3.1)]),
+                    ("Harp harmonics", &[("technique", 1.0), ("level", -4.2)]),
                     // Plucked nearer the soundboard with the nail's edge: près de la table.
                     (
                         "Bright harp",
                         &[("hardness", 0.45), ("position", 0.12), ("level", -7.5)],
                     ),
+                ],
+            ),
+            family(
+                Physical::new(Model::Koto),
+                &[
+                    ("Concert koto", &[]),
+                    ("Tsugaru shamisen", &[("instrument", 1.0)]),
+                    ("Ukulele", &[("instrument", 2.0)]),
+                    ("Koto harmonics", &[("technique", 1.0), ("level", -9.36)]),
+                    ("Koto tremolo", &[("technique", 2.0), ("level", -13.14)]),
+                ],
+            ),
+            family(
+                Physical::new(Model::Sitar),
+                &[
+                    ("Concert sitar", &[]),
+                    ("5-string banjo", &[("instrument", 1.0)]),
+                    ("Fretless oud", &[("instrument", 2.0)]),
+                    ("Sitar tremolo", &[("technique", 2.0)]),
                 ],
             ),
             family(
@@ -444,9 +863,22 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 ],
             ),
             family(
+                Physical::new(Model::Taiko),
+                &[
+                    ("Nagado taiko", &[]),
+                    ("Taiko roll", &[("technique", 1.0), ("level", -13.59)]),
+                    ("Melodic tom", &[("instrument", 1.0)]),
+                    ("80s synth drum", &[("instrument", 2.0)]),
+                    ("Agogo bells", &[("instrument", 3.0)]),
+                    ("Woodblock", &[("instrument", 4.0)]),
+                ],
+            ),
+            family(
                 Physical::new(Model::Brass),
                 &[
                     ("Trumpet", &[]),
+                    ("Muted trumpet", &[("mute", 1.0), ("level", -13.7)]),
+                    ("Harmon trumpet", &[("mute", 3.0), ("level", -15.6)]),
                     ("French horn", &[("instrument", 1.0)]),
                     ("Trombone", &[("instrument", 2.0)]),
                     ("Tuba", &[("instrument", 3.0)]),
@@ -488,6 +920,49 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 ],
             ),
             family(
+                Physical::new(Model::Erhu),
+                &[
+                    ("Erhu", &[]),
+                    ("Morin khuur", &[("instrument", 1.0), ("level", -11.35)]),
+                    ("Hurdy-gurdy", &[("instrument", 2.0)]),
+                    (
+                        "Drone hurdy-gurdy",
+                        &[
+                            ("instrument", 2.0),
+                            ("drone", 0.72),
+                            ("buzz", 0.55),
+                            ("level", -14.84),
+                        ],
+                    ),
+                ],
+            ),
+            family(
+                Physical::new(Model::Shakuhachi),
+                &[
+                    ("Shakuhachi", &[]),
+                    ("Mura-iki shakuhachi", &[("technique", 1.0)]),
+                    ("Bamboo dizi", &[("instrument", 1.0)]),
+                    ("Pan flute", &[("instrument", 2.0)]),
+                ],
+            ),
+            family(
+                Physical::new(Model::Ocarina),
+                &[
+                    ("Ocarina", &[]),
+                    ("Blown bottle", &[("instrument", 1.0)]),
+                    ("Clay xun", &[("instrument", 2.0)]),
+                    ("Chiff ocarina", &[("technique", 1.0)]),
+                ],
+            ),
+            family(
+                Physical::new(Model::Bagpipe),
+                &[
+                    ("Highland bagpipe", &[]),
+                    ("Shanai", &[("instrument", 1.0)]),
+                    ("Apricot duduk", &[("instrument", 2.0)]),
+                ],
+            ),
+            family(
                 Choir::new(),
                 &[
                     ("Mixed choir", &[]),
@@ -497,7 +972,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("voice_size", 0.24),
                             ("tone", 0.3),
                             ("vowel", 1.0),
-                            ("level", -6.5),
+                            ("level", -7.7),
                         ],
                     ),
                     (
@@ -515,65 +990,185 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                     ),
                 ],
             ),
+            with_effects(
+                family(
+                    DrumKit::new(),
+                    &[
+                        ("Natural drum kit", &[]),
+                        (
+                            "Rock drum kit",
+                            &[
+                                ("hardness", 0.78),
+                                ("damping", 0.45),
+                                ("decay", 0.95),
+                                ("cymbal_decay", 0.34),
+                                ("cymbal_level", 3.0),
+                                ("kick_tune", 5.0),
+                                ("kick_decay", 0.85),
+                                ("kick_click", 0.55),
+                                ("snare_tune", 1.5),
+                                ("snare_wires", 1.45),
+                                ("room", 0.3),
+                                ("drive", 0.38),
+                                ("level", -6.3),
+                            ],
+                        ),
+                        (
+                            "Tight pop kit",
+                            &[
+                                ("hardness", 0.82),
+                                ("damping", 0.55),
+                                ("decay", 0.85),
+                                ("cymbal_decay", 0.26),
+                                ("cymbal_level", 1.5),
+                                ("kick_tune", 6.5),
+                                ("kick_decay", 0.65),
+                                ("kick_click", 0.65),
+                                ("snare_tune", 3.5),
+                                ("snare_wires", 1.6),
+                                ("room", 0.15),
+                                ("drive", 0.28),
+                                ("level", -4.2),
+                            ],
+                        ),
+                        (
+                            "Dry drum kit",
+                            &[
+                                ("hardness", 0.72),
+                                ("damping", 0.6),
+                                ("decay", 0.8),
+                                ("cymbal_decay", 0.45),
+                                ("kick_decay", 0.75),
+                                ("room", 0.1),
+                                ("level", 2.7),
+                            ],
+                        ),
+                        (
+                            "Resonant drum kit",
+                            &[
+                                ("hardness", 0.5),
+                                ("damping", 0.12),
+                                ("decay", 1.8),
+                                ("level", -6.3),
+                            ],
+                        ),
+                        (
+                            "Artcore drum kit",
+                            &[
+                                ("hardness", 0.86),
+                                ("damping", 0.58),
+                                ("decay", 0.48),
+                                ("cymbal_decay", 0.24),
+                                ("cymbal_level", 1.5),
+                                ("kick_tune", 6.0),
+                                ("kick_decay", 0.55),
+                                ("kick_click", 0.72),
+                                ("snare_tune", 6.5),
+                                ("snare_wires", 1.6),
+                                ("room", 0.14),
+                                ("drive", 0.35),
+                                ("level", -2.01),
+                            ],
+                        ),
+                        ("Jazz brush kit", &[("kit_mode", 1.0)]),
+                        ("Orchestral percussion kit", &[("kit_mode", 2.0)]),
+                    ],
+                ),
+                &[(
+                    "Breakbeat jungle kit",
+                    &[
+                        ("hardness", 0.88),
+                        ("damping", 0.65),
+                        ("decay", 0.35),
+                        ("cymbal_decay", 0.20),
+                        ("cymbal_level", 1.0),
+                        ("kick_tune", 7.5),
+                        ("kick_decay", 0.48),
+                        ("kick_click", 0.76),
+                        ("snare_tune", 9.8),
+                        ("snare_wires", 1.65),
+                        ("room", 0.08),
+                        ("drive", 0.45),
+                        ("level", -3.69),
+                    ],
+                    vec![
+                        insert_effect(
+                            TransientShaper::new(),
+                            &[("attack_db", 4.5), ("sustain_db", -5.0), ("output_db", 0.0)],
+                        ),
+                        insert_effect(
+                            TubeStage::new(),
+                            &[
+                                ("valve", 2.0),
+                                ("drive_db", 9.0),
+                                ("bias", 0.08),
+                                ("iron", 0.35),
+                                ("output_db", -1.2),
+                            ],
+                        ),
+                    ],
+                )],
+            ),
             family(
-                DrumKit::new(),
+                AuxPercussion::new(),
                 &[
-                    ("Natural drum kit", &[]),
+                    ("Acoustic percussion", &[]),
                     (
-                        "Rock drum kit",
-                        &[
-                            ("hardness", 0.78),
-                            ("damping", 0.45),
-                            ("decay", 0.95),
-                            ("cymbal_decay", 0.34),
-                            ("cymbal_level", 3.0),
-                            ("kick_tune", 5.0),
-                            ("kick_decay", 0.85),
-                            ("kick_click", 0.55),
-                            ("snare_tune", 1.5),
-                            ("snare_wires", 1.45),
-                            ("room", 0.3),
-                            ("drive", 0.38),
-                            ("level", -6.3),
-                        ],
-                    ),
-                    (
-                        "Tight pop kit",
-                        &[
-                            ("hardness", 0.82),
-                            ("damping", 0.55),
-                            ("decay", 0.85),
-                            ("cymbal_decay", 0.26),
-                            ("cymbal_level", 1.5),
-                            ("kick_tune", 6.5),
-                            ("kick_decay", 0.65),
-                            ("kick_click", 0.65),
-                            ("snare_tune", 3.5),
-                            ("snare_wires", 1.6),
-                            ("room", 0.15),
-                            ("drive", 0.28),
-                            ("level", -4.2),
-                        ],
-                    ),
-                    (
-                        "Dry drum kit",
+                        "Tight percussion",
                         &[
                             ("hardness", 0.72),
-                            ("damping", 0.6),
-                            ("decay", 0.8),
-                            ("cymbal_decay", 0.45),
-                            ("kick_decay", 0.75),
-                            ("room", 0.1),
-                            ("level", 2.7),
+                            ("shaker_decay", 0.65),
+                            ("drum_decay", 0.72),
+                            ("room", 0.08),
+                            ("level", -3.8),
                         ],
                     ),
                     (
-                        "Resonant drum kit",
+                        "Live room percussion",
                         &[
-                            ("hardness", 0.5),
-                            ("damping", 0.12),
-                            ("decay", 1.8),
-                            ("level", -6.3),
+                            ("hardness", 0.45),
+                            ("shaker_decay", 1.3),
+                            ("drum_decay", 1.35),
+                            ("room", 0.48),
+                            ("level", -7.3),
+                        ],
+                    ),
+                ],
+            ),
+            family(
+                BotanicalKit::new(),
+                &[
+                    ("Botanical foley kit", &[]),
+                    (
+                        "Water & glass kit",
+                        &[
+                            ("water_chirp", 0.85),
+                            ("glass_tone", 0.88),
+                            ("foliage_decay", 0.72),
+                            ("intimate_air", 0.32),
+                            ("level", -4.99),
+                        ],
+                    ),
+                    (
+                        "Micro-glitch foley kit",
+                        &[
+                            ("hardness", 0.82),
+                            ("foliage_decay", 0.38),
+                            ("decay", 0.42),
+                            ("tune", 2.5),
+                            ("intimate_air", 0.05),
+                            ("level", -3.77),
+                        ],
+                    ),
+                    (
+                        "Forest floor kit",
+                        &[
+                            ("hardness", 0.38),
+                            ("foliage_decay", 1.45),
+                            ("decay", 1.30),
+                            ("tune", -2.0),
+                            ("intimate_air", 0.45),
+                            ("level", -5.26),
                         ],
                     ),
                 ],
@@ -598,6 +1193,52 @@ pub(crate) fn factory_sound_tags(name: &str) -> &'static str {
         "Tight pop kit" => "drum drums pop jpop anime fast tight modern punchy kit",
         "Dry drum kit" => "drum drums dry funk indie tight studio",
         "Resonant drum kit" => "drum drums ballad ambient arena live resonant big",
+        "Acoustic percussion" => {
+            "percussion cajon shaker tambourine conga claves triangle unplugged latin"
+        }
+        "Tight percussion" => "percussion cajon shaker tambourine tight dry pop acoustic",
+        "Live room percussion" => "percussion cajon shaker tambourine conga orchestral room live",
+        "Artcore drum kit" => "drum drums artcore dnb drum and bass fast symphonic tight punchy",
+        "Breakbeat jungle kit" => "drum drums breakbeat amen jungle dnb piccolo chop breakcore",
+        "Botanical foley kit" => "botanica petalcore foley water drop twig leaves glass organic",
+        "Water & glass kit" => {
+            "botanica petalcore water droplet bubble glass chime crystal ambient"
+        }
+        "Micro-glitch foley kit" => "botanica glitch idm foley click clockwork shutter micro",
+        "Forest floor kit" => "botanica organic forest leaves twigs wood bamboo ambient foley",
+        "Botanica petal piano" => "botanica petalcore felt piano granular shimmer cloud ambient",
+        "Botanica crystal guitar" => "botanica petalcore guitar granular crystal shimmer acoustic",
+        "Cathedral grand tutti" => {
+            "organ pipe cathedral tutti bombarde trumpet baroque gothic artcore full"
+        }
+        "Cathedral reed trumpet" => {
+            "organ pipe cathedral reed trumpet chamade bombarde baroque brassy"
+        }
+        "60s combo organ" => "organ combo transistor vox continental farfisa 60s garage surf retro",
+        "Psychedelic combo organ" => {
+            "organ combo transistor farfisa vox psychedelic 60s spring garage rock"
+        }
+        "90s house organ" => {
+            "organ house m1 organ 2 uk garage deep house chord bass fifth percussive 90s"
+        }
+        "Jazz brush kit" => "drum drums brush brushes wire jazz swing ballad swish sweep acoustic",
+        "Orchestral percussion kit" => {
+            "drum drums orchestra orchestral gran cassa concert bass snare piatti castanets timpani"
+        }
+        "Ocarina" => "ocarina vessel flute clay terracotta folk game melody",
+        "Blown bottle" => "bottle blown glass hollow breath whistle folk",
+        "Clay xun" => "xun chinese clay vessel flute ancient breath folk",
+        "Concert sitar" => "sitar indian jawari taraf sympathetic buzz plucked world",
+        "5-string banjo" => "banjo american bluegrass country folk membrane drum plucked",
+        "Fretless oud" => "oud arabic middle eastern lute fretless risha gut plucked world",
+        "Highland bagpipe" => "bagpipe scottish highland celtic chanter drones double reed folk",
+        "Shanai" => "shanai shehnai indian brass bell double reed world",
+        "Apricot duduk" => "duduk armenian apricot wood double reed warm mournful world",
+        "Nagado taiko" => "taiko japanese festival drum wadaiko nagado bachi percussion",
+        "Melodic tom" => "melodic tom concert pitched drum percussion",
+        "80s synth drum" => "synth drum simmons hexagonal 80s electronic tom retro",
+        "Agogo bells" => "agogo bell brazilian samba latin metal percussion",
+        "Woodblock" => "woodblock temple block wood percussion rhythmic",
         _ => "",
     }
 }
@@ -613,7 +1254,10 @@ mod tests {
         let expected: HashSet<_> = registry
             .instruments()
             .filter(|descriptor| {
-                descriptor.id.starts_with("auris.physical.") || descriptor.id == DrumKit::ID
+                descriptor.id.starts_with("auris.physical.")
+                    || descriptor.id == DrumKit::ID
+                    || descriptor.id == AuxPercussion::ID
+                    || descriptor.id == BotanicalKit::ID
             })
             .map(|descriptor| descriptor.id.to_string())
             .collect();
@@ -643,7 +1287,25 @@ mod tests {
                     }
                 }
                 if index > 0 {
-                    assert_ne!(sound.state, family.presets[0].state);
+                    assert!(
+                        sound.state != family.presets[0].state || !sound.effects.is_empty(),
+                        "{}",
+                        sound.name
+                    );
+                }
+                for insert in &sound.effects {
+                    let effect = registry.create_effect(&insert.effect_id).unwrap();
+                    assert_eq!(insert.state.params.len(), effect.parameters().len());
+                    for param in effect.parameters() {
+                        let value = insert.state.params[param.key.as_ref()];
+                        assert!(
+                            value.is_finite() && (param.min..=param.max).contains(&value),
+                            "{} / {} / {} = {value}",
+                            sound.name,
+                            insert.effect_id,
+                            param.key
+                        );
+                    }
                 }
                 assert_ne!(
                     auris_i18n::audio::plugin_name(&sound.name, auris_i18n::Language::Japanese),
@@ -659,10 +1321,13 @@ mod tests {
     fn patch_register(name: &str, id: &str) -> u8 {
         match name {
             "Contrabass" => 36,
-            "Cello" | "Bass choir" | "Trombone" | "Bassoon" => 48,
+            "Cello" | "Bass choir" | "Trombone" | "Bassoon" | "Morin khuur" => 48,
+            "Tenor saxophone" | "Growl tenor sax" => 53,
+            "Soprano saxophone" => 67,
+            "Baritone saxophone" => 41,
             "Piccolo" => 86,
             "Tuba" => 36,
-            "Glockenspiel" | "Music box" => 72,
+            "Glockenspiel" | "Celesta" | "Music box" | "Toy piano" => 72,
             _ => auris_synth::level_reference::register(id),
         }
     }
@@ -679,8 +1344,12 @@ mod tests {
         let mut table = String::new();
         let mut outliers = Vec::new();
         for sound in factory_sounds() {
-            let mut instrument = registry.create_instrument(&sound.instrument_id).unwrap();
-            instrument.load_state(&sound.state);
+            let mut chain = crate::session::sound_search::native::build_builtin_patch(
+                &sound,
+                &registry,
+                &auris_core::PrepareContext::new(48_000.0, 256, 2),
+            )
+            .unwrap();
             let events = if auris_synth::is_drum_kit(&sound.instrument_id) {
                 beat(&sound.instrument_id)
             } else {
@@ -690,7 +1359,7 @@ mod tests {
                 )
             };
             let target = target(&sound.instrument_id);
-            let lufs = phrase_loudness(instrument.as_mut(), &events).unwrap_or(f32::NEG_INFINITY);
+            let lufs = phrase_loudness(&mut chain, &events).unwrap_or(f32::NEG_INFINITY);
             table.push_str(&format!(
                 "{:24} {lufs:7.2} LUFS ({:+.2})\n",
                 sound.name,

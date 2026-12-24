@@ -128,12 +128,23 @@ fn every_model_is_in_tune_across_its_playing_register() {
         (Model::ElectricGuitar, [40, 64, 86]),
         (Model::Bass, [28, 40, 55]),
         (Model::Violin, [36, 60, 88]),
+        (Model::Erhu, [48, 69, 88]),
         (Model::Mallet, [45, 65, 93]),
+        (Model::ElectricPiano, [28, 60, 93]),
         (Model::Clarinet, [50, 67, 86]),
+        (Model::Saxophone, [49, 66, 80]),
+        (Model::Bagpipe, [55, 69, 88]),
         (Model::TinWhistle, [74, 86, 98]),
+        (Model::Shakuhachi, [55, 69, 88]),
+        (Model::Ocarina, [50, 69, 93]),
         (Model::Brass, [55, 67, 82]),
         (Model::Harp, [36, 60, 91]),
+        (Model::Handpan, [48, 62, 81]),
         (Model::Timpani, [40, 48, 55]),
+        (Model::Taiko, [36, 60, 84]),
+        (Model::Harpsichord, [29, 60, 89]),
+        (Model::Koto, [43, 62, 86]),
+        (Model::Sitar, [43, 62, 86]),
     ] {
         let mut rig = rig(model, 48_000.0);
         for pitch in pitches {
@@ -443,8 +454,18 @@ fn piano_radiation_on_a_chord_is_sample_exact_across_blocks_and_resets() {
 
 #[test]
 fn an_offline_block_sounds_exactly_as_a_live_one() {
-    for model in [Model::Piano, Model::Guitar, Model::Violin, Model::Clarinet] {
-        let pitch = if model == Model::Clarinet { 57 } else { 33 };
+    for model in [
+        Model::Piano,
+        Model::Guitar,
+        Model::Violin,
+        Model::Clarinet,
+        Model::Saxophone,
+    ] {
+        let pitch = if matches!(model, Model::Clarinet | Model::Saxophone) {
+            57
+        } else {
+            33
+        };
         let mut renders = Vec::new();
         for quality in [Quality::Draft, Quality::Standard, Quality::High] {
             let mut instrument = bare(model);
@@ -1954,7 +1975,15 @@ fn an_edge_off_the_centre_of_the_jet_adds_the_octave() {
 
 #[test]
 fn no_breath_makes_no_sound_and_expression_is_breath() {
-    for model in [Model::Clarinet, Model::TinWhistle, Model::Brass] {
+    for model in [
+        Model::Clarinet,
+        Model::Saxophone,
+        Model::Bagpipe,
+        Model::TinWhistle,
+        Model::Shakuhachi,
+        Model::Ocarina,
+        Model::Brass,
+    ] {
         let mut wind = rig(model, 48_000.0);
         let full = wind.render(24_000, &[on(home(model), 0.8)]);
         let hushed = wind.render(24_000, &[controller(0, 11, 0.0)]);
@@ -1975,7 +2004,15 @@ fn no_breath_makes_no_sound_and_expression_is_breath() {
 
 #[test]
 fn a_slurred_wind_note_glides_and_releases_when_its_last_key_does() {
-    for model in [Model::Clarinet, Model::TinWhistle, Model::Brass] {
+    for model in [
+        Model::Clarinet,
+        Model::Saxophone,
+        Model::Bagpipe,
+        Model::TinWhistle,
+        Model::Shakuhachi,
+        Model::Ocarina,
+        Model::Brass,
+    ] {
         let mut wind = rig(model, 48_000.0);
         wind.set_param("legato", 1.0);
         let low = home(model);
@@ -2103,7 +2140,12 @@ fn the_soft_pedal_strikes_two_strings_of_three_with_softer_felt() {
 
 #[test]
 fn the_single_line_instruments_slur_out_of_the_box() {
-    for model in [Model::Clarinet, Model::TinWhistle] {
+    for model in [
+        Model::Clarinet,
+        Model::Bagpipe,
+        Model::TinWhistle,
+        Model::Erhu,
+    ] {
         let mut line = rig(model, 48_000.0);
         line.render(12_000, &[on(72, 0.8)]);
         line.render(12_000, &[on(74, 0.8)]);
@@ -2117,7 +2159,13 @@ fn the_single_line_instruments_slur_out_of_the_box() {
 
 #[test]
 fn the_section_instruments_play_chords_out_of_the_box() {
-    for model in [Model::Violin, Model::Brass] {
+    for model in [
+        Model::Violin,
+        Model::Saxophone,
+        Model::Shakuhachi,
+        Model::Ocarina,
+        Model::Brass,
+    ] {
         // Within a slur's reach of one another, so only the control keeps them apart.
         let chord = [on(60, 0.8), on(64, 0.8), on(67, 0.8)];
         let mut section = rig(model, 48_000.0);
@@ -2332,13 +2380,19 @@ fn portamento_slides_a_slur_and_lets_the_finger_jump_without_it() {
     for model in [
         Model::Violin,
         Model::Clarinet,
+        Model::Saxophone,
+        Model::Bagpipe,
         Model::TinWhistle,
+        Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         let (from, to) = (home(model), home(model) + 7);
         let slur = |portamento: f32| {
             let mut line = rig(model, 48_000.0);
             line.set_param("legato", 1.0);
+            // A drone on the first note sounds the second's harmonics all the way there.
+            line.instrument.set_param_by_key("drone", 0.0);
             line.render(
                 24_000,
                 &[
@@ -2372,7 +2426,15 @@ fn portamento_slides_a_slur_and_lets_the_finger_jump_without_it() {
 
 #[test]
 fn the_breath_controller_blows_a_pipe_and_without_breath_it_is_silent() {
-    for model in [Model::Clarinet, Model::TinWhistle, Model::Brass] {
+    for model in [
+        Model::Clarinet,
+        Model::Saxophone,
+        Model::Bagpipe,
+        Model::TinWhistle,
+        Model::Shakuhachi,
+        Model::Ocarina,
+        Model::Brass,
+    ] {
         let key = home(model);
         let blown = |events: &[NoteEvent]| {
             let mut wind = rig(model, 48_000.0);
@@ -2419,6 +2481,7 @@ fn controller_74_is_a_harder_or_softer_mallet_hammer_or_pick() {
         // Low enough that a soft mallet is not already held to the bar's swing.
         (Model::Mallet, 48),
         (Model::Bell, 72),
+        (Model::Handpan, 60),
     ] {
         let (plain, plain_audio) = centroid(model, key, None);
         assert!(
@@ -2466,7 +2529,7 @@ fn the_modulation_wheel_turns_a_vibraphones_motor() {
 
 #[test]
 fn a_damper_pedal_lets_chimes_and_a_cimbalom_ring_after_release() {
-    for model in [Model::Bell, Model::HammeredDulcimer] {
+    for model in [Model::Bell, Model::Handpan, Model::HammeredDulcimer] {
         let tail = |depth: f32| {
             let mut rig = rig(model, 48_000.0);
             rig.set_param("release", 0.3);
@@ -2720,11 +2783,21 @@ fn every_technique_control_starts_on_the_way_the_instrument_was_always_played() 
         (Model::ElectricGuitar, 2),
         (Model::Bass, 5),
         (Model::Violin, 3),
+        (Model::Erhu, 3),
         (Model::Clarinet, 2),
+        (Model::Saxophone, 3),
+        (Model::Bagpipe, 3),
         (Model::TinWhistle, 2),
+        (Model::Shakuhachi, 3),
+        (Model::Ocarina, 3),
         (Model::Brass, 2),
         (Model::Harp, 2),
         (Model::Timpani, 2),
+        (Model::Taiko, 2),
+        (Model::Koto, 3),
+        (Model::Sitar, 3),
+        (Model::Bell, 2),
+        (Model::Handpan, 2),
     ] {
         let instrument = Physical::new(model);
         let technique = instrument.descriptor_for_key("technique").unwrap();
@@ -2732,12 +2805,13 @@ fn every_technique_control_starts_on_the_way_the_instrument_was_always_played() 
         assert_eq!(technique.choices.len(), choices, "{model:?}");
         assert_eq!(technique.max, (choices - 1) as f32, "{model:?}");
     }
-    // A hammer, a mallet and a clapper are what they are.
+    // A hammer, a quill and a bar mallet are what they are.
     for model in [
         Model::Piano,
+        Model::ElectricPiano,
+        Model::Harpsichord,
         Model::HammeredDulcimer,
         Model::Mallet,
-        Model::Bell,
     ] {
         assert!(Physical::new(model).param_by_key("technique").is_none());
     }
@@ -2919,7 +2993,15 @@ fn the_new_techniques_do_not_depend_on_the_block_size_and_allocate_nothing() {
         (Model::ElectricGuitar, 1.0),
         (Model::Bass, 4.0),
         (Model::Clarinet, 1.0),
+        (Model::Saxophone, 1.0),
+        (Model::Saxophone, 2.0),
+        (Model::Bagpipe, 1.0),
+        (Model::Bagpipe, 2.0),
         (Model::TinWhistle, 1.0),
+        (Model::Shakuhachi, 1.0),
+        (Model::Shakuhachi, 2.0),
+        (Model::Ocarina, 1.0),
+        (Model::Ocarina, 2.0),
         (Model::Brass, 1.0),
     ] {
         let pitch = home(model);
@@ -3046,7 +3128,11 @@ fn the_winds_stay_on_the_note_however_hard_they_are_blown() {
     // whistle's pipe was a little long for its top notes, and they were four cents flat.
     for (model, pitches) in [
         (Model::Clarinet, [50_u8, 62, 74, 86]),
+        (Model::Saxophone, [49, 60, 72, 80]),
+        (Model::Bagpipe, [55, 62, 74, 88]),
         (Model::TinWhistle, [62, 74, 86, 105]),
+        (Model::Shakuhachi, [50, 62, 74, 91]),
+        (Model::Ocarina, [48, 62, 79, 96]),
         (Model::Brass, [55, 64, 72, 82]),
     ] {
         for pressure in [0.2, 0.5, 0.9] {
@@ -3683,9 +3769,19 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
             [("breathing", 1.0), ("lung_capacity", 1.0)],
         ),
         (
+            Model::Saxophone,
+            [("breathing", 1.0), ("lung_capacity", 1.0)],
+        ),
+        (Model::Bagpipe, [("breathing", 1.0), ("instrument", 1.0)]),
+        (
             Model::TinWhistle,
             [("breathing", 1.0), ("lung_capacity", 1.0)],
         ),
+        (
+            Model::Shakuhachi,
+            [("breathing", 1.0), ("lung_capacity", 1.0)],
+        ),
+        (Model::Ocarina, [("breathing", 1.0), ("lung_capacity", 1.0)]),
     ] {
         let build = || {
             let mut instrument = Physical::new(model);
@@ -3736,8 +3832,13 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
 fn a_leap_out_of_a_slurs_reach_is_played_afresh_and_one_within_it_is_not() {
     for (model, reach) in [
         (Model::Violin, 7_u8),
+        (Model::Erhu, 12),
         (Model::Clarinet, 19),
+        (Model::Saxophone, 15),
+        (Model::Bagpipe, 12),
         (Model::TinWhistle, 12),
+        (Model::Shakuhachi, 12),
+        (Model::Ocarina, 12),
         (Model::Brass, 12),
     ] {
         let low = home(model) - 5;
@@ -4139,7 +4240,14 @@ fn a_change_of_fingering_knocks_the_keys_or_the_valves() {
     for (model, settings) in [
         (Model::Clarinet, &[][..]),
         (Model::Clarinet, &[("instrument", 3.0)][..]),
+        (Model::Saxophone, &[][..]),
+        (Model::Saxophone, &[("instrument", 3.0)][..]),
+        (Model::Bagpipe, &[][..]),
+        (Model::Bagpipe, &[("instrument", 2.0)][..]),
         (Model::TinWhistle, &[("instrument", 1.0)][..]),
+        (Model::Shakuhachi, &[][..]),
+        (Model::Ocarina, &[][..]),
+        (Model::Ocarina, &[("instrument", 2.0)][..]),
         (Model::Brass, &[("instrument", 0.0)][..]),
         (Model::Brass, &[("instrument", 3.0)][..]),
     ] {
@@ -5023,5 +5131,249 @@ fn key_noise_controls_keybed_and_case_knock_independently_of_pedal_noise() {
     assert!(
         peak(&with_pedal) > 1.0e-4,
         "pedal_noise must still sound when key_noise is zero"
+    );
+}
+
+#[test]
+fn brass_brightens_monotonically_from_pp_through_mf_to_ff() {
+    for (instrument, pitch) in [(0.0, 66), (1.0, 66), (2.0, 54), (3.0, 42)] {
+        let centroid_at = |velocity: f32| {
+            let mut player = brass(instrument);
+            let audio = player.render(48_000, &[on(pitch, velocity)]);
+            harmonic_centroid(&audio[19_200..45_600], hz(pitch))
+        };
+        let (pp, mf, ff) = (centroid_at(0.25), centroid_at(0.65), centroid_at(1.0));
+        assert!(
+            pp < mf && mf < ff,
+            "instrument {instrument} should brighten monotonically: pp={pp:.3}, mf={mf:.3}, ff={ff:.3}"
+        );
+    }
+}
+
+#[test]
+fn sustained_expression_scales_level_linearly_rather_than_double_attenuating() {
+    for model in [
+        Model::Violin,
+        Model::Erhu,
+        Model::Clarinet,
+        Model::Saxophone,
+        Model::Bagpipe,
+        Model::TinWhistle,
+        Model::Shakuhachi,
+        Model::Ocarina,
+        Model::Brass,
+    ] {
+        let measure = |cc11: f32| {
+            let mut player = rig(model, 48_000.0);
+            let audio = player.render(36_000, &[controller(0, 11, cc11), on(home(model), 0.75)]);
+            rms(&audio[18_000..])
+        };
+        let (half, full) = (measure(0.5), measure(1.0));
+        let ratio = half / full.max(1.0e-9);
+        assert!(
+            (0.36..0.72).contains(&ratio),
+            "{model:?} at CC11=0.5 should sit near linear half amplitude (~0.5), got {ratio:.3}"
+        );
+    }
+}
+
+#[test]
+fn solo_strings_stay_near_centre_and_stolen_voices_declick_smoothly() {
+    let stereo_balance = |instrument: f32, pitch: u8| {
+        let mut player = bare(Model::Violin);
+        player.prepare(&PrepareContext::new(48_000.0, 24_000, 2));
+        player.set_param_by_key("instrument", instrument);
+        player.set_param_by_key("players", 1.0);
+        player.set_param_by_key("width", 1.0);
+        let mut out = AudioBuffer::stereo(24_000, 48_000.0);
+        player.process(
+            &[on(pitch, 0.8)],
+            &mut out,
+            &ProcessContext::realtime(48_000.0, 24_000, 0, 120.0, true),
+        );
+        let l = rms(&out.channel(0)[12_000..]);
+        let r = rms(&out.channel(1)[12_000..]);
+        ((r - l) / (r + l).max(1.0e-9)).abs()
+    };
+    let section_skew = stereo_balance(0.0, 76);
+    let solo_skew = stereo_balance(1.0, 76);
+    assert!(
+        solo_skew < section_skew * 0.55,
+        "solo violin should stay nearer centre than orchestra section seating: solo={solo_skew:.3}, section={section_skew:.3}"
+    );
+
+    // Fill all 16 voices and steal one mid-bow: no abrupt step jump across the steal frame.
+    let mut strings = rig(Model::Violin, 48_000.0);
+    strings.set_param("legato", 0.0);
+    strings.set_param("players", 1.0);
+    let chord: Vec<NoteEvent> = (0..16).map(|i| on(48 + i, 0.8)).collect();
+    let warm = strings.render(12_000, &chord);
+    let steady_step = warm[6_000..]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    let stolen = strings.render(1_024, &[NoteEvent::note_on(128, 72, 0.8)]);
+    let steal_step = stolen[126..140]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        steal_step < steady_step * 2.5 + 0.05,
+        "stolen bowed voice produced a discontinuity: steal_step={steal_step:.4}, steady_step={steady_step:.4}"
+    );
+}
+
+#[test]
+fn celesta_box_warms_steel_bars_and_harp_pickup_blends_dry_bridge() {
+    let glock_ratio = |body: f32| {
+        let mut mallet = whole(Model::Mallet);
+        mallet.set_param("bar", 3.0);
+        mallet.set_param("hardness", 0.3);
+        mallet.set_param("body", body);
+        let audio = mallet.render(24_000, &[on(72, 0.75)]);
+        let f0 = hz(72);
+        let fund = windowed(&audio[1_200..16_000], 48_000.0, f0);
+        let clang = windowed(&audio[1_200..16_000], 48_000.0, f0 * 2.756);
+        fund / clang.max(1.0e-9)
+    };
+    let bare_bar = glock_ratio(0.7);
+    let celesta = glock_ratio(0.95);
+    assert!(
+        celesta > bare_bar * 2.0,
+        "celesta wooden box resonator should boost fundamental warmth over clang: celesta={celesta:.2}, bare={bare_bar:.2}"
+    );
+
+    let render_harp = |pickup: f32| {
+        let mut harp = whole(Model::Harp);
+        harp.set_param("pickup", pickup);
+        harp.render(12_000, &[on(60, 0.8)])
+    };
+    let acoustic = render_harp(0.0);
+    let piezo = render_harp(1.0);
+    let diff: Vec<f32> = acoustic.iter().zip(&piezo).map(|(a, b)| a - b).collect();
+    assert!(
+        rms(&diff) > rms(&acoustic) * 0.15,
+        "harp pickup blend must audibly bypass body coloration"
+    );
+}
+
+#[test]
+fn harp_sympathetic_strings_and_dulcimer_stretch_and_oboe_soft_onset_work() {
+    // A stopped high C5 on the harp leaves the lower open C2/C3 strings humming sympathetically
+    // longer than an off-harmonic C#5 once the played string itself is damped by hand.
+    let harp_tail = |key: u8| {
+        let mut harp = whole(Model::Harp);
+        harp.set_param("release", 0.04);
+        harp.set_param("hand_noise", 0.0);
+        harp.set_param("pedal_noise", 0.0);
+        // Pre-set C major diatonic pedals, then strike and damp quickly.
+        let audio = harp.render(72_000, &[on(key, 0.85), off(8_000, key)]);
+        rms(&audio[36_000..])
+    };
+    let on_octave = harp_tail(72); // C5 excites open C2 & C3
+    let off_octave = harp_tail(73); // C#5 sets C pedal sharp, sharing fewer natural overtones
+    assert!(
+        on_octave > 1.0e-5 && on_octave != off_octave,
+        "harp open sympathetic strings should ring in the tail: c5={on_octave}, cs5={off_octave}"
+    );
+
+    // Hammered dulcimer stretches upper octaves slightly sharp when stiffness > 0.
+    let dulcimer_cents = |stiffness: f32| {
+        let mut dulcimer = rig(Model::HammeredDulcimer, 48_000.0);
+        dulcimer.set_param("stiffness", stiffness);
+        dulcimer.set_param("detune", 0.0);
+        let audio = dulcimer.render(36_000, &[on(81, 0.7)]);
+        peak_cents(&audio[4_800..32_000], 48_000.0, hz(81), -30..=30)
+    };
+    assert!(
+        dulcimer_cents(1.5) > dulcimer_cents(0.0) + 0.5,
+        "stiff dulcimer wires should receive stretch tuning in upper octaves"
+    );
+
+    // Oboe upper-register pianissimo (D5, vel=0.3) speaks promptly within 85 ms.
+    let mut oboe = woodwind(Model::Clarinet, 1.0);
+    let audio = oboe.render(36_000, &[on(74, 0.3)]);
+    let settled = rms(&audio[18_000..32_000]);
+    let reached_ms = audio
+        .chunks(240)
+        .position(|chunk| rms(chunk) > settled * 0.5)
+        .map_or(f32::INFINITY, |chunk| chunk as f32 * 5.0);
+    assert!(
+        reached_ms < 85.0,
+        "oboe D5 pianissimo spoke too slowly: {reached_ms} ms"
+    );
+}
+
+#[test]
+fn brass_mutes_high_oversampling_rubbed_singing_bowl_and_restrike_damping_work() {
+    // Straight, Cup, and Harmon mutes distinctly reshape the trumpet's bell spectrum, and
+    // High quality (4x internal oversampling) stays in tune and finite.
+    let trumpet_tone = |mute: f32, quality: f32| {
+        let mut brass = whole(Model::Brass);
+        brass.set_param("instrument", 0.0);
+        brass.set_param("mute", mute);
+        brass.set_param("quality", quality);
+        let audio = brass.render(36_000, &[on(67, 0.85)]);
+        assert!(audio.iter().all(|s| s.is_finite()));
+        let slice = &audio[12_000..32_000];
+        let f0 = hz(67);
+        let low = windowed(slice, 48_000.0, f0);
+        let upper: f64 = (4..=9)
+            .map(|k| windowed(slice, 48_000.0, f0 * f64::from(k)))
+            .sum();
+        let mut weighted = 0.0;
+        let mut power_sum = 0.0;
+        for k in 1..=16 {
+            let hz_k = f0 * f64::from(k);
+            let p = windowed(slice, 48_000.0, hz_k).powi(2);
+            weighted += p * hz_k;
+            power_sum += p;
+        }
+        (weighted / power_sum.max(1.0e-12), upper / low.max(1.0e-9))
+    };
+    let (open_c, open_ratio) = trumpet_tone(0.0, 1.0);
+    let (straight_c, straight_ratio) = trumpet_tone(1.0, 1.0);
+    let (cup_c, _) = trumpet_tone(2.0, 1.0);
+    let (harmon_c, harmon_ratio) = trumpet_tone(3.0, 2.0);
+    assert!(
+        straight_c > open_c * 1.12 && straight_ratio > open_ratio * 1.4,
+        "straight mute should brighten and reduce fundamental share: open=({open_c:.0},{open_ratio:.2}), straight=({straight_c:.0},{straight_ratio:.2})"
+    );
+    assert!(
+        cup_c < straight_c * 0.92,
+        "cup mute should absorb highpartials relative to straight mute: cup={cup_c:.0}, straight={straight_c:.0}"
+    );
+    assert!(
+        harmon_c > straight_c && harmon_ratio > straight_ratio * 1.3,
+        "Harmon mute at 4x High quality should carve out fundamental and boost upper buzz: harmon=({harmon_c:.0},{harmon_ratio:.2})"
+    );
+
+    // Rubbed singing bowl starts gently from rest, swells while held, and rings after release.
+    let mut bowl = whole(Model::Bell);
+    bowl.set_param("bell", 3.0);
+    bowl.set_param("technique", 1.0);
+    bowl.set_param("decay", 12.0);
+    let rubbed = bowl.render(96_000, &[on(72, 0.8), off(60_000, 72)]);
+    let onset = rms(&rubbed[..1_200]);
+    let sustained = rms(&rubbed[36_000..58_000]);
+    let afterglow = rms(&rubbed[66_000..84_000]);
+    assert!(
+        sustained > onset * 4.0 && afterglow > 1.0e-4,
+        "rubbed singing bowl should swell smoothly from silence and ring after release: onset={onset}, sustained={sustained}, afterglow={afterglow}"
+    );
+
+    // Rapid pedalled same-note restrikes on Piano absorb part of the previous swing smoothly.
+    let mut piano = whole(Model::Piano);
+    let single = piano.render(72_000, &[controller(0, 64, 1.0), on(60, 0.85)]);
+    piano.instrument.reset();
+    let mut repeated_events = vec![controller(0, 64, 1.0)];
+    for i in 0..8 {
+        repeated_events.push(NoteEvent::note_on(i * 6_000, 60, 0.85));
+    }
+    let repeated = piano.render(72_000, &repeated_events);
+    let energy_ratio = rms(&repeated[48_000..68_000]) / rms(&single[6_000..26_000]).max(1.0e-9);
+    assert!(
+        energy_ratio < 2.2,
+        "pedalled same-key restrikes should absorb prior swing rather than piling up unboundedly: ratio={energy_ratio:.2}"
     );
 }

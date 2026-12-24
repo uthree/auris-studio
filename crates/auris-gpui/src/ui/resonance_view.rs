@@ -140,7 +140,7 @@ pub(crate) fn kind_from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Opt
     let mut kind = None;
     for key in keys {
         let found = match key {
-            "body" => ResonanceKind::Body,
+            "body" | "cabinet" => ResonanceKind::Body,
             "tuning" => ResonanceKind::Strings,
             "predelay" => ResonanceKind::Plate,
             "dispersion" => ResonanceKind::Spring,
@@ -1078,6 +1078,7 @@ mod tests {
         for (effect, card) in [
             ("auris.fx.sympathetic", "resonance-strings-card"),
             ("auris.fx.body", "resonance-body-card"),
+            ("auris.fx.cabinet", "resonance-body-card"),
             ("auris.fx.plate", "resonance-plate-card"),
             ("auris.fx.spring", "resonance-springs-card"),
             ("auris.fx.tape", "resonance-tape-card"),

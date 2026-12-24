@@ -51,11 +51,15 @@ pub(super) const GRAND_ASPECT: f32 = 1.6;
 pub(crate) fn body_plate(id: &str) -> Option<f32> {
     match id {
         "auris.physical.piano" => Some(GRAND_ASPECT),
+        "auris.physical.harpsichord" => Some(2.0),
         "auris.physical.hammered_dulcimer" => Some(2.2),
         "auris.physical.guitar" | "auris.physical.bass" => Some(1.25),
         "auris.physical.violin" => Some(1.7),
+        "auris.physical.erhu" => Some(1.4),
         // A harp's soundboard is long and narrow, running the length of its strings.
         "auris.physical.harp" => Some(4.0),
+        "auris.physical.koto" => Some(3.2),
+        "auris.physical.sitar" => Some(1.5),
         _ => None,
     }
 }
@@ -189,13 +193,22 @@ impl Exciter {
     /// a finger lets a string go and is gone.
     pub(crate) fn of(id: &str) -> Option<Self> {
         match id {
-            "auris.physical.piano" | "auris.physical.hammered_dulcimer" => Some(Self::Hammer),
-            "auris.physical.mallet" | "auris.physical.bell" | "auris.physical.timpani" => {
-                Some(Self::Mallet)
+            "auris.physical.piano"
+            | "auris.physical.electric_piano"
+            | "auris.physical.hammered_dulcimer" => Some(Self::Hammer),
+            "auris.physical.mallet"
+            | "auris.physical.bell"
+            | "auris.physical.handpan"
+            | "auris.physical.harpsichord"
+            | "auris.physical.timpani"
+            | "auris.physical.taiko" => Some(Self::Mallet),
+            "auris.physical.violin" | "auris.physical.erhu" => Some(Self::Bow),
+            "auris.physical.clarinet" | "auris.physical.saxophone" | "auris.physical.bagpipe" => {
+                Some(Self::Reed)
             }
-            "auris.physical.violin" => Some(Self::Bow),
-            "auris.physical.clarinet" => Some(Self::Reed),
-            "auris.physical.tin_whistle" => Some(Self::Jet),
+            "auris.physical.tin_whistle"
+            | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina" => Some(Self::Jet),
             "auris.physical.brass" => Some(Self::Lips),
             _ => None,
         }
@@ -592,15 +605,18 @@ mod tests {
     fn every_model_with_an_exciter_names_it_and_draws_it_in_a_range_that_holds_it() {
         for (id, exciter) in [
             ("auris.physical.piano", Some(Exciter::Hammer)),
+            ("auris.physical.electric_piano", Some(Exciter::Hammer)),
             ("auris.physical.hammered_dulcimer", Some(Exciter::Hammer)),
             ("auris.physical.mallet", Some(Exciter::Mallet)),
             ("auris.physical.bell", Some(Exciter::Mallet)),
             ("auris.physical.violin", Some(Exciter::Bow)),
             ("auris.physical.clarinet", Some(Exciter::Reed)),
+            ("auris.physical.saxophone", Some(Exciter::Reed)),
             ("auris.physical.tin_whistle", Some(Exciter::Jet)),
             ("auris.physical.brass", Some(Exciter::Lips)),
             ("auris.physical.timpani", Some(Exciter::Mallet)),
             ("auris.physical.harp", None),
+            ("auris.physical.koto", None),
             ("auris.physical.guitar", None),
             ("auris.physical.electric_guitar", None),
             ("auris.physical.bass", None),
@@ -633,15 +649,19 @@ mod tests {
             "auris.physical.guitar",
             "auris.physical.bass",
             "auris.physical.harp",
+            "auris.physical.koto",
             "auris.physical.violin",
         ] {
             assert!(body_plate(id).is_some_and(|aspect| aspect >= 1.), "{id}");
         }
         for id in [
             "auris.physical.electric_guitar",
+            "auris.physical.electric_piano",
             "auris.physical.mallet",
             "auris.physical.bell",
             "auris.physical.clarinet",
+            "auris.physical.saxophone",
+            "auris.physical.organ",
             "auris.physical.tin_whistle",
             "auris.physical.brass",
             "auris.physical.timpani",

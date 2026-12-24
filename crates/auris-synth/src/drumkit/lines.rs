@@ -17,7 +17,7 @@ pub(super) const MAX_LINES: usize = 384;
 pub(super) const LANES: usize = 8;
 /// A cymbal is not quite round, so each of its modes is a pair a few hertz apart, and the pair
 /// beats: the slow swell and fade a recorded cymbal's tail is full of. Hertz between partners.
-const SPLIT_HZ: (f32, f32) = (0.4, 4.0);
+pub(super) const SPLIT_HZ: (f32, f32) = (0.4, 4.0);
 
 #[derive(Clone, Debug)]
 pub(super) struct Lines {
@@ -73,11 +73,15 @@ impl Lines {
     /// no two clump into a beat the cymbal does not have. `power` is the mean power the lines of each band carry together
     /// at the strike; `spread_db` the deviation of their levels; `t30` the seconds a line at a
     /// given frequency takes to fall 30 dB. `seed` fixes the layout: a cymbal keeps its modes.
+    /// `split` is the hertz between the partners of each pair, least and most: [`SPLIT_HZ`] for
+    /// one plate, more for two clashed together, which beat faster than one that is merely
+    /// not round.
     pub(super) fn prepared(
         rate: f32,
         counts: &[u16; BANDS],
         power: &[f32; BANDS],
         spread_db: f32,
+        split: (f32, f32),
         t30: impl Fn(f32) -> f32,
         seed: u32,
     ) -> Self {
@@ -100,7 +104,7 @@ impl Lines {
                 hz = if slot % 2 == 0 {
                     low + (high - low) * ((slot / 2) as f32 + rng.uniform()) / pairs as f32
                 } else {
-                    hz + SPLIT_HZ.0 * (SPLIT_HZ.1 / SPLIT_HZ.0).powf(rng.uniform())
+                    hz + split.0 * (split.1 / split.0).powf(rng.uniform())
                 };
                 let angle = std::f32::consts::TAU * hz / rate;
                 lines.turn_cosine[line] = angle.cos();
@@ -166,6 +170,21 @@ impl Lines {
         output
     }
 
+    /// Multiplies every active line's pole radius by `(-loss * extra_exponent).exp()` without
+    /// stepping phase or amplitude: a stick touching an already ringing cymbal, or a foot
+    /// tightening an open hi-hat.
+    pub(super) fn dampen(&mut self, extra_exponent: f32) {
+        if extra_exponent <= 0.0 {
+            return;
+        }
+        let count = self.ends[BANDS - 1];
+        for line in 0..count {
+            let shrink = (-self.loss[line] * extra_exponent).exp();
+            self.cosine[line] *= shrink;
+            self.sine[line] *= shrink;
+        }
+    }
+
     /// Whether `band` has lines; one that has none leaves its whole share to the noise.
     pub(super) fn carries(&self, band: usize) -> bool {
         let start = if band == 0 { 0 } else { self.ends[band - 1] };
@@ -188,7 +207,7 @@ mod tests {
         counts[6] = 24;
         let mut power = [0.0; BANDS];
         power[6] = 0.02;
-        let mut lines = Lines::prepared(rate, &counts, &power, 6.0, |_| 1.0, 7);
+        let mut lines = Lines::prepared(rate, &counts, &power, 6.0, SPLIT_HZ, |_| 1.0, 7);
         lines.strike(1.0, 0.0, &mut Rng(1));
         let gain = [1.0; BANDS];
         let audio: Vec<f32> = (0..rate as usize).map(|_| lines.next(&gain)).collect();
@@ -211,7 +230,7 @@ mod tests {
         counts[0] = 0;
         let power = [0.01; BANDS];
         for rate in [8_000.0, 22_050.0, 44_100.0, 96_000.0] {
-            let mut lines = Lines::prepared(rate, &counts, &power, 9.0, |_| 8.0, 3);
+            let mut lines = Lines::prepared(rate, &counts, &power, 9.0, SPLIT_HZ, |_| 8.0, 3);
             lines.strike(0.5, 2.0, &mut Rng(9));
             assert!(lines.ends[BANDS - 1] <= MAX_LINES);
             let gain = [1.0; BANDS];

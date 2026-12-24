@@ -354,7 +354,7 @@ pub(super) fn descriptors(model: Model) -> Vec<ParamDescriptor> {
                 )
                 .with_choices(Technique::CHOICES)
                 .with_description(
-                    "Playing technique such as fingered, slap, pop, muted, or harmonics.",
+                    "Playing technique: Pluck, Slap (thumb low, pop high), Thumb, Pop, or Harmonics.",
                 ),
             );
         }
@@ -908,7 +908,7 @@ impl Plucked {
 
     fn set_rates(&mut self, index: usize) {
         let losses = self.losses(index);
-        let acoustic = self.acoustic();
+        let (acoustic, magnetic) = (self.acoustic(), self.magnetic());
         let spec = self.body_spec();
         let scale = self.body_scale();
         let release = self.settings.release;
@@ -955,13 +955,14 @@ impl Plucked {
             let Some(hz) = voice.hz.get(across).copied() else {
                 break;
             };
-            let mut nepers = losses.rate(hz, voice.stiffness * order * order);
+            let base_nepers = losses.rate(hz, voice.stiffness * order * order);
+            let mut hand_nepers = 0.0;
             if !voice.held && !lets_ring && !voice.choked {
                 // A finger laid on the string takes the top first.
-                nepers += decay_rate(release) * (1.0 + n as f32 / 6.0);
+                hand_nepers += decay_rate(release) * (1.0 + n as f32 / 6.0);
             }
             if gripped > 0.0 {
-                nepers += gripped
+                hand_nepers += gripped
                     * if fretted {
                         touched(order, palm_at, palm_width)
                     } else {
@@ -978,22 +979,30 @@ impl Plucked {
                     (Model::Guitar | Model::ElectricGuitar, 0) => 150.0,
                     _ => decay_rate(TOUCH_GRIP),
                 };
-                nepers += grip * motion + if fretted { 4.0 } else { 0.0 };
+                hand_nepers += grip * motion + if fretted { 4.0 } else { 0.0 };
             }
             if voice.choked {
-                nepers += mute_grip
+                hand_nepers += mute_grip
                     * (0.65
                         + 0.7 * touched(order, 0.32 + 0.12 * seeded(voice.seed, 151), 0.1)
                         + 0.12 * n as f32);
             }
+            let solid_split = if n < voice.paired {
+                magnetic * (1.0 - acoustic)
+            } else {
+                0.0
+            };
             if n < voice.paired
                 && let Some(slot) = voice.nepers.get_mut(across + 1)
             {
-                *slot = nepers;
+                *slot = base_nepers * (1.0 - 0.22 * solid_split) + hand_nepers;
             }
-            // The plane that drives the bridge is the one the body drains.
-            let drained =
-                nepers + acoustic * 0.006 * voice.fundamental * spec.conductance(hz, scale);
+            // The plane that drives the bridge (or aligns closer to nut/saddle drain on a solid
+            // body) decays faster, leaving the orthogonal plane to sustain the two-stage tail
+            // while still obeying palm-mute, release, and dead-note hand damping identically.
+            let drained = base_nepers * (1.0 + 0.22 * solid_split)
+                + hand_nepers
+                + acoustic * 0.006 * voice.fundamental * spec.conductance(hz, scale);
             if let Some(slot) = voice.nepers.get_mut(across) {
                 *slot = drained;
             }
@@ -1017,9 +1026,25 @@ impl Plucked {
         }
     }
 
-    /// Whether the unplayed strings ring: an acoustic guitar's, which share its bridge.
+    /// Whether the unplayed strings ring: an acoustic guitar's six open strings, or a concert
+    /// harp's lower two diatonic octaves sharing the long soundboard.
     fn has_open_strings(&self) -> bool {
-        self.model == Model::Guitar
+        matches!(self.model, Model::Guitar | Model::Harp)
+    }
+
+    /// Open-string slot matching a sounding `pitch` when played directly on that course.
+    fn open_slot(&self, pitch: f32, fretted_course: usize) -> Option<usize> {
+        match self.model {
+            Model::Guitar => Some(fretted_course),
+            Model::Harp => {
+                let key = pitch.round() as i32;
+                (0..14).find(|&slot| {
+                    let octave_c = 36 + ((slot / 7) as u8) * 12;
+                    i32::from(self.pedals.tuned_pitch(octave_c, slot % 7)) == key
+                })
+            }
+            _ => None,
+        }
     }
 
     /// Tunes the open strings to the controls: they lose what a sounding string of their
@@ -1035,12 +1060,30 @@ impl Plucked {
         let moves = (PI * self.palm_at()).sin();
         let gripped =
             palm_pressure(self.model, self.performance.palm()) * PALM_GRIP * moves * moves;
+        let coupling = if self.model == Model::Harp {
+            OPEN_COUPLING * 0.16
+        } else {
+            OPEN_COUPLING
+        };
+        if self.model == Model::Harp {
+            for slot in 0..14 {
+                let octave_c = 36 + ((slot / 7) as u8) * 12;
+                let pitch = f32::from(self.pedals.tuned_pitch(octave_c, slot % 7));
+                let hz = hertz(pitch);
+                let drained = 0.006 * hz * spec.conductance(hz, scale);
+                let nepers =
+                    self.fundamental_rate(pitch) + self.acoustic() * drained + gripped * hz;
+                let takes = coupling * acoustic * (0.25 + spec.conductance(hz, scale));
+                self.open.tune(slot, hz, nepers, takes, self.rate);
+            }
+            return;
+        }
         for (index, pitch) in self.build.strings.iter().enumerate() {
             let pitch = f32::from(*pitch);
             let hz = hertz(pitch);
             let drained = 0.006 * hz * spec.conductance(hz, scale);
             let nepers = self.fundamental_rate(pitch) + self.acoustic() * drained + gripped * hz;
-            let takes = OPEN_COUPLING * acoustic * (0.25 + spec.conductance(hz, scale));
+            let takes = coupling * acoustic * (0.25 + spec.conductance(hz, scale));
             self.open.tune(index, hz, nepers, takes, self.rate);
         }
     }
@@ -1174,7 +1217,14 @@ impl Engine for Plucked {
             self.body.prepare(self.body_spec(), self.body_scale(), rate);
         }
         if self.has_open_strings() {
-            self.open.prepare(self.build.strings, rate);
+            const HARP_SYMPATHETIC_LOWEST: [u8; 14] =
+                [35, 37, 39, 40, 42, 44, 46, 47, 49, 51, 52, 54, 56, 58];
+            let open_pitches: &[u8] = if self.model == Model::Harp {
+                &HARP_SYMPATHETIC_LOWEST
+            } else {
+                self.build.strings
+            };
+            self.open.prepare(open_pitches, rate);
             self.tune_open_strings();
         }
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
@@ -1224,7 +1274,7 @@ impl Engine for Plucked {
             damping: params.at(P_DAMPING),
             body: if electric { 0.0 } else { params.at(P_BODY) },
             release: params.at(P_RELEASE),
-            saddle: if self.model == Model::Guitar {
+            saddle: if matches!(self.model, Model::Guitar | Model::Harp) {
                 params.at(P_PICKUP)
             } else {
                 0.0
@@ -1294,6 +1344,9 @@ impl Engine for Plucked {
                 };
                 let knock = self.settings.pedal_knock;
                 self.keys.strike(HARP_PEDALS, knock, pan, note.seed, 0.0);
+                self.tune_open_strings();
+            } else if self.pedals.is_fresh() {
+                self.tune_open_strings();
             }
         }
         let (rate, settings) = (self.rate, self.settings);
@@ -1393,25 +1446,28 @@ impl Engine for Plucked {
                 Stroke::Thumb => 0.0,
                 Stroke::Pop => slap::pull(),
             };
-        // The string leaves the finger at an angle to the soundboard that no two plucks share.
-        // A slapped one is driven straight at the board, and so straight across the soundboard.
+        // The string leaves the finger or pick at an angle that excites both polarisations; a
+        // slapped one is driven straight at the board.
+        let dual_plane = (acoustic > 0.0 || magnetic > 0.0) && stroke == Stroke::Pluck;
         let angle = if acoustic > 0.0 && stroke == Stroke::Pluck {
             0.35 + 0.5 * seeded(note.seed, 1)
+        } else if dual_plane {
+            0.18 + 0.12 * seeded(note.seed, 1)
         } else {
             0.0
         };
         let split = 4.0e-4 * (1.0 + seeded(note.seed, 2));
         self.leave_string(index);
-        if self.has_open_strings()
-            && let Some(open) = self.open.strings.get_mut(string)
+        let open_slot = self.open_slot(pitch, string);
+        if let Some(slot) = open_slot
+            && let Some(open) = self.open.strings.get_mut(slot)
         {
             open.busy = open.busy.saturating_add(1);
         }
-        let open_strings = self.has_open_strings();
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
-        voice.string = open_strings.then_some(string);
+        voice.string = open_slot;
         voice.declick = if note.stolen {
             Declick::from(voice.last, rate)
         } else {
@@ -1517,7 +1573,7 @@ impl Engine for Plucked {
             partials += 1;
         }
         voice.partials = partials;
-        voice.paired = if acoustic > 0.0 {
+        voice.paired = if dual_plane || acoustic > 0.0 {
             partials.min(PAIRED)
         } else {
             0
@@ -1548,6 +1604,7 @@ impl Engine for Plucked {
                 voice.rotors.set(
                     across + 1,
                     Rotor {
+                        listen_re: magnet * 0.55,
                         listen_im: ALONG * acoustic,
                         ..Rotor::default()
                     },
@@ -1924,7 +1981,7 @@ struct Open {
 #[derive(Clone, Debug, Default)]
 struct OpenStrings {
     lines: Vec<f32>,
-    strings: [Open; 6],
+    strings: [Open; 14],
     count: usize,
     any: bool,
 }

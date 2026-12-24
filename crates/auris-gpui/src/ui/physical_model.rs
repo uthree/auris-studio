@@ -135,11 +135,20 @@ impl Gesture {
             "auris.physical.guitar"
             | "auris.physical.electric_guitar"
             | "auris.physical.bass"
-            | "auris.physical.harp" => Self::Pluck,
-            "auris.physical.piano" => Self::Key,
+            | "auris.physical.harp"
+            | "auris.physical.koto"
+            | "auris.physical.sitar" => Self::Pluck,
+            "auris.physical.piano"
+            | "auris.physical.electric_piano"
+            | "auris.physical.harpsichord" => Self::Key,
             "auris.physical.violin"
+            | "auris.physical.erhu"
             | "auris.physical.clarinet"
+            | "auris.physical.saxophone"
+            | "auris.physical.bagpipe"
             | "auris.physical.tin_whistle"
+            | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina"
             | "auris.physical.brass"
             | "auris.physical.choir" => Self::Sustain,
             // An electronic kit's pads are struck like any other drum's.
@@ -468,7 +477,10 @@ impl AurisApp {
             return;
         }
         if let Some((track, id)) = &self.physical_view.source
-            && id == "auris.physical.piano"
+            && matches!(
+                id.as_str(),
+                "auris.physical.piano" | "auris.physical.harpsichord"
+            )
         {
             grand::drag(self, *track, position, cx);
             return;
@@ -531,7 +543,11 @@ impl AurisApp {
     pub(crate) fn physical_model_display(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.poll_physical_view();
         let (track, id) = self.physical_view.source.clone()?;
-        let piano = id == "auris.physical.piano";
+        let piano = matches!(
+            id.as_str(),
+            "auris.physical.piano" | "auris.physical.harpsichord"
+        );
+        let has_pedal = id == "auris.physical.piano";
         let guitar = guitar::matches(&id);
         let instrument = instrument::Kind::of(&id);
         let drums = is_drum_model(&id);
@@ -554,8 +570,9 @@ impl AurisApp {
                 language,
                 frame.active,
                 frame.expression,
-                (id == "auris.physical.violin").then_some(frame.pressure),
-                piano.then_some(frame.pedal),
+                matches!(id.as_str(), "auris.physical.violin" | "auris.physical.erhu")
+                    .then_some(frame.pressure),
+                has_pedal.then_some(frame.pedal),
             )
         };
         let toolbar = div()
@@ -619,7 +636,7 @@ impl AurisApp {
                     cx.notify();
                 })),
             )
-            .children((piano && frame.pedal).then(|| Badge::new(self.t(Key::PhysicalPedal))));
+            .children((has_pedal && frame.pedal).then(|| Badge::new(self.t(Key::PhysicalPedal))));
         let motion_card = Card::new()
             .id("physical-model")
             .debug_selector(|| "physical-model".into())
@@ -736,12 +753,14 @@ impl AurisApp {
         } else {
             match (gesture, frame.geometry, id.as_str()) {
                 (Gesture::Pluck, ..) => Key::PhysicalTouchPluck,
-                (Gesture::Sustain, _, "auris.physical.violin") => Key::PhysicalTouchBow,
+                (Gesture::Sustain, _, "auris.physical.violin" | "auris.physical.erhu") => {
+                    Key::PhysicalTouchBow
+                }
                 (Gesture::Sustain, _, "auris.physical.choir") => Key::PhysicalTouchSing,
                 (Gesture::Sustain, ..) => Key::PhysicalTouchBlow,
                 (Gesture::Key, ..) => Key::PhysicalTouchKey,
                 (_, _, "auris.physical.mallet") => Key::PhysicalTouchBar,
-                (_, _, "auris.physical.bell") => Key::PhysicalTouchRim,
+                (_, _, "auris.physical.bell" | "auris.physical.handpan") => Key::PhysicalTouchRim,
                 _ => Key::PhysicalTouchStrike,
             }
         });
@@ -1388,7 +1407,9 @@ impl Bodies {
             MotionGeometry::Bar => Some(Shape::Bar { mallet: contact }),
             MotionGeometry::Shell => Some(Shape::Ring { contact }),
             MotionGeometry::Bore => Some(Shape::Bore(match self.instrument.as_str() {
-                "auris.physical.tin_whistle" => BoreEnd::Fipple,
+                "auris.physical.tin_whistle"
+                | "auris.physical.shakuhachi"
+                | "auris.physical.ocarina" => BoreEnd::Fipple,
                 "auris.physical.brass" => BoreEnd::Bell,
                 _ => BoreEnd::Reed,
             })),
@@ -1429,7 +1450,10 @@ fn tract_areas(voice: Option<&MotionVoice>) -> [f32; 8] {
 }
 
 fn is_drum_model(id: &str) -> bool {
-    id == "auris.synth.drumkit"
+    matches!(
+        id,
+        "auris.synth.drumkit" | "auris.synth.percussion" | "auris.synth.botanical_kit"
+    )
 }
 
 /// Whether `id` is played by pad rather than by note: the modelled kit or an electronic one.
@@ -1440,13 +1464,21 @@ fn is_pad_kit(id: &str) -> bool {
 /// What a model's body is when nothing is sounding, before any frame has said so.
 fn resting_geometry(id: &str, observed: MotionGeometry) -> MotionGeometry {
     match id {
-        "auris.physical.bell" => MotionGeometry::Shell,
+        "auris.physical.bell" | "auris.physical.handpan" => MotionGeometry::Shell,
         "auris.physical.mallet" => MotionGeometry::Bar,
-        "auris.physical.clarinet" | "auris.physical.tin_whistle" | "auris.physical.brass" => {
-            MotionGeometry::Bore
-        }
+        "auris.physical.clarinet"
+        | "auris.physical.saxophone"
+        | "auris.physical.bagpipe"
+        | "auris.physical.tin_whistle"
+        | "auris.physical.shakuhachi"
+        | "auris.physical.ocarina"
+        | "auris.physical.brass" => MotionGeometry::Bore,
         "auris.physical.choir" => MotionGeometry::Tract,
-        "auris.synth.drumkit" | "auris.physical.timpani" => MotionGeometry::Membrane,
+        "auris.synth.drumkit"
+        | "auris.synth.percussion"
+        | "auris.synth.botanical_kit"
+        | "auris.physical.timpani"
+        | "auris.physical.taiko" => MotionGeometry::Membrane,
         id if is_oscillator_model(id) => MotionGeometry::Oscillator,
         id if id.starts_with("auris.physical.") => MotionGeometry::String,
         _ => observed,
@@ -1461,7 +1493,10 @@ pub(crate) fn model_thumbnail(
     theme: Theme,
 ) -> AnyElement {
     let frame = frame.unwrap_or_default();
-    if id == "auris.physical.piano" {
+    if matches!(
+        id.as_str(),
+        "auris.physical.piano" | "auris.physical.harpsichord"
+    ) {
         return grand::thumbnail(frame, theme);
     }
     if guitar::matches(&id) {

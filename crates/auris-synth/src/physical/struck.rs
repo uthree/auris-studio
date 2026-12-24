@@ -514,7 +514,7 @@ fn calibration_band(hz: f32) -> f32 {
 /// A smooth frequency-dependent rotation spreads those peaks without changing the
 /// gain, frequency or decay of the modes that make up each partial.
 fn bass_bridge_phase(key: f32, hz: f32) -> f32 {
-    if key >= 58.0 || !(250.0..=1500.0).contains(&hz) {
+    if key >= 58.0 || !(180.0..=1500.0).contains(&hz) {
         return 0.0;
     }
     // Full depth through E3; return to the middle register's response at Bb3.
@@ -522,7 +522,7 @@ fn bass_bridge_phase(key: f32, hz: f32) -> f32 {
     let depth = dial(dials::PIANO_BASS_PHASE_DEPTH, 1.0).clamp(0.0, 2.0);
     let strength = 50.0 * depth * (register * register * (3.0 - 2.0 * register));
     let khz = hz * 0.001;
-    let taper = ((khz - 0.25) * 4.0).min((1.5 - khz) * 2.0).clamp(0.0, 1.0);
+    let taper = ((khz - 0.18) * 3.5).min((1.5 - khz) * 2.0).clamp(0.0, 1.0);
     let centered = khz - 0.75;
     (strength * centered * centered) * taper * taper * (3.0 - 2.0 * taper)
 }
@@ -765,11 +765,16 @@ struct Voice {
 impl Voice {
     fn retune(&mut self, cents: f32, rate: f32) {
         let factor = (cents / 1200.0).exp2();
+        let strings = self.strings.max(1);
+        let mut stretch_allowed = 0;
         for index in 0..self.count {
             let (Some(hz), Some(nepers)) = (self.hz.get(index), self.nepers.get(index)) else {
                 break;
             };
             let hz = hz * factor;
+            if index % strings == 0 && hz > 0.0 && hz < rate * 0.22 {
+                stretch_allowed = index / strings + 1;
+            }
             #[cfg(feature = "physical-calibration")]
             if self.coupled.is_striking() {
                 self.coupled.modes[index].tune(hz, rate);
@@ -781,6 +786,7 @@ impl Voice {
             let (cosine, sine) = pole(hz, *nepers, rate);
             self.rotors.turn(index, cosine, sine);
         }
+        self.stretch.limit_partials(stretch_allowed);
     }
 
     /// Adds `nepers` a second to every phasor's decay, or takes it away again.
@@ -1765,10 +1771,6 @@ impl Struck {
     /// `docs/piano-stretch-tuning.md` reads both pianos off their sound.
     fn tune_keyboard(&mut self) {
         self.tuned_for = self.settings.stiffness;
-        if !self.is_piano() {
-            self.stretch = [0.0; 128];
-            return;
-        }
         /// The octave that is laid first: A3 to A4.
         const A3: usize = 57;
         const A4: usize = 69;
@@ -1972,11 +1974,13 @@ impl Struck {
         let damper = self.damper(key) * damped;
         let drive = DRIVE / rate;
         // Each string's stiffness against the unison's, about zero across the strings. A wound
-        // string's two planes are one wire, and stand together.
-        let gauge: [f64; STRINGS] = if stringing.planes || !self.is_piano() {
+        // string's two planes are one wire, and stand together; a dulcimer's plain wires share
+        // the same physics at a gentler course spread.
+        let course_scale = if self.is_piano() { 1.0 } else { 0.4 };
+        let gauge: [f64; STRINGS] = if stringing.planes {
             [0.0; STRINGS]
         } else {
-            let spread = f64::from(dial(dials::SPREAD, SPREAD));
+            let spread = f64::from(dial(dials::SPREAD, SPREAD)) * course_scale;
             let drawn: [f64; STRINGS] = std::array::from_fn(|string| {
                 f64::from(seeded(u32::from(voice.key), 0x5EED + string as u32)) - 0.5
             });
@@ -1984,10 +1988,10 @@ impl Struck {
             std::array::from_fn(|string| 2.0 * spread * (drawn[string] - mean))
         };
         // Where a tuner left each string of the unison, about zero across the strings.
-        let scatter: [f64; STRINGS] = if stringing.planes || !self.is_piano() {
+        let scatter: [f64; STRINGS] = if stringing.planes {
             [0.0; STRINGS]
         } else {
-            let cents = f64::from(dial(dials::SCATTER, SCATTER as f32));
+            let cents = f64::from(dial(dials::SCATTER, SCATTER as f32)) * course_scale;
             let drawn: [f64; STRINGS] = std::array::from_fn(|string| {
                 f64::from(seeded(u32::from(voice.key), 0x7E57 + string as u32)) - 0.5
             });
@@ -2448,6 +2452,15 @@ impl Engine for Struck {
         // The string that sounds: the nearest to the pitch, which is the key's own unless a
         // tuning moved it.
         let string = super::nearest_key(note.pitch);
+        // When a hammer meets a course that is still vibrating (for instance under the sustain
+        // pedal or in rapid repetition), the felt pad absorbs part of the existing swing without
+        // stepping its phase or breaking NoteOff voice ordering.
+        let contact_absorb = decay_rate(0.28) * (0.4 + 0.6 * note.velocity);
+        for other in 0..self.voices.len() {
+            if other != index && self.voices[other].sounding && self.voices[other].key == string {
+                self.voices[other].damp(contact_absorb, rate);
+            }
+        }
         let fundamental = hertz(key + self.stretch[usize::from(string)] / 100.0);
         let stiffness = self.inharmonicity(key);
         let strings = self.stringing(fundamental, 1.0, false).strings;
@@ -2648,11 +2661,13 @@ impl Engine for Struck {
         }
         #[cfg(not(feature = "physical-calibration"))]
         voice.hammer.throw(blow, rate);
-        if piano {
-            let grain = dial(dials::PIANO_FELT_GRAIN, FELT_GRAIN);
-            let seed = note.seed.wrapping_mul(0x9E37_79B9) ^ u32::from(string);
-            voice.hammer.set_grain(grain, seed, rate);
-        }
+        let grain = if piano {
+            dial(dials::PIANO_FELT_GRAIN, FELT_GRAIN)
+        } else {
+            0.35 * FELT_GRAIN
+        };
+        let seed = note.seed.wrapping_mul(0x9E37_79B9) ^ u32::from(string);
+        voice.hammer.set_grain(grain, seed, rate);
         if let Some(key) = Sympathetic::key(previous_key).filter(|_| was_sounding) {
             self.sympathetic.busy[key] = self.sympathetic.busy[key].saturating_sub(1);
         }
@@ -2980,7 +2995,7 @@ impl Engine for Struck {
             if bloom_bridge > 0.0 {
                 let mut bridge_bloom = false;
                 for (dst, &src) in bloom_drive[..frames].iter_mut().zip(bus_mid.iter()) {
-                    if src != 0.0 {
+                    if src.abs() > 1.0e-5 {
                         *dst += src * bloom_bridge;
                         bridge_bloom = true;
                     }
@@ -2991,7 +3006,7 @@ impl Engine for Struck {
             if duplex_bridge > 0.0 {
                 let mut bridge_energy = false;
                 for (dst, &src) in duplex_drive[..frames].iter_mut().zip(bus_mid.iter()) {
-                    if src != 0.0 {
+                    if src.abs() > 1.0e-5 {
                         *dst += src * duplex_bridge;
                         bridge_energy = true;
                     }

@@ -361,6 +361,8 @@ Logicではツール上だけでなく⌃⌥ドラッグでもこのジェスチ
 
 ### 効果音
 
+内蔵音源で General MIDI のバンク0の全128音色を読み込めます。オーケストラヒット（55）、リバースシンバル（119）、ギターのフレットノイズ（120）、息継ぎ音（121）、鳥のさえずり（123）、銃声（127）は鍵を短く押しても最後まで鳴ります。波の音（122）、電話のベル（124）、ヘリコプター（125）、拍手（126）は鍵を押している間続きます。この10音色はそれぞれステレオ幅と音量を調整でき、MIDI書き出しでも各音色の番号が保たれます。番号は0始まりです。
+
 **Sound Effects**（`auris.synth.sfx`）は、コイン、ショット、爆発、ジャンプ、メニューの選択音のような、ゲームの短い音を作る楽器です。チップチューンと同じ波形とノイズを出す発振器が1つあり、鍵盤を押したあとに音を動かす仕組みがかかります。出てくるのは sfxr とその後継のような、レトロな8ビットゲームの音です。チップチューンやドット絵のゲームには合いますが、写実的な作品や映画のような作品には合わないので、録音した音を使ってください。
 
 * **ピッチスライド**は、1秒あたりの半音数で音程を一定の速さで動かし、**スライドの加速**をその上に足します。**ピッチジャンプ**は、**ジャンプの時刻**に音程を1回だけ跳ばします。コイン音の2つ目の音はこれです。**リトリガーの速さ**はスライドとジャンプを繰り返し最初からやり直すので、上がっていくスライドが段になったパワーアップ音になります。
@@ -421,7 +423,7 @@ DAWは静かに失敗することがある。移動したSoundFontはセッシ�
 <a id="physical-instruments"></a>
 ## 物理楽器
 
-ライブラリーには **Physical Piano、Hammered Strings、Guitar、Electric Guitar、Bass、Strings、Mallet、Bell、Reeds、Whistles** があり、サンプルファイルのインストールは不要である。新しいメロディートラックはPhysical Pianoで始まる。どれもハンマーのフェルト、弓圧、リードの硬さといった楽器そのもののモデルで、エディターには演奏中の弦、響板、励振の様子が表示される。[physical instruments](physical-instruments.ja.md) を参照する。
+ライブラリーには **Physical Piano、Electric Piano、Harpsichord、Organ、Hammered Strings、Guitar、Electric Guitar、Bass、Harp、Folk Plucked、Sitar & Banjo、Strings、Folk Bowed、Mallet、Handpan、Bell、Timpani、Melodic Percussion、Reeds、Saxophone、Folk Reed、Whistles、Bamboo Flute、Vessel Flute、Brass** に加え、**Physical Choir、Physical Drums（スティック・ワイヤーブラシ・オーケストラ打楽器モード対応）、Physical Percussion、Botanical Foley Kit** があり、サンプルファイルのインストールは不要である。新しいメロディートラックはPhysical Pianoで始まる。どれもハンマーのフェルト、弓圧、リードの硬さといった楽器そのもののモデルで、エディターには演奏中の弦、響板、励振の様子が表示される。[physical instruments](physical-instruments.ja.md) を参照する。
 
 <a id="importing-a-soundfont-of-your-own"></a>
 ## 自分のSoundFontをインポートする
@@ -457,6 +459,8 @@ SoundFont プレイヤーはフォントを作者が作ったとおりに、固�
 | `auris.fx.reverb` | Reverb | Freeverb型のコム／オールパスネットワーク |
 | `auris.fx.distortion` | Distortion | ソフトクリップ、ハードクリップ、ウェーブフォルダー、ビットクラッシャー |
 | `auris.fx.guitar_amp` | Guitar Amp | 8倍オーバーサンプリング飽和、トーンスタック、開閉スピーカーの色付け |
+| `auris.fx.cabinet` | Guitar Cabinet | コーン分割振動・開閉キャビネット気柱共鳴・マイク軸ずれ（1x12、2x12、4x12、1x10） |
+| `auris.fx.granular` | Granular Cloud | 帯域制限付きグレインクラウド、クリスタルシマー、テンポ同期マイクログリッチ |
 | `auris.fx.limiter` | Limiter | 4倍FIRピーク検出と0.1 dBガードバンドによる先読み |
 | `auris.fx.filter` | Filter | カットオフが滑らかに動くレゾナンス付きのローパス、ハイパス、バンドパス、ノッチ。オートメーションでのスイープ向け |
 | `auris.fx.ring_mod` | Ring Modulator | サイン波のキャリアを掛け合わせ、各倍音をキャリアの上下2つに分ける |

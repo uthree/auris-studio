@@ -87,6 +87,8 @@ enum Bar {
     Glockenspiel,
     /// A tongue of steel clamped at one end: a music box, a kalimba.
     Tine,
+    /// A cantilevered cylindrical steel rod struck near its root inside a small cabinet: a toy piano.
+    ToyPiano,
 }
 
 const BARS: &[Cow<'static, str>] = &[
@@ -95,6 +97,7 @@ const BARS: &[Cow<'static, str>] = &[
     Cow::Borrowed("Xylophone"),
     Cow::Borrowed("Glockenspiel"),
     Cow::Borrowed("Tine"),
+    Cow::Borrowed("Toy Piano"),
 ];
 
 impl Bar {
@@ -104,7 +107,8 @@ impl Bar {
             1 => Self::Vibraphone,
             2 => Self::Xylophone,
             3 => Self::Glockenspiel,
-            _ => Self::Tine,
+            4 => Self::Tine,
+            _ => Self::ToyPiano,
         }
     }
 
@@ -129,6 +133,12 @@ impl Bar {
             (Self::Tine, 1) => 6.267,
             (Self::Tine, 2) => 17.55,
             (Self::Tine, _) => 17.55 * ((n - 0.5) / 2.5).powi(2),
+            // A toy piano's thick cylindrical sound-rod mounted in an iron block has finite
+            // root compliance, pulling its chime-like second and third bending modes slightly
+            // below an ideal slender cantilever's 6.267 and 17.55.
+            (Self::ToyPiano, 1) => 5.58,
+            (Self::ToyPiano, 2) => 14.85,
+            (Self::ToyPiano, _) => 14.85 * ((n - 0.5) / 2.5).powi(2),
         }
     }
 
@@ -140,6 +150,7 @@ impl Bar {
             Self::Xylophone => 0.45,
             Self::Glockenspiel => 4.0,
             Self::Tine => 2.2,
+            Self::ToyPiano => 1.65,
         }
     }
 
@@ -159,13 +170,20 @@ impl Bar {
 
     /// Whether the bar is held at one end rather than hung at two points.
     fn is_clamped(self) -> bool {
-        self == Self::Tine
+        matches!(self, Self::Tine | Self::ToyPiano)
     }
 }
 
 /// The body control blends the bare comb into a boxed thumb piano.
 fn box_share(body: f32) -> f32 {
     ((body - 0.25) / 0.35).clamp(0.0, 1.0)
+}
+
+/// Above the bare glockenspiel's default (`TUBES = 0.7`), the body control adds a celesta's
+/// individual wooden box resonators under the steel bars: warmer fundamental bloom, slightly
+/// faster energy transfer to the air, and gentler upperclang.
+fn celesta_box(body: f32) -> f32 {
+    ((body - 0.72) / 0.28).clamp(0.0, 1.0)
 }
 
 /// Register and touch at note-on. The curves approximate the relative peaks
@@ -242,7 +260,9 @@ impl Strike {
                     }
             }
             Bar::Glockenspiel => {
+                let damp_clang = 1.0 - 0.45 * self.box_share;
                 struck
+                    * damp_clang
                     * match mode {
                         1 => 0.25,
                         2 => 1.8 + 2.8 * rolloff(610.0),
@@ -258,13 +278,22 @@ impl Strike {
                         _ => 1.0,
                     }
             }
+            Bar::ToyPiano => {
+                let low = rolloff(1_050.0);
+                struck
+                    * match mode {
+                        1 => 1.65 + 2.2 * low,
+                        2 => 1.15 + 2.4 * low,
+                        _ => 0.65,
+                    }
+            }
         }
     }
 }
 
 /// Shape of bending mode `index` of a beam at `x` along it, from zero to one, scaled to about
 /// one at its largest. Free at both ends, or clamped at zero and free at one.
-fn mode_shape(index: usize, x: f32, clamped: bool) -> f32 {
+pub(super) fn mode_shape(index: usize, x: f32, clamped: bool) -> f32 {
     // Wavenumber times length, and the ratio of the two families of terms.
     let beta = match (clamped, index) {
         (false, 0) => 4.730_04,
@@ -421,7 +450,7 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::percent(P_BODY, "body", "Resonator Tubes", TUBES),
         ParamDescriptor::new(P_RELEASE, "release", "Release", 0.01, 3.0, 0.35)
             .with_unit(ParamUnit::Seconds),
-        ParamDescriptor::new(P_BAR, "bar", "Bar", 0.0, 4.0, 0.0).with_choices(BARS),
+        ParamDescriptor::new(P_BAR, "bar", "Bar", 0.0, 5.0, 0.0).with_choices(BARS),
         ParamDescriptor::percent(P_TREMOLO, "tremolo", "Tremolo", 0.0),
         ParamDescriptor::new(
             P_TREMOLO_RATE,
@@ -601,10 +630,13 @@ impl Bars {
                         + 0.27 * ((fundamental - 520.0) / 300.0).clamp(0.0, 1.0)
                 }
                 (Bar::Xylophone, _) => 1.4,
-                (Bar::Glockenspiel, 0) => 0.38,
-                (Bar::Glockenspiel, _) => 3.0,
+                (Bar::Glockenspiel, 0) => 0.38 * (1.0 + 0.45 * celesta_box(settings.tubes)),
+                (Bar::Glockenspiel, _) => 3.0 * (1.0 + 0.25 * celesta_box(settings.tubes)),
                 (Bar::Tine, 0) => 0.8 + 0.2 * box_share(settings.tubes),
                 (Bar::Tine, _) => 2.5,
+                (Bar::ToyPiano, 0) => 0.9 + 0.25 * settings.tubes,
+                (Bar::ToyPiano, 1) => 1.55,
+                (Bar::ToyPiano, _) => 2.35,
                 _ => 1.0,
             };
             nepers += voice.damped * decay_rate(settings.release);
@@ -742,13 +774,30 @@ impl Engine for Bars {
         let (rate, settings) = (self.rate, self.settings);
         let bar = settings.bar;
         let pitch = note.pitch;
+        let contact_absorb = decay_rate(0.22) * (0.4 + 0.6 * note.velocity);
+        let shrink = (-contact_absorb / rate).exp();
+        for other in 0..self.voices.len() {
+            if other != index
+                && self.voices[other].sounding
+                && (self.voices[other].pitch - pitch).abs() < 0.5
+            {
+                let v = &mut self.voices[other];
+                for nepers in v.nepers.iter_mut().take(v.modes) {
+                    *nepers += contact_absorb;
+                }
+                v.rotors.shrink(shrink);
+            }
+        }
         let fundamental = hertz(pitch);
-        // A tine is plucked at its tip; a bar is struck between its middle and an end.
-        let contact = match (note.touch, bar.is_clamped()) {
-            (Some(at), true) => at.clamp(0.3, 1.0),
-            (Some(at), false) => at.clamp(0.02, 0.98),
-            (None, true) => 0.5 + settings.position,
-            (None, false) => settings.position,
+        // A tine is plucked near its tip; a toy piano's plastic hammer strikes near the clamped
+        // root; a hung bar is struck between its middle and an end.
+        let contact = match (note.touch, bar) {
+            (Some(at), Bar::Tine) => at.clamp(0.3, 1.0),
+            (Some(at), Bar::ToyPiano) => at.clamp(0.12, 0.85),
+            (Some(at), _) => at.clamp(0.02, 0.98),
+            (None, Bar::Tine) => 0.5 + settings.position,
+            (None, Bar::ToyPiano) => 0.16 + 0.42 * settings.position,
+            (None, _) => settings.position,
         };
         // Hertz: a faster mallet is on the bar for less time, as the fifth root of its speed.
         // Softer mallets and longer bars keep it there longer.
@@ -813,6 +862,12 @@ impl Engine for Bars {
                 4_800.0 + 4_200.0 * hardness,
                 0.003_5 - 0.001_5 * hardness,
             ),
+            Bar::ToyPiano => (
+                amplitude * (0.22 + 0.34 * hardness),
+                1_800.0,
+                5_800.0 + 4_600.0 * hardness,
+                0.003_2 - 0.001_2 * hardness,
+            ),
         };
         voice
             .impact
@@ -826,6 +881,30 @@ impl Engine for Bars {
                     220.0,
                     650.0,
                     0.012,
+                    rate,
+                );
+            }
+        } else if bar == Bar::ToyPiano {
+            let cabinet = settings.tubes.clamp(0.0, 1.0);
+            if cabinet > 0.0 {
+                voice.body_tap.trigger(
+                    note.seed ^ 0x7019_1A40,
+                    amplitude * 0.20 * cabinet,
+                    280.0,
+                    920.0,
+                    0.015,
+                    rate,
+                );
+            }
+        } else if bar == Bar::Glockenspiel {
+            let boxed = celesta_box(settings.tubes);
+            if boxed > 0.0 {
+                voice.body_tap.trigger(
+                    note.seed ^ 0xCE1E_57A0,
+                    amplitude * 0.11 * boxed,
+                    240.0,
+                    780.0,
+                    0.010,
                     rate,
                 );
             }
@@ -850,9 +929,12 @@ impl Engine for Bars {
             bar,
             fundamental,
             velocity: amplitude,
-            // A boxed thumb piano and a music box share the tine model.
-            box_share: if bar.is_clamped() {
+            // A boxed thumb piano and a music box share the tine model; a celesta adds wooden
+            // box resonators under steel glockenspiel bars when `body` sits above `TUBES`.
+            box_share: if bar == Bar::Tine {
                 box_share(settings.tubes)
+            } else if bar == Bar::Glockenspiel {
+                celesta_box(settings.tubes)
             } else {
                 0.0
             },
@@ -977,6 +1059,7 @@ impl Engine for Bars {
         self.render_machine(&mut mid[..frames], &mut side[..frames], width);
         let mut bar = [0.0_f32; TICK];
         let tube_gain = self.tube_gain();
+        let celesta_gain = 1.8 * celesta_box(self.settings.tubes);
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let bar = &mut bar[..frames];
             bar.fill(0.0);
@@ -986,6 +1069,21 @@ impl Engine for Bars {
                     motion
                         .first()
                         .map_or(0.0, |m| m[0] * voice.tube * tube_gain)
+                });
+            } else if voice.bar == Bar::Glockenspiel && celesta_gain > 0.0 {
+                voice.rotors.ring_with(bar, |motion| {
+                    voice.tube += voice.tube_step * (1.0 - voice.tube);
+                    motion
+                        .first()
+                        .map_or(0.0, |m| m[0] * voice.tube * celesta_gain)
+                });
+            } else if voice.bar == Bar::ToyPiano && self.settings.tubes > 0.0 {
+                let cabinet_gain = 1.15 * self.settings.tubes;
+                voice.rotors.ring_with(bar, |motion| {
+                    voice.tube += voice.tube_step * (1.0 - voice.tube);
+                    motion
+                        .first()
+                        .map_or(0.0, |m| m[0] * voice.tube * cabinet_gain)
                 });
             } else {
                 voice.rotors.ring(bar);
@@ -1083,6 +1181,7 @@ mod tests {
             Bar::Xylophone,
             Bar::Glockenspiel,
             Bar::Tine,
+            Bar::ToyPiano,
         ] {
             let ratios: Vec<f32> = (0..MODES).map(|mode| bar.ratio(mode)).collect();
             assert!(
@@ -1098,5 +1197,39 @@ mod tests {
         assert!(contact_spectrum(1_000.0, 0.000_3) > 0.8);
         assert!(contact_spectrum(4_000.0, 0.003) < 0.02);
         assert!(contact_spectrum(750.0, 0.001).is_finite());
+    }
+
+    #[test]
+    fn a_toy_piano_strikes_with_chime_rod_overtones_distinct_from_a_music_box_tine() {
+        use crate::test_support::band_amplitude;
+        use crate::{Model, Physical};
+        use auris_core::{
+            AudioBuffer, Instrument, NoteEvent, Parameterized, PrepareContext, ProcessContext,
+        };
+
+        let render_bar = |bar_choice: f32| {
+            let mut mallet = Physical::new(Model::Mallet);
+            mallet.prepare(&PrepareContext::new(48_000.0, 256, 2));
+            assert!(mallet.set_param_by_key("bar", bar_choice));
+            assert!(mallet.set_param_by_key("hardness", 0.75));
+            let mut out = AudioBuffer::stereo(16_384, 48_000.0);
+            mallet.process(
+                &[NoteEvent::note_on(0, 72, 0.85)],
+                &mut out,
+                &ProcessContext::realtime(48_000.0, 16_384, 0, 120.0, true),
+            );
+            out.channel(0).to_vec()
+        };
+        let tine = render_bar(4.0);
+        let toy = render_bar(5.0);
+        let f0 = f64::from(hertz(72.0));
+        let toy_chime = band_amplitude(&toy[512..8_192], 48_000.0, f0 * 5.58)
+            / band_amplitude(&toy[512..8_192], 48_000.0, f0).max(1.0e-9);
+        let tine_at_toy = band_amplitude(&tine[512..8_192], 48_000.0, f0 * 5.58)
+            / band_amplitude(&tine[512..8_192], 48_000.0, f0).max(1.0e-9);
+        assert!(
+            toy_chime > 0.08 && toy_chime > tine_at_toy * 2.5,
+            "toy piano rod should ring prominently at 5.58 * f0: toy={toy_chime:.4}, tine={tine_at_toy:.4}"
+        );
     }
 }

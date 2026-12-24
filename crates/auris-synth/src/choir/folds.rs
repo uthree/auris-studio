@@ -172,11 +172,13 @@ impl Folds {
             // The learnt correction is relative to the note, so it carries across unchanged.
             self.choose_size(hertz);
         }
-        let q = self.target / self.geometry.base_hz * self.correction;
+        let g = &self.geometry;
+        let collision_omega = ((4.0 * g.k2 + g.kc) / g.m2).sqrt();
+        let q_limit = (1.2 / (self.dt * collision_omega)).max(0.25);
+        let q = (self.target / g.base_hz * self.correction).clamp(0.05, q_limit);
         let qm = q.powf(QA);
         let qk = q * q / qm;
         let qr = q / qm;
-        let g = &self.geometry;
         self.inv_m1 = self.dt * qm / g.m1;
         self.inv_m2 = self.dt * qm / g.m2;
         self.k1 = g.k1 * qk;
@@ -249,6 +251,19 @@ impl Folds {
         self.x1 += self.dt * self.v1;
         self.v2 += self.inv_m2 * f2;
         self.x2 += self.dt * self.v2;
+        if !(self.x1.is_finite()
+            && self.x2.is_finite()
+            && self.v1.is_finite()
+            && self.v2.is_finite())
+        {
+            self.x1 = 0.0;
+            self.x2 = 0.0;
+            self.v1 = 0.0;
+            self.v2 = 0.0;
+            self.mean = 0.0;
+            self.previous = 0.0;
+            return Glottis::default();
+        }
         self.listen(lung);
         Glottis {
             flow,

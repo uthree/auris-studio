@@ -54,6 +54,8 @@ const P_RELEASE: u32 = 8;
 const P_LEVEL: u32 = 9;
 const P_BREATHING: u32 = 10;
 const P_LUNGS: u32 = 11;
+const P_SINGERS: u32 = 12;
+const P_LEGATO: u32 = 13;
 
 const DETUNE: [f32; SINGERS] = [-0.15, 0.13, -0.05, 0.07];
 const LENGTH_VARIATION: [f32; SINGERS] = [-0.035, 0.025, -0.015, 0.035];
@@ -81,6 +83,7 @@ struct Singer {
     noise: u32,
     noise_memory: f32,
     source_memory: f32,
+    prev_sub_flow: f64,
     width: f32,
     /// The share of the pressure asked for that the singer gives now, and is heading for.
     support: f32,
@@ -104,6 +107,7 @@ impl Singer {
             noise: 1,
             noise_memory: 0.0,
             source_memory: 0.0,
+            prev_sub_flow: 0.0,
             width: 0.0,
             support: 1.0,
             supported: 1.0,
@@ -122,14 +126,25 @@ impl Singer {
         self.noise = 0x9e37_79b9_u32.wrapping_mul(index as u32 + 1);
         self.noise_memory = 0.0;
         self.source_memory = 0.0;
+        self.prev_sub_flow = 0.0;
         self.width = width;
         self.age_samples = 0;
         self.onset_wait = (ONSET_DELAY[index] * ensemble * sample_rate) as u32;
         self.onset_env = if self.onset_wait > 0 { 0.0 } else { 1.0 };
     }
 
-    /// One sample of this singer: `lung` is the subglottal pressure in pascals.
-    fn next(&mut self, index: usize, frequency: f32, lung: f64, sound: &Sound) -> f32 {
+    /// One sample of this singer: `lung` is the subglottal pressure in pascals, and `shade`
+    /// (`[-0.94, +0.25]`, zero at the calibrated `0.8` dynamic) shapes glottal closure and
+    /// spectral brightness with dynamics.
+    fn next(
+        &mut self,
+        index: usize,
+        solo: bool,
+        frequency: f32,
+        lung: f64,
+        shade: f32,
+        sound: &Sound,
+    ) -> f32 {
         if self.onset_wait > 0 {
             self.onset_wait -= 1;
             self.width += (sound.width - self.width) * sound.smoothing;
@@ -141,16 +156,21 @@ impl Singer {
             let step = 1.0 / (0.025 * sound.sample_rate).max(1.0);
             self.onset_env = (self.onset_env + step).min(1.0);
         }
-        // Vibrato blooms after each singer settles onto the note instead of starting at frame 0.
+        let spread = if solo { 0.0 } else { sound.ensemble };
+        // Vibrato blooms after each singer settles onto the note instead of starting at frame 0,
+        // with gentle rate drift and diaphragmatic subglottal pressure sway.
         let vib_delay = 0.22 + 0.06 * index as f32;
         let vib_t = ((age_s - vib_delay) / 0.28).clamp(0.0, 1.0);
         let vib_env = vib_t * vib_t * (3.0 - 2.0 * vib_t);
-        let vibrato = (TAU * self.vibrato_phase).sin() * sound.vibrato * vib_env;
-        let drift = (TAU * self.drift_phase).sin() * 0.04 * sound.ensemble;
-        let scoop = SCOOP[index] * sound.ensemble * (-age_s / 0.032).exp();
-        let pitch_offset = DETUNE[index] * sound.ensemble + vibrato + drift + scoop;
+        let vib_wave = (TAU * self.vibrato_phase).sin();
+        let drift_wave = (TAU * self.drift_phase).sin();
+        let vibrato = vib_wave * sound.vibrato * vib_env;
+        let drift = drift_wave * 0.04 * spread;
+        let scoop = SCOOP[index] * spread * (-age_s / 0.032).exp();
+        let pitch_offset = DETUNE[index] * spread + vibrato + drift + scoop;
         let frequency = (frequency * (pitch_offset / 12.0).exp2()).min(sound.sample_rate * 0.2);
-        let vibrato_rate = 5.1 + (index as f32 - 1.5) * 0.31 * sound.ensemble;
+        let vibrato_rate =
+            (5.1 + (index as f32 - 1.5) * 0.31 * spread) * (1.0 + 0.035 * drift_wave);
         self.vibrato_phase = (self.vibrato_phase + vibrato_rate / sound.sample_rate).fract();
         self.drift_phase =
             (self.drift_phase + (0.19 + index as f32 * 0.047) / sound.sample_rate).fract();
@@ -158,22 +178,33 @@ impl Singer {
         if self.support != self.supported {
             self.support += (self.supported - self.support) * sound.ease;
         }
-        let lung = lung * f64::from(self.support);
+        let vib_am = 1.0 + f64::from((0.20 * sound.vibrato * vib_env).min(0.12) * vib_wave);
+        let dyn_lung = 1.0 + 0.10 * f64::from(shade.min(0.0));
+        let dyn_rest = sound.rest * (1.0 - 0.35 * f64::from(shade.min(0.0)));
+        let lung = lung * f64::from(self.support) * vib_am * dyn_lung;
         let incoming = f64::from(self.tract.incoming());
         let z0 = self.tract.glottal_impedance();
-        let mut flow = 0.0;
+        let mut sub_flows = [0.0_f64; OVERSAMPLE];
         let mut breath = 0.0;
-        for _ in 0..OVERSAMPLE {
+        for slot in &mut sub_flows {
             let glottis = self
                 .folds
-                .step(frequency, lung, sound.rest, sound.chink, incoming, z0);
-            flow += glottis.flow;
+                .step(frequency, lung, dyn_rest, sound.chink, incoming, z0);
+            *slot = glottis.flow;
             // Turbulence at the jet: as loud as the pressure it loses, and quieter through a
             // nearly closed slit than an open one.
             let opening = (glottis.area / 0.1e-4).min(3.0).sqrt();
             breath += glottis.drop.abs() * opening;
         }
-        flow /= OVERSAMPLE as f64;
+        // Zero-allocation `[0.25, 0.5, 0.25]` half-band decimation places a double zero at the
+        // 2x Nyquist frequency to suppress fold-collision aliasing without adding coupling lag.
+        let flow = if OVERSAMPLE == 2 {
+            let filtered = 0.25 * self.prev_sub_flow + 0.5 * sub_flows[0] + 0.25 * sub_flows[1];
+            self.prev_sub_flow = sub_flows[1];
+            filtered
+        } else {
+            sub_flows.iter().sum::<f64>() / OVERSAMPLE as f64
+        };
         breath /= OVERSAMPLE as f64;
         self.blown += flow;
 
@@ -181,16 +212,23 @@ impl Singer {
         self.noise ^= self.noise >> 17;
         self.noise ^= self.noise << 5;
         let white = self.noise as i32 as f32 / 2_147_483_648.0;
-        self.noise_memory += (white - self.noise_memory) * 0.05;
+        self.noise_memory += (white - self.noise_memory) * sound.noise_smoothing;
         let turbulence = (white - self.noise_memory) * breath as f32 * sound.aspiration;
-        // The closing folds are soft and the tract walls give: the injected flow loses its top.
+        // The closing folds are soft and the tract walls give: the injected flow loses its top,
+        // and softer singing rounds the glottal closure further while fortissimo opens it.
         let pressure = (z0 * flow) as f32;
-        self.source_memory += sound.source_smoothing * (pressure - self.source_memory);
+        let dyn_smooth = (sound.source_smoothing * (1.0 + 0.50 * shade)).clamp(0.03, 0.98);
+        self.source_memory += dyn_smooth * (pressure - self.source_memory);
         self.width += (sound.width - self.width) * sound.smoothing;
         let radiated = self
             .tract
             .next(incoming as f32 + self.source_memory + turbulence);
-        radiated * SOURCE_SCALE * self.onset_env
+        let out = radiated * SOURCE_SCALE * self.onset_env;
+        if out.abs() > 1.0 {
+            out.signum() * (1.0 + (out.abs() - 1.0).tanh())
+        } else {
+            out
+        }
     }
 }
 
@@ -218,10 +256,13 @@ struct ChoirVoice {
     singers: [Singer; SINGERS],
     envelope: Adsr,
     pitch: f32,
+    target_pitch: f32,
     velocity: f32,
     lung: f64,
     /// Samples until the singers' chests are next looked at.
     look: u32,
+    /// Singers in this voice currently drawing a snatched breath.
+    snatching: usize,
 }
 
 impl ChoirVoice {
@@ -232,9 +273,11 @@ impl ChoirVoice {
             singers: std::array::from_fn(|_| Singer::new(sample_rate)),
             envelope,
             pitch: 69.0,
+            target_pitch: 69.0,
             velocity: 0.0,
             lung: 0.0,
             look: BREATH_TICK,
+            snatching: 0,
         }
     }
 }
@@ -242,6 +285,8 @@ impl ChoirVoice {
 struct Sound {
     sample_rate: f32,
     ensemble: f32,
+    singers: usize,
+    legato: bool,
     /// A gap at the back of the glottis that never closes, square metres before scaling.
     chink: f64,
     /// Turbulence per pascal of jet pressure drop.
@@ -252,6 +297,7 @@ struct Sound {
     lung: f64,
     vibrato: f32,
     width: f32,
+    noise_smoothing: f32,
     source_smoothing: f32,
     smoothing: f32,
     /// How far a singer stopping for a breath gets each sample.
@@ -268,6 +314,9 @@ pub struct Choir {
     /// Which four singers have which voice, and what air each of them has.
     desks: Players,
     chests: Vec<[Chest; SINGERS]>,
+    inhale: lungs::Inhale,
+    legato_stack: Vec<(u8, f32, f32)>,
+    legato_slot: Option<usize>,
     sound: Sound,
     bend: f32,
     modulation: f32,
@@ -298,15 +347,21 @@ impl Choir {
             allocator: VoiceAllocator::new(),
             desks: Players::default(),
             chests: Vec::new(),
+            inhale: lungs::Inhale::default(),
+            legato_stack: Vec::with_capacity(16),
+            legato_slot: None,
             sound: Sound {
                 sample_rate: 48_000.0,
                 ensemble: 0.0,
+                singers: SINGERS,
+                legato: false,
                 chink: 0.0,
                 aspiration: 0.0,
                 rest: ADDUCTED,
                 lung: LUNG_SCALE,
                 vibrato: 0.0,
                 width: 0.0,
+                noise_smoothing: 0.05,
                 source_smoothing: 1.0,
                 smoothing: 1.0,
                 ease: 1.0,
@@ -376,12 +431,21 @@ impl Choir {
     fn refresh(&mut self) {
         let sample_rate = self.sound.sample_rate;
         self.sound.ensemble = self.params.at(P_ENSEMBLE);
+        self.sound.singers = (self.params.at(P_SINGERS).round() as usize).clamp(1, SINGERS);
+        self.sound.legato = self.params.at(P_LEGATO) >= 0.5;
         let breath = self.params.at(P_BREATH);
         self.sound.chink = f64::from(breath) * BREATHY_CHINK;
         self.sound.aspiration = ASPIRATION * (0.25 + 2.75 * breath);
+        #[cfg(not(feature = "choir-calibration"))]
+        {
+            // Compensate subglottal drive slightly as posterior chink widens so heavy Breath does
+            // not stall while keeping extreme parameter headroom bounded.
+            self.sound.lung = LUNG_SCALE * (1.0 + 0.06 * f64::from(breath.clamp(0.0, 1.0)));
+        }
         self.sound.vibrato = self.params.at(P_VIBRATO) + self.modulation * 0.3;
         self.sound.width = self.params.at(P_WIDTH);
         self.sound.smoothing = 1.0 - (-1.0 / (sample_rate * 0.02)).exp();
+        self.sound.noise_smoothing = 1.0 - (-TAU * 392.0 / sample_rate).exp();
         self.sound.ease = 1.0 - (-1.0 / (sample_rate * EASES)).exp();
         self.sound.lungs = (self.params.at(P_BREATHING) >= 0.5).then(|| self.params.at(P_LUNGS));
         let cutoff = (800.0 + 7_200.0 * self.params.at(P_TONE)).min(sample_rate * 0.4);
@@ -406,9 +470,14 @@ impl Choir {
         let sample_rate = self.sound.sample_rate;
         let size = 0.14 + 0.065 * self.params.at(P_SIZE);
         let vowel = self.params.at(P_VOWEL);
-        let ensemble = self.sound.ensemble;
+        let ensemble = if self.sound.singers <= 1 {
+            0.0
+        } else {
+            self.sound.ensemble
+        };
+        let bend = self.bend;
         let voice = &mut self.voices[index];
-        let hertz = pitch_to_hz(voice.pitch);
+        let hertz = pitch_to_hz(voice.target_pitch + bend);
         for (index, singer) in voice.singers.iter_mut().enumerate() {
             let length = size * (1.0 + LENGTH_VARIATION[index] * ensemble);
             let (vowel, length) = tract::tuned(vowel, length, hertz);
@@ -428,19 +497,54 @@ impl Choir {
 
     fn note_on(&mut self, key: u8, pitch: f32, velocity: f32) {
         let velocity = finite_or(velocity, 1.0).clamp(0.0, 1.0);
+        let pitch = crate::params::sounding_pitch(key, pitch);
+        if self.sound.legato {
+            self.legato_stack.retain(|(k, _, _)| *k != key);
+            if self.legato_stack.len() < 16 {
+                self.legato_stack.push((key, pitch, velocity));
+            }
+            if let Some(slot) = self.legato_slot
+                && self
+                    .voices
+                    .get(slot)
+                    .is_some_and(|v| v.envelope.is_active())
+                && self
+                    .allocator
+                    .slot(slot)
+                    .is_some_and(|s| s.state == VoiceState::Held)
+            {
+                self.allocator.retarget(slot, key, velocity);
+                self.voices[slot].target_pitch = pitch;
+                self.voices[slot].velocity = velocity;
+                self.voices[slot].lung = lung_pressure(pitch) * self.sound.lung;
+                self.shape(slot);
+                self.desks.slur(slot, pitch);
+                return;
+            }
+        }
         let Some(assignment) = self.allocator.note_on(key, velocity) else {
             return;
         };
+        if self.sound.legato {
+            self.legato_slot = Some(assignment.index);
+        }
         let Some(voice) = self.voices.get_mut(assignment.index) else {
             return;
         };
-        voice.pitch = crate::params::sounding_pitch(key, pitch);
+        voice.pitch = pitch;
+        voice.target_pitch = pitch;
         voice.velocity = velocity;
         voice.lung = lung_pressure(voice.pitch) * self.sound.lung;
         voice.look = BREATH_TICK;
+        voice.snatching = 0;
         let (pitch, hertz) = (voice.pitch, pitch_to_hz(voice.pitch));
         self.shape(assignment.index);
         let supports = self.take(assignment.index, pitch);
+        let ensemble = if self.sound.singers <= 1 {
+            0.0
+        } else {
+            self.sound.ensemble
+        };
         let voice = &mut self.voices[assignment.index];
         if assignment.stolen {
             // A stolen voice keeps its sounding tract and takes the new note's larynx.
@@ -451,13 +555,7 @@ impl Choir {
         } else {
             let sample_rate = self.sound.sample_rate;
             for (index, singer) in voice.singers.iter_mut().enumerate() {
-                singer.reset(
-                    index,
-                    self.sound.ensemble,
-                    self.sound.width,
-                    hertz,
-                    sample_rate,
-                );
+                singer.reset(index, ensemble, self.sound.width, hertz, sample_rate);
             }
         }
         for (singer, support) in voice.singers.iter_mut().zip(supports) {
@@ -489,7 +587,25 @@ impl Choir {
 
     /// The singers of voice `index` let their note go.
     fn leave(&mut self, index: usize) {
+        if let Some(voice) = self.voices.get_mut(index) {
+            voice.snatching = 0;
+        }
         self.desks.release(index);
+        self.refresh_inhale();
+    }
+
+    fn refresh_inhale(&mut self) {
+        let total: usize = if self.sound.lungs.is_some() {
+            self.voices
+                .iter()
+                .filter(|v| v.envelope.is_active())
+                .map(|v| v.snatching)
+                .sum()
+        } else {
+            0
+        };
+        let inhale_level = 0.0028 * (0.35 + 0.65 * self.params.at(P_BREATH));
+        self.inhale.draw(total, inhale_level);
     }
 
     /// Takes what the singers of voice `index` have let through their folds out of their chests.
@@ -502,10 +618,14 @@ impl Choir {
             .on(index)
             .and_then(|desk| self.chests.get_mut(desk));
         let Some(chests) = chests else {
+            voice.snatching = 0;
+            self.refresh_inhale();
             return;
         };
         let seconds = BREATH_TICK as f32 / self.sound.sample_rate;
-        let each = voice.singers.iter_mut().zip(chests);
+        let active_singers = self.sound.singers;
+        let mut snatching = 0;
+        let each = voice.singers.iter_mut().zip(chests).take(active_singers);
         for ((singer, chest), least) in each.zip(BREATHES_AT) {
             let flow = std::mem::take(&mut singer.blown) / f64::from(BREATH_TICK);
             let Some(lungs) = self.sound.lungs else {
@@ -516,7 +636,12 @@ impl Choir {
             let spent = 1_000.0 * flow as f32 * seconds / lungs.max(0.1);
             chest.blow(spent, seconds, least, BREATHES_TO);
             singer.supported = chest.pressure();
+            if chest.is_snatching() {
+                snatching += 1;
+            }
         }
+        voice.snatching = snatching;
+        self.refresh_inhale();
     }
 
     /// The newest notes' first singers: pressure along the tract and the shape of it.
@@ -577,6 +702,9 @@ fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::decibels(P_LEVEL, "level", "Level", -60.0, 6.0, -8.5),
         lungs::breathing(P_BREATHING, true),
         lungs::capacity(P_LUNGS),
+        ParamDescriptor::new(P_SINGERS, "singers", "Singers", 1.0, 4.0, 4.0)
+            .with_steps(SINGERS as u32),
+        ParamDescriptor::toggle(P_LEGATO, "legato", "Legato", false),
     ]
 }
 
@@ -606,6 +734,25 @@ impl SegmentRenderer for Choir {
                 ..
             } => self.note_on(key, pitch, velocity),
             NoteEvent::NoteOff { key, .. } => {
+                if self.sound.legato {
+                    self.legato_stack.retain(|(k, _, _)| *k != key);
+                    if let Some(&(prev_key, prev_pitch, prev_vel)) = self.legato_stack.last()
+                        && let Some(slot) = self.legato_slot
+                        && self
+                            .voices
+                            .get(slot)
+                            .is_some_and(|v| v.envelope.is_active())
+                    {
+                        self.allocator.retarget(slot, prev_key, prev_vel);
+                        self.voices[slot].target_pitch = prev_pitch;
+                        self.voices[slot].velocity = prev_vel;
+                        self.voices[slot].lung = lung_pressure(prev_pitch) * self.sound.lung;
+                        self.shape(slot);
+                        self.desks.slur(slot, prev_pitch);
+                        return;
+                    }
+                    self.legato_slot = None;
+                }
                 for index in self.allocator.note_off(key) {
                     if let Some(voice) = self.voices.get_mut(index) {
                         voice.envelope.release();
@@ -614,6 +761,8 @@ impl SegmentRenderer for Choir {
                 }
             }
             NoteEvent::AllNotesOff { .. } | NoteEvent::AllSoundOff { .. } => {
+                self.legato_stack.clear();
+                self.legato_slot = None;
                 for index in self.allocator.release_all() {
                     if let Some(voice) = self.voices.get_mut(index) {
                         if matches!(event, NoteEvent::AllSoundOff { .. }) {
@@ -626,7 +775,15 @@ impl SegmentRenderer for Choir {
                 }
             }
             NoteEvent::PitchBend { semitones, .. } => {
-                self.bend = finite_or(semitones, 0.0).clamp(-24.0, 24.0);
+                let next = finite_or(semitones, 0.0).clamp(-24.0, 24.0);
+                if (next - self.bend).abs() > 1.0e-5 {
+                    self.bend = next;
+                    for index in 0..self.voices.len() {
+                        if self.voices[index].envelope.is_active() {
+                            self.shape(index);
+                        }
+                    }
+                }
             }
             NoteEvent::Controller { number, value, .. } => {
                 match number {
@@ -648,23 +805,51 @@ impl SegmentRenderer for Choir {
             return;
         };
         let mut right = rest.first_mut();
-        for slot in 0..self.voices.len() {
-            if !self.voices[slot].envelope.is_active() {
-                continue;
+        let active_singers = self.sound.singers.clamp(1, SINGERS);
+        let solo = active_singers == 1;
+        let glide_step = 1.0 - (-1.0 / (0.018 * self.sound.sample_rate).max(1.0)).exp();
+        let mut active_slots = [0_usize; VOICE_COUNT];
+        let mut shades = [0.0_f32; VOICE_COUNT];
+        let mut active_len = 0;
+        for slot in 0..self.voices.len().min(VOICE_COUNT) {
+            if self.voices[slot].envelope.is_active() {
+                let effort = (self.voices[slot].velocity * self.expression).clamp(0.05, 1.0);
+                active_slots[active_len] = slot;
+                shades[active_len] = (effort - 0.8) / 0.8;
+                active_len += 1;
             }
-            let frequency = pitch_to_hz(self.voices[slot].pitch + self.bend);
-            for frame in start..end {
+        }
+        for frame in start..end {
+            for idx in 0..active_len {
+                let slot = active_slots[idx];
+                let shade = shades[idx];
                 let voice = &mut self.voices[slot];
+                if (voice.target_pitch - voice.pitch).abs() > 1.0e-4 {
+                    voice.pitch += (voice.target_pitch - voice.pitch) * glide_step;
+                } else {
+                    voice.pitch = voice.target_pitch;
+                }
+                let frequency = pitch_to_hz(voice.pitch + self.bend);
                 // The envelope is the singer's breath: the folds start when the pressure is
                 // enough to set them going and stop when it is not. A fast gate still has the
                 // last word, so a killed note is silent when the de-click says it is.
                 let envelope = voice.envelope.process();
                 let lung = voice.lung * f64::from((envelope * 3.0).min(1.0));
-                let gain = envelope * voice.velocity / SINGERS as f32;
-                for (index, singer) in voice.singers.iter_mut().enumerate() {
-                    let sample = singer.next(index, frequency, lung, &self.sound) * gain;
+                let gain = envelope * voice.velocity / active_singers as f32;
+                for (index, singer) in voice.singers.iter_mut().enumerate().take(active_singers) {
+                    let sample =
+                        singer.next(index, solo, frequency, lung, shade, &self.sound) * gain;
                     if let Some(right) = right.as_deref_mut() {
-                        let pan = PAN[index] * singer.width;
+                        let pan = if solo {
+                            0.0
+                        } else {
+                            let seat = match active_singers {
+                                2 => [-0.55, 0.55, 0.0, 0.0][index],
+                                3 => [-0.75, 0.0, 0.75, 0.0][index],
+                                _ => PAN[index],
+                            };
+                            seat * singer.width
+                        };
                         first[frame] += sample * (1.0 - pan);
                         right[frame] += sample * (1.0 + pan);
                     } else {
@@ -677,13 +862,24 @@ impl SegmentRenderer for Choir {
                     self.breathe(slot);
                 }
             }
+            if self.inhale.is_sounding() {
+                let hiss = self.inhale.next_sample();
+                first[frame] += hiss;
+                if let Some(right) = right.as_deref_mut() {
+                    right[frame] += hiss;
+                }
+            }
+        }
+        for &slot in &active_slots[..active_len] {
             let voice = &self.voices[slot];
             self.allocator
                 .set_level(slot, voice.envelope.level() * voice.velocity);
             if voice.envelope.is_finished() {
+                self.voices[slot].snatching = 0;
                 self.allocator.retire(slot);
             }
         }
+        self.refresh_inhale();
         self.desks.rest((end - start) as u64);
         for frame in start..end {
             self.output_gain += (self.target_gain - self.output_gain) * self.sound.smoothing;
@@ -721,6 +917,7 @@ impl Instrument for Choir {
         self.allocator.prepare(VOICE_COUNT);
         self.desks.prepare(VOICE_COUNT);
         self.chests = vec![[Chest::default(); SINGERS]; VOICE_COUNT];
+        self.inhale.prepare(self.sound.sample_rate);
         self.reset();
     }
 
@@ -733,6 +930,7 @@ impl Instrument for Choir {
         self.output_gain = self.target_gain;
         for voice in &mut self.voices {
             voice.envelope.silence();
+            voice.snatching = 0;
             for (index, singer) in voice.singers.iter_mut().enumerate() {
                 singer.reset(
                     index,
@@ -746,6 +944,9 @@ impl Instrument for Choir {
         self.allocator.clear();
         self.desks.reset();
         self.chests.fill([Chest::default(); SINGERS]);
+        self.inhale.reset();
+        self.legato_stack.clear();
+        self.legato_slot = None;
         self.observer.reset(MotionGeometry::Tract);
     }
 

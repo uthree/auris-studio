@@ -1985,23 +1985,39 @@ fn sound_artwork(
         family
     } else {
         match id {
-            "auris.physical.piano" => SoundIcon::Piano,
-            "auris.physical.guitar" | "auris.physical.electric_guitar" | "auris.physical.harp" => {
-                SoundIcon::Guitar
-            }
+            "auris.physical.piano"
+            | "auris.physical.electric_piano"
+            | "auris.physical.harpsichord"
+            | "auris.physical.organ"
+            | "auris.synth.fm_ep" => SoundIcon::Piano,
+            "auris.physical.guitar"
+            | "auris.physical.electric_guitar"
+            | "auris.physical.harp"
+            | "auris.physical.koto"
+            | "auris.physical.sitar" => SoundIcon::Guitar,
             "auris.physical.bass"
+            | "auris.synth.modern_bass"
             | "auris.synth.boom_bass"
             | "auris.synth.kick_bass"
             | "auris.synth.sub_bass" => SoundIcon::Bass,
-            "auris.physical.violin" => SoundIcon::Strings,
-            "auris.physical.clarinet" | "auris.physical.tin_whistle" | "auris.physical.brass" => {
-                SoundIcon::Wind
-            }
+            "auris.physical.violin" | "auris.physical.erhu" => SoundIcon::Strings,
+            "auris.physical.clarinet"
+            | "auris.physical.saxophone"
+            | "auris.physical.bagpipe"
+            | "auris.physical.tin_whistle"
+            | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina"
+            | "auris.physical.brass" => SoundIcon::Wind,
             "auris.physical.mallet"
             | "auris.physical.hammered_dulcimer"
-            | "auris.physical.bell" => SoundIcon::Bell,
+            | "auris.physical.bell"
+            | "auris.physical.handpan"
+            | "auris.synth.glass_bell" => SoundIcon::Bell,
             "auris.synth.drumkit"
+            | "auris.synth.percussion"
+            | "auris.synth.botanical_kit"
             | "auris.physical.timpani"
+            | "auris.physical.taiko"
             | "auris.synth.noisedrum"
             | "auris.synth.electro_kit"
             | "auris.synth.edm_kit"

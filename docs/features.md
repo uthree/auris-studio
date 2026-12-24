@@ -918,6 +918,13 @@ so a pluck is seen closing from a saw to a sine.
 
 ### Sound effects
 
+The built-in library covers all 128 General MIDI melodic programs in bank 0.
+Orchestra Hit (55), Reverse Cymbal (119), Guitar Fret Noise (120), Breath Noise (121),
+Bird Tweet (123) and Gunshot (127) play through after a short key press. Hold a note
+for Seashore (122), Telephone Ring (124), Helicopter (125) or Applause (126).
+Each of these ten instruments has its own MIDI export number, stereo width and level.
+Numbers here start at zero.
+
 **Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
 explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
 register — under a small program that moves after the key is struck. What it makes is the
@@ -1082,8 +1089,11 @@ drawn on — in all four colour schemes, which is checked rather than eyeballed.
 
 ## Physical instruments
 
-The library includes **Physical Piano, Hammered Strings, Guitar, Electric Guitar, Bass,
-Strings, Mallet, Bell, Reeds and Whistles**, with no sample files to install. New melodic
+The library includes **Physical Piano, Electric Piano, Harpsichord, Organ, Hammered Strings, Guitar,
+Electric Guitar, Bass, Harp, Folk Plucked, Sitar & Banjo, Strings, Folk Bowed, Mallet, Handpan,
+Bell, Timpani, Melodic Percussion, Reeds, Saxophone, Folk Reed, Whistles, Bamboo Flute, Vessel
+Flute and Brass**, plus **Physical Choir, Physical Drums (Stick, Wire Brush and Orchestra modes),
+Physical Percussion and Botanical Foley Kit**, with no sample files to install. New melodic
 tracks start on Physical Piano. Each is a model of the instrument itself — a hammer's felt, a
 bow's pressure, a reed's stiffness — and its editor shows the strings, the soundboard and what
 excites them as it plays.
@@ -1168,6 +1178,8 @@ as a reverb carries the render past it.
 | `auris.fx.reverb` | Reverb | Freeverb-style comb/all-pass network |
 | `auris.fx.distortion` | Distortion | Soft clip, hard clip, wavefolder, bitcrusher |
 | `auris.fx.guitar_amp` | Guitar Amp | Eight-times oversampled saturation, tone stack, open/closed speaker coloration |
+| `auris.fx.cabinet` | Guitar Cabinet | Coupled cone breakup, open/closed box air resonance and off-axis mic placement (1x12, 2x12, 4x12, 1x10) |
+| `auris.fx.granular` | Granular Cloud | Causal octave-bandlimited grain cloud, crystal shimmer and tempo-synced micro-glitch stutter |
 | `auris.fx.limiter` | Limiter | Lookahead with 4x FIR peak detection and 0.1 dB guard band for inter-sample peaks |
 | `auris.fx.filter` | Filter | One resonant low-pass, high-pass, band-pass or notch whose cutoff glides, for automated sweeps |
 | `auris.fx.ring_mod` | Ring Modulator | Multiplies by a sine carrier: every partial becomes a pair either side of it |

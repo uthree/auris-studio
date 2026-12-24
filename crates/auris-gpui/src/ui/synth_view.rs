@@ -30,6 +30,8 @@ use gpui::{AnyElement, Context, div, prelude::*};
 pub(crate) const FM2: &str = "auris.synth.fm2";
 /// The chiptune voice.
 pub(crate) const CHIPTUNE: &str = "auris.synth.chiptune";
+/// The organs and free reeds.
+pub(crate) const ORGAN: &str = "auris.physical.organ";
 
 /// The subtractive synthesiser's patches, every one the same engine with its own defaults.
 pub(crate) const ANALOG: [&str; 10] = [
@@ -48,6 +50,21 @@ pub(crate) const ANALOG: [&str; 10] = [
 /// Whether `id` is one of the subtractive patches.
 pub(crate) fn is_analog(id: &str) -> bool {
     ANALOG.contains(&id)
+}
+
+/// The wavetable and four-operator FM hybrid synthesiser's patches.
+pub(crate) const WAVETABLE: [&str; 6] = [
+    "auris.synth.wavetable",
+    "auris.synth.future_chord",
+    "auris.synth.fm_ep",
+    "auris.synth.glass_bell",
+    "auris.synth.modern_bass",
+    "auris.synth.formant_lead",
+];
+
+/// Whether `id` is one of the wavetable hybrid patches.
+pub(crate) fn is_wavetable(id: &str) -> bool {
+    WAVETABLE.contains(&id)
 }
 
 /// The kick basses: one pitched kick formula, played from the keyboard.
@@ -243,7 +260,11 @@ const CYCLE_POINTS: usize = auris_session::MOTION_POINTS;
 
 /// Whether `id` is drawn as oscillators rather than as a body.
 pub(crate) fn is_oscillator_model(id: &str) -> bool {
-    matches!(id, FM2 | CHIPTUNE) || is_analog(id) || is_boom(id) || is_electro_kit(id)
+    matches!(id, FM2 | CHIPTUNE | ORGAN)
+        || is_analog(id)
+        || is_wavetable(id)
+        || is_boom(id)
+        || is_electro_kit(id)
 }
 
 /// The equal-tempered frequency of a MIDI pitch, A4 at 440 Hz.
@@ -342,6 +363,65 @@ pub(crate) fn analog_cycle(
         let (yr, yi) = (re * hr - im * hi, re * hi + im * hr);
         for (at, sample) in out.iter_mut().enumerate() {
             let angle = std::f32::consts::TAU * harmonic as f32 * at as f32 / length;
+            *sample += 2.0 / length * (yr * angle.cos() - yi * angle.sin());
+        }
+    }
+    let loudest = out.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    if loudest > 1e-6 {
+        out.iter_mut().for_each(|sample| *sample /= loudest);
+    }
+    out
+}
+
+/// One cycle of the wavetable/FM hybrid voice as the filter leaves it at `cutoff_ratio` times
+/// the note, for resting previews before a voice publishes its own wave.
+pub(crate) fn wavetable_cycle(
+    mode: f32,
+    position: f32,
+    fm_amount: f32,
+    fm_ratio: f32,
+    cutoff_ratio: f32,
+    resonance: f32,
+) -> Vec<f32> {
+    use std::f32::consts::{PI, TAU};
+    let pos = position.clamp(0.0, 1.0);
+    let depth = fm_amount.clamp(0.0, 1.0);
+    let ratio = fm_ratio.max(0.5);
+    let mode_idx = mode.round() as i32;
+    let naive: Vec<f32> = (0..CYCLE_POINTS)
+        .map(|i| {
+            let x = i as f32 / CYCLE_POINTS as f32;
+            let base = |phase: f32| {
+                let p = phase.rem_euclid(1.0);
+                let sine = (TAU * p).sin();
+                let bright = 2.0 * p - 1.0;
+                sine * (1.0 - pos) + bright * pos
+            };
+            match mode_idx {
+                1 => base(x * (1.0 + depth * ratio)),
+                2 => ((1.0 + 3.0 * depth) * base(x) * PI * 0.5).sin(),
+                3 | 4 => base(x + 0.5 * depth * (TAU * ratio * x).sin()),
+                _ => {
+                    let skew = 0.45 * depth * (TAU * x).sin() / TAU;
+                    base(x + skew)
+                }
+            }
+        })
+        .collect();
+    let length = CYCLE_POINTS as f32;
+    let cutoff_ratio = cutoff_ratio.max(1e-3);
+    let mut out = vec![0.0; CYCLE_POINTS];
+    for harmonic in 1..CYCLE_POINTS / 2 {
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (at, sample) in naive.iter().enumerate() {
+            let angle = TAU * harmonic as f32 * at as f32 / length;
+            re += sample * angle.cos();
+            im -= sample * angle.sin();
+        }
+        let (hr, hi) = filter_response(harmonic as f32 / cutoff_ratio, resonance);
+        let (yr, yi) = (re * hr - im * hi, re * hi + im * hr);
+        for (at, sample) in out.iter_mut().enumerate() {
+            let angle = TAU * harmonic as f32 * at as f32 / length;
             *sample += 2.0 / length * (yr * angle.cos() - yi * angle.sin());
         }
     }
@@ -522,6 +602,12 @@ impl AurisApp {
                 let ratio = param("ratio", 2.0);
                 fm_cycle(ratio, param("index", 5.0))
             }
+            ORGAN => organ_cycle(
+                param("sub_drawbars", 0.55),
+                param("foundation", 0.9),
+                param("upper_drawbars", 0.45),
+                param("mixture", 0.22),
+            ),
             id if is_boom(id) => {
                 let tone = param("tone", 3_000.0);
                 boom_cycle(param("drive", 0.0), tone / note_hz(pitch))
@@ -546,6 +632,18 @@ impl AurisApp {
                     param("resonance", 0.0),
                 )
             }
+            id if is_wavetable(id) => {
+                let cutoff = param("cutoff", 8_000.0)
+                    * (param("key_track", 0.0) * (pitch - KEY_TRACK_CENTRE) / 12.0).exp2();
+                wavetable_cycle(
+                    param("mode", 0.0),
+                    param("position", 0.0),
+                    param("fm_amount", 0.0),
+                    param("fm_ratio", 2.0),
+                    cutoff / note_hz(pitch),
+                    param("resonance", 0.0),
+                )
+            }
             _ => {
                 let waveform = param("waveform", 1.0);
                 let pulse_width = param("pulse_width", 0.5);
@@ -566,8 +664,10 @@ impl AurisApp {
         let spacing = theme.atelier.spacing;
         let content = if id == FM2 {
             self.fm_operators(track, frame, theme, cx)
-        } else if is_analog(id) {
-            self.analog_patch(track, frame, theme, cx)
+        } else if id == ORGAN {
+            self.organ_shape(track, frame, theme)
+        } else if is_analog(id) || is_wavetable(id) {
+            self.analog_patch(track, id, frame, theme, cx)
         } else if is_boom(id) {
             self.boom_patch(track, frame, theme, cx)
         } else if is_electro_kit(id) {
@@ -723,10 +823,11 @@ impl AurisApp {
             .into_any_element()
     }
 
-    /// The subtractive stack across its detune beside the filter that shapes it.
+    /// The subtractive or wavetable stack across its detune beside the filter that shapes it.
     fn analog_patch(
         &mut self,
         track: TrackId,
+        id: &str,
         frame: &MotionFrame,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -742,6 +843,11 @@ impl AurisApp {
         let width = param("width", 0.5);
         let waveform = param("waveform", 0.0);
         let pulse_width = param("pulse_width", 0.5);
+        let mode = param("mode", 0.0);
+        let position = param("position", 0.0);
+        let fm_amount = param("fm_amount", 0.0);
+        let fm_ratio = param("fm_ratio", 2.0);
+        let wavetable = is_wavetable(id);
         let cutoff = param("cutoff", 8_000.0);
         let resonance = param("resonance", 0.0);
         let key_track = param("key_track", 0.0);
@@ -769,7 +875,11 @@ impl AurisApp {
                 .collect()
         };
         let harmonics = |ratio: f32| -> Vec<(f32, f32)> {
-            let shape = analog_cycle(waveform, pulse_width, 1.0e3, 0.0);
+            let shape = if wavetable {
+                wavetable_cycle(mode, position, fm_amount, fm_ratio, 1.0e3, 0.0)
+            } else {
+                analog_cycle(waveform, pulse_width, 1.0e3, 0.0)
+            };
             cycle_harmonics(&shape, HIGHEST_HARMONIC)
                 .into_iter()
                 .enumerate()
@@ -1309,6 +1419,124 @@ impl AurisApp {
             )
             .into_any_element()
     }
+
+    /// The organ or free-reed voice's cycle and its harmonic registration.
+    fn organ_shape(&mut self, track: TrackId, frame: &MotionFrame, theme: &Theme) -> AnyElement {
+        let tokens = &theme.atelier;
+        let spacing = tokens.spacing;
+        let live = loudest_voice(frame);
+        let resting = self.oscillator_resting_cycle(track, ORGAN);
+        let color = live.map_or(tokens.colors.series[0], |voice| {
+            voice_color(theme, voice.pitch)
+        });
+        let cycle: Vec<f32> = match live {
+            Some(voice) => {
+                let peak = voice.points.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+                if peak > 1e-6 {
+                    voice.points.iter().map(|s| s / peak).collect()
+                } else {
+                    resting.clone()
+                }
+            }
+            None => resting.clone(),
+        };
+        let last = cycle.last().copied().unwrap_or_default();
+        let shape: Vec<(f32, f32)> = cycle
+            .iter()
+            .enumerate()
+            .map(|(i, sample)| (i as f32 / CYCLE_POINTS as f32, *sample))
+            .chain(std::iter::once((1.0, last)))
+            .collect();
+        let harmonics: Vec<f32> = match live {
+            Some(voice) if voice.modes.iter().any(|mode| *mode > 0.0) => voice.modes.to_vec(),
+            _ => cycle_harmonics(&resting, MOTION_MODES_SHOWN),
+        };
+        let well = |chart: LinePlot| {
+            div()
+                .h(gpui::rems(8.))
+                .rounded(tokens.shape.radius_sm)
+                .bg(tokens.colors.sunken)
+                .overflow_hidden()
+                .p(spacing.xs)
+                .child(chart)
+        };
+        let cycle_well = well(
+            LinePlot::new()
+                .x_range(0., 1.)
+                .y_range(-1., 1.)
+                .series(Series::line(shape).color(color)),
+        );
+        let harmonics_well = well(
+            LinePlot::new()
+                .x_range(0., MOTION_MODES_SHOWN as f32 + 1.0)
+                .y_range(0., 1.)
+                .series(
+                    Series::stems(
+                        harmonics
+                            .iter()
+                            .enumerate()
+                            .map(|(n, value)| (n as f32 + 1., *value))
+                            .collect(),
+                    )
+                    .color(color),
+                ),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(spacing.md)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_wrap()
+                    .gap(spacing.lg)
+                    .child(plot_column(
+                        theme,
+                        SectionHeader::new(self.t(Key::SynthCycle))
+                            .description(self.t(Key::SynthCycleHint)),
+                        cycle_well,
+                        None,
+                    ))
+                    .child(plot_column(
+                        theme,
+                        SectionHeader::new(self.t(Key::SynthHarmonics))
+                            .description(self.t(Key::SynthHarmonicsHint)),
+                        harmonics_well,
+                        None,
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+/// One cycle of the organ's four drawbar/rank groups, normalized to unit peak for resting
+/// display.
+pub(crate) fn organ_cycle(sub: f32, foundation: f32, upper: f32, mixture: f32) -> Vec<f32> {
+    use std::f32::consts::TAU;
+    let weights = [
+        (1.0, foundation + 0.5 * sub),
+        (2.0, 0.7 * foundation),
+        (3.0, 0.7 * upper + 0.35 * sub),
+        (4.0, 0.8 * upper),
+        (5.0, 0.55 * mixture),
+        (6.0, 0.65 * mixture),
+        (8.0, 0.75 * mixture),
+    ];
+    let mut cycle: Vec<f32> = (0..CYCLE_POINTS)
+        .map(|i| {
+            let x = i as f32 / CYCLE_POINTS as f32;
+            weights
+                .iter()
+                .map(|(h, gain)| gain * (TAU * h * x).sin())
+                .sum()
+        })
+        .collect();
+    let loudest = cycle.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+    if loudest > 1e-6 {
+        cycle.iter_mut().for_each(|sample| *sample /= loudest);
+    }
+    cycle
 }
 
 /// The chiptune parameter's index for the square, the one shape with a duty cycle.

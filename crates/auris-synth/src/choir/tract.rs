@@ -88,13 +88,40 @@ impl Delay {
 
     fn read(&self, delay: f32) -> f32 {
         let whole = delay as usize;
-        let index = (self.write + DELAY_CAPACITY - whole) % DELAY_CAPACITY;
-        let older = (index + DELAY_CAPACITY - 1) % DELAY_CAPACITY;
-        self.samples[index] + (self.samples[older] - self.samples[index]) * delay.fract()
+        let frac = delay - whole as f32;
+        let at = |back: usize| {
+            self.samples[(self.write + DELAY_CAPACITY - back % DELAY_CAPACITY) % DELAY_CAPACITY]
+        };
+        let y1 = at(whole);
+        let y2 = at(whole + 1);
+        let linear = y1 + (y2 - y1) * frac;
+        // `read` runs before `push`, so `at(1)` is the newest sample in the ring and `at(0)` is
+        // `DELAY_CAPACITY` samples old; `whole - 1` is therefore causal only once `whole >= 2`.
+        // At `delay = 2.0`, linear (`whole = 1, frac -> 1`) and cubic (`whole = 2, frac = 0`)
+        // meet continuously at `at(2)`.
+        if whole < 2 {
+            return linear;
+        }
+        let y0 = at(whole - 1);
+        let y3 = at(whole + 2);
+        let c0 = -frac * (frac - 1.0) * (frac - 2.0) * (1.0 / 6.0);
+        let c1 = (frac + 1.0) * (frac - 1.0) * (frac - 2.0) * 0.5;
+        let c2 = -(frac + 1.0) * frac * (frac - 2.0) * 0.5;
+        let c3 = (frac + 1.0) * frac * (frac - 1.0) * (1.0 / 6.0);
+        // Bound the cubic estimate within the four stencilled samples without `f32::clamp`, which
+        // panics if an upstream caller feeds non-finite state.
+        let low = y0.min(y1).min(y2).min(y3);
+        let high = y0.max(y1).max(y2).max(y3);
+        let raw = c0 * y0 + c1 * y1 + c2 * y2 + c3 * y3;
+        if !raw.is_finite() || !low.is_finite() || !high.is_finite() {
+            0.0
+        } else {
+            raw.max(low).min(high)
+        }
     }
 
     fn push(&mut self, value: f32) {
-        self.samples[self.write] = value;
+        self.samples[self.write] = if value.is_finite() { value } else { 0.0 };
         self.write = (self.write + 1) % DELAY_CAPACITY;
     }
 
@@ -191,9 +218,11 @@ impl Tract {
         let normalization =
             output_gains[first] + (output_gains[first + 1] - output_gains[first]) * blend;
         self.target_output_gain = areas[SECTIONS - 1] * normalization;
-        self.target_delay = ((length - EPILARYNX_LENGTH) * sample_rate
+        let epilarynx = EPILARYNX_LENGTH * (length / FORMANT_LENGTH).clamp(0.68, 1.2);
+        self.epilarynx_delay = (epilarynx * sample_rate / SPEED_OF_SOUND).max(1.0);
+        self.target_delay = ((length - epilarynx) * sample_rate
             / (SPEED_OF_SOUND * SECTIONS as f32))
-            .clamp(1.0, (DELAY_CAPACITY - 2) as f32);
+            .clamp(1.0, (DELAY_CAPACITY - 4) as f32);
     }
 
     pub(super) fn reset(&mut self) {
@@ -244,7 +273,12 @@ impl Tract {
     pub(super) fn next(&mut self, glottal: f32) -> f32 {
         self.delay += (self.target_delay - self.delay) * self.smoothing;
         self.glottal_area += (self.target_glottal_area - self.glottal_area) * self.smoothing;
-        self.output_gain += (self.target_output_gain - self.output_gain) * self.smoothing;
+        let gain_step = if self.target_output_gain > self.output_gain {
+            self.smoothing * 0.35
+        } else {
+            self.smoothing
+        };
+        self.output_gain += (self.target_output_gain - self.output_gain) * gain_step;
         let right: [f32; SECTIONS] = std::array::from_fn(|i| self.forward[i].read(self.delay));
         let left: [f32; SECTIONS] = std::array::from_fn(|i| self.backward[i].read(self.delay));
         let rising = self.epilarynx_forward.read(self.epilarynx_delay);

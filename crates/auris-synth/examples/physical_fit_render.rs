@@ -10,7 +10,9 @@ use std::{
 };
 
 use auris_core::{AudioBuffer, Effect, Instrument, NoteEvent, PrepareContext, ProcessContext};
-use auris_synth::{Chiptune, Choir, DrumKit, Fm2, Model, NoiseDrum, Physical, Vocal};
+use auris_synth::{
+    AuxPercussion, Chiptune, Choir, DrumKit, Fm2, Model, NoiseDrum, Organ, Physical, Vocal,
+};
 use serde::Deserialize;
 
 const RATE: u32 = 24_000;
@@ -362,7 +364,9 @@ fn instrument(name: &str) -> Result<Box<dyn Instrument>, Box<dyn Error>> {
         "vocal" => return Ok(Box::new(Vocal::new())),
         "noisedrum" => return Ok(Box::new(NoiseDrum::new())),
         "choir" => return Ok(Box::new(Choir::new())),
+        "organ" => return Ok(Box::new(Organ::new())),
         "drums" => return Ok(Box::new(DrumKit::new())),
+        "percussion" => return Ok(Box::new(AuxPercussion::new())),
         // A physical instrument goes by the last part of its plugin id.
         name => Model::ALL
             .into_iter()
@@ -374,38 +378,32 @@ fn instrument(name: &str) -> Result<Box<dyn Instrument>, Box<dyn Error>> {
 
 fn main() -> Result<(), Box<dyn Error>> {
     if std::env::args().nth(1).as_deref() == Some("--describe") {
-        let models: BTreeMap<_, _> = [
-            "piano",
-            "guitar",
-            "electric_guitar",
-            "violin",
-            "bass",
-            "bell",
-            "mallet",
-            "clarinet",
-            "hammered_dulcimer",
-            "tin_whistle",
-            "brass",
-            "harp",
-            "timpani",
+        let mut names: Vec<&str> = Model::ALL
+            .iter()
+            .filter_map(|model| model.id().rsplit('.').next())
+            .collect();
+        names.extend([
+            "organ",
             "drums",
+            "percussion",
             "choir",
             "chiptune",
             "fm2",
             "vocal",
             "noisedrum",
-        ]
-        .into_iter()
-        .map(|name| -> Result<_, Box<dyn Error>> {
-            let instrument = instrument(name)?;
-            let parameters: BTreeMap<_, _> = instrument
-                .parameters()
-                .iter()
-                .map(|p| (p.key.clone(), instrument.param(p.id)))
-                .collect();
-            Ok((name, parameters))
-        })
-        .collect::<Result<_, _>>()?;
+        ]);
+        let models: BTreeMap<_, _> = names
+            .into_iter()
+            .map(|name| -> Result<_, Box<dyn Error>> {
+                let instrument = instrument(name)?;
+                let parameters: BTreeMap<_, _> = instrument
+                    .parameters()
+                    .iter()
+                    .map(|p| (p.key.clone(), instrument.param(p.id)))
+                    .collect();
+                Ok((name, parameters))
+            })
+            .collect::<Result<_, _>>()?;
         let description = serde_json::to_value(&models)?;
         println!("{}", serde_json::to_string(&description)?);
         return Ok(());

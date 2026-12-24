@@ -208,8 +208,11 @@ mod tests {
                 Model::Piano
                 | Model::HammeredDulcimer
                 | Model::Mallet
+                | Model::ElectricPiano
                 | Model::Bell
-                | Model::Timpani => {
+                | Model::Handpan
+                | Model::Timpani
+                | Model::Taiko => {
                     assert!(
                         low == 0.0 && (0.05..1.5).contains(&high),
                         "{model:?}: {low}..{high}"
@@ -218,7 +221,7 @@ mod tests {
                 // A string under a bow moves at the bow's speed while it is gripped, and
                 // flies back several times faster when it lets go. As the bow slows at the end
                 // of a note the string is still going at the speed of a moment before.
-                Model::Violin => {
+                Model::Violin | Model::Erhu => {
                     assert!(
                         (0.8..2.5).contains(&high),
                         "gripped at {high} of the bow's speed"
@@ -226,7 +229,7 @@ mod tests {
                     assert!(low < -3.0, "flies back at {low}");
                 }
                 // A reed stands open at rest and is drawn most of the way shut each period.
-                Model::Clarinet => {
+                Model::Clarinet | Model::Saxophone | Model::Bagpipe => {
                     assert!(high > 0.7 && high <= 2.0 && low == 0.0, "{low}..{high}");
                 }
                 // Lips are pushed apart by the breath and swing back to touching once a
@@ -234,6 +237,17 @@ mod tests {
                 Model::Brass => assert!(low == 0.0 && high > 0.05, "{low}..{high}"),
                 // A jet swings to both sides of the edge.
                 Model::TinWhistle => assert!(low < -0.3 && high > 0.2, "{low}..{high}"),
+                // So does this one, but its edge stands well to one side of the jet.
+                Model::Shakuhachi => assert!(low < -0.3 && high > 0.1, "{low}..{high}"),
+                // A vessel's jet crosses it once a period as a pipe's does.
+                Model::Ocarina => assert!(low < -0.3 && high > 0.1, "{low}..{high}"),
+                // The pick's push on the string, a quill's, or the ridge's: none can pull.
+                Model::Koto | Model::Sitar | Model::Harpsichord => {
+                    assert!(
+                        low == 0.0 && (0.05..1.6).contains(&high),
+                        "{model:?}: {low}..{high}"
+                    );
+                }
                 // A finger lets go and is gone.
                 Model::Guitar | Model::ElectricGuitar | Model::Bass | Model::Harp => {
                     assert_eq!((low, high), (0.0, 0.0), "{model:?}");
@@ -244,7 +258,11 @@ mod tests {
                 | Model::HammeredDulcimer
                 | Model::Guitar
                 | Model::Harp
-                | Model::Violin => {
+                | Model::Koto
+                | Model::Sitar
+                | Model::Harpsichord
+                | Model::Violin
+                | Model::Erhu => {
                     assert!(
                         (0.002..0.1).contains(&body),
                         "{model:?}: its body swings {body}"
@@ -257,8 +275,15 @@ mod tests {
     }
 
     #[test]
-    fn the_reeds_and_whistles_publish_their_bores_with_a_node_at_the_open_end() {
-        for model in [Model::Clarinet, Model::TinWhistle] {
+    fn the_reeds_whistles_and_vessels_publish_their_bores_with_a_node_at_the_open_end() {
+        for model in [
+            Model::Clarinet,
+            Model::Saxophone,
+            Model::Bagpipe,
+            Model::TinWhistle,
+            Model::Shakuhachi,
+            Model::Ocarina,
+        ] {
             // A standing wave passes through nothing twice a period, and a picture taken
             // then says little: the one with the most in it of a few taken in a row.
             let mut rig = Rig::new(Box::new(Physical::new(model)), 48_000.0, 256, 2);

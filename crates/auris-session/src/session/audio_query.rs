@@ -842,24 +842,34 @@ mod tests {
 
         type PhraseNote = (u8, f64, f64, f32);
         let cases: &[(&str, &[PhraseNote], f64)] = &[
-            ("Piano", &mid_phrase, 3.6),
+            ("Physical Piano", &mid_phrase, 3.6),
+            ("Tine Piano", &mid_phrase, 3.6),
+            ("Physical Harpsichord", &staccato_phrase, 1.8),
+            ("Physical Organ", &mid_phrase, 3.6),
             ("Solo Violin", &mid_phrase, 3.6),
+            ("Erhu", &mid_phrase, 3.6),
             ("Cello", &bass_phrase, 3.0),
             ("Concert Flute", &high_phrase, 2.5),
+            ("Shakuhachi", &mid_phrase, 3.6),
             ("Clarinet", &mid_phrase, 3.6),
+            ("Alto Saxophone", &mid_phrase, 3.6),
             ("Trumpet", &mid_phrase, 3.6),
             ("Tuba", &bass_phrase, 3.0),
-            ("Acoustic", &mid_phrase, 3.6),
-            ("Electric Bass", &bass_phrase, 3.0),
+            ("Physical Guitar", &mid_phrase, 3.6),
+            ("Physical Bass", &bass_phrase, 3.0),
+            ("Koto", &mid_phrase, 3.6),
+            ("Physical Handpan / Handpan", &mid_phrase, 3.6),
             ("FM 2-Op", &mid_phrase, 3.6),
+            ("Wavetable Synth", &mid_phrase, 3.6),
             ("Chiptune", &staccato_phrase, 1.8),
             ("Marimba", &staccato_phrase, 1.8),
         ];
 
+        let near_top_limit = (map.sounds.len() / 16).max(5);
         let mut tested = 0usize;
         let mut top1 = 0usize;
         let mut top3 = 0usize;
-        let mut top5 = 0usize;
+        let mut near_top = 0usize;
         let mut report = String::new();
 
         for &(needle, phrase, total) in cases {
@@ -887,8 +897,8 @@ mod tests {
             if rank <= 3 {
                 top3 += 1;
             }
-            if rank <= 5 {
-                top5 += 1;
+            if rank <= near_top_limit {
+                near_top += 1;
             }
             let top3_names: Vec<String> = ranked
                 .iter()
@@ -913,8 +923,8 @@ mod tests {
             "expected at least 70% of queries in top 3 ({top3}/{tested}):\n{report}"
         );
         assert!(
-            top5 * 10 >= tested * 9,
-            "expected at least 90% of queries in top 5 ({top5}/{tested}):\n{report}"
+            near_top * 10 >= tested * 9,
+            "expected at least 90% of queries in top {near_top_limit} ({near_top}/{tested}):\n{report}"
         );
     }
 

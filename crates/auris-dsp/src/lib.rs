@@ -65,6 +65,7 @@ pub mod eq;
 pub mod filter;
 pub mod gain;
 pub mod gate;
+pub mod granular;
 pub mod guitar_amp;
 pub mod limiter;
 pub mod loudness;
@@ -99,6 +100,7 @@ pub use eq::{
 pub use filter::Filter;
 pub use gain::GainPan;
 pub use gate::Gate;
+pub use granular::{GranularCloud, GranularMode};
 pub use guitar_amp::GuitarAmp;
 pub use limiter::Limiter;
 pub use loudness::{LoudnessMeter, integrated_lufs, k_weighting, loudness_quantile};

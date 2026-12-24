@@ -60,7 +60,9 @@ use super::body::{self, Radiator, seeded};
 use super::calibration::dial;
 use super::dials;
 use super::waveguide::{Decimator, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
-use super::{Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz, touch_position};
+use super::{
+    Declick, Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz, touch_position,
+};
 use crate::ParamBank;
 use crate::players::Players;
 
@@ -105,8 +107,8 @@ const DESK_FORMANTS: [((f32, f32), (f32, f32)); PLAYERS] = [
 const DESK_SCALE: [f32; 4] = [1.0, 0.72, 0.42, 0.24];
 /// Friction of rosin at rest and in a fast slide, and the sliding speed at which it has fallen
 /// half-way from one to the other.
-const GRIP: f32 = 0.8;
-const SLIDE: f32 = 0.3;
+pub(super) const GRIP: f32 = 0.8;
+pub(super) const SLIDE: f32 = 0.3;
 const KNEE: f32 = 0.05;
 /// The lightest and the heaviest bow the pressure control asks for, as shares of the most a
 /// string takes at the bow's speed and place. Measured on this string: under the first it
@@ -467,7 +469,7 @@ struct Settings {
 /// `GRIP * force`. Sliding, it is where the friction curve — falling from `GRIP` toward `SLIDE`
 /// as the slide quickens — meets the string, which is the root of a quadratic. Between the two
 /// thresholds both are possible, and the string goes on doing whichever it was.
-fn friction(wanted: f32, force: f32, stuck: &mut bool, rough: f32) -> f32 {
+pub(super) fn friction(wanted: f32, force: f32, stuck: &mut bool, rough: f32) -> f32 {
     if force <= 0.0 {
         *stuck = false;
         return 0.0;
@@ -812,7 +814,7 @@ impl Player {
 /// First-order allpasses in a row: they hold the low frequencies back more than the high ones,
 /// and change no frequency's level.
 #[derive(Clone, Debug)]
-struct Spread {
+pub(super) struct Spread {
     states: [f32; SPREAD_STAGES],
     stages: usize,
     coefficient: f32,
@@ -830,7 +832,7 @@ impl Default for Spread {
 
 impl Spread {
     /// Spreads a note at `hz` over its share of the period, at `rate`.
-    fn reset(&mut self, hz: f32, rate: f32) {
+    pub(super) fn reset(&mut self, hz: f32, rate: f32) {
         // A stage that holds the lowest frequencies back `d` samples has the coefficient
         // (1 - d) / (1 + d).
         let delay = SPREAD_STAGE * rate;
@@ -840,7 +842,7 @@ impl Spread {
     }
 
     #[inline]
-    fn next(&mut self, mut sample: f32) -> f32 {
+    pub(super) fn next(&mut self, mut sample: f32) -> f32 {
         let a = self.coefficient;
         for state in self.states.iter_mut().take(self.stages) {
             let out = a * sample + *state;
@@ -900,6 +902,11 @@ struct Voice {
     held: bool,
     pan: f32,
     pan_now: f32,
+    declick_mid: Declick,
+    declick_side: Declick,
+    declick_body: usize,
+    last_mid: f32,
+    last_side: f32,
     mute: Mute,
     bow: Bow,
     /// Control ticks since the note began.
@@ -936,6 +943,11 @@ impl Default for Voice {
             held: false,
             pan: 0.0,
             pan_now: 0.0,
+            declick_mid: Declick::default(),
+            declick_side: Declick::default(),
+            declick_body: 0,
+            last_mid: 0.0,
+            last_side: 0.0,
             mute: Mute::default(),
             bow: Bow::default(),
             age: 0,
@@ -1178,7 +1190,11 @@ impl Bowed {
         voice.evening += 0.2 * (voice.evened - voice.evening);
         let vel_speed = 0.18 + 0.87 * voice.velocity.powf(1.65);
         let speed = if voice.held && !plucked {
-            (0.05 + 0.55 * settings.speed) * vel_speed * attack_shape * expression * voice.evening
+            (0.05 + 0.55 * settings.speed)
+                * vel_speed
+                * attack_shape
+                * expression.sqrt()
+                * voice.evening
         } else {
             0.0
         };
@@ -1208,11 +1224,16 @@ impl Bowed {
         let release = voice
             .damped_release
             .map_or(settings.release, |damped| settings.release.min(damped));
-        let ring = if voice.held {
+        let stopped_damping = if plucked {
+            0.65 + 0.35 * stopped(voice.body, fundamental)
+        } else {
+            1.0
+        };
+        let ring = (if voice.held {
             RING_PERIODS
         } else {
             release.max(0.01) * fundamental
-        };
+        }) * stopped_damping;
         // A string nobody is bowing turns freely, and each of its partials feels the whole of
         // the filter's delay at its own frequency.
         let filter_share = if plucked { 1.0 } else { FILTER_SHARE };
@@ -1289,9 +1310,18 @@ impl Bowed {
         for player in voice.players.iter_mut().take(voice.count) {
             if tremolo {
                 player.tremolo = (player.tremolo + player.tremolo_rate / ticks_per_second).fract();
-                player.stroke = if player.tremolo < 0.5 { 1.0 } else { -1.0 };
+                let next_stroke = if player.tremolo < 0.5 { 1.0 } else { -1.0 };
+                if !start && next_stroke != player.stroke {
+                    player.stroke = next_stroke;
+                    player.turning = TREMOLO_TURN.min(0.45 * turn);
+                } else {
+                    player.stroke = next_stroke;
+                }
             } else if changes && held && !plucked && !start {
                 player.draw(tick, hair, TURN_LONG * turn, lean);
+            }
+            if tremolo {
+                player.turning = (player.turning - tick).max(0.0);
             }
             // The bow's speed sways through the stroke, and the hand's weight goes with it; the less
             // so the harder a player is pushing toward the bridge, where the string holds least.
@@ -1490,6 +1520,11 @@ impl Engine for Bowed {
             }
             voice.sounding = false;
             voice.held = false;
+            voice.declick_mid = Declick::default();
+            voice.declick_side = Declick::default();
+            voice.declick_body = 0;
+            voice.last_mid = 0.0;
+            voice.last_side = 0.0;
             voice.mute.open();
             voice.agility = 0.0;
             voice.damped_release = None;
@@ -1625,6 +1660,24 @@ impl Engine for Bowed {
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
+        if note.stolen && voice.sounding {
+            voice.declick_mid = Declick::from(voice.last_mid, rate);
+            voice.declick_side = Declick::from(voice.last_side, rate);
+            voice.declick_body = voice.body.min(3);
+        } else {
+            voice.declick_mid = Declick::default();
+            voice.declick_side = Declick::default();
+            voice.declick_body = body.min(3);
+        }
+        voice.last_mid = 0.0;
+        voice.last_side = 0.0;
+        // An auto-seated section places high and low desks across the stage; an explicitly chosen
+        // solo instrument stays near centre rather than walking across the stage with pitch.
+        let pan = if settings.instrument == 0 {
+            note.pan
+        } else {
+            note.pan * 0.15
+        };
         voice.key = key;
         voice.technique = technique;
         voice.evened = evened;
@@ -1636,8 +1689,8 @@ impl Engine for Bowed {
         voice.count = settings.players;
         voice.sounding = true;
         voice.held = true;
-        voice.pan = note.pan;
-        voice.pan_now = note.pan * width;
+        voice.pan = pan;
+        voice.pan_now = pan * width;
         voice.mute.open();
         voice.age = 0;
         voice.slur_age = 0;
@@ -1872,8 +1925,9 @@ impl Engine for Bowed {
                 DRIVE * (drawn / 0.09).sqrt()
             } / (voice.count as f32).sqrt();
             let bow = voice.bow;
-            used[voice.body] = true;
-            let [bus_mid, bus_side] = &mut buses[voice.body];
+            let body_slot = voice.body.min(3);
+            let prev_slot = voice.declick_body.min(3);
+            used[body_slot] = true;
             for frame in 0..frames {
                 let mut subs = [[0.0_f32; 2]; 4];
                 for sub in subs.iter_mut().take(voice.oversampling) {
@@ -1905,8 +1959,17 @@ impl Engine for Bowed {
                 let seated = voice.spreads[1].next(voice.blockers[1].next(seated)) * gate;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.level = voice.level.max(centre.abs());
-                bus_mid[frame] += centre;
-                bus_side[frame] += centre * voice.pan_now + seated * width;
+                let side_sample = centre * voice.pan_now + seated * width;
+                voice.last_mid = centre;
+                voice.last_side = side_sample;
+                buses[body_slot][0][frame] += centre;
+                buses[body_slot][1][frame] += side_sample;
+                let (fade_mid, fade_side) = (voice.declick_mid.next(), voice.declick_side.next());
+                if fade_mid != 0.0 || fade_side != 0.0 {
+                    used[prev_slot] = true;
+                    buses[prev_slot][0][frame] += fade_mid;
+                    buses[prev_slot][1][frame] += fade_side;
+                }
             }
         }
         for ((body, bus), used) in self.bodies.iter_mut().zip(buses.iter_mut()).zip(used) {

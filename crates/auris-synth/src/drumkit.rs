@@ -1,5 +1,7 @@
 //! A complete synthesized kit in one instrument and one voice pool.
 
+use std::borrow::Cow;
+
 use auris_core::motion::{
     MOTION_VOICES, MotionCapture, MotionFrame, MotionGeometry, TOUCH_CONTROLLER,
 };
@@ -19,9 +21,11 @@ mod acoustics;
 mod calibration;
 mod lines;
 mod model;
+mod style;
 use acoustics::{Acoustics, BAND_HZ};
 use lines::{Lines, Rng};
 use model::{Projection, Resonators};
+use style::{Body, KitStyle, Sweep, Texture, Voicing};
 
 const BANDS: usize = BAND_HZ.len();
 
@@ -42,6 +46,19 @@ const P_SNARE_TUNE: u32 = 10;
 const P_SNARE_WIRES: u32 = 11;
 const P_ROOM: u32 = 12;
 const P_DRIVE: u32 = 13;
+const P_TOM_TUNE: u32 = 14;
+const P_TOM_DECAY: u32 = 15;
+const P_KIT_MODE: u32 = 16;
+
+/// The choices of `kit_mode`, in [`KitStyle`]'s order.
+const KIT_STYLES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Stick"),
+    Cow::Borrowed("Brush"),
+    Cow::Borrowed("Orchestra"),
+];
+
+/// MIDI Foot Controller (CC 4): continuous hi-hat pedal closure (`0.0` = open, `1.0` = closed).
+const CC_HAT_PEDAL: u8 = 4;
 
 /// Seconds above which a band's second decay represents room/ring rather than a stick transient.
 const ROOM_SECOND_T30_MIN: f32 = 0.15;
@@ -291,10 +308,24 @@ struct Hit {
     contact: f32,
     /// Stereo placement from drummer/overhead perspective (-1 left .. +1 right).
     pan: f32,
+    /// What the key's style made of it, beyond its bands.
+    voicing: Voicing,
+    /// How far a contact that takes time has arrived, from zero to one, and its advance per
+    /// frame. A stick has no advance: it is on the head at once and never enters this.
+    onset: f32,
+    onset_step: f32,
+    /// A brush drawn across the head, where the key is one.
+    sweep: Sweep,
 }
 
 impl Hit {
-    fn prepared(pad: Pad, pitch: u8, sample_rate: f32, projection: &Projection) -> Self {
+    fn prepared(
+        style: KitStyle,
+        pad: Pad,
+        pitch: u8,
+        sample_rate: f32,
+        projection: &Projection,
+    ) -> Self {
         let mut profile = pad.profile();
         if pad == Pad::Tom {
             profile.tone = tom_tone(pitch);
@@ -302,8 +333,14 @@ impl Hit {
             profile.glide *= (0.5 - tom_register(pitch)).exp2();
         }
         let mut bands = pad.acoustics(pitch);
-        Self::voice_alternate(pitch, &mut profile, &mut bands);
-        Self::from_profile(pad, pitch, sample_rate, projection, profile, bands)
+        let voicing = style.voice(pad, pitch, &mut profile, &mut bands);
+        Self::from_profile(pad, pitch, sample_rate, projection, profile, bands, voicing)
+    }
+
+    /// Whether the hit takes the path only a brush or a mallet needs: a contact that arrives
+    /// over milliseconds, a sweep, or a level of its own in its kit. Never true of a stick.
+    fn is_styled(&self) -> bool {
+        self.onset_step > 0.0 || self.sweep.is_prepared() || self.voicing.trim != 1.0
     }
 
     // Calibrated against Salamander, VCSL claps and Fischer 808 hits. See drum_variants.py.
@@ -408,6 +445,7 @@ impl Hit {
         projection: &Projection,
         profile: Profile,
         bands: Acoustics,
+        voicing: Voicing,
     ) -> Self {
         let mut amplitude = Adsr::new();
         amplitude.set_sample_rate(sample_rate);
@@ -442,35 +480,40 @@ impl Hit {
             &bands.lines,
             &line_power,
             bands.line_spread_db,
+            voicing.split_hz,
             |hz| t30_at(&bands.t30, hz),
-            (pad as u32 + 1).wrapping_mul(0x9e37_79b9),
+            (pad as u32 + 1).wrapping_mul(0x9e37_79b9) ^ voicing.line_seed,
         );
+        let mode_t30 = |hz| t30_at(&bands.t30, hz);
+        let mode_second = |hz| {
+            let (below, _) = band_position(hz);
+            // Between a band with a second decay and one without, the one that has it.
+            let db = if bands.second_db[below] <= NO_SECOND_DB {
+                bands.second_db[below + 1]
+            } else if bands.second_db[below + 1] <= NO_SECOND_DB {
+                bands.second_db[below]
+            } else {
+                db_at(&bands.second_db, hz)
+            };
+            (t30_at(&bands.second_t30, hz), second_gain(db))
+        };
         Self {
             pad,
             pitch,
             profile,
             amplitude,
-            resonators: if pitch == 40 {
-                Resonators::electronic_snare(sample_rate, profile.tone)
-            } else {
-                Resonators::prepared(
+            resonators: match voicing.body {
+                Body::Circuits => Resonators::electronic_snare(sample_rate, profile.tone),
+                Body::Kettle => {
+                    Resonators::kettle(projection, sample_rate, profile.tone, mode_t30, mode_second)
+                }
+                Body::Modes => Resonators::prepared(
                     projection,
                     sample_rate,
                     profile.tone,
-                    |hz| t30_at(&bands.t30, hz),
-                    |hz| {
-                        let (below, _) = band_position(hz);
-                        // Between a band with a second decay and one without, the one that has it.
-                        let db = if bands.second_db[below] <= NO_SECOND_DB {
-                            bands.second_db[below + 1]
-                        } else if bands.second_db[below + 1] <= NO_SECOND_DB {
-                            bands.second_db[below]
-                        } else {
-                            db_at(&bands.second_db, hz)
-                        };
-                        (t30_at(&bands.second_t30, hz), second_gain(db))
-                    },
-                )
+                    mode_t30,
+                    mode_second,
+                ),
             },
             shell: Biquad::new(BiquadCoefficients::bandpass(
                 sample_rate as f64,
@@ -537,13 +580,21 @@ impl Hit {
                 Biquad::new(BiquadCoefficients::bandpass(
                     f64::from(sample_rate),
                     bands.stick_hz.min(sample_rate * 0.4),
-                    STICK_Q,
+                    voicing.burst_q,
                 ))
             }),
+            voicing,
+            onset: 1.0,
+            onset_step: 0.0,
+            sweep: if voicing.sweep {
+                Sweep::prepared(sample_rate, profile.tone)
+            } else {
+                Sweep::none()
+            },
         }
     }
 
-    /// Mean level of the diffuse field, for the motion display.
+    ///Mean level of the diffuse field, for the motion display.
     fn field_energy(&self) -> f32 {
         self.field_level
             .iter()
@@ -551,6 +602,19 @@ impl Hit {
             .map(|(level, bloom)| level * (1.0 - bloom))
             .sum::<f32>()
             / BANDS as f32
+    }
+
+    /// Absorbs part of an already ringing plate's energy continuously when the stick strikes the
+    /// same cymbal again or the foot closes the hi-hat pedal, preventing wash buildup without clicks.
+    fn absorb_contact(&mut self, extra_exponent: f32, extra_t30: f32, rate: f32) {
+        let power = 1.0 + extra_exponent.max(0.0);
+        for band in 0..BANDS {
+            self.field_loss[band] = self.field_loss[band].powf(power);
+            self.second_loss[band] = self.second_loss[band].powf(power);
+        }
+        self.tail_loss = self.tail_loss.powf(power);
+        self.lines.dampen(extra_exponent);
+        self.resonators.dampen(extra_t30, rate);
     }
 
     fn next_stereo(&mut self) -> (f32, f32) {
@@ -570,9 +634,10 @@ impl Hit {
         let noise = (self.noise_state >> 8) as f32 / 8_388_608.0 - 1.0;
         // Head motion drives intermittent wire contact. Keep a diffuse floor
         // so the wires ring freely once the head has settled.
-        let noise = match self.pitch {
-            38 => noise * (0.78 + 0.68 * (body.abs() * self.velocity * 2.5).min(1.0)),
-            39 => {
+        let free = noise;
+        let noise = match self.voicing.texture {
+            Texture::Wires => noise * (0.78 + 0.68 * (body.abs() * self.velocity * 2.5).min(1.0)),
+            Texture::Clap => {
                 // Staggered palm contacts followed by a diffuse room tail.
                 let ms = self.clap_time;
                 self.clap_time += self.clap_step;
@@ -584,8 +649,11 @@ impl Hit {
                         + 0.82 * pulse(27.0)
                         + 3.1 * pulse(52.0))
             }
-            _ => noise,
+            Texture::Plain => noise,
         };
+        let styled = self.is_styled();
+        // The contact itself, where it is heard apart from the vibration it starts.
+        let mut contact = 0.0;
         let mut field = 0.0;
         let mut width_field = 0.0;
         let metal = self.pad.is_metal();
@@ -621,7 +689,12 @@ impl Hit {
             };
             // Kept running after the window so the filter rings down rather than stops.
             let burst = self.stick[0].process_sample(noise * self.stick_gain * window);
-            field += self.stick[1].process_sample(burst);
+            let burst = self.stick[1].process_sample(burst);
+            if styled {
+                contact = burst;
+            } else {
+                field += burst;
+            }
             self.stick_clock = self.stick_clock.saturating_add(1);
         }
         if !self.lines.is_empty() {
@@ -630,12 +703,22 @@ impl Hit {
         }
         self.tail *= self.tail_loss;
         // Once: a ramp restarted every sample shrinks geometrically and never reaches zero.
-        if self.tail < SILENCE_LEVEL && !self.amplitude.is_releasing() {
+        // A stroke still crossing the head is not over, however short the controls made its ring.
+        if self.tail < SILENCE_LEVEL && !self.amplitude.is_releasing() && self.sweep.is_done() {
             self.amplitude.kill();
         }
         let env = self.amplitude.process() * self.velocity;
-        let mono = (body * self.profile.body + field) * env;
-        let side = width_field * env;
+        let mut mono = (body * self.profile.body + field) * env;
+        let mut side = width_field * env;
+        if styled {
+            // What the contact set ringing arrives as the contact does; the bristles, the
+            // rush of air or the sweep is the contact, and is there from the start.
+            let arrived = self.onset * self.onset * (3.0 - 2.0 * self.onset);
+            self.onset = (self.onset + self.onset_step).min(1.0);
+            let (swept, travel) = self.sweep.next(free);
+            mono = (mono * arrived + (contact + swept) * env) * self.voicing.trim;
+            side = (side * arrived + travel * env) * self.voicing.trim;
+        }
         let norm = 1.0 / (1.0 + self.pan * self.pan).sqrt();
         (
             mono * (1.0 - self.pan) * norm - side,
@@ -659,10 +742,19 @@ struct KitVoice {
 ///
 /// All filters and envelopes are prepared off the audio thread. Starting a hit copies a fixed
 /// prepared voice; processing, choking, stealing and reset allocate nothing and take no locks.
+///
+/// `kit_mode` chooses what the keys play. *Stick* is the drum set. *Brush* is the same set
+/// under fanned wire brushes, where keys 38, 39 and 40 are General MIDI's brush tap, slap and
+/// swirl. *Orchestra* is the percussion section: a concert bass drum on 35 and 36, a concert
+/// snare on 38 and 40, castanets on 39, hand cymbals on 49 and 57, a suspended cymbal under
+/// mallets on 55, and a kettledrum tuned to its own key where each tom was. Every key the style
+/// does not name plays what it does under sticks, and a hit already ringing keeps the style it
+/// was struck in. All three are prepared together, so the choice costs nothing to change.
 #[derive(Clone, Debug)]
 pub struct DrumKit {
     params: ParamBank,
-    templates: Vec<Hit>,
+    /// The prepared hits of each style, in [`KitStyle`]'s order, each sorted by key.
+    templates: [Vec<Hit>; KitStyle::COUNT],
     projections: Vec<Projection>,
     voices: Vec<KitVoice>,
     allocator: VoiceAllocator,
@@ -673,6 +765,9 @@ pub struct DrumKit {
     motion_frames: usize,
     /// Where on the head a frontend touched, from the centre out, waiting for its strike.
     touch: Option<f32>,
+    /// Continuous hi-hat pedal closure from CC 4 (`0.0` = open, `1.0` = tightly closed), or `None`
+    /// when no pedal controller has been sent so standard GM keys 42/44/46 retain exact defaults.
+    hat_pedal: Option<f32>,
     pad_audio: [[Vec<f32>; PAD_COUNT]; 2],
     radiation: [[[Biquad; 12]; PAD_COUNT]; 2],
     radiation_kill: [usize; PAD_COUNT],
@@ -695,7 +790,7 @@ impl DrumKit {
             ParamDescriptor::percent(P_HARDNESS, "hardness", "Beater hardness", 0.65),
             ParamDescriptor::percent(P_POSITION, "position", "Strike position", 0.6),
             ParamDescriptor::percent(P_DAMPING, "damping", "Damping", 0.35),
-            ParamDescriptor::new(P_DECAY, "decay", "Resonance decay", 0.5, 2.0, 1.0)
+            ParamDescriptor::new(P_DECAY, "decay", "Resonance decay", 0.25, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::new(
                 P_CYMBAL_DECAY,
@@ -719,18 +814,30 @@ impl DrumKit {
             ParamDescriptor::new(P_KICK_DECAY, "kick_decay", "Kick Decay", 0.25, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::percent(P_KICK_CLICK, "kick_click", "Kick Click", 0.0),
-            ParamDescriptor::new(P_SNARE_TUNE, "snare_tune", "Snare Tone", -6.0, 8.0, 0.0)
+            ParamDescriptor::new(P_SNARE_TUNE, "snare_tune", "Snare Tone", -6.0, 12.0, 0.0)
                 .with_unit(ParamUnit::Semitones),
             ParamDescriptor::new(P_SNARE_WIRES, "snare_wires", "Snare Snap", 0.0, 2.0, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::new(P_ROOM, "room", "Room", 0.0, 1.5, 1.0)
                 .with_unit(ParamUnit::Percent),
             ParamDescriptor::percent(P_DRIVE, "drive", "Drive", 0.0),
+            ParamDescriptor::new(P_TOM_TUNE, "tom_tune", "Tom Tune", -6.0, 10.0, 0.0)
+                .with_unit(ParamUnit::Semitones),
+            ParamDescriptor::new(P_TOM_DECAY, "tom_decay", "Tom Decay", 0.25, 2.0, 1.0)
+                .with_unit(ParamUnit::Percent),
+            // Last, so that no parameter a project already stores by index moves.
+            ParamDescriptor::new(P_KIT_MODE, "kit_mode", "Kit Style", 0.0, 2.0, 0.0)
+                .with_choices(KIT_STYLES)
+                .with_description(
+                    "Stick plays the standard drum kit, Brush excites coated heads and cymbals \
+                     with fanned wire bristles and snare sweeps, Orchestra voices a concert bass \
+                     drum, concert snare, hand piatti and timpani-tuned toms.",
+                ),
         ]);
         let gain = db_to_gain(params.at(P_LEVEL));
         Self {
             params,
-            templates: Vec::new(),
+            templates: std::array::from_fn(|_| Vec::new()),
             projections: Vec::new(),
             voices: Vec::new(),
             allocator: VoiceAllocator::new(),
@@ -740,11 +847,26 @@ impl DrumKit {
             motion: MotionCapture::default(),
             motion_frames: 0,
             touch: None,
+            hat_pedal: None,
             pad_audio: std::array::from_fn(|_| std::array::from_fn(|_| Vec::new())),
             radiation: std::array::from_fn(|_| {
                 std::array::from_fn(|_| std::array::from_fn(|_| Biquad::default()))
             }),
             radiation_kill: [0; PAD_COUNT],
+        }
+    }
+
+    /// The kit the keys play now.
+    fn style(&self) -> KitStyle {
+        KitStyle::from_param(self.params.at(P_KIT_MODE))
+    }
+
+    /// The output gain: the level control, trimmed so every style is as loud as the sticks.
+    fn output_gain(&self) -> f32 {
+        let gain = db_to_gain(self.params.at(P_LEVEL));
+        match self.style() {
+            KitStyle::Stick => gain,
+            style => gain * style.trim(),
         }
     }
 
@@ -775,16 +897,31 @@ impl DrumKit {
             return;
         }
         self.radiation_kill[pad as usize] = 0;
-        let Ok(index) = self.templates.binary_search_by_key(&pitch, |hit| hit.pitch) else {
+        let style = self.style();
+        let templates = &self.templates[style as usize];
+        let Ok(index) = templates.binary_search_by_key(&pitch, |hit| hit.pitch) else {
             return;
         };
-        let template = &self.templates[index];
+        let template = &templates[index];
+        let voicing = template.voicing;
         if pad.is_hat() {
             for voice in &mut self.voices {
                 for hit in [&mut voice.current, &mut voice.retiring] {
                     if hit.pad.is_hat() {
                         hit.amplitude.kill();
                     }
+                }
+            }
+        } else if matches!(pad, Pad::Crash | Pad::Ride) || voicing.absorbs {
+            // When a stick lands again on an already vibrating cymbal, physical contact absorbs
+            // part of the previous wash so eighth-note riding does not pile up unbounded energy.
+            // A mallet does the same to a concert bass drum or a kettledrum, which is one head
+            // however many times it is struck.
+            let extra = 0.75 + 0.65 * velocity;
+            let extra_t30 = 0.45 - 0.20 * velocity;
+            for voice in &mut self.voices {
+                if voice.current.amplitude.is_active() && voice.current.pitch == pitch {
+                    voice.current.absorb_contact(extra, extra_t30, self.rate);
                 }
             }
         }
@@ -829,13 +966,7 @@ impl DrumKit {
         } else {
             0.35 * (velocity - 0.75)
         };
-        let (tip, radius) = match pitch {
-            37 => (0.42, 0.39),
-            44 => (-0.38, 0.0),
-            53 => (0.25, -0.36),
-
-            _ => (0.0, 0.0),
-        };
+        let (tip, radius) = (voicing.tip, voicing.radius);
         let hardness =
             (tip + self.params.at(P_HARDNESS) - 0.65 + calibrated.hardness + blow + hard_jitter)
                 .clamp(0.0, 1.0);
@@ -847,10 +978,25 @@ impl DrumKit {
         };
         let damping = (self.params.at(P_DAMPING) - 0.35 + calibrated.damping).clamp(0.0, 1.0);
         voice.current.contact = position;
+        let hat_factor = match (pad, self.hat_pedal) {
+            (Pad::ClosedHat, Some(pedal)) if pitch != 44 => {
+                // Lifting the hi-hat pedal opens a closed-hat key continuously toward half/full open.
+                let openness = (1.0 - pedal).clamp(0.0, 1.0);
+                1.0 + 3.6 * openness * openness
+            }
+            (Pad::OpenHat, Some(pedal)) => {
+                // Pressing the pedal tightens an open-hat strike down toward a closed chick.
+                let openness = (1.0 - pedal).clamp(0.0, 1.0);
+                0.15 + 0.85 * openness * openness
+            }
+            _ => 1.0,
+        };
         let pad_decay = if pad.is_metal() {
-            self.params.at(P_CYMBAL_DECAY)
+            self.params.at(P_CYMBAL_DECAY) * hat_factor
         } else if pad == Pad::Kick {
             self.params.at(P_KICK_DECAY)
+        } else if pad == Pad::Tom {
+            self.params.at(P_TOM_DECAY)
         } else {
             1.0
         };
@@ -878,7 +1024,7 @@ impl DrumKit {
             if membrane {
                 let octaves = (BAND_HZ[band] / 250.0).log2().clamp(0.0, 5.0);
                 hit.field_gain[band] *= velocity.powf(FIELD_VELOCITY_TILT * octaves);
-                if pad == Pad::Snare && matches!(pitch, 38 | 40) && band >= 4 {
+                if voicing.wired && band >= 4 {
                     hit.field_gain[band] *= snare_wires;
                 }
             } else {
@@ -890,12 +1036,30 @@ impl DrumKit {
         }
         let semitones = match pad {
             Pad::Kick => self.params.at(P_KICK_TUNE),
-            Pad::Snare if pitch != 39 => self.params.at(P_SNARE_TUNE),
+            Pad::Snare if voicing.tuned => self.params.at(P_SNARE_TUNE),
+            Pad::Tom => self.params.at(P_TOM_TUNE),
             _ => 0.0,
         };
+        let onset = voicing.onset_seconds(velocity);
+        if onset > 0.0 {
+            hit.onset = 0.0;
+            hit.onset_step = 1.0 / (onset * self.rate).max(1.0);
+            if voicing.burst_span > 0.0 {
+                // The bristles, or the air between two plates, are heard for as long as the
+                // contact takes and a little after.
+                hit.stick_width = (onset * voicing.burst_span * self.rate).max(1.0) as u32;
+            }
+        }
+        if hit.sweep.is_prepared() {
+            // Alternate strokes cross the head in opposite directions, as a hand circling does.
+            hit.sweep.start(velocity, self.rate, hand, &mut rng);
+        }
         if semitones.abs() > 1e-6 {
             let ratio = (semitones / 12.0).exp2();
             hit.resonators.retune(ratio, self.rate);
+            if hit.sweep.is_prepared() {
+                hit.sweep.retune(ratio, self.rate);
+            }
             let shell_hz = (hit.profile.tone * ratio * 0.8).clamp(20.0, self.rate * 0.4);
             hit.shell.set_coefficients(BiquadCoefficients::bandpass(
                 f64::from(self.rate),
@@ -906,14 +1070,15 @@ impl DrumKit {
         if membrane && (room - 1.0).abs() > 1e-6 {
             hit.resonators.scale_second(room);
         }
-        if pad == Pad::Kick && kick_click > 0.0 && KICK_CLICK_HZ < self.rate * 0.45 {
+        let click = style.click();
+        if pad == Pad::Kick && kick_click > 0.0 && click.hz < self.rate * 0.45 {
             let density = (self.rate / 48_000.0).sqrt();
             hit.stick_delay = 0;
-            hit.stick_width = (KICK_CLICK_WIDTH * self.rate).max(1.0) as u32;
-            hit.stick_gain = kick_click * KICK_CLICK_GAIN * density * (0.6 + 0.4 * velocity);
+            hit.stick_width = (click.width * self.rate).max(1.0) as u32;
+            hit.stick_gain = kick_click * click.gain * density * (0.6 + 0.4 * velocity);
             let coeffs = BiquadCoefficients::bandpass(
                 f64::from(self.rate),
-                KICK_CLICK_HZ.min(self.rate * 0.4),
+                click.hz.min(self.rate * 0.4),
                 KICK_CLICK_Q,
             );
             for filter in &mut hit.stick {
@@ -990,7 +1155,7 @@ impl Parameterized for DrumKit {
 
     fn set_param(&mut self, id: ParamId, value: f32) {
         if self.params.set(id, value) {
-            self.gain = db_to_gain(self.params.at(P_LEVEL));
+            self.gain = self.output_gain();
         }
     }
 }
@@ -1023,6 +1188,24 @@ impl SegmentRenderer for DrumKit {
                 value,
                 ..
             } => self.touch = Some(value),
+            NoteEvent::Controller {
+                number: CC_HAT_PEDAL,
+                value,
+                ..
+            } => {
+                let pedal = finite_or(value, 0.0).clamp(0.0, 1.0);
+                self.hat_pedal = Some(pedal);
+                if pedal > 0.35 {
+                    let squeeze = (pedal - 0.35) / 0.65;
+                    let extra = 2.5 * squeeze * squeeze;
+                    let extra_t30 = (0.18 - 0.14 * squeeze).max(0.03);
+                    for voice in &mut self.voices {
+                        if voice.current.amplitude.is_active() && voice.current.pad.is_hat() {
+                            voice.current.absorb_contact(extra, extra_t30, self.rate);
+                        }
+                    }
+                }
+            }
             NoteEvent::PitchBend { .. } | NoteEvent::Controller { .. } => {}
         }
     }
@@ -1159,22 +1342,26 @@ impl Instrument for DrumKit {
         let sample_rate = crate::sample_rate_f32(ctx.sample_rate).clamp(8_000.0, 192_000.0);
         self.rate = sample_rate;
         self.projections = vec![Projection::new(false), Projection::new(true)];
-        // Keep templates sorted by MIDI key for allocation-free lookup on the audio thread.
-        let templates: Vec<_> = (0..=127)
-            .filter_map(|key| Pad::at_key(key).map(|pad| (pad, key)))
-            .map(|(pad, key)| {
-                Hit::prepared(
-                    pad,
-                    key,
-                    sample_rate,
-                    &self.projections[usize::from(pad.is_metal())],
-                )
-            })
-            .collect();
+        // Keep templates sorted by MIDI key for allocation-free lookup on the audio thread, and
+        // every style's ready, so that choosing another on the audio thread prepares nothing.
+        let templates = KitStyle::ALL.map(|style| -> Vec<Hit> {
+            (0..=127)
+                .filter_map(|key| Pad::at_key(key).map(|pad| (pad, key)))
+                .map(|(pad, key)| {
+                    Hit::prepared(
+                        style,
+                        pad,
+                        key,
+                        sample_rate,
+                        &self.projections[usize::from(pad.is_metal())],
+                    )
+                })
+                .collect()
+        });
         self.voices = (0..VOICE_COUNT)
             .map(|_| KitVoice {
-                current: templates[0].clone(),
-                retiring: templates[0].clone(),
+                current: templates[0][0].clone(),
+                retiring: templates[0][0].clone(),
             })
             .collect();
         self.templates = templates;
@@ -1215,6 +1402,7 @@ impl Instrument for DrumKit {
             section.reset();
         }
         self.touch = None;
+        self.hat_pedal = None;
         self.strike = 0;
         self.motion_frames = 0;
         self.publish_motion();
@@ -1789,6 +1977,8 @@ mod tests {
                     "snare_wires",
                     "room",
                     "drive",
+                    "tom_tune",
+                    "tom_decay",
                 ] {
                     kit.set_param_by_key(key, value);
                 }
@@ -1806,6 +1996,856 @@ mod tests {
             }
             kit.prepare(&PrepareContext::new(rate, 256, 2));
             assert_eq!(monitor.read().unwrap().active, 0);
+        }
+    }
+
+    #[test]
+    fn tom_controls_hihat_pedal_cc4_and_cymbal_restrike_damping_work() {
+        // Tom tune and tom decay adjust toms without altering kick or snare.
+        let default_tom = sound(45);
+        let default_kick = sound(36);
+        let mut tuned_kit = rig(256);
+        tuned_kit.set_param("tom_tune", 5.0);
+        tuned_kit.set_param("tom_decay", 0.35);
+        let short_high_tom = tuned_kit.render(48_000, &[hit(0, 45)]);
+        tuned_kit.instrument.reset();
+        assert_eq!(tuned_kit.render(48_000, &[hit(0, 36)]), default_kick);
+        assert!(rms(&short_high_tom[9_600..24_000]) < rms(&default_tom[9_600..24_000]) * 0.55);
+        let peak_hz = |audio: &[f32]| {
+            (55..220)
+                .max_by(|a, b| {
+                    band_amplitude(&audio[6_000..16_000], 48_000.0, f64::from(*a)).total_cmp(
+                        &band_amplitude(&audio[6_000..16_000], 48_000.0, f64::from(*b)),
+                    )
+                })
+                .unwrap()
+        };
+        assert!(peak_hz(&short_high_tom) > peak_hz(&default_tom) + 18);
+
+        // CC 4 (Foot Controller) continuously varies hi-hat openness and tightens open hats.
+        let hat_tail = |pedal: f32| {
+            let mut hat_kit = rig(256);
+            let audio = hat_kit.render(
+                24_000,
+                &[
+                    NoteEvent::Controller {
+                        frame: 0,
+                        number: CC_HAT_PEDAL,
+                        value: pedal,
+                    },
+                    hit(0, 42),
+                ],
+            );
+            rms(&audio[6_000..18_000])
+        };
+        let open_pedal = hat_tail(0.0);
+        let half_pedal = hat_tail(0.5);
+        let tight_pedal = hat_tail(1.0);
+        assert!(
+            open_pedal > half_pedal * 1.4 && half_pedal > tight_pedal * 1.3,
+            "CC4 should interpolate hi-hat sustain: open={open_pedal}, half={half_pedal}, tight={tight_pedal}"
+        );
+
+        // Repeated crash strikes absorb part of the previous wash rather than summing 8x power.
+        let single_crash = rig(256).render(96_000, &[hit(0, 49)]);
+        let eight_hits: Vec<NoteEvent> = (0..8).map(|i| hit(i * 6_000, 49)).collect();
+        let repeated_crash = rig(256).render(96_000, &eight_hits);
+        let tail_ratio = rms(&repeated_crash[48_000..72_000]) / rms(&single_crash[6_000..30_000]);
+        assert!(
+            tail_ratio < 1.85,
+            "repeated cymbal wash accumulated excessively: ratio={tail_ratio:.2}"
+        );
+    }
+
+    const STICK: f32 = 0.0;
+    const BRUSH: f32 = 1.0;
+    const ORCHESTRA: f32 = 2.0;
+    const STYLES: [f32; 3] = [STICK, BRUSH, ORCHESTRA];
+
+    /// Every key that plays a pad, lowest first.
+    fn pad_keys() -> Vec<u8> {
+        (0..=127)
+            .filter(|key| Pad::at_key(*key).is_some())
+            .collect()
+    }
+
+    fn styled(style: f32, block: usize) -> Rig {
+        let mut rig = rig(block);
+        rig.set_param("kit_mode", style);
+        rig
+    }
+
+    fn stroke(style: f32, pitch: u8, velocity: f32, frames: usize) -> Vec<f32> {
+        styled(style, 512).render(frames, &[NoteEvent::note_on(0, pitch, velocity)])
+    }
+
+    /// The level of each millisecond.
+    fn envelope(audio: &[f32]) -> Vec<f32> {
+        audio.chunks(48).map(rms).collect()
+    }
+
+    /// Milliseconds until the envelope first reaches half of its highest level.
+    fn half_rise_ms(audio: &[f32]) -> usize {
+        let envelope = envelope(audio);
+        let top = envelope.iter().copied().fold(0.0, f32::max);
+        envelope
+            .iter()
+            .position(|level| *level >= top * 0.5)
+            .unwrap()
+    }
+
+    /// Milliseconds between the first and the last time the envelope is within 20 dB of its
+    /// highest level.
+    fn held_ms(audio: &[f32]) -> usize {
+        let envelope = envelope(audio);
+        let floor = envelope.iter().copied().fold(0.0, f32::max) * 0.1;
+        let first = envelope.iter().position(|level| *level >= floor).unwrap();
+        let last = envelope.iter().rposition(|level| *level >= floor).unwrap();
+        last - first + 1
+    }
+
+    /// `audio` between `low` and `high` hertz: a fourth-order slope either side.
+    fn between(audio: &[f32], low: f32, high: f32) -> Vec<f32> {
+        let q = std::f32::consts::FRAC_1_SQRT_2;
+        let mut sections = [
+            Biquad::new(BiquadCoefficients::highpass(48_000.0, low, q)),
+            Biquad::new(BiquadCoefficients::highpass(48_000.0, low, q)),
+            Biquad::new(BiquadCoefficients::lowpass(48_000.0, high, q)),
+            Biquad::new(BiquadCoefficients::lowpass(48_000.0, high, q)),
+        ];
+        audio
+            .iter()
+            .map(|sample| {
+                sections
+                    .iter_mut()
+                    .fold(*sample, |value, section| section.process_sample(value))
+            })
+            .collect()
+    }
+
+    fn decibels(ratio: f64) -> f64 {
+        20.0 * ratio.max(1e-12).log10()
+    }
+
+    /// The whole hertz between `from` and `to` at which `audio` is strongest.
+    fn strongest_hz(audio: &[f32], from: u32, to: u32) -> u32 {
+        (from..to)
+            .map(|hz| (hz, band_amplitude(audio, 48_000.0, f64::from(hz))))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap()
+            .0
+    }
+
+    /// The frequency between `from` and `to` hertz of the strongest single line in `audio`,
+    /// to half a hertz.
+    fn line_hz(audio: &[f32], from: f64, to: f64) -> f64 {
+        let steps = ((to - from) * 2.0) as usize;
+        (0..=steps)
+            .map(|step| from + step as f64 * 0.5)
+            .map(|hz| (hz, crate::test_support::goertzel(audio, 48_000.0, hz)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap()
+            .0
+    }
+
+    fn centroid_hz(audio: &[f32]) -> f64 {
+        use auris_dsp::drum_analysis::analyze_drum_audio;
+        let audio = AudioBuffer::from_planar(vec![audio.to_vec()], 48_000.0).unwrap();
+        analyze_drum_audio(&audio).unwrap().spectrum.centroid_hz
+    }
+
+    #[test]
+    fn kit_mode_is_the_last_parameter_and_moves_no_other() {
+        let kit = DrumKit::new();
+        let keys: Vec<&str> = kit.parameters().iter().map(|p| p.key.as_ref()).collect();
+        assert_eq!(
+            keys,
+            [
+                "level",
+                "hardness",
+                "position",
+                "damping",
+                "decay",
+                "cymbal_decay",
+                "cymbal_level",
+                "kick_tune",
+                "kick_decay",
+                "kick_click",
+                "snare_tune",
+                "snare_wires",
+                "room",
+                "drive",
+                "tom_tune",
+                "tom_decay",
+                "kit_mode",
+            ]
+        );
+        for (index, parameter) in kit.parameters().iter().enumerate() {
+            assert_eq!(parameter.id.index(), index);
+        }
+        let mode = kit.descriptor_for_key("kit_mode").unwrap();
+        assert_eq!(mode.name, "Kit Style");
+        assert_eq!(mode.choices.as_ref(), ["Stick", "Brush", "Orchestra"]);
+        assert_eq!((mode.min, mode.max, mode.default), (0.0, 2.0, 0.0));
+        assert_eq!(mode.choice_label(kit.param(mode.id)), Some("Stick"));
+        assert!(!mode.description.is_empty());
+        // The trim that levels the other kits is not applied to this one.
+        assert_eq!(kit.gain, db_to_gain(kit.params.at(P_LEVEL)));
+    }
+
+    #[test]
+    fn the_stick_style_renders_what_the_kit_always_has() {
+        let keys = pad_keys();
+        let groove: Vec<NoteEvent> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                NoteEvent::note_on(index as u32 * 1_900 + 7, *key, 0.35 + 0.025 * index as f32)
+            })
+            .collect();
+        let frames = 64_000;
+        let expected = rig(256).render(frames, &groove);
+        assert!(peak(&expected) > 0.1);
+        // Naming the default changes nothing.
+        assert_eq!(expected, styled(STICK, 256).render(frames, &groove));
+        // Neither does having been another kit: choose it, play it, and come back.
+        for style in [BRUSH, ORCHESTRA] {
+            let mut rig = styled(style, 256);
+            assert_ne!(expected, rig.render(frames, &groove), "style {style}");
+            rig.instrument.reset();
+            rig.set_param("kit_mode", STICK);
+            assert_eq!(expected, rig.render(frames, &groove), "after style {style}");
+        }
+        // The controls reach the sticks as they did.
+        let tuned = |style: Option<f32>| {
+            let mut rig = rig(256);
+            for (key, value) in [("kick_click", 0.7), ("snare_tune", 2.0), ("room", 0.4)] {
+                rig.set_param(key, value);
+            }
+            if let Some(style) = style {
+                rig.set_param("kit_mode", style);
+            }
+            rig.render(frames, &groove)
+        };
+        assert_eq!(tuned(None), tuned(Some(STICK)));
+    }
+
+    #[test]
+    fn a_stick_never_takes_the_path_the_other_styles_add() {
+        let mut kit = DrumKit::new();
+        kit.prepare(&PrepareContext::new(48_000.0, 256, 2));
+        let keys = pad_keys();
+        for templates in &kit.templates {
+            let prepared: Vec<u8> = templates.iter().map(|hit| hit.pitch).collect();
+            assert_eq!(prepared, keys);
+        }
+        for hit in &kit.templates[KitStyle::Stick as usize] {
+            let (key, voicing) = (hit.pitch, hit.voicing);
+            assert!(!hit.is_styled(), "key {key}");
+            assert_eq!((hit.onset, hit.onset_step), (1.0, 0.0), "key {key}");
+            assert_eq!(voicing.onset, (0.0, 0.0), "key {key}");
+            assert_eq!(voicing.trim, 1.0, "key {key}");
+            assert_eq!(voicing.burst_q, STICK_Q, "key {key}");
+            assert_eq!(voicing.split_hz, lines::SPLIT_HZ, "key {key}");
+            assert_eq!(voicing.line_seed, 0, "key {key}");
+            assert!(!voicing.sweep && !voicing.absorbs, "key {key}");
+            assert_eq!(voicing.body == Body::Circuits, key == 40);
+        }
+        // A foot and a side stick are the same under brushes; every other key is brushed.
+        for hit in &kit.templates[KitStyle::Brush as usize] {
+            let styled = hit.voicing.onset.0 > 0.0 || hit.voicing.sweep;
+            assert_eq!(styled, !matches!(hit.pitch, 37 | 44), "key {}", hit.pitch);
+        }
+        // The orchestra changes the keys it names and leaves the hats and rides alone.
+        for hit in &kit.templates[KitStyle::Orchestra as usize] {
+            let named =
+                matches!(hit.pitch, 35 | 36 | 38..=40 | 49 | 55 | 57) || hit.pad == Pad::Tom;
+            let stick = Voicing::stick(hit.pad, hit.pitch);
+            let changed = hit.voicing.tip != stick.tip
+                || hit.voicing.texture != stick.texture
+                || hit.voicing.body != stick.body
+                || hit.is_styled();
+            assert_eq!(changed, named, "key {}", hit.pitch);
+        }
+    }
+
+    #[test]
+    fn a_brush_arrives_later_and_softer_than_a_stick() {
+        // Snare, tom, hat and ride. A crash is left out only because a stick's own burst
+        // lands on it late: its test is with the sizzle's.
+        for key in [38, 45, 42, 51] {
+            let stick = stroke(STICK, key, 0.8, 24_000);
+            let brush = stroke(BRUSH, key, 0.8, 24_000);
+            let (stick_rise, brush_rise) = (half_rise_ms(&stick), half_rise_ms(&brush));
+            assert!(
+                brush_rise >= stick_rise + 3,
+                "key {key}: stick {stick_rise} ms, brush {brush_rise} ms"
+            );
+            // The first millisecond and a half is where a stick's crack is.
+            let crack = decibels(f64::from(rms(&brush[..72]) / rms(&stick[..72])));
+            assert!(crack < -12.0, "key {key}: {crack} dB");
+        }
+        // The crest of the transient: a brushed drum's highest sample stands lower.
+        for key in [38, 45, 51] {
+            let stick = peak(&stroke(STICK, key, 0.8, 24_000));
+            let brush = peak(&stroke(BRUSH, key, 0.8, 24_000));
+            assert!(brush < stick * 0.9, "key {key}: {brush} against {stick}");
+        }
+        // A fan opens as it falls: the softer the stroke, the longer it takes to arrive.
+        let soft = half_rise_ms(&stroke(BRUSH, 38, 0.2, 24_000));
+        let hard = half_rise_ms(&stroke(BRUSH, 38, 1.0, 24_000));
+        assert!(soft >= hard + 2, "soft {soft} ms, hard {hard} ms");
+        assert!((3..=18).contains(&hard) && (6..=18).contains(&soft));
+    }
+
+    #[test]
+    fn brushed_heads_and_cymbals_carry_the_sizzle_of_the_wire() {
+        // The bristles' own sound, against the drum they land on: 6 kHz over 250 Hz in the
+        // first forty milliseconds.
+        let sizzle = |style: f32, key: u8| {
+            let audio = stroke(style, key, 0.8, 24_000);
+            let attack = &audio[..1_920];
+            decibels(
+                band_amplitude(attack, 48_000.0, 6_000.0) / band_amplitude(attack, 48_000.0, 250.0),
+            )
+        };
+        for key in [38, 41, 45, 50] {
+            let (stick, brush) = (sizzle(STICK, key), sizzle(BRUSH, key));
+            assert!(brush > stick + 6.0, "key {key}: {stick} dB, {brush} dB");
+        }
+        // It is a burst, gone with the contact: 3-11 kHz falls away within a tenth of a second.
+        for key in [38, 45] {
+            let wire = between(&stroke(BRUSH, key, 0.8, 24_000), 3_000.0, 11_000.0);
+            let fall = decibels(f64::from(rms(&wire[7_200..9_600]) / rms(&wire[240..1_200])));
+            assert!(fall < -20.0, "key {key}: {fall} dB");
+        }
+        // On metal the wire takes the stick's place: a crash loses the thwack at 480 Hz that
+        // lands ten milliseconds after a stick, and a ride most of its ping.
+        let thwack = |style: f32| {
+            let crash = stroke(style, 49, 1.0, 4_800);
+            decibels(
+                band_amplitude(&crash[432..720], 48_000.0, 480.0)
+                    / band_amplitude(&crash[144..384], 48_000.0, 480.0),
+            )
+        };
+        assert!(thwack(BRUSH) < thwack(STICK) - 4.0);
+        let ping = |style: f32| {
+            let ride = stroke(style, 51, 0.8, 24_000);
+            band_amplitude(&ride[2_400..12_000], 48_000.0, 2_650.0)
+        };
+        assert!(ping(BRUSH) < ping(STICK) * 0.7);
+    }
+
+    #[test]
+    fn tap_slap_and_swirl_are_three_strokes() {
+        let tap = stroke(BRUSH, 38, 0.8, 24_000);
+        let slap = stroke(BRUSH, 39, 0.8, 24_000);
+        let swirl = stroke(BRUSH, 40, 0.8, 24_000);
+        // The slap is on the head at once, the tap as the fan opens, the swirl never strikes.
+        let (slap_rise, tap_rise, swirl_rise) = (
+            half_rise_ms(&slap),
+            half_rise_ms(&tap),
+            half_rise_ms(&swirl),
+        );
+        assert!(slap_rise < tap_rise && tap_rise + 20 < swirl_rise);
+        // The slap barks where the tap only speaks, and snaps harder against the wires.
+        let band = |audio: &[f32], hz: f64| band_amplitude(&audio[..2_400], 48_000.0, hz);
+        let snap = |audio: &[f32]| peak(&between(audio, 3_000.0, 11_000.0)[..960]);
+        assert!(band(&slap, 1_000.0) > band(&tap, 1_000.0) * 3.0);
+        assert!(snap(&slap) > snap(&tap) * 2.0);
+        assert!(rms(&slap[..4_800]) > rms(&tap[..4_800]) * 1.5);
+        // Nothing hits the head in a swirl: its first thirty milliseconds have none of the
+        // 185 Hz the tap opens with, and all of it lies far above either stroke.
+        let head = |audio: &[f32]| band_amplitude(&audio[..1_440], 48_000.0, 185.0);
+        assert!(head(&swirl) < head(&tap) * 0.1);
+        assert!(centroid_hz(&swirl) > centroid_hz(&tap).max(centroid_hz(&slap)) * 2.5);
+        // And none of them is the stick kit's snare, clap or electronic snare.
+        for (key, brushed) in [(38, &tap), (39, &slap), (40, &swirl)] {
+            assert_ne!(&stroke(STICK, key, 0.8, 24_000), brushed, "key {key}");
+        }
+    }
+
+    #[test]
+    fn a_swirl_is_a_swish_that_lasts_the_stroke() {
+        // Friction, not a strike: the wire's 3-10 kHz stays within 20 dB of its height for
+        // well over a tenth of a second, where the stick kit's key 40 is a gated burst.
+        let wire = |style: f32, velocity: f32| {
+            between(&stroke(style, 40, velocity, 48_000), 3_000.0, 10_000.0)
+        };
+        let (stick, brush) = (held_ms(&wire(STICK, 0.8)), held_ms(&wire(BRUSH, 0.8)));
+        assert!(brush > 120, "the swish lasted {brush} ms");
+        assert!(brush > stick + 50, "stick {stick} ms, brush {brush} ms");
+        // It swells and fades: more in the middle of the stroke than at either end.
+        let swish = wire(BRUSH, 0.8);
+        let (start, middle, end) = (
+            rms(&swish[..960]),
+            rms(&swish[3_840..5_760]),
+            rms(&swish[10_560..12_000]),
+        );
+        assert!(middle > start * 4.0 && middle > end * 4.0);
+        // The bandpass follows the brush: 1.2 kHz as it sets off, most of the way to 6.5 kHz
+        // at its fastest.
+        let whole = stroke(BRUSH, 40, 1.0, 24_000);
+        let tilt = |range: std::ops::Range<usize>| {
+            decibels(
+                band_amplitude(&whole[range.clone()], 48_000.0, 5_500.0)
+                    / band_amplitude(&whole[range], 48_000.0, 1_300.0),
+            )
+        };
+        assert!(tilt(2_880..4_800) > tilt(0..960) + 10.0);
+        // A slow circle played softly, a quick flick played hard: 320 ms down to 160.
+        let (soft, hard) = (held_ms(&wire(BRUSH, 0.1)), held_ms(&wire(BRUSH, 1.0)));
+        assert!(soft > hard + 60, "soft {soft} ms, hard {hard} ms");
+        assert!((120..=200).contains(&hard) && (200..=340).contains(&soft));
+        // The head answers faintly underneath: its 185 Hz stands out of what lies beside it,
+        // and the octave it is in carries a small share of what the wire does.
+        let head = band_amplitude(&whole[2_400..7_200], 48_000.0, 185.0);
+        let beside = band_amplitude(&whole[2_400..7_200], 48_000.0, 120.0);
+        let share = rms(&between(&whole, 130.0, 260.0)[2_400..7_200])
+            / rms(&between(&whole, 1_000.0, 10_000.0)[2_400..7_200]);
+        assert!(head > beside * 2.0);
+        assert!((0.02..0.35).contains(&share), "{share}");
+        // The sweep travels: one stroke crosses the image, and the next comes back.
+        let mut rig = styled(BRUSH, 256);
+        let mut lean = || {
+            let (left, right) = rig.render_stereo(24_000, &[hit(0, 40)]);
+            let lean = |from: usize, to: usize| rms(&right[from..to]) / rms(&left[from..to]);
+            (lean(480, 2_400), lean(5_280, 7_200))
+        };
+        let (first, second) = (lean(), lean());
+        assert!(first.0 > first.1 * 1.5, "{first:?}");
+        assert!(second.1 > second.0 * 1.5, "{second:?}");
+    }
+
+    #[test]
+    fn a_swirl_finishes_whatever_the_decay_controls_say_and_then_ends() {
+        let mut rig = styled(BRUSH, 256);
+        rig.set_param("damping", 1.0);
+        rig.set_param("decay", 0.25);
+        let audio = rig.render(96_000, &[NoteEvent::note_on(0, 40, 0.3)]);
+        // Thirty hundredths of a second of stroke at this velocity, with the ring cut to nothing.
+        assert!(rms(&audio[9_600..12_000]) > rms(&audio[4_800..7_200]) * 0.2);
+        assert!(peak(&audio[9_600..12_000]) > 1e-3);
+        assert!(peak(&audio[48_000..]) < 1e-7);
+        assert_eq!(rig.instrument.active_voices(), 0);
+        // The snare's tuning moves the head under the brush as it does under a stick.
+        let head = |semitones: f32| {
+            let mut rig = styled(BRUSH, 256);
+            rig.set_param("snare_tune", semitones);
+            strongest_hz(&rig.render(24_000, &[hit(0, 40)])[2_400..7_200], 120, 330)
+        };
+        assert!(head(7.0) > head(0.0) + 60, "{} -> {}", head(0.0), head(7.0));
+    }
+
+    #[test]
+    fn a_brushed_kick_is_felt_on_an_open_drum() {
+        let stick = stroke(STICK, 36, 1.0, 48_000);
+        let brush = stroke(BRUSH, 36, 1.0, 48_000);
+        // A fourth higher once it has settled, and ringing on where the stick kit's has stopped.
+        let settled = |audio: &[f32]| strongest_hz(&audio[14_400..17_280], 30, 90);
+        assert!(settled(&brush) > settled(&stick) + 8);
+        assert!((50..62).contains(&settled(&brush)), "{}", settled(&brush));
+        let ring = |audio: &[f32]| rms(&audio[9_600..19_200]) / rms(&audio[..4_800]);
+        assert!(ring(&brush) > ring(&stick) * 1.5);
+        // Felt has no knock: less at a kilohertz in the strike, with or without the click.
+        let knock = |audio: &[f32]| {
+            decibels(
+                band_amplitude(&audio[..960], 48_000.0, 1_000.0)
+                    / band_amplitude(&audio[..4_800], 48_000.0, 55.0),
+            )
+        };
+        assert!(knock(&brush) < knock(&stick) - 1.5);
+        let clicked = |style: f32| {
+            let mut rig = styled(style, 256);
+            rig.set_param("kick_click", 0.8);
+            rig.render(4_800, &[hit(0, 36)])
+        };
+        let click = |audio: &[f32], hz: f64| band_amplitude(&audio[..960], 48_000.0, hz);
+        let (stick_click, brush_click) = (clicked(STICK), clicked(BRUSH));
+        assert!(click(&brush_click, 3_200.0) < click(&stick_click, 3_200.0) * 0.5);
+        assert!(click(&brush_click, 1_700.0) > click(&brush_click, 3_200.0));
+    }
+
+    #[test]
+    fn the_gran_cassa_is_deeper_and_rings_longer_than_the_kick() {
+        for key in [35, 36] {
+            let kick = stroke(STICK, key, 0.8, 96_000);
+            let cassa = stroke(ORCHESTRA, key, 0.8, 96_000);
+            // Lower in every sense: the centre of its spectrum and the note it settles on.
+            let (kick_centre, cassa_centre) = (centroid_hz(&kick), centroid_hz(&cassa));
+            assert!(
+                cassa_centre < kick_centre * 0.85,
+                "key {key}: kick {kick_centre} Hz, gran cassa {cassa_centre} Hz"
+            );
+            let settled = strongest_hz(&cassa[24_000..36_000], 25, 90);
+            assert!((34..=40).contains(&settled), "key {key}: {settled} Hz");
+            // The sub rings for seconds where the kick is over in a fifth of one.
+            let sub =
+                |audio: &[f32], from: usize, to: usize| rms(&between(audio, 25.0, 80.0)[from..to]);
+            let tail = decibels(f64::from(
+                sub(&cassa, 24_000, 48_000) / sub(&kick, 24_000, 48_000),
+            ));
+            assert!(tail > 30.0, "key {key}: {tail} dB");
+            let low = |audio: &[f32]| held_ms(&between(audio, 25.0, 80.0));
+            assert!(low(&cassa) > low(&kick) * 3, "key {key}");
+            assert!(
+                rms(&cassa[72_000..96_000]) > 1e-4,
+                "key {key} stopped ringing"
+            );
+            // Wool, not a beater: the strike builds over milliseconds and has no top.
+            assert!(half_rise_ms(&cassa) > half_rise_ms(&kick), "key {key}");
+            let top = |audio: &[f32]| {
+                decibels(f64::from(
+                    rms(&between(audio, 1_000.0, 8_000.0)[..2_400])
+                        / rms(&between(audio, 25.0, 80.0)[..9_600]),
+                ))
+            };
+            assert!(top(&cassa) < top(&kick) - 6.0, "key {key}");
+        }
+        // Struck hard, the head starts sharp and falls onto its note: 44 Hz down to 38.
+        let hard = stroke(ORCHESTRA, 36, 1.0, 48_000);
+        let (struck, settled) = (
+            strongest_hz(&hard[..2_880], 25, 90),
+            strongest_hz(&hard[24_000..36_000], 25, 90),
+        );
+        assert!(struck > settled && struck <= 46, "{struck} -> {settled}");
+    }
+
+    #[test]
+    fn the_orchestra_plays_a_concert_snare_and_castanets() {
+        let snare = stroke(STICK, 38, 0.8, 48_000);
+        for key in [38, 40] {
+            let concert = stroke(ORCHESTRA, key, 0.8, 48_000);
+            // A tighter head, a fourth up, and more of the snares than of the head.
+            let head = |audio: &[f32]| strongest_hz(&audio[..4_800], 120, 330);
+            assert!(head(&concert) > head(&snare) + 25, "key {key}");
+            assert!(
+                centroid_hz(&concert) > centroid_hz(&snare) * 1.2,
+                "key {key}"
+            );
+            // Cable snares stop when the head does: the top is gone sooner.
+            let top = |audio: &[f32]| held_ms(&between(audio, 4_000.0, 12_000.0));
+            assert!(top(&concert) < top(&snare), "key {key}");
+        }
+        // The two keys are one drum played in two places.
+        assert_ne!(
+            stroke(ORCHESTRA, 38, 0.8, 4_800),
+            stroke(ORCHESTRA, 40, 0.8, 4_800)
+        );
+        // Wood on wood: over in a few hundredths of a second, all of it above a kilohertz,
+        // and one clack rather than the stick kit's four palms.
+        let castanets = stroke(ORCHESTRA, 39, 0.8, 48_000);
+        assert!(held_ms(&castanets) < 45, "{} ms", held_ms(&castanets));
+        assert!(centroid_hz(&castanets) > 1_500.0);
+        let window = |ms: usize| rms(&castanets[ms * 48..(ms + 10) * 48]);
+        assert!(window(0) > window(17) * 4.0 && window(17) > window(47));
+        let low = band_amplitude(&castanets[..2_400], 48_000.0, 300.0);
+        let wood = band_amplitude(&castanets[..2_400], 48_000.0, 2_800.0);
+        assert!(wood > low * 10.0);
+        // Nobody tunes castanets with the snare.
+        let mut tuned = styled(ORCHESTRA, 512);
+        tuned.set_param("snare_tune", 7.0);
+        assert_eq!(
+            tuned.render(48_000, &[NoteEvent::note_on(0, 39, 0.8)]),
+            castanets
+        );
+    }
+
+    #[test]
+    fn piatti_clash_through_air_and_a_suspended_cymbal_swells() {
+        for key in [49, 57] {
+            let crash = stroke(STICK, key, 0.8, 144_000);
+            let piatti = stroke(ORCHESTRA, key, 0.8, 144_000);
+            // Air leaves before bronze meets: the first dozen milliseconds are a rush around
+            // 1.5 kHz, where a stick leaves the lull before its own thwack.
+            let rush = |audio: &[f32]| rms(&between(audio, 800.0, 3_000.0)[96..576]);
+            assert!(rush(&piatti) > rush(&crash) * 2.0, "key {key}");
+            // The plates take those milliseconds to roll together, softly played the longest.
+            let rise = |velocity: f32| {
+                half_rise_ms(&between(
+                    &stroke(ORCHESTRA, key, velocity, 9_600),
+                    3_000.0,
+                    12_000.0,
+                ))
+            };
+            assert!(rise(0.3) > rise(1.0), "key {key}");
+            // Two heavy plates ring on after a crash has gone.
+            let tail = rms(&piatti[96_000..]) / rms(&crash[96_000..]);
+            assert!(tail > 1.5, "key {key}: {tail}");
+        }
+        // The two pairs are two pairs.
+        assert_ne!(
+            stroke(ORCHESTRA, 49, 0.8, 9_600),
+            stroke(ORCHESTRA, 57, 0.8, 9_600)
+        );
+        // Yarn on a suspended cymbal: the top is not struck, it arrives.
+        let splash = stroke(STICK, 55, 0.8, 144_000);
+        let suspended = stroke(ORCHESTRA, 55, 0.8, 144_000);
+        let top = between(&suspended, 4_000.0, 12_000.0);
+        let swell = rms(&top[9_600..19_200]) / rms(&top[..1_920]);
+        let struck = between(&splash, 4_000.0, 12_000.0);
+        assert!(swell > 1.5, "{swell}");
+        assert!(rms(&struck[9_600..19_200]) < rms(&struck[..1_920]));
+        assert!(centroid_hz(&suspended[..48_000]) < centroid_hz(&splash[..48_000]));
+        assert!(rms(&suspended[96_000..]) > rms(&splash[96_000..]) * 10.0);
+    }
+
+    #[test]
+    fn the_toms_become_kettledrums_tuned_to_their_keys() {
+        for key in TOM_KEYS {
+            let tom = stroke(STICK, key, 0.8, 96_000);
+            let timpani = stroke(ORCHESTRA, key, 0.8, 96_000);
+            // The principal mode is the key's own pitch, and the fifth and the octave above it
+            // are modes too: a note, where a tom has a thud.
+            let principal = 440.0 * ((f64::from(key) - 69.0) / 12.0).exp2();
+            let ringing = &timpani[9_600..48_000];
+            for (harmonic, low, high) in [(1.0, 0.7, 1.25), (1.5, 1.3, 1.75), (2.0, 1.8, 2.3)] {
+                let line = line_hz(ringing, principal * low, principal * high);
+                assert!(
+                    (line / principal / harmonic - 1.0).abs() < 0.055,
+                    "key {key}: {line} Hz for harmonic {harmonic} of {principal}"
+                );
+            }
+            // The note is the strongest thing in it.
+            let heard = line_hz(ringing, 40.0, 400.0);
+            assert!(
+                (heard / principal - 1.0).abs() < 0.02,
+                "key {key}: {heard} Hz, not {principal}"
+            );
+            // And it sustains: a second on, it is still far above the tom.
+            let tail = rms(&timpani[48_000..72_000]) / rms(&tom[48_000..72_000]);
+            assert!(tail > 4.0, "key {key}: {tail}");
+        }
+        // The tom controls still reach them.
+        let tuned = |semitones: f32| {
+            let mut rig = styled(ORCHESTRA, 256);
+            rig.set_param("tom_tune", semitones);
+            line_hz(&rig.render(48_000, &[hit(0, 45)])[9_600..], 60.0, 240.0)
+        };
+        assert!((tuned(0.0) - 110.0).abs() < 2.0, "{}", tuned(0.0));
+        assert!((tuned(5.0) - 146.8).abs() < 3.0, "{}", tuned(5.0));
+    }
+
+    #[test]
+    fn a_mallet_lands_on_the_ring_it_left() {
+        // One head however often it is struck: eight strokes do not ring as eight drums.
+        for key in [36, 45] {
+            let once = styled(ORCHESTRA, 256).render(144_000, &[hit(0, key)]);
+            let strokes: Vec<NoteEvent> = (0..8).map(|i| hit(i * 6_000, key)).collect();
+            let mut rig = styled(ORCHESTRA, 256);
+            let eight = rig.render(144_000, &strokes);
+            let ratio = rms(&eight[48_000..72_000]) / rms(&once[6_000..30_000]);
+            assert!(ratio < 1.6, "key {key}: {ratio}");
+            assert!(eight.iter().all(|sample| sample.is_finite()));
+        }
+    }
+
+    #[test]
+    fn no_key_of_any_style_stands_out_of_the_kit() {
+        // At full velocity, every key of the added kits peaks within the stick kit's range:
+        // none louder than its loudest, none lost under its quietest.
+        let peaks = |style: f32| -> Vec<(u8, f32)> {
+            pad_keys()
+                .into_iter()
+                .map(|key| (key, peak(&stroke(style, key, 1.0, 24_000))))
+                .collect()
+        };
+        let stick = peaks(STICK);
+        let loudest = stick.iter().map(|(_, peak)| *peak).fold(0.0, f32::max);
+        let quietest = stick.iter().map(|(_, peak)| *peak).fold(1.0, f32::min);
+        for style in [BRUSH, ORCHESTRA] {
+            let measured = peaks(style);
+            for (key, peak) in measured {
+                assert!(
+                    peak < loudest * 1.12 && peak > quietest * 0.5,
+                    "style {style}: key {key} peaks at {peak}, the sticks between {quietest} \
+                     and {loudest}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_style_ends_every_hit_it_starts() {
+        for style in [BRUSH, ORCHESTRA] {
+            for key in pad_keys() {
+                let mut rig = styled(style, 512);
+                let seconds = 30 * 48_000;
+                let audio = rig.render(seconds, &[hit(0, key)]);
+                assert!(
+                    peak(&audio[..12_000]) > 0.02,
+                    "style {style}: key {key} is too quiet"
+                );
+                assert!(audio.iter().all(|sample| sample.is_finite()));
+                assert!(
+                    peak(&audio[seconds - 48_000..]) < 1e-7,
+                    "style {style}: key {key} did not decay"
+                );
+                assert_eq!(
+                    rig.instrument.active_voices(),
+                    0,
+                    "style {style}: key {key} kept its voice"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_style_plays_and_changes_without_allocating() {
+        let keys = pad_keys();
+        for style in STYLES {
+            let mut kit = DrumKit::new();
+            kit.prepare(&PrepareContext::new(48_000.0, 512, 2));
+            kit.set_param_by_key("kit_mode", style);
+            kit.set_param_by_key("kick_click", 0.6);
+            kit.set_param_by_key("snare_tune", 3.0);
+            kit.set_param_by_key("tom_tune", -2.0);
+            kit.set_param_by_key("room", 0.25);
+            kit.set_param_by_key("drive", 0.45);
+            kit.motion_monitor().unwrap().watch(true);
+            let mut output = AudioBuffer::stereo(512, 48_000.0);
+            let context = ProcessContext::realtime(48_000.0, 512, 0, 120.0, true);
+            // Every key the kit has, more than three times over: chokes, steals and restrikes.
+            let events: [NoteEvent; 80] =
+                std::array::from_fn(|index| hit(index as u32 * 5, keys[index % keys.len()]));
+            let mut heard = 0.0f32;
+            let allocations = crate::test_support::count_allocations(|| {
+                kit.process(&events, &mut output, &context);
+                heard = peak(output.channel(0));
+                for _ in 0..4 {
+                    kit.process(&[], &mut output, &context);
+                }
+                // Another kit mid-song, over hits that are still ringing in this one.
+                for other in STYLES {
+                    kit.set_param_by_key("kit_mode", other);
+                    kit.process(&events[..25], &mut output, &context);
+                }
+                kit.process(
+                    &[NoteEvent::AllSoundOff { frame: 0 }],
+                    &mut output,
+                    &context,
+                );
+                kit.reset();
+            });
+            assert_eq!(allocations, 0, "style {style}");
+            assert!(heard > 0.05, "style {style}: {heard}");
+            assert!(output.channel(0).iter().all(|sample| sample.is_finite()));
+            assert_eq!(kit.active_voices(), 0);
+        }
+    }
+
+    #[test]
+    fn every_style_is_the_same_groove_at_any_block_size_and_after_a_reset() {
+        let keys = pad_keys();
+        let events: Vec<NoteEvent> = (0..40u32)
+            .map(|index| {
+                NoteEvent::note_on(
+                    101 + index * 577,
+                    keys[(index as usize * 7) % keys.len()],
+                    0.3 + 0.017 * index as f32,
+                )
+            })
+            .collect();
+        for style in STYLES {
+            let expected = styled(style, 512).render(32_000, &events);
+            assert_eq!(peak(&expected[..101]), 0.0);
+            assert!(peak(&expected[101..]) > 0.1, "style {style}");
+            for block in [1, 127, 480] {
+                assert_eq!(
+                    expected,
+                    styled(style, block).render(32_000, &events),
+                    "style {style}: blocks of {block}"
+                );
+            }
+            let mut again = styled(style, 512);
+            again.render(3_000, &[hit(0, 49), hit(10, 40), hit(20, 36), hit(30, 45)]);
+            again.instrument.reset();
+            assert_eq!(expected, again.render(32_000, &events), "style {style}");
+        }
+    }
+
+    #[test]
+    fn every_style_stays_finite_at_every_rate_and_extreme_of_its_controls() {
+        let keys = pad_keys();
+        for style in STYLES {
+            for rate in [8_000.0, 11_025.0, 22_050.0, 44_100.0, 96_000.0, 192_000.0] {
+                let mut kit = DrumKit::new();
+                kit.prepare(&PrepareContext::new(rate, 256, 2));
+                let monitor = kit.motion_monitor().unwrap();
+                monitor.watch(true);
+                let mut out = AudioBuffer::stereo(256, rate);
+                let context = ProcessContext::realtime(rate, 256, 0, 120.0, true);
+                for value in [-10.0, 0.0, 1.0, 12.0, f32::NAN, f32::INFINITY] {
+                    for key in [
+                        "hardness",
+                        "position",
+                        "damping",
+                        "decay",
+                        "cymbal_decay",
+                        "cymbal_level",
+                        "kick_tune",
+                        "kick_decay",
+                        "kick_click",
+                        "snare_tune",
+                        "snare_wires",
+                        "room",
+                        "drive",
+                        "tom_tune",
+                        "tom_decay",
+                        "kit_mode",
+                    ] {
+                        kit.set_param_by_key(key, value);
+                    }
+                    // The extremes of the style control itself are clamped to a kit; then
+                    // the one under test, with every other control still at its extreme.
+                    kit.set_param_by_key("kit_mode", style);
+                    for velocity in [0.01, 1.0, f32::NAN, 40.0] {
+                        for &key in &keys {
+                            kit.process(
+                                &[NoteEvent::note_on(0, key, velocity)],
+                                &mut out,
+                                &context,
+                            );
+                            for channel in 0..2 {
+                                assert!(
+                                    out.channel(channel).iter().all(|value| value.is_finite()),
+                                    "style {style} at {rate} Hz: key {key}"
+                                );
+                            }
+                        }
+                    }
+                    let frame = monitor.read().unwrap();
+                    assert!(
+                        frame
+                            .voices
+                            .iter()
+                            .all(|voice| voice.points.iter().all(|value| value.is_finite()))
+                    );
+                }
+                kit.prepare(&PrepareContext::new(rate, 256, 2));
+                assert_eq!(monitor.read().unwrap().active, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn every_style_plays_the_reference_beat_at_the_same_loudness() {
+        use crate::level_reference::{REFERENCE_LUFS, beat, render};
+        use auris_dsp::loudness::integrated_lufs;
+        for (style, name) in ["Stick", "Brush", "Orchestra"].into_iter().enumerate() {
+            let mut kit = DrumKit::new();
+            assert!(kit.set_param_by_key("kit_mode", style as f32));
+            let rendered = render(&mut kit, &beat(DrumKit::ID));
+            let lufs = integrated_lufs(&rendered).unwrap();
+            let peak = (0..2)
+                .flat_map(|channel| rendered.channel(channel).iter())
+                .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
+            let peak = 20.0 * peak.log10();
+            assert!(
+                (lufs - REFERENCE_LUFS).abs() <= 0.4,
+                "{name}: {lufs} LUFS, not {REFERENCE_LUFS}"
+            );
+            assert!(peak < -1.0, "{name}: peak {peak} dBFS");
         }
     }
 }

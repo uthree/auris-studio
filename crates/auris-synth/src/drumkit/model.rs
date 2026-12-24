@@ -30,6 +30,17 @@ const HEAD: [(usize, f32); 16] = [
     (0, 11.791_534),
 ];
 
+/// Frequencies of a kettledrum's modes against its principal (1,1) mode, in [`HEAD`]'s order.
+///
+/// The air a head has to move, and the kettle under it, pull the ideal membrane's
+/// 1 : 1.34 : 1.66 : 1.98 down and apart into very nearly 1 : 1.5 : 2 : 2.5, which is why a
+/// timpani has a pitch and a tom does not. The first seven are the ratios Rossing measured on
+/// a 26-inch drum, to within the tuning of one; the rest carry the same stretch upwards, where
+/// nothing is heard as a pitch.
+const KETTLE: [f32; 16] = [
+    0.85, 1.00, 1.50, 1.68, 1.99, 2.09, 2.44, 2.60, 2.71, 2.89, 3.05, 3.20, 3.33, 3.61, 3.80, 3.92,
+];
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Mode {
     displacement: f32,
@@ -163,16 +174,66 @@ impl Resonators {
         t30: impl Fn(f32) -> f32,
         second: impl Fn(f32) -> (f32, f32),
     ) -> Self {
+        let metal = projection.metal;
+        Self::tuned(
+            projection,
+            rate,
+            fundamental,
+            |index| {
+                if metal {
+                    // A compact free-plate spectrum; increasing stiffness spreads high modes.
+                    let n = index as f32;
+                    1.0 + 0.29 * n + 0.021 * n * n
+                } else {
+                    HEAD[index].1 / HEAD[0].1
+                }
+            },
+            t30,
+            second,
+        )
+    }
+
+    /// A membrane over a kettle, whose principal (1,1) mode is at `principal`: the modes of
+    /// [`Resonators::prepared`]'s head at [`KETTLE`]'s frequencies. The axisymmetric modes
+    /// pump the air in the kettle through its vent and are gone in a fifth of the time the
+    /// others take, with no ring left behind: the thud under a timpani's note.
+    pub(super) fn kettle(
+        projection: &Projection,
+        rate: f32,
+        principal: f32,
+        t30: impl Fn(f32) -> f32,
+        second: impl Fn(f32) -> (f32, f32),
+    ) -> Self {
+        let mut kettle = Self::tuned(
+            projection,
+            rate,
+            principal,
+            |index| KETTLE[index],
+            t30,
+            second,
+        );
+        for (mode, (order, _)) in kettle.modes.iter_mut().zip(HEAD) {
+            if order == 0 {
+                mode.loss *= 5.0;
+                mode.second_gain = 0.0;
+            }
+        }
+        kettle
+    }
+
+    /// Modes at `ratio(index)` times `fundamental`.
+    fn tuned(
+        projection: &Projection,
+        rate: f32,
+        fundamental: f32,
+        ratio: impl Fn(usize) -> f32,
+        t30: impl Fn(f32) -> f32,
+        second: impl Fn(f32) -> (f32, f32),
+    ) -> Self {
         let count = if projection.metal { MODES } else { HEAD.len() };
         let mut modes = [Mode::default(); MODES];
         for (index, mode) in modes.iter_mut().take(count).enumerate() {
-            let ratio = if projection.metal {
-                // A compact free-plate spectrum; increasing stiffness spreads high modes.
-                let n = index as f32;
-                1.0 + 0.29 * n + 0.021 * n * n
-            } else {
-                HEAD[index].1 / HEAD[0].1
-            };
+            let ratio = ratio(index);
             let frequency = fundamental * ratio;
             if frequency >= rate * 0.45 {
                 continue;
@@ -266,6 +327,16 @@ impl Resonators {
         self.glide = glide.clamp(0.0, 1.0);
     }
 
+    /// Accelerates modal decay continuously without phase discontinuity when a stick touches an
+    /// already ringing plate or a hi-hat pedal closes.
+    pub(super) fn dampen(&mut self, extra_t30: f32, rate: f32) {
+        let shrink = (-1.5 * std::f32::consts::LN_10 / (extra_t30.max(1.0e-3) * rate)).exp();
+        for mode in self.modes.iter_mut().take(self.count) {
+            mode.radius *= shrink;
+            mode.second_radius *= shrink;
+        }
+    }
+
     pub(super) fn soften_ride_strike(&mut self) {
         // The axisymmetric modes at 2.65 and 12.36 kHz dominate this reduced plate.
         // Attenuate their excitation after energy normalization so the removed energy
@@ -331,6 +402,17 @@ mod tests {
         let resonators =
             Resonators::prepared(&projection, 48_000.0, 100.0, |_| 0.5, |_| (1.0, 0.0));
         assert!((resonators.modes[1].frequency / 100.0 - 1.5933).abs() < 0.001);
+        // A kettle makes a fifth, an octave and a tenth of the same head, and its
+        // axisymmetric modes die first.
+        let kettle = Resonators::kettle(&projection, 48_000.0, 100.0, |_| 0.5, |_| (1.0, 0.5));
+        for (mode, harmonic) in [(1, 1.0), (2, 1.5), (4, 2.0), (6, 2.5)] {
+            let ratio = kettle.modes[mode].frequency / 100.0;
+            assert!((ratio - harmonic).abs() < 0.07, "mode {mode}: {ratio}");
+            assert_eq!(kettle.modes[mode].loss, resonators.modes[mode].loss);
+            assert_eq!(kettle.modes[mode].second_gain, 0.5);
+        }
+        assert!(kettle.modes[0].loss > kettle.modes[1].loss * 4.0);
+        assert_eq!(kettle.modes[0].second_gain, 0.0);
         assert!(
             projection
                 .shapes

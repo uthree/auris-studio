@@ -1056,6 +1056,12 @@ impl Session {
                         (auris_synth::Model::TinWhistle, 0) => "Tin Whistle",
                         (auris_synth::Model::TinWhistle, 1) => "Concert Flute",
                         (auris_synth::Model::Violin, 1) => "Solo Violin",
+                        (auris_synth::Model::ElectricPiano, 0) => "Tine Piano",
+                        (auris_synth::Model::ElectricPiano, 1) => "Reed Piano",
+                        (auris_synth::Model::Saxophone, 0) => "Alto Saxophone",
+                        (auris_synth::Model::Saxophone, 1) => "Tenor Saxophone",
+                        (auris_synth::Model::Saxophone, 2) => "Soprano Saxophone",
+                        (auris_synth::Model::Saxophone, 3) => "Baritone Saxophone",
                         _ => label.as_ref(),
                     };
                     let source = if index as f32 == selector.default {
@@ -1650,14 +1656,39 @@ impl SoundLibraryJob {
             .iter()
             .filter(|s| s.matches(&words) && filter.matches(s))
             .collect::<Vec<_>>();
-        // Prefer a named member to a family-only match (Whistle vs Physical Whistles).
+        // Prefer an exact member or bare instrument name ("Harp", "Concert Flute") over a
+        // compound cousin ("Glass Harp", "Pan Flute"), and any named member over a family-only
+        // match ("Whistle" vs "Physical Whistles").
         if !words.is_empty() {
+            let query = words.join(" ");
             matches.sort_by_key(|s| {
-                !(matches!(s.source, Source::Builtin(_) | Source::BuiltinChoice { .. })
-                    && s.name.rsplit_once(" / ").is_some_and(|(_, label)| {
-                        let label = label.to_lowercase();
-                        words.iter().all(|word| label.contains(word))
-                    }))
+                if !matches!(s.source, Source::Builtin(_) | Source::BuiltinChoice { .. }) {
+                    return 4_u8;
+                }
+                let own = match s.name.rsplit_once(" / ") {
+                    Some((_, label)) => label.to_lowercase(),
+                    None => s
+                        .name
+                        .strip_prefix("Physical ")
+                        .unwrap_or(&s.name)
+                        .to_lowercase(),
+                };
+                if own == query {
+                    0
+                } else if own
+                    .strip_prefix("concert ")
+                    .or_else(|| own.strip_prefix("solo "))
+                    == Some(query.as_str())
+                {
+                    1
+                } else if s.name.rsplit_once(" / ").is_some_and(|(_, label)| {
+                    let label = label.to_lowercase();
+                    words.iter().all(|word| label.contains(word))
+                }) {
+                    2
+                } else {
+                    3
+                }
             });
         }
         if offset > matches.len() {
@@ -2874,6 +2905,21 @@ mod tests {
         // Unit tests exercise the catalog independently of machine-installed native binaries.
         job.scan_plugins = false;
         job
+    }
+
+    // A hang guard, not a latency target. The worker measures the whole built-in
+    // catalog while other tests compete for CPU on shared CI runners.
+    fn wait_for_index(catalog: &Catalog) {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while catalog.index.lock().unwrap().result.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "sound index timed out after 180s (measured {}/{})",
+                catalog.completed.load(Ordering::Relaxed),
+                catalog.measuring_total.load(Ordering::Relaxed),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// A job whose plugin listing is supplied rather than asked of the worker process.
@@ -4125,11 +4171,7 @@ mod tests {
         let first: serde_json::Value =
             serde_json::from_str(&job.run(request.clone(), false).unwrap()).unwrap();
         assert_eq!(first["status"], "indexing");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while catalog.index.lock().unwrap().result.is_none() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_index(&catalog);
         let result: serde_json::Value =
             serde_json::from_str(&isolated_job(&session).run(request, false).unwrap()).unwrap();
         assert_eq!(result["status"], "ready");
@@ -4312,11 +4354,7 @@ mod tests {
         let first: serde_json::Value =
             serde_json::from_str(&job.run(request.clone(), false).unwrap()).unwrap();
         assert_eq!(first["status"], "indexing");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while catalog.index.lock().unwrap().result.is_none() {
-            assert!(std::time::Instant::now() < deadline, "index did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_index(&catalog);
         // Other sessions may fill the process cache while this caller waits. The live catalog is
         // leased by `catalog`; cache pressure must not replace its opaque IDs underneath the
         // promised same-ID retry.
@@ -4433,11 +4471,7 @@ mod tests {
         assert_eq!(first["status"], "indexing");
         assert!(first["query_audio"]["notes_measured"].as_u64().unwrap() >= 1);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while catalog.index.lock().unwrap().result.is_none() {
-            assert!(std::time::Instant::now() < deadline, "index did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_index(&catalog);
 
         let ready: serde_json::Value =
             serde_json::from_str(&isolated_job(&session).run(request, false).unwrap()).unwrap();

@@ -8,11 +8,12 @@ use crate::fm2::Fm2;
 use crate::noisedrum::NoiseDrum;
 use crate::vocal::Vocal;
 use crate::{
-    Analog, AnalogPatch, BoomBass, BoomPatch, Choir, ElectroKit, ElectroStyle, Model, Physical,
+    Analog, AnalogPatch, AuxPercussion, BoomBass, BoomPatch, BotanicalKit, Choir, ElectroKit,
+    ElectroStyle, Model, Organ, Physical,
 };
 use crate::{
-    BodyResonance, PlateReverb, RotarySpeaker, SpringReverb, SympatheticStrings, TapeEcho,
-    TubeStage,
+    BodyResonance, GuitarCabinet, PlateReverb, RotarySpeaker, SpringReverb, SympatheticStrings,
+    TapeEcho, TubeStage, Wavetable, WavetablePatch,
 };
 
 /// Installs the built-in instruments into a registry.
@@ -33,22 +34,30 @@ impl PluginPack for SynthPack {
             registry.register_instrument(move || Box::new(Physical::new(model)));
         }
         registry.register_instrument(|| Box::new(Choir::new()));
+        registry.register_instrument(|| Box::new(Organ::new()));
         registry.register_instrument(|| Box::new(Chiptune::new()));
         registry.register_instrument(|| Box::new(Fm2::new()));
         registry.register_instrument(|| Box::new(crate::Sfx::new()));
+        crate::gm_effect::register(registry);
         for patch in AnalogPatch::ALL {
             registry.register_instrument(move || Box::new(Analog::new(patch)));
+        }
+        for patch in WavetablePatch::ALL {
+            registry.register_instrument(move || Box::new(Wavetable::new(patch)));
         }
         for patch in BoomPatch::ALL {
             registry.register_instrument(move || Box::new(BoomBass::new(patch)));
         }
         registry.register_instrument(|| Box::new(NoiseDrum::new()));
         registry.register_instrument(|| Box::new(DrumKit::new()));
+        registry.register_instrument(|| Box::new(AuxPercussion::new()));
+        registry.register_instrument(|| Box::new(BotanicalKit::new()));
         for style in ElectroStyle::ALL {
             registry.register_instrument(move || Box::new(ElectroKit::new(style)));
         }
         registry.register_instrument(|| Box::new(Vocal::new()));
         registry.register_effect(|| Box::new(BodyResonance::new()));
+        registry.register_effect(|| Box::new(GuitarCabinet::new()));
         registry.register_effect(|| Box::new(SympatheticStrings::new()));
         registry.register_effect(|| Box::new(PlateReverb::new()));
         registry.register_effect(|| Box::new(SpringReverb::new()));
@@ -130,34 +139,63 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                "auris.physical.bagpipe",
                 "auris.physical.bass",
                 "auris.physical.bell",
                 "auris.physical.brass",
                 "auris.physical.choir",
                 "auris.physical.clarinet",
                 "auris.physical.electric_guitar",
+                "auris.physical.electric_piano",
+                "auris.physical.erhu",
                 "auris.physical.guitar",
                 "auris.physical.hammered_dulcimer",
+                "auris.physical.handpan",
                 "auris.physical.harp",
+                "auris.physical.harpsichord",
+                "auris.physical.koto",
                 "auris.physical.mallet",
+                "auris.physical.ocarina",
+                "auris.physical.organ",
                 "auris.physical.piano",
+                "auris.physical.saxophone",
+                "auris.physical.shakuhachi",
+                "auris.physical.sitar",
+                "auris.physical.taiko",
                 "auris.physical.timpani",
                 "auris.physical.tin_whistle",
                 "auris.physical.violin",
                 "auris.synth.bass",
                 "auris.synth.boom_bass",
+                "auris.synth.botanical_kit",
                 "auris.synth.brass",
                 "auris.synth.chiptune",
                 "auris.synth.drumkit",
                 "auris.synth.edm_kit",
                 "auris.synth.electro_kit",
                 "auris.synth.fm2",
+                "auris.synth.fm_ep",
+                "auris.synth.formant_lead",
+                "auris.synth.future_chord",
+                "auris.synth.glass_bell",
+                "auris.synth.gm_applause",
+                "auris.synth.gm_bird_tweet",
+                "auris.synth.gm_breath_noise",
+                "auris.synth.gm_guitar_fret_noise",
+                "auris.synth.gm_gunshot",
+                "auris.synth.gm_helicopter",
+                "auris.synth.gm_orchestra_hit",
+                "auris.synth.gm_reverse_cymbal",
+                "auris.synth.gm_seashore",
+                "auris.synth.gm_telephone_ring",
                 "auris.synth.growl_bass",
                 "auris.synth.house_bass",
                 "auris.synth.kick_bass",
                 "auris.synth.lead",
+                "auris.synth.modern_bass",
                 "auris.synth.noisedrum",
                 "auris.synth.pad",
+                "auris.synth.percussion",
                 "auris.synth.pluck",
                 "auris.synth.pwm_strings",
                 "auris.synth.reese_bass",
@@ -165,16 +203,18 @@ mod tests {
                 "auris.synth.sub_bass",
                 "auris.synth.supersaw",
                 "auris.synth.trap_kit",
-                "auris.synth.vocal"
+                "auris.synth.vocal",
+                "auris.synth.wavetable"
             ]
         );
-        assert_eq!(registry.instruments().count(), 36);
+        assert_eq!(registry.instruments().count(), 66);
         // The effects modelled the way the instruments are, beside the instruments.
         let effects: Vec<&str> = registry.effects().map(|d| d.id.as_ref()).collect();
         assert_eq!(
             effects,
             [
                 "auris.fx.body",
+                "auris.fx.cabinet",
                 "auris.fx.plate",
                 "auris.fx.rotary",
                 "auris.fx.spring",
@@ -197,10 +237,12 @@ mod tests {
         assert_eq!(
             drums,
             vec![
+                "auris.synth.botanical_kit",
                 "auris.synth.drumkit",
                 "auris.synth.edm_kit",
                 "auris.synth.electro_kit",
                 "auris.synth.noisedrum",
+                "auris.synth.percussion",
                 "auris.synth.trap_kit"
             ]
         );
@@ -235,11 +277,15 @@ mod tests {
                 "{id} produced a non-finite sample"
             );
             // Every physical instrument (including the physical drum kit) places its notes
-            // across the stereo field, and so do the subtractive patches with a stereo width
-            // (all but the bass).
+            // across the stereo field, and so do the subtractive and wavetable patches with a
+            // stereo width (all but the basses).
             let stereo = id.starts_with("auris.physical.")
                 || id == crate::DrumKit::ID
-                || crate::AnalogPatch::from_id(&id).is_some_and(|p| !p.is_mono());
+                || id == crate::AuxPercussion::ID
+                || id == crate::BotanicalKit::ID
+                || id.starts_with("auris.synth.gm_")
+                || crate::AnalogPatch::from_id(&id).is_some_and(|p| !p.is_mono())
+                || WavetablePatch::from_id(&id).is_some_and(|p| !p.is_mono());
             if stereo {
                 assert!(buffer.channel(1).iter().all(|s| s.is_finite()));
                 assert!(

@@ -8,6 +8,9 @@
 //! * [`BodyResonance`] puts a track through a box — a guitar's, a violin's or a cello's, a
 //!   piano's soundboard, a dulcimer's, or a speaker cabinet — using the same mode banks the
 //!   physical instruments sound through.
+//! * [`GuitarCabinet`] models dedicated electric-guitar speaker enclosures (`1x12 Open`,
+//!   `2x12 Open`, `4x12 Closed`, `1x10 Vintage`) with spider excursion compliance, steep
+//!   paper-cone breakup roll-off, studio early reflections and radial dust-cap-to-edge mic axis.
 //! * [`SympatheticStrings`] hangs a bank of undamped strings beside the track, tuned to the
 //!   song's chords or key, so that whatever is played in tune sets them ringing the way a sitar's
 //!   or a viola d'amore's sympathetic strings answer the bowed ones.
@@ -30,6 +33,7 @@
 //! so a render is the same whatever block size the host asks for.
 
 mod body;
+mod cabinet;
 mod plate;
 mod rotary;
 mod spring;
@@ -38,6 +42,7 @@ mod tape;
 mod tube;
 
 pub use body::{BodyKind, BodyResonance};
+pub use cabinet::{CabinetKind, GuitarCabinet};
 pub use plate::PlateReverb;
 pub use rotary::RotarySpeaker;
 pub use spring::SpringReverb;

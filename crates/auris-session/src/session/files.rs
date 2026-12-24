@@ -36,7 +36,7 @@ use crate::history::Edit;
 use crate::versions::{Author, Entry, Reason};
 
 use super::assets::{MissingAsset, PreparedAssets, prepare_project_assets};
-use super::physical_sounds::{GM_PROGRAMS, native_sound};
+use super::physical_sounds::{gm_programs, native_sound};
 use super::voice_banks::{
     StagedVoiceBank, copy_project_voice_bank, is_managed_entry, staged_reference,
 };
@@ -362,20 +362,23 @@ impl MidiImportJob {
                 return Ok(None);
             }
             let drums = track.channel == DRUM_CHANNEL;
-            let (instrument, state) = match drums {
-                // General MIDI addresses a kit by the channel, not by a program, and its kit
-                // numbers select palettes this application answers with one kit.
-                true => (self.drums.clone(), PluginState::empty()),
-                false => track
-                    .program
-                    .and_then(|program| native_sound(0, i32::from(program)))
-                    // The hint is only worth taking when the registry can play what it names; a
-                    // session built without the built-in pack must land on its own fallback
-                    // rather than a track pointing at a plugin it does not have.
-                    .filter(|(id, _)| self.owner.has_instrument(id))
-                    .map(|(id, state)| (id.to_string(), state))
-                    .unwrap_or_else(|| (self.fallback.clone(), PluginState::empty())),
-            };
+            let bank = if drums { 128 } else { 0 };
+            let fallback = if drums { &self.drums } else { &self.fallback };
+            let (instrument, state, effects) = track
+                .program
+                .and_then(|program| native_sound(bank, i32::from(program)))
+                // The hint is only worth taking when the registry can play what it names; a
+                // session built without the built-in pack must land on its own fallback rather
+                // than a track pointing at a plugin it does not have.
+                .filter(|sound| {
+                    self.owner.has_instrument(sound.id)
+                        && sound
+                            .effects
+                            .iter()
+                            .all(|(effect_id, _)| self.owner.has_effect(effect_id))
+                })
+                .map(|sound| (sound.id.to_string(), sound.state, sound.effects))
+                .unwrap_or_else(|| (fallback.clone(), PluginState::empty(), Vec::new()));
             let track_id = if drums {
                 project.add_drum_track(&track.name, &instrument)
             } else {
@@ -389,6 +392,20 @@ impl MidiImportJob {
                 // A program is a starting point, not a claim to reproduce the patch: the model's
                 // own controls carry the difference between, say, a vibraphone and a marimba.
                 inner.instrument_state = state;
+            }
+            for (effect_id, effect_state) in effects {
+                if let Some(slot) = project.add_effect(Some(track_id), effect_id)
+                    && !effect_state.params.is_empty()
+                    && let Some(entry) = project.track_mut(track_id).and_then(|entry| {
+                        entry
+                            .mixer
+                            .effects
+                            .iter_mut()
+                            .find(|entry| entry.id == slot)
+                    })
+                {
+                    entry.state = effect_state;
+                }
             }
             let Some(first) = track.notes.iter().map(|note| note.start).min() else {
                 continue;
@@ -443,7 +460,7 @@ impl MidiExportJob {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let staged = auris_io::stage_midi_file(&self.path, &self.project, GM_PROGRAMS)?;
+        let staged = auris_io::stage_midi_file(&self.path, &self.project, gm_programs())?;
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -1069,7 +1086,11 @@ impl Session {
     /// MIDI program the built-in voices table names for it; see [`auris_io::midi`] for the whole
     /// list.
     pub fn export_midi(&self, path: &Path) -> Result<usize, SessionError> {
-        Ok(auris_io::write_midi_file(path, &self.project, GM_PROGRAMS)?)
+        Ok(auris_io::write_midi_file(
+            path,
+            &self.project,
+            gm_programs(),
+        )?)
     }
 
     /// Captures the open document for a worker-side MIDI export.
@@ -2525,7 +2546,7 @@ mod tests {
             .unwrap()
             .notes
             .push(Note::new(60, Ticks::ZERO, Ticks::QUARTER));
-        auris_io::write_midi_file(&midi, &source, GM_PROGRAMS).unwrap();
+        auris_io::write_midi_file(&midi, &source, gm_programs()).unwrap();
 
         let mut live = session();
         let job = live.begin_midi_import(&midi).unwrap();
@@ -3467,7 +3488,7 @@ mod tests {
                 value: 0.75,
             }],
         );
-        auris_io::write_midi_file(&midi, &source, GM_PROGRAMS).unwrap();
+        auris_io::write_midi_file(&midi, &source, gm_programs()).unwrap();
 
         let live = session();
         let result = live

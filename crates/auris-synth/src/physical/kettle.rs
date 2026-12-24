@@ -138,7 +138,7 @@ const ROLL_STRENGTH: f32 = 0.45;
 
 /// The Bessel function of the first kind of order `order`, from its power series: enough for
 /// the arguments a head's modes reach.
-fn bessel(order: u32, x: f32) -> f32 {
+pub(super) fn bessel(order: u32, x: f32) -> f32 {
     let half = f64::from(x) * 0.5;
     let mut term = half.powi(order as i32) / (1..=order).map(f64::from).product::<f64>();
     let mut sum = term;
@@ -237,6 +237,7 @@ struct Voice {
     last: f32,
     moving: f32,
     loudest: f32,
+    prompt: f32,
     tuned: f32,
     hardness: f32,
     impact: Impact,
@@ -277,7 +278,8 @@ impl Voice {
                     self.rotors.turn(phasor, 0.0, 0.0);
                     continue;
                 }
-                let (cosine, sine) = pole(hz, self.nepers[index], rate);
+                let (cosine, sine) =
+                    pole(hz, self.nepers[index] * (1.0 + 0.35 * self.prompt), rate);
                 self.rotors.turn(phasor, cosine, sine);
             }
         }
@@ -465,6 +467,20 @@ impl Engine for Kettle {
     fn start(&mut self, index: usize, note: &Note, quality: Quality) {
         let (rate, settings) = (self.rate, self.settings);
         let pitch = note.pitch;
+        let contact_absorb = decay_rate(0.25) * (0.4 + 0.6 * note.velocity);
+        let shrink = (-contact_absorb / rate).exp();
+        for other in 0..self.voices.len() {
+            if other != index
+                && self.voices[other].sounding
+                && (self.voices[other].pitch - pitch).abs() < 0.5
+            {
+                let v = &mut self.voices[other];
+                for nepers in v.nepers.iter_mut().take(v.modes) {
+                    *nepers += contact_absorb;
+                }
+                v.rotors.shrink(shrink);
+            }
+        }
         // The note written is the one heard, which is the first ringing mode's.
         let fundamental = hertz(pitch);
         let contact = match note.touch {
@@ -525,6 +541,7 @@ impl Engine for Kettle {
             voice.modes = mode + 1;
         }
         voice.rotors.set_len(2 * voice.modes);
+        voice.prompt = if settings.roll { 0.0 } else { 1.0 };
         self.set_rates(index);
         let voice = &mut self.voices[index];
         let stretch = STRETCH * note.velocity * note.velocity;
@@ -600,9 +617,17 @@ impl Engine for Kettle {
                     continue;
                 }
                 voice.loudest = voice.loudest.max(voice.moving);
-                // The head's stretch dies with its motion.
+                // The head's stretch and initial high-amplitude air-loading prompt decay subside
+                // together as the membrane settles into its copper-kettle aftersound.
                 let share = (voice.moving / voice.loudest).min(1.0);
-                let stretch = STRETCH * voice.velocity * voice.velocity * share;
+                voice.prompt = if rolling { 0.0 } else { share * share };
+                let expr = self.performance.expression.clamp(0.0, 1.0);
+                let dyn_vel = if rolling {
+                    voice.velocity * (0.45 + 0.55 * expr)
+                } else {
+                    voice.velocity
+                };
+                let stretch = STRETCH * dyn_vel * dyn_vel * share;
                 voice.retune(bend + stretch, rate);
                 if rolling {
                     voice.next_stroke -= TICK as f32;
@@ -621,8 +646,10 @@ impl Engine for Kettle {
                             * ROLL_STRENGTH
                             * (1.0 + 0.04 * hand)
                             * (1.0 + ROLL_SCATTER * (2.0 * voice.scatter(1) - 1.0));
-                        let stroke_seconds = voice.seconds * (0.65 - 0.06 * hand);
-                        let stroke_hardness = (voice.hardness + 0.05 * hand).clamp(0.0, 1.0);
+                        let stroke_seconds =
+                            voice.seconds * (0.65 - 0.06 * hand) * (1.12 - 0.12 * expr);
+                        let stroke_hardness =
+                            (voice.hardness + 0.14 * (expr - 1.0) + 0.05 * hand).clamp(0.0, 1.0);
                         voice.strike(strength, stroke_seconds, stroke_hardness, rate);
                         let gap = rate / settings.roll_rate.max(1.0);
                         voice.next_stroke +=

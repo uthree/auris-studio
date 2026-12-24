@@ -2,11 +2,14 @@
 
 [日本語](physical-instruments.ja.md)
 
-Choose **Physical Piano, Hammered Strings, Guitar, Electric Guitar, Bass, Harp, Strings,
-Mallet, Bell, Timpani, Reeds, Whistles or Brass** in the sound library. Each is a built-in plugin with its own stable
+Choose **Physical Piano, Electric Piano, Harpsichord, Organ, Hammered Strings, Guitar,
+Electric Guitar, Bass, Harp, Folk Plucked, Sitar & Banjo, Strings, Folk Bowed, Mallet,
+Handpan, Bell, Timpani, Melodic Percussion, Reeds, Saxophone, Folk Reed, Whistles, Bamboo
+Flute, Vessel Flute or Brass** in the sound library. Each is a built-in plugin with its own stable
 ID, such as `auris.physical.guitar`. New melodic tracks use Physical Piano. There are no sample
 files to install. **[Physical Choir](physical-choir.md)** is a separate instrument with its
-own page.
+own page, and **Physical Drums (Stick, Wire Brush and Orchestral Percussion modes), Physical
+Percussion and Botanical Foley Kit** apply the same modal and collision models to drum and foley kits.
 
 Every one of them is a model of the thing itself, not a recording of it: what you turn is a
 hammer's felt, a bow's pressure, a reed's stiffness, and the sound follows from that.
@@ -26,18 +29,30 @@ that wave sample by sample.
 | Instrument | What is modelled | What to turn |
 | --- | --- | --- |
 | Piano | A felt hammer that stiffens as it is driven in, thrown at one, two or three strings that share a bridge; dampers; every other string answering; a soundboard; the knock of the case | Contact hardness, excitation position, unison detune, sympathetic resonance, string stiffness, release (the dampers), damper noise, pedal noise |
+| Electric Piano | An asymmetric tine over a tonebar pickup, a reed under an electrostatic pickup, or a tangent-struck string on a clavinet | Instrument (Tine, Reed, Clavinet), hammer hardness, pickup bark, tine bell, decay, damping, pickup position, stereo tremolo, damper noise |
+| Harpsichord | Goose-quill plectra plucking one to three choirs of thin brass and iron wire (8'+8', 8'+8'+4', single 8', buff lute stop) over a spruce soundboard, with jack return noise | Registration, quill stiffness, pluck position, decay, damping, choir detune, soundboard, release, jack noise |
+| Organ | Coupled 91-wheel tonewheel generator with foldback and key click, flue pipe ranks with chiff, cathedral reed tutti (Bombarde, Trompette, Clairon and breaking Plein Jeu mixtures), 60s transistor divide-down combo organ, 90s house fifth/sub organ, musette accordion, blues harmonica, or breath-shared melodica | Instrument, four drawbar groups, percussion, key click / chiff, drive, chorus / musette, vibrato |
 | Hammered Strings | A light hammer on courses of thin wire over a shallow box | Hammer hardness, strike position, course detune, bridge damping |
 | Guitar | Plucked strings moving in two directions at once, on a box with an air resonance and a top plate; the open strings nobody is playing answer through the bridge | Pick hardness, pluck position, damping, body, pickup blend (box to saddle), technique |
 | Electric Guitar | Steel strings under a magnet, before the amplifier | Pick and pickup position, tone, pickup Q, decay per octave, technique |
 | Bass | Plucked bass strings under a pickup, or on an upright's body; slapped, a thumb thrown at the string and the frets the string comes down on | Hardness, position, body (zero is electric, one is upright), tone, technique |
 | Strings | Each player a string under a bow whose rosin grips and lets go; a section of one to four players; violin, viola, cello and bass bodies | Bow pressure, speed, position and response, players, instrument, vibrato, legato, technique, bow changes, finger noise |
+| Folk Bowed | Skin-covered hexagonal erhu with qianjin slide, horsehair morin khuur, or wheel-rubbed hurdy-gurdy with drones and buzzing chien bridge | Instrument (Erhu, Morin Khuur, Hurdy-Gurdy), bow pressure, speed, position, damping, body & skin, chien & rosin grit, sympathetic & drone, vibrato, slide time, legato, technique |
 | Harp | A gut or nylon string for every note, plucked open near its middle by a fingertip, on a long soundboard; left to ring | Fingertip hardness, pluck position, decay, damping, body, release (a hand laid back on the strings; at its top the notes ring on), technique, pedal noise, hand noise |
-| Mallet | A bar over a resonator tube: marimba, vibraphone, xylophone, glockenspiel, or a tine held at one end | Bar, mallet hardness, strike position, tubes, tremolo, and on the vibraphone pedal noise and motor noise |
-| Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl | Bell, hardness, where round the rim it is struck, warble |
+| Folk Plucked | Silk/nylon koto over a long paulownia body, skin-covered shamisen with passive sawari buzz ridge, or small-bodied nylon ukulele | Instrument (Koto, Shamisen, Ukulele), pluck hardness, pluck position, decay, damping, sawari buzz, body resonance, bachi & pick click, release, technique |
+| Sitar & Banjo | Parabolic jawari bridge rolling contact with sympathetic taraf & chikari strings over a gourd, circular stretched-membrane banjo with 5th drone string, or paired-course fretless oud | Instrument (Sitar, Banjo, Oud), pluck hardness, pluck position, decay, damping, jawari buzz, sympathetic & drone, body & head, mizrab & pick click, release, technique |
+| Mallet | A bar over a resonator tube or wooden box: marimba, vibraphone, xylophone, glockenspiel, celesta tine, or cantilevered toy piano rod | Bar, mallet hardness, strike position, tubes, tremolo, and on the vibraphone pedal noise and motor noise |
+| Handpan | Tuned 1 : 2 : 3 dimpled steel dome with Helmholtz Gu port and adjacent-field bloom, slit tongue drum, or struck and wet-finger rubbed glass harp | Instrument (Handpan, Tongue Drum, Glass Harp), hardness, strike position, decay, damping, sympathetic bloom, warble, release, technique (Struck, Rubbed) |
+| Bell | Paired modes that beat as they ring: a cast bell, a tubular bell, a handbell, a singing bowl (struck or rim-rubbed) | Bell, hardness, where round the rim it is struck, warble, technique |
 | Timpani | A head whose modes the kettle's air brings to a fifth, an octave and a tenth over the note, struck with felt, once or in a roll | Mallet hardness, how far in from the rim it lands, decay, damping, release, technique, roll rate |
+| Melodic Percussion | Twin-hide nagado taiko with air-coupled barrel and rim clack, concert melodic tom, 80s swept synth drum, split-pair agogo bell, or slotted woodblock | Instrument (Taiko, Melodic Tom, Synth Drum, Agogo, Woodblock), stick hardness, strike position, pitch sweep, decay, damping, shell & noise, release, technique (Single, Roll), roll rate |
 | Reeds | A reed valve on a cylinder of air closed at the reed, a clarinet; or on a cone, an oboe, a cor anglais and a bassoon | Instrument, breath pressure, reed stiffness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
-| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
-| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there: trumpet, horn, trombone, tuba | Instrument, breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Saxophone | A single-reed valve on a wide parabolic-flared brass cone with bell radiation, growl and subtone: alto, tenor, soprano, baritone | Instrument, breath pressure, reed stiffness, breath noise, attack, release, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Folk Reed | Arm-squeezed bagpipe with conical chanter, three drones and finger grace cuts, flared-brass-bell shanai with shruti drone, or wide-reed apricot-wood cylindrical duduk | Instrument (Bagpipe, Shanai, Duduk), breath pressure, reed stiffness, breath noise, bag & shruti drones, bell & wood, slide time, attack, release, vibrato, legato, technique (Normal, Grace Cut, Flutter), finger noise |
+| Whistles | An air jet across the window of an open pipe: a tin whistle, a flute, a piccolo, a recorder | Instrument, breath pressure, jet shape, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
+| Bamboo Flute | End-blown shakuhachi with meri head-nod and mura-iki breath burst, dizi coupled to a nonlinear dimo reed membrane, or closed-pipe pan flute | Instrument (Shakuhachi, Dizi, Pan Flute), breath pressure, jet shape, breath noise, dimo membrane, meri head-nod, attack, release, vibrato, legato, technique |
+| Vessel Flute | Closed-cavity Helmholtz resonator with quarter-period jet delay and no pipe harmonic series: terracotta ocarina, blown glass bottle, or unglazed clay xun | Instrument (Ocarina, Blown Bottle, Xun), breath pressure, jet shape, breath noise, vessel tone, breath scoop, attack, release, vibrato, legato, technique (Normal, Overblown Chiff, Flutter), finger noise |
+| Brass | Lips buzzing as a valve into a tube that flares into a bell; the wave steepening on its way there, open or muted: trumpet, horn, trombone, tuba | Instrument, mute (Open, Harmon, Straight, Cup), breath pressure, brassiness, breath noise, attack, vibrato, legato, technique, breathing, lung capacity, key noise |
 
 Every model also has **Level**, **Stereo Width** and **Quality**.
 

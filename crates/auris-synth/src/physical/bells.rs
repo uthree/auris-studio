@@ -32,6 +32,9 @@ const P_DAMPING: u32 = 3;
 const P_WARBLE: u32 = 4;
 const P_RELEASE: u32 = 5;
 const P_BELL: u32 = 6;
+const P_TECHNIQUE: u32 = 7;
+
+const TECHNIQUES: &[Cow<'static, str>] = &[Cow::Borrowed("Struck"), Cow::Borrowed("Rubbed")];
 
 /// Most partials of one bell; each is a pair.
 const PARTIALS: usize = 12;
@@ -251,6 +254,8 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
         ParamDescriptor::new(P_RELEASE, "release", "Release", 0.01, 6.0, 1.8)
             .with_unit(ParamUnit::Seconds),
         ParamDescriptor::new(P_BELL, "bell", "Bell", 0.0, 3.0, 0.0).with_choices(BELLS),
+        ParamDescriptor::new(P_TECHNIQUE, "technique", "Technique", 0.0, 1.0, 0.0)
+            .with_choices(TECHNIQUES),
     ]
 }
 
@@ -263,6 +268,7 @@ struct Settings {
     warble: f32,
     release: f32,
     bell: Bell,
+    rubbed: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -295,6 +301,12 @@ struct Voice {
     loudest: f32,
     /// Metallic clapper or beater impact transient at the onset of the strike.
     impact: Impact,
+    /// Continuous wooden-wand rim rubbing state (Rayleigh stick-slip friction excitation).
+    rubbed: bool,
+    rub_angle: f32,
+    rub_step: f32,
+    rub_pressure: f32,
+    rub_target: f32,
 }
 
 impl Voice {
@@ -398,6 +410,8 @@ impl Engine for Bells {
             voice.mute.open();
             voice.last = 0.0;
             voice.impact.reset();
+            voice.rubbed = false;
+            voice.rub_pressure = 0.0;
         }
     }
 
@@ -410,6 +424,7 @@ impl Engine for Bells {
             warble: params.at(P_WARBLE),
             release: params.at(P_RELEASE),
             bell: Bell::from_value(params.at(P_BELL)),
+            rubbed: params.at(P_TECHNIQUE) >= 0.5,
         };
         let (cents, rate) = (self.performance.bend * 100.0, self.rate);
         for index in 0..self.voices.len() {
@@ -424,6 +439,23 @@ impl Engine for Bells {
         let (rate, settings) = (self.rate, self.settings);
         let bell = settings.bell;
         let pitch = note.pitch;
+        let contact_absorb = decay_rate(0.45) * (0.4 + 0.6 * note.velocity);
+        let shrink = (-contact_absorb / rate).exp();
+        for other in 0..self.voices.len() {
+            if other != index
+                && self.voices[other].sounding
+                && !self.voices[other].rubbed
+                && (self.voices[other].pitch - pitch).abs() < 0.5
+            {
+                let v = &mut self.voices[other];
+                for nepers in v.nepers.iter_mut().take(v.partials) {
+                    *nepers += contact_absorb;
+                }
+                for half in &mut v.halves {
+                    half.shrink(shrink);
+                }
+            }
+        }
         let strike = hertz(pitch);
         let contact = note.touch.unwrap_or(settings.position).clamp(0.0, 1.0);
         // A harder clapper and a harder blow both shorten the contact; a bigger bell holds
@@ -503,6 +535,17 @@ impl Engine for Bells {
         voice
             .impact
             .trigger(note.seed, impact_level, low_hz, high_hz, decay_s, rate);
+        let rubbed = settings.rubbed;
+        if rubbed {
+            voice.impact.reset();
+        }
+        voice.rubbed = rubbed;
+        voice.rub_angle = TAU * contact;
+        // Larger bowls take longer for the wooden mallet to circle the rim (~1.4 to 2.5 Hz).
+        let orbit_hz = 1.9 * (strike / REFERENCE_HZ).clamp(0.4, 2.5).powf(0.25);
+        voice.rub_step = TAU * orbit_hz / rate;
+        voice.rub_pressure = 0.0;
+        voice.rub_target = amplitude * (2.30 + 0.70 * hardness);
         voice.mute.open();
         let count = bell.modes(pitch, &mut voice.modes);
         let table = &voice.modes[..count];
@@ -564,11 +607,26 @@ impl Engine for Bells {
                 half.set(
                     number,
                     Rotor {
-                        listen_im: share,
+                        listen_im: if rubbed {
+                            std::f32::consts::FRAC_1_SQRT_2
+                        } else {
+                            share
+                        },
                         ..Rotor::default()
                     },
                 );
-                half.place(number, struck * share, 0.0);
+                if rubbed {
+                    // Quiet initial wand touch (-29 dB below steady ring) seeds the Rayleigh
+                    // stick-slip limit cycle promptly without an attack click.
+                    let seed_amp = if number < 3 {
+                        0.035 * voice.rub_target * strength
+                    } else {
+                        0.0
+                    };
+                    half.place(number, seed_amp * share, 0.0);
+                } else {
+                    half.place(number, struck * share, 0.0);
+                }
             }
         }
         let partials = voice.partials;
@@ -579,8 +637,13 @@ impl Engine for Bells {
         let cents = self.performance.bend * 100.0;
         let voice = &mut self.voices[index];
         voice.retune(cents, rate);
-        voice.moving = voice.halves[0].settle(0.0) + voice.halves[1].settle(0.0);
-        voice.loudest = voice.moving.max(1.0e-9);
+        if rubbed {
+            voice.moving = 0.0;
+            voice.loudest = amplitude.max(1.0e-4);
+        } else {
+            voice.moving = voice.halves[0].settle(0.0) + voice.halves[1].settle(0.0);
+            voice.loudest = voice.moving.max(1.0e-9);
+        }
     }
 
     fn stop(&mut self, index: usize) {
@@ -624,10 +687,18 @@ impl Engine for Bells {
     fn render(&mut self, mid: &mut [f32], side: &mut [f32], tick: bool) {
         let frames = mid.len().min(side.len()).min(TICK);
         let width = self.performance.width;
+        let rub_rise = 1.0 - (-1.0 / (0.025 * self.rate)).exp();
+        let rub_fall = 1.0 - (-1.0 / (0.045 * self.rate)).exp();
+        let expression = self.performance.expression;
         if tick {
             for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
-                voice.moving = voice.halves[0].settle(FLOOR) + voice.halves[1].settle(FLOOR);
-                if (voice.moving == 0.0 && !voice.impact.is_active()) || voice.mute.is_closed() {
+                let still_rubbing = voice.rubbed && (voice.held || voice.rub_pressure > 1.0e-4);
+                let floor = if still_rubbing { 1.0e-15 } else { FLOOR };
+                voice.moving = voice.halves[0].settle(floor) + voice.halves[1].settle(floor);
+                voice.loudest = voice.loudest.max(voice.moving);
+                if (!still_rubbing && voice.moving == 0.0 && !voice.impact.is_active())
+                    || voice.mute.is_closed()
+                {
                     voice.sounding = false;
                     for half in &mut voice.halves {
                         half.rest();
@@ -641,9 +712,53 @@ impl Engine for Bells {
             let (near, far) = (&mut near[..frames], &mut far[..frames]);
             near.fill(0.0);
             far.fill(0.0);
-            let [first, second] = &mut voice.halves;
-            first.ring(near);
-            second.ring(far);
+            if voice.rubbed && (voice.held || voice.rub_pressure > 1.0e-5) {
+                let rub_modes = voice.partials.min(3);
+                let rub_rate = 68.0 / self.rate;
+                for frame in 0..frames {
+                    let target_p = if voice.held { expression } else { 0.0 };
+                    let step = if target_p > voice.rub_pressure {
+                        rub_rise
+                    } else {
+                        rub_fall
+                    };
+                    voice.rub_pressure += (target_p - voice.rub_pressure) * step;
+                    voice.rub_angle = (voice.rub_angle + voice.rub_step) % TAU;
+                    if voice.rub_pressure > 1.0e-5 {
+                        for number in 0..rub_modes {
+                            let (_, strength, _, lobes) = voice.modes[number];
+                            let mode_weight = match number {
+                                0 => 1.0,
+                                1 => 0.28 * (0.4 + 0.6 * self.settings.hardness),
+                                _ => 0.06 * self.settings.hardness,
+                            };
+                            let target_amp =
+                                (voice.rub_target * voice.rub_pressure * strength * mode_weight)
+                                    .max(1.0e-6);
+                            let around = voice.rub_angle * f32::from(lobes) + voice.axes[number];
+                            let (sine, cosine) = around.sin_cos();
+                            let (re0, im0) = voice.halves[0].at(number);
+                            let (re1, im1) = voice.halves[1].at(number);
+                            let rim_v = re0 * cosine + re1 * sine;
+                            let vn = rim_v / target_amp;
+                            // Rayleigh self-excited friction law: positive negative-resistance
+                            // slope below `target_amp`, smooth dissipative braking above it.
+                            let gain =
+                                rub_rate * voice.rub_pressure * (1.0 - vn * vn).clamp(-2.0, 1.0);
+                            let force = gain * rim_v;
+                            voice.halves[0].place(number, re0 + force * cosine, im0);
+                            voice.halves[1].place(number, re1 + force * sine, im1);
+                        }
+                    }
+                    let [first, second] = &mut voice.halves;
+                    first.ring(std::slice::from_mut(&mut near[frame]));
+                    second.ring(std::slice::from_mut(&mut far[frame]));
+                }
+            } else {
+                let [first, second] = &mut voice.halves;
+                first.ring(near);
+                second.ring(far);
+            }
             voice.touching = voice.touching.saturating_sub(frames);
             let target = voice.pan * width;
             for (((near, far), to_mid), to_side) in near

@@ -128,7 +128,7 @@ const LOW_CUT_OFF_HZ: f32 = 20.5;
 const MAX_FM_CYCLES: f32 = 1.0;
 
 /// The filter LFO's tempo divisions as `(label, beats per cycle)`, in parameter order.
-const LFO_DIVISIONS: [(&str, f32); 8] = [
+pub(crate) const LFO_DIVISIONS: [(&str, f32); 8] = [
     ("1/1", 4.0),
     ("1/2", 2.0),
     ("1/4", 1.0),
@@ -140,7 +140,7 @@ const LFO_DIVISIONS: [(&str, f32); 8] = [
 ];
 
 /// Labels for the LFO rate choice, in the order of [`LFO_DIVISIONS`].
-const LFO_DIVISION_CHOICES: &[Cow<'static, str>] = &[
+pub(crate) const LFO_DIVISION_CHOICES: &[Cow<'static, str>] = &[
     Cow::Borrowed("1/1"),
     Cow::Borrowed("1/2"),
     Cow::Borrowed("1/4"),
@@ -152,13 +152,13 @@ const LFO_DIVISION_CHOICES: &[Cow<'static, str>] = &[
 ];
 
 /// Tempo the filter LFO follows until the host reports one.
-const DEFAULT_BPM: f32 = 120.0;
+pub(crate) const DEFAULT_BPM: f32 = 120.0;
 
 /// Widest pitch bend followed, in semitones.
 const MAX_BEND_SEMITONES: f32 = 24.0;
 
 /// The note key tracking is measured from: at C4 the cutoff is what the knob says.
-const KEY_TRACK_CENTRE: f32 = 60.0;
+pub(crate) const KEY_TRACK_CENTRE: f32 = 60.0;
 
 /// Lowest cutoff the filter is driven to, in hertz.
 const MIN_CUTOFF_HZ: f32 = 16.0;
@@ -173,7 +173,7 @@ const MAX_CUTOFF_FRACTION: f32 = 0.45;
 /// so low that the ceiling falls under [`MIN_CUTOFF_HZ`] the floor comes down to meet it: a
 /// range whose low end is above its high end is one `clamp` panics on, and a host may hand any
 /// positive rate over.
-fn cutoff_bounds(sample_rate: f32) -> (f32, f32) {
+pub(crate) fn cutoff_bounds(sample_rate: f32) -> (f32, f32) {
     let ceiling = MAX_CUTOFF_FRACTION * sample_rate;
     (MIN_CUTOFF_HZ.min(ceiling), ceiling)
 }
@@ -187,7 +187,7 @@ const MIN_DAMPING: f32 = 0.2;
 const DETUNE_SKEW: [f32; MAX_UNISON] = [0.0, 0.05, -0.07, 0.0, 0.06, -0.04, 0.03];
 
 /// Where each copy starts in its cycle at note on, spread by the golden ratio.
-const START_PHASES: [f32; MAX_UNISON] = [0.0, 0.618, 0.236, 0.854, 0.472, 0.090, 0.708];
+pub(crate) const START_PHASES: [f32; MAX_UNISON] = [0.0, 0.618, 0.236, 0.854, 0.472, 0.090, 0.708];
 
 /// The waveforms the stack can play, in parameter order.
 const WAVEFORMS: [Waveform; 3] = [Waveform::Saw, Waveform::Square, Waveform::Triangle];
@@ -615,7 +615,7 @@ impl Default for Defaults {
 
 /// Coefficients of one topology-preserving state-variable section.
 #[derive(Clone, Copy, Debug)]
-struct SvfCoefficients {
+pub(crate) struct SvfCoefficients {
     a1: f32,
     a2: f32,
     a3: f32,
@@ -623,7 +623,7 @@ struct SvfCoefficients {
 
 impl SvfCoefficients {
     /// A section with prewarped gain `g = tan(π·fc/fs)` and damping `k = 1/Q`.
-    fn new(g: f32, k: f32) -> Self {
+    pub(crate) fn new(g: f32, k: f32) -> Self {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         Self { a1, a2, a3: g * a2 }
@@ -685,20 +685,26 @@ impl Drive {
 
 /// The resonant section and the Butterworth behind it, for one channel.
 #[derive(Clone, Copy, Debug, Default)]
-struct Filter {
+pub(crate) struct Filter {
     resonant: Svf,
     plain: Svf,
 }
 
 impl Filter {
-    fn process(&mut self, input: f32, resonant: SvfCoefficients, plain: SvfCoefficients) -> f32 {
+    /// One sample through both sections.
+    pub(crate) fn process(
+        &mut self,
+        input: f32,
+        resonant: SvfCoefficients,
+        plain: SvfCoefficients,
+    ) -> f32 {
         let once = self.resonant.lowpass(input, resonant);
         self.plain.lowpass(once, plain)
     }
 }
 
 /// The resonant section's damping for a 0–1 resonance.
-fn damping(resonance: f32) -> f32 {
+pub(crate) fn damping(resonance: f32) -> f32 {
     2.0 - (2.0 - MIN_DAMPING) * resonance.clamp(0.0, 1.0)
 }
 
@@ -1100,9 +1106,9 @@ impl Analog {
 }
 
 /// Ratios, gains and PWM directions of a stack of `count` copies.
-struct UnisonLayout {
-    ratios: [f32; MAX_UNISON],
-    gains: [(f32, f32); MAX_UNISON],
+pub(crate) struct UnisonLayout {
+    pub(crate) ratios: [f32; MAX_UNISON],
+    pub(crate) gains: [(f32, f32); MAX_UNISON],
     pwm_signs: [f32; MAX_UNISON],
 }
 
@@ -1112,7 +1118,7 @@ struct UnisonLayout {
 /// The gains are normalised to the stack's power, not its worst-case amplitude: the copies start
 /// at spread phases and drift at different rates, so they never line up all at once, and the
 /// saturator ahead of the filter takes care of the moments that come close.
-fn unison_layout(count: usize, detune: f32, mix: f32, width: f32) -> UnisonLayout {
+pub(crate) fn unison_layout(count: usize, detune: f32, mix: f32, width: f32) -> UnisonLayout {
     let count = count.clamp(1, MAX_UNISON);
     let mut layout = UnisonLayout {
         ratios: [1.0; MAX_UNISON],
@@ -1159,9 +1165,6 @@ fn unison_layout(count: usize, detune: f32, mix: f32, width: f32) -> UnisonLayou
 
 /// One cycle of `waveform` as the filter leaves it at `ratio` times the note, for the display,
 /// scaled so its peak is one.
-///
-/// The naive cycle's harmonics are put through the filter's response and summed back, which
-/// is exactly what the filter does to a held note once its transient has passed.
 fn filtered_cycle(
     waveform: Waveform,
     pulse_width: f32,
@@ -1173,6 +1176,20 @@ fn filtered_cycle(
     let mut oscillator = Oscillator::new();
     oscillator.set_pulse_width(pulse_width);
     oscillator.cycle(waveform, &mut naive);
+    filter_cycle(&naive, ratio, resonance, out);
+}
+
+/// One cycle of any wave as the filter leaves it at `ratio` times the note, for the display,
+/// scaled so its peak is one.
+///
+/// The cycle's harmonics are put through the filter's response and summed back, which is
+/// exactly what the filter does to a held note once its transient has passed.
+pub(crate) fn filter_cycle(
+    naive: &[f32; MOTION_POINTS],
+    ratio: f32,
+    resonance: f32,
+    out: &mut [f32; MOTION_POINTS],
+) {
     out.fill(0.0);
     let length = MOTION_POINTS as f32;
     let ratio = ratio.max(1e-3);
