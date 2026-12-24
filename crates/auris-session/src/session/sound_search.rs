@@ -2813,6 +2813,21 @@ mod tests {
         job
     }
 
+    // A hang guard, not a latency target. The worker measures the whole built-in
+    // catalog while other tests compete for CPU on shared CI runners.
+    fn wait_for_index(catalog: &Catalog) {
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while catalog.index.lock().unwrap().result.is_none() {
+            assert!(
+                Instant::now() < deadline,
+                "sound index timed out after 180s (measured {}/{})",
+                catalog.completed.load(Ordering::Relaxed),
+                catalog.measuring_total.load(Ordering::Relaxed),
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// A job whose plugin listing is supplied rather than asked of the worker process.
     fn listed_plugin_job(session: &Session) -> SoundLibraryJob {
         let mut job = session.sound_library_job(&[]);
@@ -4062,11 +4077,7 @@ mod tests {
         let first: serde_json::Value =
             serde_json::from_str(&job.run(request.clone(), false).unwrap()).unwrap();
         assert_eq!(first["status"], "indexing");
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while catalog.index.lock().unwrap().result.is_none() {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_index(&catalog);
         let result: serde_json::Value =
             serde_json::from_str(&isolated_job(&session).run(request, false).unwrap()).unwrap();
         assert_eq!(result["status"], "ready");
@@ -4249,11 +4260,7 @@ mod tests {
         let first: serde_json::Value =
             serde_json::from_str(&job.run(request.clone(), false).unwrap()).unwrap();
         assert_eq!(first["status"], "indexing");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while catalog.index.lock().unwrap().result.is_none() {
-            assert!(std::time::Instant::now() < deadline, "index did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_index(&catalog);
         // Other sessions may fill the process cache while this caller waits. The live catalog is
         // leased by `catalog`; cache pressure must not replace its opaque IDs underneath the
         // promised same-ID retry.
@@ -4370,11 +4377,7 @@ mod tests {
         assert_eq!(first["status"], "indexing");
         assert!(first["query_audio"]["notes_measured"].as_u64().unwrap() >= 1);
 
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while catalog.index.lock().unwrap().result.is_none() {
-            assert!(std::time::Instant::now() < deadline, "index did not finish");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_index(&catalog);
 
         let ready: serde_json::Value =
             serde_json::from_str(&isolated_job(&session).run(request, false).unwrap()).unwrap();
