@@ -74,6 +74,7 @@ pub mod choir;
 pub mod drumkit;
 pub mod electro;
 pub mod fm2;
+pub mod gm_effect;
 pub mod level_reference;
 pub mod lfo;
 pub mod noisedrum;

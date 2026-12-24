@@ -918,6 +918,13 @@ so a pluck is seen closing from a saw to a sine.
 
 ### Sound effects
 
+The built-in library covers all 128 General MIDI melodic programs in bank 0.
+Orchestra Hit (55), Reverse Cymbal (119), Guitar Fret Noise (120), Breath Noise (121),
+Bird Tweet (123) and Gunshot (127) play through after a short key press. Hold a note
+for Seashore (122), Telephone Ring (124), Helicopter (125) or Applause (126).
+Each of these ten instruments has its own MIDI export number, stereo width and level.
+Numbers here start at zero.
+
 **Sound Effects** (`auris.synth.sfx`) is for the short sounds a game makes: coins, shots,
 explosions, jumps, menu blips. It is one oscillator — the chiptune shapes and the noise
 register — under a small program that moves after the key is struck. What it makes is the

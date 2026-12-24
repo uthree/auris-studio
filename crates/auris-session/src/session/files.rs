@@ -36,7 +36,7 @@ use crate::history::Edit;
 use crate::versions::{Author, Entry, Reason};
 
 use super::assets::{MissingAsset, PreparedAssets, prepare_project_assets};
-use super::physical_sounds::{GM_PROGRAMS, native_sound};
+use super::physical_sounds::{gm_programs, native_sound};
 use super::voice_banks::{
     StagedVoiceBank, copy_project_voice_bank, is_managed_entry, staged_reference,
 };
@@ -460,7 +460,7 @@ impl MidiExportJob {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let staged = auris_io::stage_midi_file(&self.path, &self.project, GM_PROGRAMS)?;
+        let staged = auris_io::stage_midi_file(&self.path, &self.project, gm_programs())?;
         if cancelled.load(Ordering::Relaxed) {
             return Ok(None);
         }
@@ -1086,7 +1086,11 @@ impl Session {
     /// MIDI program the built-in voices table names for it; see [`auris_io::midi`] for the whole
     /// list.
     pub fn export_midi(&self, path: &Path) -> Result<usize, SessionError> {
-        Ok(auris_io::write_midi_file(path, &self.project, GM_PROGRAMS)?)
+        Ok(auris_io::write_midi_file(
+            path,
+            &self.project,
+            gm_programs(),
+        )?)
     }
 
     /// Captures the open document for a worker-side MIDI export.
@@ -2542,7 +2546,7 @@ mod tests {
             .unwrap()
             .notes
             .push(Note::new(60, Ticks::ZERO, Ticks::QUARTER));
-        auris_io::write_midi_file(&midi, &source, GM_PROGRAMS).unwrap();
+        auris_io::write_midi_file(&midi, &source, gm_programs()).unwrap();
 
         let mut live = session();
         let job = live.begin_midi_import(&midi).unwrap();
@@ -3484,7 +3488,7 @@ mod tests {
                 value: 0.75,
             }],
         );
-        auris_io::write_midi_file(&midi, &source, GM_PROGRAMS).unwrap();
+        auris_io::write_midi_file(&midi, &source, gm_programs()).unwrap();
 
         let live = session();
         let result = live

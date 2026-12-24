@@ -47,8 +47,7 @@ fn chained_sound(
 }
 
 /// The built-in instrument a General MIDI program names, and the patch (plus optional insert
-/// effects) that makes it that instrument; `None` for a timbre nothing here is a model of, which
-/// needs its GM sound.
+/// effects) that makes it that instrument; `None` for unsupported banks, kits or invalid program numbers.
 ///
 /// A physical model or synthesiser engine is an instrument family, and several programs are one
 /// family played or built differently: a vibraphone and a glockenspiel are both bars, a cello and
@@ -114,6 +113,12 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
     }
     if bank != 0 {
         return None;
+    }
+    if let Some(&(id, _)) = auris_synth::gm_effect::PROGRAMS
+        .iter()
+        .find(|&&(_, program)| i32::from(program) == patch)
+    {
+        return Some(plain_sound(id, &[]));
     }
     // Effect-chained programs: overdriven and distorted electric guitars through modelled tube
     // stages and speaker cabinets, plus shimmering/echoing synth textures.
@@ -678,47 +683,54 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
 ///
 /// A sampler preset or a hosted plug-in has no entry either. Its instrument is not one of ours,
 /// and inventing a program for it would tell the next reader something the document never said.
-pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
-    (Model::Piano.id(), 0),
-    (Model::ElectricPiano.id(), 4),
-    (Model::Harpsichord.id(), 6),
-    (Model::Mallet.id(), 12),
-    (Model::Bell.id(), 14),
-    (Model::HammeredDulcimer.id(), 15),
-    (auris_synth::Organ::ID, 16),
-    (Model::Guitar.id(), 25),
-    (Model::ElectricGuitar.id(), 27),
-    (Model::Bass.id(), 33),
-    (AnalogPatch::Bass.id(), 38),
-    (WavetablePatch::ModernBass.id(), 39),
-    (Model::Harp.id(), 46),
-    (Model::Timpani.id(), 47),
-    (Model::Violin.id(), 48),
-    (AnalogPatch::PwmStrings.id(), 50),
-    (auris_synth::Choir::ID, 52),
-    (auris_synth::Vocal::ID, 54),
-    (Model::Brass.id(), 61),
-    (AnalogPatch::Brass.id(), 62),
-    (Model::Saxophone.id(), 65),
-    (Model::Clarinet.id(), 71),
-    (Model::Shakuhachi.id(), 77),
-    (Model::TinWhistle.id(), 78),
-    (Model::Ocarina.id(), 79),
-    (auris_synth::Chiptune::ID, 80),
-    (AnalogPatch::Lead.id(), 81),
-    (WavetablePatch::Wavetable.id(), 83),
-    (WavetablePatch::FormantLead.id(), 85),
-    (AnalogPatch::SuperSaw.id(), 87),
-    (AnalogPatch::Pad.id(), 89),
-    (WavetablePatch::FutureChord.id(), 90),
-    (WavetablePatch::GlassBell.id(), 98),
-    (AnalogPatch::Pluck.id(), 100),
-    (Model::Sitar.id(), 104),
-    (Model::Koto.id(), 107),
-    (Model::Bagpipe.id(), 109),
-    (Model::Handpan.id(), 114),
-    (Model::Taiko.id(), 116),
-];
+pub(super) fn gm_programs() -> &'static [(&'static str, u8)] {
+    static PROGRAMS: std::sync::OnceLock<Vec<(&str, u8)>> = std::sync::OnceLock::new();
+    PROGRAMS.get_or_init(|| {
+        let mut programs = vec![
+            (Model::Piano.id(), 0),
+            (Model::ElectricPiano.id(), 4),
+            (Model::Harpsichord.id(), 6),
+            (Model::Mallet.id(), 12),
+            (Model::Bell.id(), 14),
+            (Model::HammeredDulcimer.id(), 15),
+            (auris_synth::Organ::ID, 16),
+            (Model::Guitar.id(), 25),
+            (Model::ElectricGuitar.id(), 27),
+            (Model::Bass.id(), 33),
+            (AnalogPatch::Bass.id(), 38),
+            (WavetablePatch::ModernBass.id(), 39),
+            (Model::Harp.id(), 46),
+            (Model::Timpani.id(), 47),
+            (Model::Violin.id(), 48),
+            (AnalogPatch::PwmStrings.id(), 50),
+            (auris_synth::Choir::ID, 52),
+            (auris_synth::Vocal::ID, 54),
+            (Model::Brass.id(), 61),
+            (AnalogPatch::Brass.id(), 62),
+            (Model::Saxophone.id(), 65),
+            (Model::Clarinet.id(), 71),
+            (Model::Shakuhachi.id(), 77),
+            (Model::TinWhistle.id(), 78),
+            (Model::Ocarina.id(), 79),
+            (auris_synth::Chiptune::ID, 80),
+            (AnalogPatch::Lead.id(), 81),
+            (WavetablePatch::Wavetable.id(), 83),
+            (WavetablePatch::FormantLead.id(), 85),
+            (AnalogPatch::SuperSaw.id(), 87),
+            (AnalogPatch::Pad.id(), 89),
+            (WavetablePatch::FutureChord.id(), 90),
+            (WavetablePatch::GlassBell.id(), 98),
+            (AnalogPatch::Pluck.id(), 100),
+            (Model::Sitar.id(), 104),
+            (Model::Koto.id(), 107),
+            (Model::Bagpipe.id(), 109),
+            (Model::Handpan.id(), 114),
+            (Model::Taiko.id(), 116),
+        ];
+        programs.extend(auris_synth::gm_effect::PROGRAMS);
+        programs
+    })
+}
 
 impl Session {
     pub(super) fn use_backing_sound(
@@ -809,13 +821,16 @@ mod tests {
     use auris_core::time::Ticks;
 
     #[test]
-    fn distinct_gm_timbres_are_not_replaced_by_unrelated_physical_models() {
-        for patch in [55, 119, 122, 126] {
+    fn every_melodic_program_has_a_native_voice() {
+        for patch in 0..=127 {
             assert!(
-                native_sound(0, patch).is_none(),
-                "{} needs its GM sound",
+                native_sound(0, patch).is_some(),
+                "{}",
                 auris_compose::gm::Program(patch as u8).name()
             );
+        }
+        for (bank, patch) in [(0, -1), (0, 128), (1, 122), (128, 122)] {
+            assert!(native_sound(bank, patch).is_none());
         }
     }
 
@@ -1104,7 +1119,7 @@ mod tests {
 
     #[test]
     fn every_exported_program_reads_back_as_the_same_instrument() {
-        for (id, program) in GM_PROGRAMS {
+        for (id, program) in gm_programs() {
             let read = native_sound(0, i32::from(*program)).unwrap_or_else(|| {
                 panic!("{id} exports as program {program}, which the reader does not know")
             });
@@ -1118,7 +1133,7 @@ mod tests {
         let destination = folder.path().join("Voices.mid");
         let mut session = Session::new(SessionOptions::headless()).unwrap();
         let mut expected = Vec::new();
-        for (id, _) in GM_PROGRAMS {
+        for (id, _) in gm_programs() {
             let track = session.add_instrument_track(*id, id).unwrap();
             let clip = session
                 .add_midi_clip(track, "Phrase", Ticks::ZERO, Ticks::QUARTER)
@@ -1152,9 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn a_program_no_built_in_voice_covers_keeps_the_registry_default() {
-        // 122 is seashore. The built-in voices have no ocean surf recording, so the fallback
-        // stands rather than a noise synth being declared one because it was near to hand.
+    fn an_external_seashore_program_selects_the_surf_voice() {
         let folder = tempfile::tempdir().unwrap();
         let destination = folder.path().join("Seashore.mid");
         let mut source = auris_core::Project::new("Seashore", 48_000.0);
@@ -1175,7 +1188,7 @@ mod tests {
                 .as_instrument()
                 .unwrap()
                 .instrument_id,
-            crate::registry::DEFAULT_INSTRUMENT
+            "auris.synth.gm_seashore"
         );
     }
 

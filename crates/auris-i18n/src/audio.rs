@@ -157,6 +157,16 @@ fn lookup<'a>(
 
 /// Japanese names for the built-in plugins.
 const PLUGIN_NAMES: &[(&str, &str)] = &[
+    ("Orchestra Hit", "オーケストラヒット"),
+    ("Reverse Cymbal", "リバースシンバル"),
+    ("Guitar Fret Noise", "ギターのフレットノイズ"),
+    ("Breath Noise", "息継ぎ音"),
+    ("Seashore", "波の音"),
+    ("Bird Tweet", "鳥のさえずり"),
+    ("Telephone Ring", "電話のベル"),
+    ("Helicopter", "ヘリコプター"),
+    ("Applause", "拍手"),
+    ("Gunshot", "銃声"),
     ("Sound Effects", "効果音"),
     ("Physical Piano", "ピアノ"),
     ("Physical Guitar", "ギター"),
@@ -412,6 +422,46 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.
 const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
+    (
+        "A pitched orchestral accent with a layered attack and tail",
+        "複数の楽器の立ち上がりと余韻を重ねたオーケストラの一撃",
+    ),
+    (
+        "A rising metallic swell that peaks before the cut",
+        "金属的な響きが次第に強まり、頂点で切れる逆再生風シンバル",
+    ),
+    (
+        "Finger friction across wound guitar strings",
+        "ギターの巻弦を指で滑るときの摩擦音",
+    ),
+    (
+        "An airy breath shaped by vocal tract resonances",
+        "声道の共鳴を伴う息継ぎの音",
+    ),
+    (
+        "Rolling surf and foaming water while the key is held",
+        "鍵を押している間、波と泡の音が寄せては返る",
+    ),
+    (
+        "Short bird calls with a sweeping pitch",
+        "音程が滑らかに変わる短い鳥の声",
+    ),
+    (
+        "A repeating telephone bell while the key is held",
+        "鍵を押している間、繰り返し鳴る電話のベル",
+    ),
+    (
+        "Pulsing rotor and engine noise while the key is held",
+        "鍵を押している間、回転翼の脈動とエンジン音が続く",
+    ),
+    (
+        "A crowd of overlapping hand claps while the key is held",
+        "鍵を押している間、大勢の拍手が重なって響く",
+    ),
+    (
+        "A sharp report followed by a fading rumble",
+        "鋭い破裂音と低く響く余韻",
+    ),
     (
         "Tine and reed electric pianos and a clavinet: struck steel, heard by its pickup",
         "タイン式・リード式エレピとクラビネット。打たれた鋼の振動をピックアップの非線形応答で拾う",
