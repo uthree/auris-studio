@@ -136,7 +136,8 @@ impl Gesture {
             | "auris.physical.electric_guitar"
             | "auris.physical.bass"
             | "auris.physical.harp"
-            | "auris.physical.koto" => Self::Pluck,
+            | "auris.physical.koto"
+            | "auris.physical.sitar" => Self::Pluck,
             "auris.physical.piano"
             | "auris.physical.electric_piano"
             | "auris.physical.harpsichord" => Self::Key,
@@ -144,8 +145,10 @@ impl Gesture {
             | "auris.physical.erhu"
             | "auris.physical.clarinet"
             | "auris.physical.saxophone"
+            | "auris.physical.bagpipe"
             | "auris.physical.tin_whistle"
             | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina"
             | "auris.physical.brass"
             | "auris.physical.choir" => Self::Sustain,
             // An electronic kit's pads are struck like any other drum's.
@@ -1404,7 +1407,9 @@ impl Bodies {
             MotionGeometry::Bar => Some(Shape::Bar { mallet: contact }),
             MotionGeometry::Shell => Some(Shape::Ring { contact }),
             MotionGeometry::Bore => Some(Shape::Bore(match self.instrument.as_str() {
-                "auris.physical.tin_whistle" | "auris.physical.shakuhachi" => BoreEnd::Fipple,
+                "auris.physical.tin_whistle"
+                | "auris.physical.shakuhachi"
+                | "auris.physical.ocarina" => BoreEnd::Fipple,
                 "auris.physical.brass" => BoreEnd::Bell,
                 _ => BoreEnd::Reed,
             })),
@@ -1463,14 +1468,17 @@ fn resting_geometry(id: &str, observed: MotionGeometry) -> MotionGeometry {
         "auris.physical.mallet" => MotionGeometry::Bar,
         "auris.physical.clarinet"
         | "auris.physical.saxophone"
+        | "auris.physical.bagpipe"
         | "auris.physical.tin_whistle"
         | "auris.physical.shakuhachi"
+        | "auris.physical.ocarina"
         | "auris.physical.brass" => MotionGeometry::Bore,
         "auris.physical.choir" => MotionGeometry::Tract,
         "auris.synth.drumkit"
         | "auris.synth.percussion"
         | "auris.synth.botanical_kit"
-        | "auris.physical.timpani" => MotionGeometry::Membrane,
+        | "auris.physical.timpani"
+        | "auris.physical.taiko" => MotionGeometry::Membrane,
         id if is_oscillator_model(id) => MotionGeometry::Oscillator,
         id if id.starts_with("auris.physical.") => MotionGeometry::String,
         _ => observed,

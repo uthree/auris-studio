@@ -1060,7 +1060,7 @@ impl Strike {
         // Denser, harder wood is higher, brighter and shorter; softer wood leaves the hollow.
         let hz = tone * (0.2 * bright).exp2();
         let (decay, sharpness, hollow, corner) = if claves {
-            ([0.075, 0.03, 0.014], 14.0, 0.5, 6_000.0)
+            ([0.042, 0.020, 0.011], 14.0, 0.5, 6_500.0)
         } else {
             ([0.05, 0.022, 0.011], 9.0, 0.9, 3_500.0)
         };
@@ -1075,6 +1075,24 @@ impl Strike {
             );
             self.lean[slot] = [0.0, 0.12, -0.12][index];
         }
+        if claves {
+            // The cupped hand under the resting rosewood cylinder forms a warm 1.2-1.4 kHz air
+            // chamber, while the striker cylinder adds a crisp upper wood mode near 1.6x.
+            let palm = self.mode(
+                rate,
+                hz * 0.53,
+                0.024 * (1.0 - 0.4 * bright),
+                0.42 * (1.0 - 0.45 * bright),
+            );
+            self.lean[palm] = -0.06;
+            let striker = self.mode(
+                rate,
+                hz * 1.62,
+                0.018 * (1.0 - 0.4 * bright),
+                0.38 * (0.8 + 0.6 * bright) * contact(hz * 1.62, corner),
+            );
+            self.lean[striker] = 0.08;
+        }
         // The slit cavity sits a little under the bar, as two coupled resonators settle.
         self.air(
             rate,
@@ -1084,10 +1102,10 @@ impl Strike {
         );
         self.beater(
             blow,
-            if claves { 5_000.0 } else { 3_000.0 },
-            0.9,
-            0.0006,
-            0.25 * (0.4 + 1.2 * blow.hardness),
+            if claves { 3_900.0 } else { 3_000.0 },
+            0.8,
+            if claves { 0.0011 } else { 0.0006 },
+            (if claves { 0.48 } else { 0.25 }) * (0.4 + 1.2 * blow.hardness),
         );
         self.contact = 0.5;
         self.ring(rate, decay[0] * (1.0 - 0.5 * bright), 0.0);

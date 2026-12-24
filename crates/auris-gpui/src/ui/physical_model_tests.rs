@@ -116,13 +116,17 @@ fn every_model_is_played_the_way_the_instrument_is() {
     assert_eq!(Gesture::of("auris.physical.guitar"), Gesture::Pluck);
     assert_eq!(Gesture::of("auris.physical.bass"), Gesture::Pluck);
     assert_eq!(Gesture::of("auris.physical.harp"), Gesture::Pluck);
+    assert_eq!(Gesture::of("auris.physical.sitar"), Gesture::Pluck);
     assert_eq!(Gesture::of("auris.physical.timpani"), Gesture::Strike);
+    assert_eq!(Gesture::of("auris.physical.taiko"), Gesture::Strike);
     assert_eq!(Gesture::of("auris.physical.piano"), Gesture::Key);
     assert_eq!(Gesture::of("auris.physical.harpsichord"), Gesture::Key);
     assert_eq!(Gesture::of("auris.physical.violin"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.erhu"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.clarinet"), Gesture::Sustain);
+    assert_eq!(Gesture::of("auris.physical.bagpipe"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.shakuhachi"), Gesture::Sustain);
+    assert_eq!(Gesture::of("auris.physical.ocarina"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.brass"), Gesture::Sustain);
     assert_eq!(Gesture::of("auris.physical.handpan"), Gesture::Strike);
     assert_eq!(
@@ -226,6 +230,7 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
     for (id, analysis) in [
         ("auris.physical.clarinet", false),
         ("auris.physical.saxophone", false),
+        ("auris.physical.bagpipe", false),
         ("auris.physical.bass", false),
         ("auris.physical.violin", false),
         ("auris.physical.erhu", false),
@@ -235,10 +240,13 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
         ("auris.physical.hammered_dulcimer", false),
         ("auris.physical.tin_whistle", false),
         ("auris.physical.shakuhachi", false),
+        ("auris.physical.ocarina", false),
         ("auris.physical.brass", false),
         ("auris.physical.harp", false),
         ("auris.physical.koto", false),
+        ("auris.physical.sitar", false),
         ("auris.physical.timpani", false),
+        ("auris.physical.taiko", false),
         ("auris.physical.electric_piano", false),
         ("auris.physical.organ", true),
         ("auris.physical.choir", true),

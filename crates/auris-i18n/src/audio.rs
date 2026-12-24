@@ -385,6 +385,29 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
         "マイクログリッチ・フォーリーキット",
     ),
     ("Forest floor kit", "森の落ち葉・木の実キット"),
+    ("Physical Vessel Flute", "オカリナ・閉空洞フルート"),
+    ("Ocarina", "オカリナ"),
+    ("Blown bottle", "ボトルブロー（吹き瓶）"),
+    ("Clay xun", "陶塤（シュン）"),
+    ("Chiff ocarina", "チフ・オカリナ"),
+    ("Physical Sitar & Banjo", "シタール・バンジョー・ウード"),
+    ("Concert sitar", "コンサート・シタール"),
+    ("5-string banjo", "5弦バンジョー"),
+    ("Fretless oud", "フレットレス・ウード"),
+    ("Sitar tremolo", "シタールのトレモロ"),
+    ("Physical Folk Reed", "バグパイプ・民族ダブルリード"),
+    ("Highland bagpipe", "ハイランド・バグパイプ"),
+    ("Shanai", "シャハナイ（シェナイ）"),
+    ("Apricot duduk", "アプリコット・ドゥドゥク"),
+    ("Physical Melodic Percussion", "和太鼓・メロディック打楽器"),
+    ("Nagado taiko", "長胴太鼓"),
+    ("Taiko roll", "和太鼓ロール"),
+    ("Melodic tom", "メロディック・タム"),
+    ("80s synth drum", "80年代シンセドラム"),
+    ("Agogo bells", "アゴゴ・ベル"),
+    ("Woodblock", "ウッドブロック"),
+    ("Jazz brush kit", "ジャズ・ブラシキット"),
+    ("Orchestral percussion kit", "オーケストラ打楽器キット"),
 ];
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.
@@ -737,6 +760,22 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
         "Plays an audio file on each drum lane",
         "ドラムのレーンごとに音声ファイルを鳴らします",
     ),
+    (
+        "Ocarina, blown bottle, xun: breath across a hollow vessel, one resonance and no pipe",
+        "オカリナ・吹き瓶・塤。閉空洞ヘルムホルツ共鳴器を渡る息で鳴る丸い単一共鳴の笛",
+    ),
+    (
+        "Sitar, banjo, oud: a curved bridge's buzz over ringing strings, a drum head, paired gut",
+        "シタール・バンジョー・ウード。湾曲ジャワリ駒の倍音と共鳴弦、張力ドラム皮膜、洋梨胴の複弦を再現",
+    ),
+    (
+        "Bagpipe, shanai, duduk: folk double reeds, with a bag, a brass bell and drones",
+        "バグパイプ・シャハナイ・ドゥドゥク。革袋定圧と3本ドローン管、真鍮フレアベル、杏材円筒管の民族ダブルリード",
+    ),
+    (
+        "Taiko, melodic tom, synth drum, agogo, woodblock: tuned drums and blocks, struck",
+        "長胴太鼓・メロディックタム・シンセドラム・アゴゴ・ウッドブロック。音程を持つ膜と胴・ブロックの打奏とロール",
+    ),
 ];
 
 /// Japanese names for parameters. Shared across plugins on purpose — see the module note.
@@ -1021,6 +1060,16 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Chien & Rosin Grit", "バズ駒・松脂の引っ掛かり"),
     ("Sympathetic & Drone", "共鳴弦・ドローン"),
     ("Slide Time", "滑音タイム"),
+    ("Vessel Tone", "閉空洞の響き"),
+    ("Breath Scoop", "吹き始めのしゃくり"),
+    ("Jawari Buzz", "ジャワリ（駒の障り）"),
+    ("Body & Head", "胴・皮膜の共鳴"),
+    ("Mizrab & Pick Click", "ミズラブ・ピックのアタック音"),
+    ("Bag & Shruti Drones", "バグ＆シュルティ・ドローン"),
+    ("Bell & Wood", "ベル・木管の色付け"),
+    ("Stick Hardness", "バチ・スティックの硬さ"),
+    ("Shell & Noise", "胴鳴り・打撃ノイズ"),
+    ("Kit Style", "キット奏法スタイル"),
 ];
 
 /// The short names the progression pickers show, keyed on the catalogue's own name.
@@ -1352,6 +1401,25 @@ const CHOICES: &[(&str, &str)] = &[
     ("Stop", "停止"),
     ("Chorale", "コラール（低速）"),
     ("Tremolo", "トレモロ（高速）"),
+    ("Ocarina", "オカリナ"),
+    ("Blown Bottle", "ボトルブロー"),
+    ("Xun", "塤（シュン）"),
+    ("Overblown Chiff", "強息チフ"),
+    ("Sitar", "シタール"),
+    ("Banjo", "バンジョー"),
+    ("Oud", "ウード"),
+    ("Bagpipe", "バグパイプ"),
+    ("Shanai", "シャハナイ"),
+    ("Duduk", "ドゥドゥク"),
+    ("Grace Cut", "グレースカット装飾"),
+    ("Taiko", "和太鼓"),
+    ("Melodic Tom", "メロディックタム"),
+    ("Synth Drum", "シンセドラム"),
+    ("Agogo", "アゴゴ"),
+    ("Woodblock", "ウッドブロック"),
+    ("Stick", "スティック"),
+    ("Brush", "ワイヤーブラシ"),
+    ("Orchestra", "オーケストラ打楽器"),
     // Pitch names read the same in either language.
     ("C", "C"),
     ("C#", "C#"),
@@ -2203,6 +2271,42 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Bowed, Pizzicato (plucked), or Tremolo: a shaken bow, or on the Hurdy-Gurdy wrist strokes on the crank that pulse the buzzing bridge.",
         "擦奏、ピチカート（指弾き）、またはトレモロ（小刻みな運弓、ハーディ・ガーディでは手首のクランク操作によるリズミカルなバズ）を選びます。",
+    ),
+    (
+        "How closely the string lies along the curved bridge. The sitar's own buzz; above 70% it is added to the banjo and the oud too.",
+        "湾曲した広幅の駒（ジャワリ）に弦がどれだけ沿って触れるかを調整します。シタールでは全域で効き、70%を超えるとバンジョーやウードにも加わります。",
+    ),
+    (
+        "How strongly the bridge drives the strings that are not played: the sitar's taraf, and the chikari a hard stroke catches; the banjo's fifth string; the oud's open courses.",
+        "駒を介して共鳴弦（シタールのタラフや強打時のチカリ弦、バンジョーの第5弦、ウードの開放複弦）が鳴り響く強さです。",
+    ),
+    (
+        "How hard the reed is blown, by the lungs or by the arm on the bag.",
+        "肺からの息、または脇で抱えた革袋（バグ）の圧力によってリードを吹き鳴らす強さです。",
+    ),
+    (
+        "Bagpipe: a bass and two tenor drones on the first note of the phrase. Shanai: above a quarter, a soft tonic drone an octave below. The Duduk has none.",
+        "バグパイプではフレーズ開始音のバス1本・テナー2本のドローン管、シャハナイでは25%以上で1オクターブ下の主音シュルティが鳴ります（ドゥドゥクにはドローンはありません）。",
+    ),
+    (
+        "How strongly the chanter, the shanai's brass bell or the duduk's apricot wood colours the sound.",
+        "チャンター管、シャハナイの真鍮フレアベル、またはドゥドゥクの杏材木管が音色を色付ける強さです。",
+    ),
+    (
+        "How long the lips and fingers take to slide to a slurred note. A bagpipe's fingers leave their holes much faster.",
+        "スラー時に唇と指が次の音へ滑る時間です。バグパイプの運指はこれより素早く切り替わります。",
+    ),
+    (
+        "How far a held note sways. A piper's comes from a finger shaken over a hole, and goes a third as far.",
+        "伸ばした音の音程の揺れ幅です。バグパイプではトーンホール上の指の揺らしによる控えめな揺れになります。",
+    ),
+    (
+        "Grace Cut flicks an upper finger at the head of every note; a bagpipe does so between slurred notes whatever is chosen. Flutter rolls the breath.",
+        "グレースカット装飾は各音の頭に上指の素早い装飾音を刻みます（バグパイプのスラー間では常に入ります）。フラッターは舌で息を震わせます。",
+    ),
+    (
+        "Stick plays the standard drum kit, Brush excites coated heads and cymbals with fanned wire bristles and snare sweeps, Orchestra voices a concert bass drum, concert snare, hand piatti and timpani-tuned toms.",
+        "スティックは標準ドラムキット、ワイヤーブラシは散開した金属線のアタックとスネア擦りスウィッシュ、オーケストラ打楽器はコンサートバスドラム（グランカッサ）・コンサートスネア・合わせシンバル（ピアッティ）・ティンパニ調律タムに切り替えます。",
     ),
 ];
 

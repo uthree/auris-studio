@@ -138,6 +138,7 @@ mod tests {
         assert_eq!(
             ids,
             vec![
+                "auris.physical.bagpipe",
                 "auris.physical.bass",
                 "auris.physical.bell",
                 "auris.physical.brass",
@@ -153,10 +154,13 @@ mod tests {
                 "auris.physical.harpsichord",
                 "auris.physical.koto",
                 "auris.physical.mallet",
+                "auris.physical.ocarina",
                 "auris.physical.organ",
                 "auris.physical.piano",
                 "auris.physical.saxophone",
                 "auris.physical.shakuhachi",
+                "auris.physical.sitar",
+                "auris.physical.taiko",
                 "auris.physical.timpani",
                 "auris.physical.tin_whistle",
                 "auris.physical.violin",
@@ -192,7 +196,7 @@ mod tests {
                 "auris.synth.wavetable"
             ]
         );
-        assert_eq!(registry.instruments().count(), 52);
+        assert_eq!(registry.instruments().count(), 56);
         // The effects modelled the way the instruments are, beside the instruments.
         let effects: Vec<&str> = registry.effects().map(|d| d.id.as_ref()).collect();
         assert_eq!(

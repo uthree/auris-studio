@@ -790,7 +790,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                         "Growl tenor sax",
                         &[("instrument", 1.0), ("technique", 1.0), ("level", -12.72)],
                     ),
-                    ("Subtone alto sax", &[("technique", 2.0), ("level", -9.49)]),
+                    ("Subtone alto sax", &[("technique", 2.0), ("level", -8.03)]),
                 ],
             ),
             family(
@@ -842,6 +842,15 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                 ],
             ),
             family(
+                Physical::new(Model::Sitar),
+                &[
+                    ("Concert sitar", &[]),
+                    ("5-string banjo", &[("instrument", 1.0)]),
+                    ("Fretless oud", &[("instrument", 2.0)]),
+                    ("Sitar tremolo", &[("technique", 2.0)]),
+                ],
+            ),
+            family(
                 Physical::new(Model::Timpani),
                 &[
                     ("Timpani", &[]),
@@ -851,6 +860,17 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                         "Hard-stick timpani",
                         &[("hardness", 0.85), ("level", -17.3)],
                     ),
+                ],
+            ),
+            family(
+                Physical::new(Model::Taiko),
+                &[
+                    ("Nagado taiko", &[]),
+                    ("Taiko roll", &[("technique", 1.0), ("level", -13.59)]),
+                    ("Melodic tom", &[("instrument", 1.0)]),
+                    ("80s synth drum", &[("instrument", 2.0)]),
+                    ("Agogo bells", &[("instrument", 3.0)]),
+                    ("Woodblock", &[("instrument", 4.0)]),
                 ],
             ),
             family(
@@ -923,6 +943,23 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                     ("Mura-iki shakuhachi", &[("technique", 1.0)]),
                     ("Bamboo dizi", &[("instrument", 1.0)]),
                     ("Pan flute", &[("instrument", 2.0)]),
+                ],
+            ),
+            family(
+                Physical::new(Model::Ocarina),
+                &[
+                    ("Ocarina", &[]),
+                    ("Blown bottle", &[("instrument", 1.0)]),
+                    ("Clay xun", &[("instrument", 2.0)]),
+                    ("Chiff ocarina", &[("technique", 1.0)]),
+                ],
+            ),
+            family(
+                Physical::new(Model::Bagpipe),
+                &[
+                    ("Highland bagpipe", &[]),
+                    ("Shanai", &[("instrument", 1.0)]),
+                    ("Apricot duduk", &[("instrument", 2.0)]),
                 ],
             ),
             family(
@@ -1033,6 +1070,8 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                                 ("level", -2.01),
                             ],
                         ),
+                        ("Jazz brush kit", &[("kit_mode", 1.0)]),
+                        ("Orchestral percussion kit", &[("kit_mode", 2.0)]),
                     ],
                 ),
                 &[(
@@ -1182,6 +1221,24 @@ pub(crate) fn factory_sound_tags(name: &str) -> &'static str {
         "90s house organ" => {
             "organ house m1 organ 2 uk garage deep house chord bass fifth percussive 90s"
         }
+        "Jazz brush kit" => "drum drums brush brushes wire jazz swing ballad swish sweep acoustic",
+        "Orchestral percussion kit" => {
+            "drum drums orchestra orchestral gran cassa concert bass snare piatti castanets timpani"
+        }
+        "Ocarina" => "ocarina vessel flute clay terracotta folk game melody",
+        "Blown bottle" => "bottle blown glass hollow breath whistle folk",
+        "Clay xun" => "xun chinese clay vessel flute ancient breath folk",
+        "Concert sitar" => "sitar indian jawari taraf sympathetic buzz plucked world",
+        "5-string banjo" => "banjo american bluegrass country folk membrane drum plucked",
+        "Fretless oud" => "oud arabic middle eastern lute fretless risha gut plucked world",
+        "Highland bagpipe" => "bagpipe scottish highland celtic chanter drones double reed folk",
+        "Shanai" => "shanai shehnai indian brass bell double reed world",
+        "Apricot duduk" => "duduk armenian apricot wood double reed warm mournful world",
+        "Nagado taiko" => "taiko japanese festival drum wadaiko nagado bachi percussion",
+        "Melodic tom" => "melodic tom concert pitched drum percussion",
+        "80s synth drum" => "synth drum simmons hexagonal 80s electronic tom retro",
+        "Agogo bells" => "agogo bell brazilian samba latin metal percussion",
+        "Woodblock" => "woodblock temple block wood percussion rhythmic",
         _ => "",
     }
 }

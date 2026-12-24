@@ -1564,16 +1564,229 @@ pub(crate) const UKULELE: BodySpec = BodySpec {
         (110.0, -14.0),
         (175.0, -1.0),
         (350.0, 1.0),
-        (700.0, 0.5),
-        (1_800.0, -1.0),
-        (3_600.0, -6.0),
-        (6_000.0, -16.0),
+        (700.0, 0.0),
+        (1_500.0, -2.0),
+        (3_600.0, -3.5),
+        (6_500.0, -11.0),
     ],
     direct_db: -6.0,
-    direct_span: (240.0, 1_800.0),
+    direct_span: (240.0, 2_800.0),
     floor_hz: 140.0,
-    ceiling_hz: 3_600.0,
+    ceiling_hz: 5_600.0,
     reference: (170.0, 2_500.0),
+};
+
+/// A sitar: a *tumba*, the gourd, closed by the *tabli*, a thin arched plate of teak, on a
+/// long hollow neck.
+///
+/// The gourd's air and the plate's first two bends are low and well apart. The plate is small,
+/// hard and lightly barred, so its upper modes go on carrying what the *jawari* makes of the
+/// string to seven kilohertz, an octave past where a guitar's top has stopped.
+///
+/// The frequencies are chosen for a body of that size, not measured on one.
+pub(crate) const SITAR: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 104.0,
+            q: 10.0,
+            db: 1.5,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 196.0,
+            q: 13.0,
+            db: 4.0,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 338.0,
+            q: 15.0,
+            db: 3.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 545.0,
+            q: 18.0,
+            db: 2.0,
+            lean: 0.25,
+        },
+    ],
+    crowd: Crowd {
+        span: (660.0, 8_800.0),
+        spacing: (44.0, 125.0),
+        q: (24.0, 38.0),
+        lean: 0.6,
+        seed: 0x0517_A213,
+        variation: 0.8,
+    },
+    tilt: &[
+        (60.0, -14.0),
+        (100.0, -1.0),
+        (200.0, 0.5),
+        (550.0, 0.0),
+        (1_200.0, -1.0),
+        (2_600.0, 1.0),
+        (5_000.0, 0.5),
+        (7_200.0, -4.0),
+        (11_000.0, -18.0),
+    ],
+    direct_db: -6.0,
+    direct_span: (150.0, 5_200.0),
+    floor_hz: 80.0,
+    ceiling_hz: 9_600.0,
+    reference: (120.0, 4_000.0),
+};
+
+/// A five-string banjo: a head of Mylar or calfskin stretched over a maple rim, with the air of
+/// the pot behind it.
+///
+/// The bridge stands on the head and on nothing else. A circular membrane's modes are not a
+/// plate's and not harmonic: they lie at the zeros of the Bessel functions, 1, 1.594, 2.136,
+/// 2.296, 2.653 and 2.918 times the first, and because a membrane weighs next to nothing each
+/// of them is broad and loses what it is given to the air at once. Under them breathes the pot;
+/// over them the rim and the bridge itself ring between one and three kilohertz, which is
+/// the bark.
+pub(crate) const BANJO: BodySpec = BodySpec {
+    signature: &[
+        // The head, from its (0,1) mode up.
+        Signature {
+            hz: 245.0,
+            q: 8.0,
+            db: 4.0,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 245.0 * 1.594,
+            q: 9.0,
+            db: 4.5,
+            lean: 0.15,
+        },
+        Signature {
+            hz: 245.0 * 2.136,
+            q: 10.0,
+            db: 3.0,
+            lean: -0.15,
+        },
+        Signature {
+            hz: 245.0 * 2.296,
+            q: 10.0,
+            db: 3.5,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 245.0 * 2.653,
+            q: 11.0,
+            db: 2.5,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 245.0 * 2.918,
+            q: 11.0,
+            db: 2.5,
+            lean: 0.2,
+        },
+        // The air of the pot, breathing through the ring behind the head.
+        Signature {
+            hz: 172.0,
+            q: 7.0,
+            db: -2.0,
+            lean: 0.0,
+        },
+        // The maple rim.
+        Signature {
+            hz: 1_120.0,
+            q: 12.0,
+            db: 3.5,
+            lean: 0.2,
+        },
+        Signature {
+            hz: 1_760.0,
+            q: 11.0,
+            db: 3.5,
+            lean: -0.25,
+        },
+    ],
+    crowd: Crowd {
+        span: (2_050.0, 8_200.0),
+        spacing: (170.0, 380.0),
+        q: (10.0, 14.0),
+        lean: 0.45,
+        seed: 0x0BA4_7005,
+        variation: 0.6,
+    },
+    tilt: &[
+        (120.0, -15.0),
+        (240.0, -2.0),
+        (700.0, 0.5),
+        (1_200.0, 2.5),
+        (3_000.0, 4.0),
+        (4_200.0, 1.0),
+        (6_500.0, -8.0),
+        (10_000.0, -20.0),
+    ],
+    direct_db: -8.0,
+    direct_span: (240.0, 4_200.0),
+    floor_hz: 170.0,
+    ceiling_hz: 8_400.0,
+    reference: (200.0, 3_800.0),
+};
+
+/// An oud: a deep bowl of thin walnut ribs, shaped like half a pear, under a belly of cedar or
+/// spruce two millimetres thick with a carved rose for the air to pass.
+///
+/// So much air behind so light a belly puts its lowest resonance under a hundred hertz, as low as
+/// a guitar's with a box half as deep again; the belly answers warmly up to half a kilohertz,
+/// and with gut or nylon to drive it there is little above three.
+pub(crate) const OUD: BodySpec = BodySpec {
+    signature: &[
+        Signature {
+            hz: 96.0,
+            q: 9.0,
+            db: 3.5,
+            lean: 0.0,
+        },
+        Signature {
+            hz: 205.0,
+            q: 13.0,
+            db: 4.0,
+            lean: 0.1,
+        },
+        Signature {
+            hz: 390.0,
+            q: 15.0,
+            db: 3.0,
+            lean: -0.2,
+        },
+        Signature {
+            hz: 575.0,
+            q: 18.0,
+            db: 1.0,
+            lean: 0.25,
+        },
+    ],
+    crowd: Crowd {
+        span: (680.0, 5_600.0),
+        spacing: (42.0, 115.0),
+        q: (22.0, 32.0),
+        lean: 0.6,
+        seed: 0x000D_0096,
+        variation: 0.7,
+    },
+    tilt: &[
+        (55.0, -13.0),
+        (94.0, 0.0),
+        (205.0, 1.5),
+        (400.0, 1.0),
+        (900.0, -1.0),
+        (2_000.0, -3.0),
+        (3_600.0, -8.0),
+        (6_000.0, -17.0),
+    ],
+    direct_db: -6.0,
+    direct_span: (160.0, 2_200.0),
+    floor_hz: 66.0,
+    ceiling_hz: 4_300.0,
+    reference: (100.0, 2_600.0),
 };
 
 /// An erhu's *qintong*: a hexagonal tube of hardwood a hand long, python skin stretched over
@@ -2033,6 +2246,9 @@ mod tests {
             &HARPSICHORD,
             &SHAMISEN,
             &UKULELE,
+            &SITAR,
+            &BANJO,
+            &OUD,
             &ERHU,
             &MORIN_KHUUR,
             &HURDY_GURDY,

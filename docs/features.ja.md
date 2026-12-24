@@ -421,7 +421,7 @@ DAWは静かに失敗することがある。移動したSoundFontはセッシ�
 <a id="physical-instruments"></a>
 ## 物理楽器
 
-ライブラリーには **Physical Piano、Electric Piano、Harpsichord、Organ、Hammered Strings、Guitar、Electric Guitar、Bass、Harp、Folk Plucked、Strings、Folk Bowed、Mallet、Handpan、Bell、Timpani、Reeds、Saxophone、Whistles、Bamboo Flute、Brass** に加え、**Physical Choir、Physical Drums、Physical Percussion、Botanical Foley Kit** があり、サンプルファイルのインストールは不要である。新しいメロディートラックはPhysical Pianoで始まる。どれもハンマーのフェルト、弓圧、リードの硬さといった楽器そのもののモデルで、エディターには演奏中の弦、響板、励振の様子が表示される。[physical instruments](physical-instruments.ja.md) を参照する。
+ライブラリーには **Physical Piano、Electric Piano、Harpsichord、Organ、Hammered Strings、Guitar、Electric Guitar、Bass、Harp、Folk Plucked、Sitar & Banjo、Strings、Folk Bowed、Mallet、Handpan、Bell、Timpani、Melodic Percussion、Reeds、Saxophone、Folk Reed、Whistles、Bamboo Flute、Vessel Flute、Brass** に加え、**Physical Choir、Physical Drums（スティック・ワイヤーブラシ・オーケストラ打楽器モード対応）、Physical Percussion、Botanical Foley Kit** があり、サンプルファイルのインストールは不要である。新しいメロディートラックはPhysical Pianoで始まる。どれもハンマーのフェルト、弓圧、リードの硬さといった楽器そのもののモデルで、エディターには演奏中の弦、響板、励振の様子が表示される。[physical instruments](physical-instruments.ja.md) を参照する。
 
 <a id="importing-a-soundfont-of-your-own"></a>
 ## 自分のSoundFontをインポートする

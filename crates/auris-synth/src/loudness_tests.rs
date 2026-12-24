@@ -181,3 +181,172 @@ fn every_folk_bowed_instrument_plays_its_phrase_at_the_same_loudness() {
          {FOLK_BOWED_PEAK_DBFS} dBFS: {outliers:?}\n{table}"
     );
 }
+
+/// How far from its [`target`] each of the sitar, the banjo and the oud may sit, and how much
+/// headroom it keeps. They are one plugin: choosing another must not ask for the fader.
+const WORLD_PLUCKED_TOLERANCE_DB: f32 = 0.25;
+const WORLD_PLUCKED_PEAK_DBFS: f32 = -1.5;
+
+#[test]
+fn every_world_plucked_instrument_plays_its_phrase_at_the_same_loudness() {
+    let id = "auris.physical.sitar";
+    let target = target(id);
+    let mut registry = PluginRegistry::new();
+    registry.install::<SynthPack>();
+    let mut table = String::new();
+    let mut outliers = Vec::new();
+    for (choice, name) in ["Sitar", "Banjo", "Oud"].into_iter().enumerate() {
+        let mut instrument = registry.create_instrument(id).unwrap();
+        assert!(instrument.set_param_by_key("instrument", choice as f32));
+        let rendered = render(instrument.as_mut(), &phrase(id));
+        let lufs = integrated_lufs(&rendered).unwrap_or(f32::NEG_INFINITY);
+        let peak = (0..2)
+            .flat_map(|channel| rendered.channel(channel).iter())
+            .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
+        let peak = 20.0 * peak.log10();
+        table.push_str(&format!(
+            "{name:12} {lufs:7.2} LUFS ({:+.2} from {target:.2})  peak {peak:6.2} dBFS\n",
+            lufs - target
+        ));
+        if (lufs - target).abs() > WORLD_PLUCKED_TOLERANCE_DB || peak > WORLD_PLUCKED_PEAK_DBFS {
+            outliers.push(name);
+        }
+    }
+    println!("{table}");
+    assert!(
+        outliers.is_empty(),
+        "more than {WORLD_PLUCKED_TOLERANCE_DB} LU from the target or above \
+         {WORLD_PLUCKED_PEAK_DBFS} dBFS: {outliers:?}\n{table}"
+    );
+}
+
+/// How far from its [`target`] each of the three folk reeds may sit, and how much headroom it
+/// keeps. They are one plugin: choosing another must not ask for the fader.
+const FOLK_REED_TOLERANCE_DB: f32 = 0.25;
+const FOLK_REED_PEAK_DBFS: f32 = -1.5;
+
+#[test]
+fn every_folk_reed_plays_its_phrase_at_the_same_loudness() {
+    let id = "auris.physical.bagpipe";
+    let target = target(id);
+    let mut registry = PluginRegistry::new();
+    registry.install::<SynthPack>();
+    let mut table = String::new();
+    let mut outliers = Vec::new();
+    for (choice, name) in ["Bagpipe", "Shanai", "Duduk"].into_iter().enumerate() {
+        let mut instrument = registry.create_instrument(id).unwrap();
+        assert!(instrument.set_param_by_key("instrument", choice as f32));
+        let rendered = render(instrument.as_mut(), &phrase(id));
+        let lufs = integrated_lufs(&rendered).unwrap_or(f32::NEG_INFINITY);
+        let peak = (0..2)
+            .flat_map(|channel| rendered.channel(channel).iter())
+            .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
+        let peak = 20.0 * peak.log10();
+        table.push_str(&format!(
+            "{name:12} {lufs:7.2} LUFS ({:+.2} from {target:.2})  peak {peak:6.2} dBFS\n",
+            lufs - target
+        ));
+        if (lufs - target).abs() > FOLK_REED_TOLERANCE_DB || peak > FOLK_REED_PEAK_DBFS {
+            outliers.push(name);
+        }
+    }
+    println!("{table}");
+    assert!(
+        outliers.is_empty(),
+        "more than {FOLK_REED_TOLERANCE_DB} LU from the target or above \
+         {FOLK_REED_PEAK_DBFS} dBFS: {outliers:?}\n{table}"
+    );
+}
+
+/// How far from its [`target`] each of the five melodic percussion instruments may sit, and how
+/// much headroom it keeps. They are one plugin: choosing another must not ask for the fader.
+const MELODIC_PERCUSSION_TOLERANCE_DB: f32 = 0.30;
+const MELODIC_PERCUSSION_PEAK_DBFS: f32 = -1.5;
+
+#[test]
+fn every_melodic_percussion_instrument_plays_its_phrase_at_the_same_loudness() {
+    use auris_core::Parameterized;
+
+    let id = crate::Model::Taiko.id();
+    let target = target(id);
+    let choices = crate::Physical::new(crate::Model::Taiko)
+        .descriptor_for_key("instrument")
+        .unwrap()
+        .choices
+        .clone();
+    assert_eq!(choices.len(), 5);
+    let mut table = String::new();
+    let mut outliers = Vec::new();
+    for (choice, name) in choices.iter().enumerate() {
+        let mut drum = crate::Physical::new(crate::Model::Taiko);
+        assert!(drum.set_param_by_key("instrument", choice as f32));
+        let rendered = render(&mut drum, &phrase(id));
+        let lufs = integrated_lufs(&rendered).unwrap_or(f32::NEG_INFINITY);
+        let peak = (0..2)
+            .flat_map(|channel| rendered.channel(channel).iter())
+            .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
+        let peak = 20.0 * peak.log10();
+        table.push_str(&format!(
+            "{name:12} {lufs:7.2} LUFS ({:+.2} from {target:.2})  peak {peak:6.2} dBFS\n",
+            lufs - target
+        ));
+        if (lufs - target).abs() > MELODIC_PERCUSSION_TOLERANCE_DB
+            || peak > MELODIC_PERCUSSION_PEAK_DBFS
+        {
+            outliers.push(name);
+        }
+    }
+    println!("{table}");
+    assert!(
+        outliers.is_empty(),
+        "more than {MELODIC_PERCUSSION_TOLERANCE_DB} LU from the target or above \
+         {MELODIC_PERCUSSION_PEAK_DBFS} dBFS: {outliers:?}\n{table}"
+    );
+}
+
+/// How far from the reference each of the drum kit's three styles may sit on the beat, and how
+/// much headroom it keeps. They are one plugin: sticks, brushes or the orchestra's percussion
+/// is a change of sound, and must not be a change of level.
+const KIT_STYLE_TOLERANCE_DB: f32 = 0.4;
+const KIT_STYLE_PEAK_DBFS: f32 = -1.0;
+
+#[test]
+fn every_style_of_the_drum_kit_plays_its_beat_at_the_same_loudness() {
+    use auris_core::Parameterized;
+
+    use crate::level_reference::beat;
+
+    let id = crate::DrumKit::ID;
+    let target = target(id);
+    let choices = crate::DrumKit::new()
+        .descriptor_for_key("kit_mode")
+        .unwrap()
+        .choices
+        .clone();
+    assert_eq!(choices.as_ref(), ["Stick", "Brush", "Orchestra"]);
+    let mut table = String::new();
+    let mut outliers = Vec::new();
+    for (choice, name) in choices.iter().enumerate() {
+        let mut kit = crate::DrumKit::new();
+        assert!(kit.set_param_by_key("kit_mode", choice as f32));
+        let rendered = render(&mut kit, &beat(id));
+        let lufs = integrated_lufs(&rendered).unwrap_or(f32::NEG_INFINITY);
+        let peak = (0..2)
+            .flat_map(|channel| rendered.channel(channel).iter())
+            .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
+        let peak = 20.0 * peak.log10();
+        table.push_str(&format!(
+            "{name:10} {lufs:7.2} LUFS ({:+.2} from {target:.2})  peak {peak:6.2} dBFS\n",
+            lufs - target
+        ));
+        if (lufs - target).abs() > KIT_STYLE_TOLERANCE_DB || peak >= KIT_STYLE_PEAK_DBFS {
+            outliers.push(name);
+        }
+    }
+    println!("{table}");
+    assert!(
+        outliers.is_empty(),
+        "more than {KIT_STYLE_TOLERANCE_DB} LU from the target or above {KIT_STYLE_PEAK_DBFS} \
+         dBFS: {outliers:?}\n{table}"
+    );
+}

@@ -133,14 +133,18 @@ fn every_model_is_in_tune_across_its_playing_register() {
         (Model::ElectricPiano, [28, 60, 93]),
         (Model::Clarinet, [50, 67, 86]),
         (Model::Saxophone, [49, 66, 80]),
+        (Model::Bagpipe, [55, 69, 88]),
         (Model::TinWhistle, [74, 86, 98]),
         (Model::Shakuhachi, [55, 69, 88]),
+        (Model::Ocarina, [50, 69, 93]),
         (Model::Brass, [55, 67, 82]),
         (Model::Harp, [36, 60, 91]),
         (Model::Handpan, [48, 62, 81]),
         (Model::Timpani, [40, 48, 55]),
+        (Model::Taiko, [36, 60, 84]),
         (Model::Harpsichord, [29, 60, 89]),
         (Model::Koto, [43, 62, 86]),
+        (Model::Sitar, [43, 62, 86]),
     ] {
         let mut rig = rig(model, 48_000.0);
         for pitch in pitches {
@@ -1974,8 +1978,10 @@ fn no_breath_makes_no_sound_and_expression_is_breath() {
     for model in [
         Model::Clarinet,
         Model::Saxophone,
+        Model::Bagpipe,
         Model::TinWhistle,
         Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         let mut wind = rig(model, 48_000.0);
@@ -2001,8 +2007,10 @@ fn a_slurred_wind_note_glides_and_releases_when_its_last_key_does() {
     for model in [
         Model::Clarinet,
         Model::Saxophone,
+        Model::Bagpipe,
         Model::TinWhistle,
         Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         let mut wind = rig(model, 48_000.0);
@@ -2132,7 +2140,12 @@ fn the_soft_pedal_strikes_two_strings_of_three_with_softer_felt() {
 
 #[test]
 fn the_single_line_instruments_slur_out_of_the_box() {
-    for model in [Model::Clarinet, Model::TinWhistle, Model::Erhu] {
+    for model in [
+        Model::Clarinet,
+        Model::Bagpipe,
+        Model::TinWhistle,
+        Model::Erhu,
+    ] {
         let mut line = rig(model, 48_000.0);
         line.render(12_000, &[on(72, 0.8)]);
         line.render(12_000, &[on(74, 0.8)]);
@@ -2150,6 +2163,7 @@ fn the_section_instruments_play_chords_out_of_the_box() {
         Model::Violin,
         Model::Saxophone,
         Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         // Within a slur's reach of one another, so only the control keeps them apart.
@@ -2367,14 +2381,18 @@ fn portamento_slides_a_slur_and_lets_the_finger_jump_without_it() {
         Model::Violin,
         Model::Clarinet,
         Model::Saxophone,
+        Model::Bagpipe,
         Model::TinWhistle,
         Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         let (from, to) = (home(model), home(model) + 7);
         let slur = |portamento: f32| {
             let mut line = rig(model, 48_000.0);
             line.set_param("legato", 1.0);
+            // A drone on the first note sounds the second's harmonics all the way there.
+            line.instrument.set_param_by_key("drone", 0.0);
             line.render(
                 24_000,
                 &[
@@ -2411,8 +2429,10 @@ fn the_breath_controller_blows_a_pipe_and_without_breath_it_is_silent() {
     for model in [
         Model::Clarinet,
         Model::Saxophone,
+        Model::Bagpipe,
         Model::TinWhistle,
         Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         let key = home(model);
@@ -2766,12 +2786,16 @@ fn every_technique_control_starts_on_the_way_the_instrument_was_always_played() 
         (Model::Erhu, 3),
         (Model::Clarinet, 2),
         (Model::Saxophone, 3),
+        (Model::Bagpipe, 3),
         (Model::TinWhistle, 2),
         (Model::Shakuhachi, 3),
+        (Model::Ocarina, 3),
         (Model::Brass, 2),
         (Model::Harp, 2),
         (Model::Timpani, 2),
+        (Model::Taiko, 2),
         (Model::Koto, 3),
+        (Model::Sitar, 3),
         (Model::Bell, 2),
         (Model::Handpan, 2),
     ] {
@@ -2971,9 +2995,13 @@ fn the_new_techniques_do_not_depend_on_the_block_size_and_allocate_nothing() {
         (Model::Clarinet, 1.0),
         (Model::Saxophone, 1.0),
         (Model::Saxophone, 2.0),
+        (Model::Bagpipe, 1.0),
+        (Model::Bagpipe, 2.0),
         (Model::TinWhistle, 1.0),
         (Model::Shakuhachi, 1.0),
         (Model::Shakuhachi, 2.0),
+        (Model::Ocarina, 1.0),
+        (Model::Ocarina, 2.0),
         (Model::Brass, 1.0),
     ] {
         let pitch = home(model);
@@ -3101,8 +3129,10 @@ fn the_winds_stay_on_the_note_however_hard_they_are_blown() {
     for (model, pitches) in [
         (Model::Clarinet, [50_u8, 62, 74, 86]),
         (Model::Saxophone, [49, 60, 72, 80]),
+        (Model::Bagpipe, [55, 62, 74, 88]),
         (Model::TinWhistle, [62, 74, 86, 105]),
         (Model::Shakuhachi, [50, 62, 74, 91]),
+        (Model::Ocarina, [48, 62, 79, 96]),
         (Model::Brass, [55, 64, 72, 82]),
     ] {
         for pressure in [0.2, 0.5, 0.9] {
@@ -3742,6 +3772,7 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
             Model::Saxophone,
             [("breathing", 1.0), ("lung_capacity", 1.0)],
         ),
+        (Model::Bagpipe, [("breathing", 1.0), ("instrument", 1.0)]),
         (
             Model::TinWhistle,
             [("breathing", 1.0), ("lung_capacity", 1.0)],
@@ -3750,6 +3781,7 @@ fn bows_and_breath_do_not_depend_on_the_block_size_and_allocate_nothing() {
             Model::Shakuhachi,
             [("breathing", 1.0), ("lung_capacity", 1.0)],
         ),
+        (Model::Ocarina, [("breathing", 1.0), ("lung_capacity", 1.0)]),
     ] {
         let build = || {
             let mut instrument = Physical::new(model);
@@ -3803,8 +3835,10 @@ fn a_leap_out_of_a_slurs_reach_is_played_afresh_and_one_within_it_is_not() {
         (Model::Erhu, 12),
         (Model::Clarinet, 19),
         (Model::Saxophone, 15),
+        (Model::Bagpipe, 12),
         (Model::TinWhistle, 12),
         (Model::Shakuhachi, 12),
+        (Model::Ocarina, 12),
         (Model::Brass, 12),
     ] {
         let low = home(model) - 5;
@@ -4208,8 +4242,12 @@ fn a_change_of_fingering_knocks_the_keys_or_the_valves() {
         (Model::Clarinet, &[("instrument", 3.0)][..]),
         (Model::Saxophone, &[][..]),
         (Model::Saxophone, &[("instrument", 3.0)][..]),
+        (Model::Bagpipe, &[][..]),
+        (Model::Bagpipe, &[("instrument", 2.0)][..]),
         (Model::TinWhistle, &[("instrument", 1.0)][..]),
         (Model::Shakuhachi, &[][..]),
+        (Model::Ocarina, &[][..]),
+        (Model::Ocarina, &[("instrument", 2.0)][..]),
         (Model::Brass, &[("instrument", 0.0)][..]),
         (Model::Brass, &[("instrument", 3.0)][..]),
     ] {
@@ -5119,8 +5157,10 @@ fn sustained_expression_scales_level_linearly_rather_than_double_attenuating() {
         Model::Erhu,
         Model::Clarinet,
         Model::Saxophone,
+        Model::Bagpipe,
         Model::TinWhistle,
         Model::Shakuhachi,
+        Model::Ocarina,
         Model::Brass,
     ] {
         let measure = |cc11: f32| {

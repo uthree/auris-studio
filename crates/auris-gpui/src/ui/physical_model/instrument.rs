@@ -42,13 +42,17 @@ impl Kind {
         Some(match id {
             "auris.physical.bass" => Bass,
             "auris.physical.violin" | "auris.physical.erhu" => Violin,
-            "auris.physical.harp" | "auris.physical.koto" => Harp,
+            "auris.physical.harp" | "auris.physical.koto" | "auris.physical.sitar" => Harp,
             "auris.physical.hammered_dulcimer" => Dulcimer,
             "auris.physical.mallet" | "auris.physical.electric_piano" => Mallet,
             "auris.physical.bell" | "auris.physical.handpan" => Bell,
-            "auris.physical.timpani" => Timpani,
-            "auris.physical.clarinet" | "auris.physical.saxophone" => Wind(BoreEnd::Reed),
-            "auris.physical.tin_whistle" | "auris.physical.shakuhachi" => Wind(BoreEnd::Fipple),
+            "auris.physical.timpani" | "auris.physical.taiko" => Timpani,
+            "auris.physical.clarinet" | "auris.physical.saxophone" | "auris.physical.bagpipe" => {
+                Wind(BoreEnd::Reed)
+            }
+            "auris.physical.tin_whistle"
+            | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina" => Wind(BoreEnd::Fipple),
             "auris.physical.brass" => Wind(BoreEnd::Bell),
             "auris.physical.choir" => Choir,
             id if is_drum_model(id) => Kit,

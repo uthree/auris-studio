@@ -31,13 +31,17 @@ fn range(model: Model) -> (u8, u8) {
         Model::Handpan => (50, 81),
         Model::Clarinet => (55, 86),
         Model::Saxophone => (49, 80),
+        Model::Bagpipe => (55, 86),
         Model::TinWhistle => (76, 93),
         Model::Shakuhachi => (62, 88),
+        Model::Ocarina => (60, 88),
         Model::Brass => (55, 82),
         Model::Harp => (36, 91),
         Model::Timpani => (40, 55),
+        Model::Taiko => (36, 72),
         Model::Harpsichord => (36, 86),
         Model::Koto => (50, 84),
+        Model::Sitar => (50, 84),
     }
 }
 
@@ -78,10 +82,12 @@ fn every_note_sits_where_its_instrument_puts_it_at_every_width() {
                     Model::Mallet
                     | Model::ElectricPiano
                     | Model::Timpani
+                    | Model::Taiko
                     | Model::Clarinet
                     | Model::Saxophone
                     | Model::TinWhistle
                     | Model::Shakuhachi
+                    | Model::Ocarina
                     | Model::Brass
                     | Model::ElectricGuitar => 0.01,
                     // A bell's or a handpan's two halves are heard to either side, and seldom

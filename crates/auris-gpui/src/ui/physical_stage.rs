@@ -59,6 +59,7 @@ pub(crate) fn body_plate(id: &str) -> Option<f32> {
         // A harp's soundboard is long and narrow, running the length of its strings.
         "auris.physical.harp" => Some(4.0),
         "auris.physical.koto" => Some(3.2),
+        "auris.physical.sitar" => Some(1.5),
         _ => None,
     }
 }
@@ -199,10 +200,15 @@ impl Exciter {
             | "auris.physical.bell"
             | "auris.physical.handpan"
             | "auris.physical.harpsichord"
-            | "auris.physical.timpani" => Some(Self::Mallet),
+            | "auris.physical.timpani"
+            | "auris.physical.taiko" => Some(Self::Mallet),
             "auris.physical.violin" | "auris.physical.erhu" => Some(Self::Bow),
-            "auris.physical.clarinet" | "auris.physical.saxophone" => Some(Self::Reed),
-            "auris.physical.tin_whistle" | "auris.physical.shakuhachi" => Some(Self::Jet),
+            "auris.physical.clarinet" | "auris.physical.saxophone" | "auris.physical.bagpipe" => {
+                Some(Self::Reed)
+            }
+            "auris.physical.tin_whistle"
+            | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina" => Some(Self::Jet),
             "auris.physical.brass" => Some(Self::Lips),
             _ => None,
         }

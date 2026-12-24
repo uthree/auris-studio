@@ -110,13 +110,17 @@ fn pitches(model: Model) -> &'static [u8] {
         Model::Handpan => &[48, 60, 72, 84],
         Model::Clarinet => &[50, 62, 74, 86],
         Model::Saxophone => &[49, 61, 73, 80],
+        Model::Bagpipe => &[55, 67, 74, 86],
         Model::TinWhistle => &[74, 86, 98],
         Model::Shakuhachi => &[62, 74, 86],
+        Model::Ocarina => &[60, 72, 84],
         Model::Brass => &[48, 60, 72, 82],
         Model::Harp => &[36, 48, 60, 72, 84, 96],
         Model::Timpani => &[40, 45, 50, 55],
+        Model::Taiko => &[36, 48, 60, 72],
         Model::Harpsichord => &[36, 48, 60, 72, 84],
         Model::Koto => &[48, 60, 72, 84],
+        Model::Sitar => &[48, 60, 72, 84],
     }
 }
 

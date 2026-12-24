@@ -253,22 +253,22 @@ const BUILDS: [Build; KINDS] = [
         stiffness: 6.0e-5,
         sustain: 0.42,
         tracking: 0.5,
-        friction: 5.0,
-        bending: 2.0,
-        viscous: 7.0,
+        friction: 4.5,
+        bending: 1.8,
+        viscous: 4.2,
         planes: (1.35, 0.8),
         bridge: 0.006,
         split: 4.0e-4,
         angle: 0.45,
         place: 0.545,
-        corner: (420.0, 9.0),
+        corner: (470.0, 9.0),
         edge: 0.0,
-        leave: 0.002_4,
-        scrape: (0.09, (300.0, 1_600.0), 0.006),
+        leave: 0.002_0,
+        scrape: (0.095, (320.0, 2_400.0), 0.005),
         thump: (0.14, 0.003_5),
         glide: 3.0,
         press: 0.010,
-        gain: 1.256,
+        gain: 1.181,
     },
 ];
 
@@ -346,7 +346,7 @@ impl Settings {
 }
 
 /// How much of partial `order` moves under a fingertip at the middle of the string.
-fn touched(order: f32) -> f32 {
+pub(super) fn touched(order: f32) -> f32 {
     let across = PI * order * TOUCH_WIDTH;
     let spread = across.sin() / across;
     0.5 * (1.0 - (PI * order).cos() * spread)
@@ -478,14 +478,14 @@ impl Sawari {
 
 /// A single smooth push on the body.
 #[derive(Clone, Copy, Debug, Default)]
-struct Thump {
+pub(super) struct Thump {
     level: f32,
     phase: f32,
     step: f32,
 }
 
 impl Thump {
-    fn strike(&mut self, level: f32, seconds: f32, rate: f32) {
+    pub(super) fn strike(&mut self, level: f32, seconds: f32, rate: f32) {
         *self = Self {
             level,
             phase: 0.0,
@@ -493,12 +493,12 @@ impl Thump {
         };
     }
 
-    fn is_active(&self) -> bool {
+    pub(super) fn is_active(&self) -> bool {
         self.level != 0.0
     }
 
     #[inline]
-    fn next(&mut self) -> f32 {
+    pub(super) fn next(&mut self) -> f32 {
         if self.level == 0.0 {
             return 0.0;
         }

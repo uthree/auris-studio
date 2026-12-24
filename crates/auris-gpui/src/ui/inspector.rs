@@ -1993,7 +1993,8 @@ fn sound_artwork(
             "auris.physical.guitar"
             | "auris.physical.electric_guitar"
             | "auris.physical.harp"
-            | "auris.physical.koto" => SoundIcon::Guitar,
+            | "auris.physical.koto"
+            | "auris.physical.sitar" => SoundIcon::Guitar,
             "auris.physical.bass"
             | "auris.synth.modern_bass"
             | "auris.synth.boom_bass"
@@ -2002,8 +2003,10 @@ fn sound_artwork(
             "auris.physical.violin" | "auris.physical.erhu" => SoundIcon::Strings,
             "auris.physical.clarinet"
             | "auris.physical.saxophone"
+            | "auris.physical.bagpipe"
             | "auris.physical.tin_whistle"
             | "auris.physical.shakuhachi"
+            | "auris.physical.ocarina"
             | "auris.physical.brass" => SoundIcon::Wind,
             "auris.physical.mallet"
             | "auris.physical.hammered_dulcimer"
@@ -2014,6 +2017,7 @@ fn sound_artwork(
             | "auris.synth.percussion"
             | "auris.synth.botanical_kit"
             | "auris.physical.timpani"
+            | "auris.physical.taiko"
             | "auris.synth.noisedrum"
             | "auris.synth.electro_kit"
             | "auris.synth.edm_kit"

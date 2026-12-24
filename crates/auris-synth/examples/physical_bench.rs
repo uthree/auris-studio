@@ -39,13 +39,17 @@ fn chord(model: Model, count: usize) -> Vec<u8> {
         Model::Handpan => (45, 86),
         Model::Clarinet => (50, 86),
         Model::Saxophone => (49, 80),
+        Model::Bagpipe => (55, 86),
         Model::TinWhistle => (72, 96),
         Model::Shakuhachi => (60, 88),
+        Model::Ocarina => (60, 88),
         Model::Brass => (52, 82),
         Model::Harp => (36, 96),
         Model::Timpani => (40, 57),
+        Model::Taiko => (36, 76),
         Model::Harpsichord => (31, 88),
         Model::Koto => (48, 86),
+        Model::Sitar => (48, 86),
     };
     (0..count)
         .map(|n| {

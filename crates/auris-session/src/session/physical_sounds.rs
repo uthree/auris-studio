@@ -60,9 +60,8 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
         return None;
     }
     if bank == 128 {
-        // GM/GS drum kits: standard, room, power and jazz acoustic variations on Physical Drums,
-        // and the electronic / TR-808 kits on the drum synthesisers. Brush (40) and Orchestra (48)
-        // stay unmapped until dedicated brush-sweep and orchestral-percussion kits exist.
+        // GM/GS drum kits: standard, room, power, jazz, wire-brush and orchestral percussion
+        // variations on Physical Drums, and the electronic / TR-808 kits on the drum synthesisers.
         let sound = match patch {
             0 => plain_sound(auris_synth::DrumKit::ID, &[]),
             8 => plain_sound(
@@ -107,6 +106,8 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
                     ("room", 0.28),
                 ],
             ),
+            40 => plain_sound(auris_synth::DrumKit::ID, &[("kit_mode", 1.0)]),
+            48 => plain_sound(auris_synth::DrumKit::ID, &[("kit_mode", 2.0)]),
             _ => return None,
         };
         return Some(sound);
@@ -624,8 +625,10 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
             &[("jet_shape", 0.12), ("breath_noise", 0.06)],
         ),
         75 => (Model::Shakuhachi, &[("instrument", 2.0)]),
+        76 => (Model::Ocarina, &[("instrument", 1.0)]),
         77 => (Model::Shakuhachi, &[]),
         78 => (Model::TinWhistle, &[]),
+        79 => (Model::Ocarina, &[]),
         // The brass: one model with the instrument named. A muted trumpet puts a straight mute
         // in the bell, and a section is its trumpets.
         56 | 61 => (Model::Brass, &[("instrument", 0.0)]),
@@ -637,8 +640,11 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
             Model::Handpan,
             &[("instrument", 2.0), ("technique", 1.0), ("release", 1.2)],
         ),
+        104 => (Model::Sitar, &[]),
+        105 => (Model::Sitar, &[("instrument", 1.0)]),
         106 => (Model::Koto, &[("instrument", 1.0)]),
         107 => (Model::Koto, &[]),
+        109 => (Model::Bagpipe, &[]),
         110 => (
             Model::Violin,
             &[
@@ -650,7 +656,13 @@ pub(super) fn native_sound(bank: i32, patch: i32) -> Option<NativeSound> {
                 ("vibrato", 0.12),
             ],
         ),
+        111 => (Model::Bagpipe, &[("instrument", 1.0)]),
+        113 => (Model::Taiko, &[("instrument", 3.0)]),
         114 => (Model::Handpan, &[]),
+        115 => (Model::Taiko, &[("instrument", 4.0)]),
+        116 => (Model::Taiko, &[]),
+        117 => (Model::Taiko, &[("instrument", 1.0)]),
+        118 => (Model::Taiko, &[("instrument", 2.0)]),
         _ => return None,
     };
     Some(plain_sound(model.id(), params))
@@ -691,6 +703,7 @@ pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
     (Model::Clarinet.id(), 71),
     (Model::Shakuhachi.id(), 77),
     (Model::TinWhistle.id(), 78),
+    (Model::Ocarina.id(), 79),
     (auris_synth::Chiptune::ID, 80),
     (AnalogPatch::Lead.id(), 81),
     (WavetablePatch::Wavetable.id(), 83),
@@ -700,8 +713,11 @@ pub(super) const GM_PROGRAMS: &[(&str, u8)] = &[
     (WavetablePatch::FutureChord.id(), 90),
     (WavetablePatch::GlassBell.id(), 98),
     (AnalogPatch::Pluck.id(), 100),
+    (Model::Sitar.id(), 104),
     (Model::Koto.id(), 107),
+    (Model::Bagpipe.id(), 109),
     (Model::Handpan.id(), 114),
+    (Model::Taiko.id(), 116),
 ];
 
 impl Session {
@@ -794,19 +810,11 @@ mod tests {
 
     #[test]
     fn distinct_gm_timbres_are_not_replaced_by_unrelated_physical_models() {
-        for patch in [
-            55, 76, 79, 104, 105, 109, 111, 113, 115, 116, 117, 118, 119, 122, 126,
-        ] {
+        for patch in [55, 119, 122, 126] {
             assert!(
                 native_sound(0, patch).is_none(),
                 "{} needs its GM sound",
                 auris_compose::gm::Program(patch as u8).name()
-            );
-        }
-        for patch in [40, 48] {
-            assert!(
-                native_sound(128, patch).is_none(),
-                "a brush or orchestra percussion kit is not the standard rock/jazz drum kit"
             );
         }
     }
@@ -988,6 +996,16 @@ mod tests {
         assert_eq!(id(24), Some("auris.synth.edm_kit"));
         assert_eq!(id(25), Some("auris.synth.electro_kit"));
         assert_eq!(id(32), Some(auris_synth::DrumKit::ID));
+        assert_eq!(id(40), Some(auris_synth::DrumKit::ID));
+        assert_eq!(id(48), Some(auris_synth::DrumKit::ID));
+        assert_eq!(
+            native_sound(128, 40).unwrap().state.params.get("kit_mode"),
+            Some(&1.0)
+        );
+        assert_eq!(
+            native_sound(128, 48).unwrap().state.params.get("kit_mode"),
+            Some(&2.0)
+        );
     }
 
     #[test]
@@ -1040,9 +1058,20 @@ mod tests {
             (73, Model::TinWhistle.id()),
             (6, Model::Harpsichord.id()),
             (75, Model::Shakuhachi.id()),
+            (76, Model::Ocarina.id()),
             (77, Model::Shakuhachi.id()),
+            (79, Model::Ocarina.id()),
+            (104, Model::Sitar.id()),
+            (105, Model::Sitar.id()),
+            (109, Model::Bagpipe.id()),
             (110, Model::Violin.id()),
+            (111, Model::Bagpipe.id()),
+            (113, Model::Taiko.id()),
             (114, Model::Handpan.id()),
+            (115, Model::Taiko.id()),
+            (116, Model::Taiko.id()),
+            (117, Model::Taiko.id()),
+            (118, Model::Taiko.id()),
             (38, AnalogPatch::Bass.id()),
             (39, WavetablePatch::ModernBass.id()),
             (50, AnalogPatch::PwmStrings.id()),
@@ -1124,18 +1153,18 @@ mod tests {
 
     #[test]
     fn a_program_no_built_in_voice_covers_keeps_the_registry_default() {
-        // 79 is an ocarina. The built-in voices have no ocarina, so the fallback stands rather
-        // than a whistle being declared one because it was the nearest thing to hand.
+        // 122 is seashore. The built-in voices have no ocean surf recording, so the fallback
+        // stands rather than a noise synth being declared one because it was near to hand.
         let folder = tempfile::tempdir().unwrap();
-        let destination = folder.path().join("Ocarina.mid");
-        let mut source = auris_core::Project::new("Ocarina", 48_000.0);
-        let track = source.add_instrument_track("Ocarina", "auris.sampler");
+        let destination = folder.path().join("Seashore.mid");
+        let mut source = auris_core::Project::new("Seashore", 48_000.0);
+        let track = source.add_instrument_track("Seashore", "auris.sampler");
         let clip = source
             .add_midi_clip(track, "Line", Ticks::ZERO, Ticks::QUARTER)
             .unwrap();
         source.midi_clip_mut(clip).unwrap().notes =
             vec![auris_core::Note::new(60, Ticks::ZERO, Ticks::QUARTER)];
-        let bytes = auris_io::write_midi_bytes(&source, &[("auris.sampler", 79)]).unwrap();
+        let bytes = auris_io::write_midi_bytes(&source, &[("auris.sampler", 122)]).unwrap();
         std::fs::write(&destination, bytes).unwrap();
 
         let mut session = Session::new(SessionOptions::headless()).unwrap();

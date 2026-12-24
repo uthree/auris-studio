@@ -15,6 +15,7 @@
 //! | Harpsichord | one to three choirs of thin brass wire in two polarisations, on a light soundboard | a quill in a jack, bent until it slips off the string |
 //! | Guitar, Electric Guitar, Bass, Harp | a string in two polarisations, on a body or under a pickup | a finger or a pick, let go; on a bass, a thumb thrown at the string and the frets it comes down on |
 //! | Folk Strings | a koto, a shamisen on its drum, or a ukulele's nylon, in two polarisations | a tsume, a bachi or a fingertip, and the shamisen's sawari ridge solved against the string |
+//! | Sitar & Banjo | a sitar over its gourd with the strings that ring under it, a banjo on its drum head, or an oud's paired gut | a mizrab, a fingerpick or a risha, and the curved jawari bridge the string rolls along, solved against it |
 //! | Strings | a travelling-wave string per player, on the body of its register | a bow: stick, slip, and the hysteresis between them |
 //! | Folk Bowed | an erhu's string on its python skin, a morin khuur's bundle of hair on its box, a hurdy-gurdy's with its drones | a bow, or a rosined wheel that never turns round, and the loose foot of the buzzing bridge |
 //! | Mallet | a tuned bar over a resonator tube | a yarn or rubber mallet's Hertzian contact |
@@ -22,10 +23,13 @@
 //! | Bell | the paired modes of a shell | a clapper or a hammer |
 //! | Handpan | the tuned modes of a steel dome or its tongues over a vessel of air, or of a wine glass with water in it | a fingertip, or a wet one drawn round the rim |
 //! | Timpani | a head whose modes the kettle's air brings to a fifth, an octave and a tenth | a felt stick, once or in a roll |
+//! | Melodic Percussion | twin hides on a barrel of air, a tom's plastic head, an oscillator its pad throws sharp, an iron cone, a wooden lip over a slot | a bachi or a stick, once or in a roll |
 //! | Reeds | an air column closed at the reed, or a cone: a cylinder with its missing tip beside it | the reed as a pressure-controlled valve |
 //! | Saxophone | a wide cone of brass, the mouthpiece standing in for its missing apex | one cane reed rolling shut along a curved facing |
+//! | Folk Reed | a chanter, a shanai's cone with its brass bell, or a duduk's cylinder, over the drones | a double reed as a pressure-controlled valve, fed by the lips or by a bag |
 //! | Whistles, flutes | an air column open at both ends | a jet across the window, delayed by its own flight |
 //! | Bamboo Flute | an open pipe, one with a stiffening skin over a hole in it, or a stopped one | a jet across the rim, and the breath that misses it |
+//! | Vessel Flute | the air in the opening of a vessel, bouncing on the air inside: one resonance and no harmonics | a jet across the opening, a quarter of a period late |
 //! | Brass | a tube whose flare makes its resonances a harmonic series | the lips as a valve the breath pushes open, the wave steepening on its way to the bell |
 //!
 //! Nothing is sampled, and no spectrum is shaped to match a recording's. The numbers are the
@@ -54,6 +58,7 @@ use crate::render::{StereoImage, downmix_to_extra_channels};
 use crate::voice::VoiceState;
 use crate::{ParamBank, SegmentRenderer, VoiceAllocator, render_segments};
 
+mod bagpipe;
 mod bamboo;
 mod bars;
 mod bells;
@@ -72,6 +77,7 @@ mod harpsichord;
 mod kettle;
 mod keywork;
 mod legato;
+mod ocarina;
 mod pedals;
 mod piano_radiation;
 mod piano_table;
@@ -79,11 +85,13 @@ mod plucked;
 mod reeds;
 pub(crate) mod rotors;
 mod sax;
+mod sitar;
 mod slap;
 mod squeak;
 mod stretch;
 pub(crate) mod strings;
 mod struck;
+mod taiko;
 mod unison;
 mod waveguide;
 
@@ -110,9 +118,9 @@ pub(crate) const TICK: usize = 32;
 /// |---|---|---|---|
 /// | Piano, Hammered Strings | half the partials | every partial that can be heard | partials up to the band edge |
 /// | Harpsichord | a third of the partials | every partial that can be heard but the bass's highest | half as many again in the bass |
-/// | Guitar, Electric Guitar, Bass, Folk Strings | half the partials | as the piano | as the piano |
-/// | Mallet, Bell, Handpan | the lowest modes | every mode | as Standard |
-/// | Strings, Folk Bowed, Reeds, Saxophone, Whistles, Bamboo Flute | the loop at the host rate | the loop at twice the host rate | as Standard |
+/// | Guitar, Electric Guitar, Bass, Folk Strings, Sitar & Banjo | half the partials | as the piano | as the piano |
+/// | Mallet, Bell, Handpan, Melodic Percussion | the lowest modes | every mode | as Standard |
+/// | Strings, Folk Bowed, Reeds, Saxophone, Folk Reed, Whistles, Bamboo Flute, Vessel Flute | the loop at the host rate | the loop at twice the host rate | as Standard |
 ///
 /// The bow, the reed and the jet are discontinuous: a string lets go of the bow in a single
 /// sample. Solved at the host rate, what that puts above the band edge folds back onto it as a
@@ -180,6 +188,9 @@ pub enum Model {
     Clarinet,
     /// Saxophones: alto, tenor, soprano and baritone, a single reed on a wide cone of brass.
     Saxophone,
+    /// Folk double reeds: a bagpipe with its bag and three drones, a shanai with its brass bell, and
+    /// a duduk on a cylinder of apricot wood.
+    Bagpipe,
     /// Whistles and flutes: an air jet across the open end of a pipe — a tin whistle, a
     /// concert flute and a piccolo.
     TinWhistle,
@@ -189,6 +200,9 @@ pub enum Model {
     Harp,
     /// Timpani: a head over a kettle of air, struck with felt.
     Timpani,
+    /// Melodic percussion: a taiko, a concert tom, an electronic drum, an agogo bell and a
+    /// woodblock, each tuned to its key.
+    Taiko,
     /// Electric pianos: struck tines, struck reeds and a clavinet's strings, each through the
     /// pickup that makes its sound.
     ElectricPiano,
@@ -196,6 +210,9 @@ pub enum Model {
     Harpsichord,
     /// Japanese and folk plucked strings: a koto, a shamisen with its buzzing nut, a ukulele.
     Koto,
+    /// Resonant and membrane plucked strings: a sitar with its buzzing bridge and sympathetic
+    /// strings, a banjo on its drum head, and an oud's paired courses.
+    Sitar,
     /// Eastern and drone bowed strings: an erhu on its python skin, a morin khuur, and a
     /// hurdy-gurdy with its wheel, its drones and its buzzing bridge.
     Erhu,
@@ -204,11 +221,14 @@ pub enum Model {
     /// Bamboo winds: a shakuhachi, a dizi with its buzzing membrane, and the stopped pipes of a
     /// pan flute.
     Shakuhachi,
+    /// Vessel flutes: an ocarina, a bottle blown across its neck, and a xun, whose note is how
+    /// much of a hollow shell is open rather than how long a pipe is.
+    Ocarina,
 }
 
 impl Model {
     /// Every physical instrument, ordered by how it is set going.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 24] = [
         Self::Piano,
         Self::ElectricPiano,
         Self::Harpsichord,
@@ -218,16 +238,20 @@ impl Model {
         Self::Bass,
         Self::Harp,
         Self::Koto,
+        Self::Sitar,
         Self::Violin,
         Self::Erhu,
         Self::Mallet,
         Self::Bell,
         Self::Handpan,
         Self::Timpani,
+        Self::Taiko,
         Self::Clarinet,
         Self::Saxophone,
+        Self::Bagpipe,
         Self::TinWhistle,
         Self::Shakuhachi,
+        Self::Ocarina,
         Self::Brass,
     ];
 
@@ -246,14 +270,18 @@ impl Model {
             Self::Handpan => "auris.physical.handpan",
             Self::Clarinet => "auris.physical.clarinet",
             Self::Saxophone => "auris.physical.saxophone",
+            Self::Bagpipe => "auris.physical.bagpipe",
             Self::TinWhistle => "auris.physical.tin_whistle",
             Self::Shakuhachi => "auris.physical.shakuhachi",
+            Self::Ocarina => "auris.physical.ocarina",
             Self::Brass => "auris.physical.brass",
             Self::Harp => "auris.physical.harp",
             Self::Timpani => "auris.physical.timpani",
+            Self::Taiko => "auris.physical.taiko",
             Self::ElectricPiano => "auris.physical.electric_piano",
             Self::Harpsichord => "auris.physical.harpsichord",
             Self::Koto => "auris.physical.koto",
+            Self::Sitar => "auris.physical.sitar",
         }
     }
 
@@ -292,14 +320,18 @@ impl Model {
             Self::Handpan => "Physical Handpan",
             Self::Clarinet => "Physical Reeds",
             Self::Saxophone => "Physical Saxophone",
+            Self::Bagpipe => "Physical Folk Reed",
             Self::TinWhistle => "Physical Whistles",
             Self::Shakuhachi => "Physical Bamboo Flute",
+            Self::Ocarina => "Physical Vessel Flute",
             Self::Brass => "Physical Brass",
             Self::Harp => "Physical Harp",
             Self::Timpani => "Physical Timpani",
+            Self::Taiko => "Physical Melodic Percussion",
             Self::ElectricPiano => "Physical Electric Piano",
             Self::Harpsichord => "Physical Harpsichord",
             Self::Koto => "Physical Folk Strings",
+            Self::Sitar => "Physical Sitar & Banjo",
         }
     }
 
@@ -329,14 +361,23 @@ impl Model {
             Self::Saxophone => {
                 "Alto, tenor, soprano, baritone: a single reed rolling shut on a wide cone of brass"
             }
+            Self::Bagpipe => {
+                "Bagpipe, shanai, duduk: folk double reeds, with a bag, a brass bell and drones"
+            }
             Self::TinWhistle => "Tin whistle, flute, piccolo: an air jet across an open pipe",
             Self::Shakuhachi => {
                 "Shakuhachi, dizi, pan flute: breath across bamboo, a buzzing skin, a stopped pipe"
+            }
+            Self::Ocarina => {
+                "Ocarina, blown bottle, xun: breath across a hollow vessel, one resonance and no pipe"
             }
             Self::Brass => "Trumpet, horn, trombone and tuba: buzzing lips into a flared tube",
             Self::Harp => "A concert harp: a gut string for every note, plucked by the fingertips",
             Self::Timpani => {
                 "Timpani, kettledrums: a head over a kettle of air, felt sticks, rolls"
+            }
+            Self::Taiko => {
+                "Taiko, melodic tom, synth drum, agogo, woodblock: tuned drums and blocks, struck"
             }
             Self::ElectricPiano => {
                 "Tine and reed electric pianos and a clavinet: struck steel, heard by its pickup"
@@ -345,6 +386,9 @@ impl Model {
                 "Harpsichord: quilled jacks on two 8' choirs and a 4', a lute stop, a light soundboard"
             }
             Self::Koto => "Koto, shamisen, ukulele: tsume, bachi and fingertip, and sawari's buzz",
+            Self::Sitar => {
+                "Sitar, banjo, oud: a curved bridge's buzz over ringing strings, a drum head, paired gut"
+            }
         }
     }
 
@@ -367,8 +411,10 @@ impl Model {
             Self::Handpan => StereoImage::new(66.0, 20.0, 0.3),
             Self::Clarinet => StereoImage::new(70.0, 22.0, 0.25),
             Self::Saxophone => StereoImage::new(62.0, 22.0, 0.22),
+            Self::Bagpipe => StereoImage::new(66.0, 20.0, 0.24),
             Self::TinWhistle => StereoImage::new(86.0, 12.0, 0.25),
             Self::Shakuhachi => StereoImage::new(74.0, 18.0, 0.22),
+            Self::Ocarina => StereoImage::new(76.0, 16.0, 0.20),
             // The brass sit behind the woodwinds, the tubas and trombones right of centre and
             // the trumpets further.
             Self::Brass => StereoImage::new(46.0, 24.0, 0.25),
@@ -376,9 +422,12 @@ impl Model {
             Self::Harp => StereoImage::new(64.0, 34.0, 0.45),
             // The drums stand in a curve at the back, the largest at the timpanist's left.
             Self::Timpani => StereoImage::new(48.0, 12.0, 0.3),
+            // A row of drums and blocks before the player, the deepest at the left hand.
+            Self::Taiko => StereoImage::new(56.0, 24.0, 0.30),
             Self::ElectricPiano => StereoImage::new(64.5, 36.0, 0.45),
             Self::Harpsichord => StereoImage::new(60.0, 32.0, 0.45),
             Self::Koto => StereoImage::new(64.0, 26.0, 0.28),
+            Self::Sitar => StereoImage::new(62.0, 24.0, 0.24),
         }
     }
 
@@ -408,8 +457,10 @@ impl Model {
                 | Self::Erhu
                 | Self::Clarinet
                 | Self::Saxophone
+                | Self::Bagpipe
                 | Self::TinWhistle
                 | Self::Shakuhachi
+                | Self::Ocarina
                 | Self::Brass
         )
     }
@@ -418,12 +469,14 @@ impl Model {
     pub const fn geometry(self) -> MotionGeometry {
         match self {
             Self::Mallet | Self::ElectricPiano => MotionGeometry::Bar,
-            Self::Timpani => MotionGeometry::Membrane,
+            Self::Timpani | Self::Taiko => MotionGeometry::Membrane,
             Self::Bell | Self::Handpan => MotionGeometry::Shell,
             Self::Clarinet
             | Self::Saxophone
+            | Self::Bagpipe
             | Self::TinWhistle
             | Self::Shakuhachi
+            | Self::Ocarina
             | Self::Brass => MotionGeometry::Bore,
             _ => MotionGeometry::String,
         }
@@ -434,14 +487,22 @@ impl Model {
         match self {
             Self::Piano => 32,
             Self::HammeredDulcimer | Self::Mallet | Self::Bell | Self::Handpan => 24,
-            Self::Guitar | Self::ElectricGuitar | Self::Violin | Self::Koto | Self::Erhu => 16,
+            Self::Guitar
+            | Self::ElectricGuitar
+            | Self::Violin
+            | Self::Koto
+            | Self::Sitar
+            | Self::Erhu
+            | Self::Taiko => 16,
             Self::Harp | Self::ElectricPiano | Self::Harpsichord => 24,
             Self::Timpani => 8,
             Self::Bass
             | Self::Clarinet
             | Self::Saxophone
+            | Self::Bagpipe
             | Self::TinWhistle
             | Self::Shakuhachi
+            | Self::Ocarina
             | Self::Brass => 12,
         }
     }
@@ -459,12 +520,16 @@ impl Model {
             Self::Bell => Box::new(bells::Bells::new()),
             Self::Handpan => Box::new(handpan::Shells::new()),
             Self::Timpani => Box::new(kettle::Kettle::new()),
+            Self::Taiko => Box::new(taiko::Drums::new()),
             Self::Harpsichord => Box::new(harpsichord::Harpsichord::new()),
             Self::Koto => Box::new(folk::Folk::new()),
+            Self::Sitar => Box::new(sitar::WorldStrings::new()),
             Self::Clarinet => Box::new(reeds::Reeds::new()),
             Self::Saxophone => Box::new(sax::Saxophones::new()),
+            Self::Bagpipe => Box::new(bagpipe::FolkReeds::new()),
             Self::TinWhistle => Box::new(flutes::Flutes::new()),
             Self::Shakuhachi => Box::new(bamboo::BambooWinds::new()),
+            Self::Ocarina => Box::new(ocarina::VesselFlutes::new()),
             Self::Brass => Box::new(brass::Brass::new()),
         }
     }
@@ -489,12 +554,16 @@ impl Model {
             Self::Bell => bells::descriptors(),
             Self::Handpan => handpan::descriptors(),
             Self::Timpani => kettle::descriptors(),
+            Self::Taiko => taiko::descriptors(),
             Self::Harpsichord => harpsichord::descriptors(),
             Self::Koto => folk::descriptors(),
+            Self::Sitar => sitar::descriptors(),
             Self::Clarinet => reeds::descriptors(),
             Self::Saxophone => sax::descriptors(),
+            Self::Bagpipe => bagpipe::descriptors(),
             Self::TinWhistle => flutes::descriptors(),
             Self::Shakuhachi => bamboo::descriptors(),
+            Self::Ocarina => ocarina::descriptors(),
             Self::Brass => brass::descriptors(),
         }
     }
@@ -522,15 +591,19 @@ impl Model {
             Self::Bell => 0.329,
             Self::Handpan => 1.3,
             Self::Clarinet => 2.481,
-            Self::Saxophone => 0.443,
+            Self::Saxophone => 0.430,
+            Self::Bagpipe => 0.355,
             Self::TinWhistle => 2.903,
             Self::Shakuhachi => 2.186,
+            Self::Ocarina => 0.702,
             Self::Brass => 1.294,
             Self::Harp => 0.718,
             Self::Timpani => 0.473,
+            Self::Taiko => 0.610,
             Self::ElectricPiano => 0.564,
             Self::Harpsichord => 0.687,
             Self::Koto => 1.058,
+            Self::Sitar => 1.0,
         }
     }
 }
@@ -753,6 +826,10 @@ pub(crate) trait Engine: Send {
 
     /// Fades `voice` out within a couple of milliseconds, whatever it was doing.
     fn silence(&mut self, voice: usize);
+
+    /// Everything is to stop at once, whether or not a voice is still sounding: what rings
+    /// outside the voices fades with them. An instrument with nothing but voices has nothing to do.
+    fn hush(&mut self) {}
 
     /// The player's bend, expression, modulation, pedal or width changed.
     fn perform(&mut self, performance: &Performance);
@@ -1446,6 +1523,9 @@ impl Physical {
 
     fn release_everything(&mut self, at_once: bool) {
         self.legato.clear();
+        if at_once {
+            self.engine.hush();
+        }
         let pedals = (self.performance.pedal, self.performance.sostenuto);
         if pedals != (0.0, false) {
             self.performance.pedal = 0.0;

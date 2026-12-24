@@ -112,84 +112,84 @@ impl Horn {
         match instrument {
             1 => Self {
                 tip_hz: 1_150.0,
-                lattice_hz: 2_700.0,
+                lattice_hz: 1_650.0,
                 embouchure: 0.56,
                 body: Formant {
-                    hz: 750.0,
-                    q: 1.1,
+                    hz: 520.0,
+                    q: 1.0,
                     soft: 0.0,
-                    loud: 6.0,
+                    loud: 3.5,
                 },
                 edge: Formant {
-                    hz: 1_900.0,
-                    q: 1.2,
-                    soft: -9.0,
-                    loud: 9.0,
+                    hz: 1_800.0,
+                    q: 1.15,
+                    soft: -10.5,
+                    loud: 6.8,
                 },
-                air_hz: 3_200.0,
+                air_hz: 4_400.0,
                 register_hz: 262.0,
-                level: 1.021,
+                level: 1.005,
                 litres: 3.0,
             },
             2 => Self {
                 tip_hz: 2_300.0,
-                lattice_hz: 5_700.0,
+                lattice_hz: 2_950.0,
                 embouchure: 0.56,
                 body: Formant {
-                    hz: 1_400.0,
-                    q: 1.2,
+                    hz: 960.0,
+                    q: 1.05,
                     soft: 0.0,
-                    loud: 6.0,
+                    loud: 3.5,
                 },
                 edge: Formant {
-                    hz: 2_900.0,
-                    q: 1.3,
-                    soft: -9.0,
-                    loud: 9.0,
+                    hz: 2_850.0,
+                    q: 1.2,
+                    soft: -10.5,
+                    loud: 6.8,
                 },
-                air_hz: 4_200.0,
+                air_hz: 5_800.0,
                 register_hz: 587.0,
-                level: 0.992,
+                level: 0.924,
                 litres: 3.0,
             },
             3 => Self {
                 tip_hz: 760.0,
-                lattice_hz: 1_700.0,
+                lattice_hz: 1_100.0,
                 embouchure: 0.56,
                 body: Formant {
-                    hz: 350.0,
+                    hz: 310.0,
                     q: 1.0,
                     soft: 0.0,
-                    loud: 6.0,
+                    loud: 3.5,
                 },
                 edge: Formant {
-                    hz: 1_300.0,
+                    hz: 1_250.0,
                     q: 1.1,
-                    soft: -9.0,
-                    loud: 9.0,
+                    soft: -10.0,
+                    loud: 6.8,
                 },
-                air_hz: 2_600.0,
+                air_hz: 3_500.0,
                 register_hz: 147.0,
-                level: 1.006,
+                level: 1.036,
                 litres: 3.0,
             },
             _ => Self {
                 tip_hz: 1_600.0,
-                lattice_hz: 3_900.0,
+                lattice_hz: 2_350.0,
                 embouchure: 0.56,
                 body: Formant {
-                    hz: 1_100.0,
-                    q: 1.1,
+                    hz: 760.0,
+                    q: 1.05,
                     soft: 0.0,
-                    loud: 6.0,
+                    loud: 3.5,
                 },
                 edge: Formant {
-                    hz: 2_400.0,
-                    q: 1.2,
-                    soft: -9.0,
-                    loud: 9.0,
+                    hz: 2_300.0,
+                    q: 1.15,
+                    soft: -10.5,
+                    loud: 6.8,
                 },
-                air_hz: 3_600.0,
+                air_hz: 5_000.0,
                 register_hz: 392.0,
                 level: 1.0,
                 litres: 3.0,
@@ -235,8 +235,8 @@ const DRIVE: f32 = 2.2;
 
 /// How far the facing curves away under the reed at the softest breath and at the hardest: how
 /// gradually the reed closes, in units of the pressure that would shut a flat one.
-const LAY_SOFT: f32 = 0.9;
-const LAY_HARD: f32 = 0.03;
+const LAY_SOFT: f32 = 1.05;
+const LAY_HARD: f32 = 0.035;
 /// How far over the pressure a note needs to sound a breath blows: at none, what a full one
 /// adds, and the power of the breath it goes as.
 const OVER_LEAST: f32 = 0.05;
@@ -474,7 +474,7 @@ impl Default for Voice {
 ///
 /// The facing curves away from the reed by `lay`, so the reed rolls down it: the last of the
 /// gap takes more and more pressure to close, and a slit is always left at the corners.
-fn aperture(lay: f32, across: f32) -> (f32, f32) {
+pub(super) fn aperture(lay: f32, across: f32) -> (f32, f32) {
     let left = 1.0 - across;
     let bend = (left * left + lay * lay).sqrt().max(1.0e-6);
     (0.5 * (left + bend), -0.5 * (1.0 + left / bend))
@@ -487,7 +487,7 @@ fn aperture(lay: f32, across: f32) -> (f32, f32) {
 /// with pressure of its own, so `x + flow(x) = unloaded`. In `s = sqrt(x)` that is smooth and
 /// has one root, which Newton's method reaches from the nearer of the last sample's root and
 /// the one there would be with no air moving. Returns the flow and the new `s`.
-fn reed_flow(embouchure: f32, lay: f32, unloaded: f32, guess: f32) -> (f32, f32) {
+pub(super) fn reed_flow(embouchure: f32, lay: f32, unloaded: f32, guess: f32) -> (f32, f32) {
     let miss = |s: f32| {
         let (open, closing) = aperture(lay, s * s.abs());
         let slope = 2.0 * s.abs() + embouchure * (open + closing * 2.0 * s * s.abs());
@@ -516,7 +516,7 @@ fn reed_flow(embouchure: f32, lay: f32, unloaded: f32, guess: f32) -> (f32, f32)
 /// The air a reed lets in falls as the pressure across it rises past a third of what shuts it,
 /// and how steeply it falls is how much it gives back. That grows all the way to the rail on a
 /// flat facing and nearly so on a curved one, so the place is found by halving.
-fn threshold(embouchure: f32, lay: f32, needed: f32) -> f32 {
+pub(super) fn threshold(embouchure: f32, lay: f32, needed: f32) -> f32 {
     let given = |across: f32| {
         let (open, closing) = aperture(lay, across);
         let root = across.sqrt();
@@ -774,16 +774,16 @@ impl Saxophones {
         let force = breath.min(1.4);
         let hard = (breath / 1.2).min(1.0);
         // No lower than the note's third harmonic, or the top of the horn would not speak.
-        let corner = horn.lattice_hz.max(2.6 * fundamental);
+        let corner = horn.lattice_hz.max(2.5 * fundamental);
         let pole = lowpass_pole(corner, internal);
         let turn = TAU * fundamental / internal;
 
         // A stiff reed stands closer to the rail and lets less through; under a dropped jaw it
-        // stands wide and never quite reaches it.
+        // stands wide and never quite reaches it. The reed only slaps the rail near forte.
         let embouchure = 0.5 * horn.embouchure * (1.0 + 0.6 * (0.5 - settings.reed));
-        let mut lay = LAY_SOFT + (LAY_HARD - LAY_SOFT) * hard;
+        let mut lay = LAY_SOFT + (LAY_HARD - LAY_SOFT) * hard.powf(1.65);
         if subtone {
-            lay = 0.30 + 0.5 * lay;
+            lay = 0.42 + 0.5 * lay;
         }
         let returned = WALL * lowpass_gain(pole, turn).powi(2);
         let period = internal / fundamental;
@@ -827,11 +827,11 @@ impl Saxophones {
             let db = formant.soft + (formant.loud - formant.soft) * hard - dark;
             BiquadCoefficients::peaking(rates, formant.hz.min(rate * 0.4), formant.q, db)
         };
-        voice.radiation[0].set_coefficients(formant(horn.body, 0.0));
-        voice.radiation[1].set_coefficients(formant(horn.edge, if subtone { 7.0 } else { 0.0 }));
+        voice.radiation[0].set_coefficients(formant(horn.body, if subtone { 3.5 } else { 0.0 }));
+        voice.radiation[1].set_coefficients(formant(horn.edge, if subtone { 11.0 } else { 0.0 }));
         let air_hz = horn.air_hz
             * (AIR_SOFT + (AIR_HARD - AIR_SOFT) * hard)
-            * if subtone { 0.6 } else { 1.0 };
+            * if subtone { 0.30 } else { 1.0 };
 
         voice.wind = Wind {
             mouth: if blowing {

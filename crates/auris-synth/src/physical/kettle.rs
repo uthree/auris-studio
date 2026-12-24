@@ -138,7 +138,7 @@ const ROLL_STRENGTH: f32 = 0.45;
 
 /// The Bessel function of the first kind of order `order`, from its power series: enough for
 /// the arguments a head's modes reach.
-fn bessel(order: u32, x: f32) -> f32 {
+pub(super) fn bessel(order: u32, x: f32) -> f32 {
     let half = f64::from(x) * 0.5;
     let mut term = half.powi(order as i32) / (1..=order).map(f64::from).product::<f64>();
     let mut sum = term;

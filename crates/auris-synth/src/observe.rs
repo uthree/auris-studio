@@ -211,7 +211,8 @@ mod tests {
                 | Model::ElectricPiano
                 | Model::Bell
                 | Model::Handpan
-                | Model::Timpani => {
+                | Model::Timpani
+                | Model::Taiko => {
                     assert!(
                         low == 0.0 && (0.05..1.5).contains(&high),
                         "{model:?}: {low}..{high}"
@@ -228,7 +229,7 @@ mod tests {
                     assert!(low < -3.0, "flies back at {low}");
                 }
                 // A reed stands open at rest and is drawn most of the way shut each period.
-                Model::Clarinet | Model::Saxophone => {
+                Model::Clarinet | Model::Saxophone | Model::Bagpipe => {
                     assert!(high > 0.7 && high <= 2.0 && low == 0.0, "{low}..{high}");
                 }
                 // Lips are pushed apart by the breath and swing back to touching once a
@@ -238,8 +239,10 @@ mod tests {
                 Model::TinWhistle => assert!(low < -0.3 && high > 0.2, "{low}..{high}"),
                 // So does this one, but its edge stands well to one side of the jet.
                 Model::Shakuhachi => assert!(low < -0.3 && high > 0.1, "{low}..{high}"),
+                // A vessel's jet crosses it once a period as a pipe's does.
+                Model::Ocarina => assert!(low < -0.3 && high > 0.1, "{low}..{high}"),
                 // The pick's push on the string, a quill's, or the ridge's: none can pull.
-                Model::Koto | Model::Harpsichord => {
+                Model::Koto | Model::Sitar | Model::Harpsichord => {
                     assert!(
                         low == 0.0 && (0.05..1.6).contains(&high),
                         "{model:?}: {low}..{high}"
@@ -256,6 +259,7 @@ mod tests {
                 | Model::Guitar
                 | Model::Harp
                 | Model::Koto
+                | Model::Sitar
                 | Model::Harpsichord
                 | Model::Violin
                 | Model::Erhu => {
@@ -271,12 +275,14 @@ mod tests {
     }
 
     #[test]
-    fn the_reeds_and_whistles_publish_their_bores_with_a_node_at_the_open_end() {
+    fn the_reeds_whistles_and_vessels_publish_their_bores_with_a_node_at_the_open_end() {
         for model in [
             Model::Clarinet,
             Model::Saxophone,
+            Model::Bagpipe,
             Model::TinWhistle,
             Model::Shakuhachi,
+            Model::Ocarina,
         ] {
             // A standing wave passes through nothing twice a period, and a picture taken
             // then says little: the one with the most in it of a few taken in a row.
