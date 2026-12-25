@@ -229,15 +229,27 @@ impl AurisApp {
         }
     }
 
-    pub(crate) fn close_voice_map(&mut self) {
+    fn stop_voice_map_scan(&mut self) {
+        if let Some(control) = &self.voice_map.control {
+            let entries = control.cancel_and_take_measurements();
+            if !entries.is_empty()
+                && let Err(error) = self.session.keep_voice_timbres(entries)
+            {
+                log::warn!("could not save partial voice scan: {error}");
+            }
+        }
         self.voice_map.cancel();
+    }
+
+    pub(crate) fn close_voice_map(&mut self) {
+        self.stop_voice_map_scan();
         self.voice_map.open = false;
     }
 
     /// Places every installed voice. The book answers for the speakers it already holds;
     /// `rescan` sings every speaker again.
     pub(crate) fn scan_voice_map(&mut self, rescan: bool, cx: &mut Context<Self>) {
-        self.voice_map.cancel();
+        self.stop_voice_map_scan();
         self.voice_map.selected = None;
         self.voice_map.similar_to = None;
         self.voice_map.group = None;
@@ -1046,7 +1058,7 @@ impl AurisApp {
                                     Button::new("voice-cancel", self.t(Key::Cancel))
                                         .size(ControlSize::Small)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.voice_map.cancel();
+                                            this.stop_voice_map_scan();
                                             cx.notify();
                                         }))
                                 } else {

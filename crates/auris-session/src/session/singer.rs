@@ -203,6 +203,7 @@ pub struct SingerLandingResult {
 /// Inference stays behind a mutex; immutable metadata is copied once before sharing the model.
 #[derive(Clone)]
 pub(super) struct LoadedVoice {
+    catalog_version: Option<String>,
     stamp: Option<VoiceStamp>,
     info: Arc<VoiceInfo>,
     backend: BackendKind,
@@ -2343,7 +2344,7 @@ fn range_job(
     loaded: &LoadedVoice,
     speakers: Option<&[String]>,
 ) -> Result<crate::voice_ranges::VoiceRangeJob, SessionError> {
-    let chosen = probe_speakers(file, loaded, speakers)?;
+    let chosen = probe_speakers(file, loaded, speakers, crate::voice_ranges::MAX_SPEAKERS)?;
     Ok(crate::voice_ranges::VoiceRangeJob {
         voice: file.to_path_buf(),
         model: Arc::clone(&loaded.model),
@@ -2367,7 +2368,12 @@ fn timbre_job(
     speakers: Option<&[String]>,
     notes: Vec<(u8, &'static str)>,
 ) -> Result<crate::voice_timbres::VoiceTimbreJob, SessionError> {
-    let chosen = probe_speakers(file, loaded, speakers)?;
+    let chosen = probe_speakers(
+        file,
+        loaded,
+        speakers,
+        crate::voice_timbres::MAX_MAPPED_VOICES,
+    )?;
     Ok(crate::voice_timbres::VoiceTimbreJob {
         voice: file.to_path_buf(),
         model: Arc::clone(&loaded.model),
@@ -2392,6 +2398,7 @@ fn probe_speakers(
     file: &Path,
     loaded: &LoadedVoice,
     speakers: Option<&[String]>,
+    limit: usize,
 ) -> Result<Vec<(u32, String)>, SessionError> {
     let offered = loaded.info.speakers();
     let chosen: Vec<(u32, String)> = match speakers {
@@ -2406,9 +2413,9 @@ fn probe_speakers(
             .map(|(index, name)| (index as u32, name.clone()))
             .collect(),
     };
-    if chosen.is_empty() || chosen.len() > crate::voice_ranges::MAX_SPEAKERS {
+    if chosen.is_empty() || chosen.len() > limit {
         return Err(SessionError::TooManyRangeSpeakers {
-            limit: crate::voice_ranges::MAX_SPEAKERS,
+            limit,
             offered: offered.len().max(1),
         });
     }
@@ -2755,6 +2762,7 @@ impl Session {
 fn loaded_voice(model: VoiceModel, stamp: Option<VoiceStamp>) -> LoadedVoice {
     let automatic_access_safe = model.automatic_access_safe();
     LoadedVoice {
+        catalog_version: None,
         stamp,
         info: Arc::new(model.info().clone()),
         backend: model.backend_kind(),
@@ -2764,30 +2772,39 @@ fn loaded_voice(model: VoiceModel, stamp: Option<VoiceStamp>) -> LoadedVoice {
     }
 }
 
-fn expand_voicevox_singers(model: &mut VoiceModel, access: VoicePathAccess) {
+fn expand_voicevox_singers(model: &mut VoiceModel, access: VoicePathAccess) -> Option<String> {
     // Only explicit user-driven loads may contact a live VOICEVOX Engine; automatic/agent
     // background loads must stay offline and read only the manifest's saved styles.
     if !matches!(access, VoicePathAccess::Explicit) {
-        return;
+        return None;
     }
-    let Some((url, preferred_query_id)) = model
-        .voicevox_connection()
-        .map(|(url, query_id)| (url.to_owned(), query_id))
-    else {
-        return;
+    let (url, preferred_query_id) = if model.uses_voicevox_core() {
+        ("voicevox://local", model.voicevox_style_ids(0)?.0)
+    } else {
+        model.voicevox_connection()?
     };
-    let Ok(catalog) = crate::voice_setup::fetch_voicevox_catalog(&url) else {
-        return;
-    };
+    let catalog = crate::voice_setup::fetch_voicevox_catalog(url).ok()?;
     let extra = catalog
         .all_speaker_choices(preferred_query_id, None)
         .into_iter()
         .map(|choice| (choice.name, choice.query_style_id, choice.decode_style_id))
         .collect();
     model.merge_voicevox_styles(extra);
+    Some(catalog.version)
 }
 
 impl SingerVoiceLoadJob {
+    // An unchanged manifest says nothing about the Engine's current styles.
+    pub(crate) fn for_map(mut self) -> Self {
+        if matches!(self.access, VoicePathAccess::Explicit)
+            && crate::library::voice_source_kind(&self.path)
+                == Some(crate::VoiceSourceKind::Voicevox)
+        {
+            self.cached = None;
+        }
+        self
+    }
+
     pub(crate) fn entry_path(&self) -> Result<Cow<'_, Path>, SessionError> {
         voice_entry_for_access(&self.path, self.access)
     }
@@ -2818,8 +2835,10 @@ impl SingerVoiceLoadJob {
                         VoiceModel::load_for_automatic_access(&checked_path, self.acceleration)
                     }
                 }?;
-                expand_voicevox_singers(&mut model, self.access);
-                loaded_voice(model, stamp)
+                let version = expand_voicevox_singers(&mut model, self.access);
+                let mut loaded = loaded_voice(model, stamp);
+                loaded.catalog_version = version;
+                loaded
             }
         };
         if cancelled.load(Ordering::Relaxed) {
@@ -2838,6 +2857,18 @@ impl SingerVoiceLoadJob {
 }
 
 impl SingerVoiceLoadResult {
+    pub(crate) fn map_selection(&self, remaining: usize) -> Option<Vec<String>> {
+        (self.loaded.info.n_speakers as usize > remaining).then(|| {
+            let mut names = self.loaded.info.speakers();
+            names.truncate(remaining);
+            names
+        })
+    }
+
+    pub(crate) fn catalog_version(&self) -> Option<&str> {
+        self.loaded.catalog_version.as_deref()
+    }
+
     /// Checks the loaded LeapSinger acoustic model and vocoder on a worker thread.
     /// A busy model is left alone. No take is created and no song audio is used.
     pub fn check_leapsinger(&self) -> Result<crate::LeapSingerCheck, crate::VoiceSetupError> {

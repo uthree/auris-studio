@@ -171,7 +171,7 @@ impl VoiceTimbreJob {
     /// One synthesis per speaker, of about seventeen seconds of audio.
     pub fn sing(self, cancelled: &AtomicBool) -> Result<Option<Vec<VoiceProbe>>, SessionError> {
         let mut probes = Vec::with_capacity(self.speakers.len());
-        let finished = self.sing_each(cancelled, |probe| {
+        let finished = self.sing_each(cancelled, |_, probe| {
             probes.push(probe?);
             Ok(())
         })?;
@@ -184,7 +184,7 @@ impl VoiceTimbreJob {
     pub(crate) fn sing_each(
         self,
         cancelled: &AtomicBool,
-        mut each: impl FnMut(Result<VoiceProbe, SessionError>) -> Result<(), SessionError>,
+        mut each: impl FnMut(&str, Result<VoiceProbe, SessionError>) -> Result<(), SessionError>,
     ) -> Result<bool, SessionError> {
         let tempo = TempoMap::default();
         let tuning = auris_core::Tuning::default();
@@ -226,6 +226,7 @@ impl VoiceTimbreJob {
                 return Ok(false);
             }
             each(
+                speaker,
                 render
                     .map(|render| VoiceProbe {
                         speaker_index: *speaker_index,
@@ -253,7 +254,7 @@ pub struct VoiceTimbreEntry {
     pub speaker: String,
     /// The speaker's position in that list.
     pub speaker_index: u32,
-    /// The entry file's size and modification time when it was measured.
+    /// File stamp, plus live VOICEVOX version and query/decode IDs when available.
     pub file_stamp: String,
     /// A digest of the synthesis identity the probe was sung on.
     pub identity: String,
@@ -344,12 +345,19 @@ pub struct VoiceMapControl {
     completed: AtomicUsize,
     total: AtomicUsize,
     singing: AtomicUsize,
+    checkpoint: Mutex<Vec<VoiceTimbreEntry>>,
 }
 
 impl VoiceMapControl {
     /// Asks the worker to stop at its next speaker.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops the scan and takes completed measurements for reuse on the next scan.
+    pub fn cancel_and_take_measurements(&self) -> Vec<VoiceTimbreEntry> {
+        self.cancel();
+        std::mem::take(&mut *self.checkpoint.lock().unwrap())
     }
 
     /// Whether [`Self::cancel`] was called.
@@ -518,7 +526,7 @@ impl VoiceMapJob {
         control: &VoiceMapControl,
     ) -> Result<VoiceMapResult, SessionError> {
         let mut points = Vec::new();
-        let mut measured = Vec::new();
+        control.checkpoint.lock().unwrap().clear();
         let mut loaded = Vec::new();
         let mut failures = Vec::new();
         let mut limited = false;
@@ -549,11 +557,18 @@ impl VoiceMapJob {
             };
             let is_voicevox = crate::library::voice_source_kind(&source.path)
                 == Some(crate::VoiceSourceKind::Voicevox);
-            let kept: Vec<_> = self
+            let mut kept: Vec<_> = self
                 .book
                 .for_voice(&source.path)
                 .into_iter()
-                .filter(|entry| entry.file_stamp == stamp)
+                .filter(|entry| {
+                    entry.file_stamp == stamp
+                        || (is_voicevox
+                            && entry
+                                .file_stamp
+                                .strip_prefix(&stamp)
+                                .is_some_and(|tail| tail.starts_with('|')))
+                })
                 .cloned()
                 .collect();
             if !self.refresh && !kept.is_empty() && !is_voicevox {
@@ -576,13 +591,40 @@ impl VoiceMapJob {
                     continue;
                 }
             };
-            let mut job = match result.timbre_job(None, probe_notes()) {
+            let start = points.len();
+            let remaining = MAX_MAPPED_VOICES - start;
+            let selection = result.map_selection(remaining);
+            limited |= selection.is_some();
+            let mut job = match result.timbre_job(selection.as_deref(), probe_notes()) {
                 Ok(job) => job,
                 Err(error) => {
                     failures.push(fail(error.to_string()));
                     continue;
                 }
             };
+
+            let mut stamps = std::collections::HashMap::new();
+            if let Some(version) = result.catalog_version() {
+                let model = result.model();
+                let model = model
+                    .lock()
+                    .map_err(|_| auris_singer::SingError::Cancelled)?;
+                for (index, name) in &job.speakers {
+                    if let Some((query, decode)) = model.voicevox_style_ids(*index) {
+                        stamps.insert(
+                            name.clone(),
+                            (*index, format!("{stamp}|{version}:{query}:{decode}")),
+                        );
+                    }
+                }
+                kept.retain_mut(|entry| {
+                    let Some((index, expected)) = stamps.get(&entry.speaker) else {
+                        return false;
+                    };
+                    entry.speaker_index = *index;
+                    entry.file_stamp == *expected
+                });
+            }
             if !self.refresh && !kept.is_empty() {
                 let kept_names: std::collections::HashSet<&str> =
                     kept.iter().map(|entry| entry.speaker.as_str()).collect();
@@ -599,13 +641,16 @@ impl VoiceMapJob {
             }
             control.total.fetch_add(job.speakers(), Ordering::Relaxed);
             let voice_name = result.voice_name();
-            let finished = job.sing_each(stop, |probe| {
-                control.completed.fetch_add(1, Ordering::Relaxed);
-                control.singing.fetch_add(1, Ordering::Relaxed);
+            let finished = job.sing_each(stop, |speaker, probe| {
+                control.sang();
                 let probe = match probe {
                     Ok(probe) => probe,
                     Err(error) => {
-                        failures.push(fail(error.to_string()));
+                        failures.push(VoiceMapFailure {
+                            speaker: Some(speaker.to_owned()),
+                            ..fail(error.to_string())
+                        });
+                        control.finished();
                         return Ok(());
                     }
                 };
@@ -615,6 +660,7 @@ impl VoiceMapJob {
                         speaker: Some(probe.speaker.clone()),
                         reason: "the probe came out silent".into(),
                     });
+                    control.finished();
                     return Ok(());
                 };
                 let entry = VoiceTimbreEntry {
@@ -622,20 +668,25 @@ impl VoiceMapJob {
                     voice_name: voice_name.clone(),
                     speaker: probe.speaker.clone(),
                     speaker_index: probe.speaker_index,
-                    file_stamp: stamp.clone(),
+                    file_stamp: stamps
+                        .get(speaker)
+                        .map_or_else(|| stamp.clone(), |(_, key)| key.clone()),
                     identity: probe.identity.clone(),
                     algorithm: ALGORITHM,
                     descriptors: descriptors.into(),
                 };
-                measured.push(entry.clone());
+                control.checkpoint.lock().unwrap().push(entry.clone());
+
                 points.push(VoicePoint {
                     axes: entry.axes(),
                     entry,
                     preview: Some(probe.excerpt(PREVIEW_PITCH).into()),
                     preview_rate: probe.sample_rate,
                 });
+                control.finished();
                 Ok(())
             })?;
+            points[start..].sort_by_key(|point| point.entry.speaker_index);
             if !finished {
                 return Err(auris_singer::SingError::Cancelled.into());
             }
@@ -646,7 +697,7 @@ impl VoiceMapJob {
         points.truncate(MAX_MAPPED_VOICES);
         Ok(VoiceMapResult {
             map: VoiceMap::new(points, failures, limited)?,
-            measured,
+            measured: std::mem::take(&mut *control.checkpoint.lock().unwrap()),
             loaded,
         })
     }
@@ -923,6 +974,20 @@ mod tests {
 
     fn point(entry: VoiceTimbreEntry) -> VoicePoint {
         VoicePoint::from_entry(entry)
+    }
+
+    #[test]
+    fn cancellation_hands_completed_measurements_back_once() {
+        let control = VoiceMapControl::default();
+        control
+            .checkpoint
+            .lock()
+            .unwrap()
+            .push(entry("A", 0, vec![1.0], 1.0));
+        let entries = control.cancel_and_take_measurements();
+        assert!(control.is_cancelled());
+        assert_eq!(entries[0].speaker, "A");
+        assert!(control.cancel_and_take_measurements().is_empty());
     }
 
     #[test]
