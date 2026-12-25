@@ -19,17 +19,62 @@ pub(super) fn select(rows: &[Vec<f64>], ceiling: usize) -> Vec<usize> {
         // separation locally so distant families cannot mask finer structure.
         // Roughly one candidate per two dozen sounds, with a bounded local search.
         let limit = members.len().div_ceil(22).min(7).min(ceiling - next + 1);
-        let subset: Vec<_> = members.iter().map(|&i| rows[i].clone()).collect();
-        let local = cut(&subset, limit, true);
-        let extra = local.iter().copied().max().unwrap_or(0);
-        for (&i, child) in members.iter().zip(local) {
-            if child > 0 {
-                labels[i] = next + child - 1;
-            }
+        next += subdivide(rows, &members, &mut labels, next, limit);
+    }
+    // A local cut can leave most of a large family together. Revisit its children
+    // once, in order of total residual energy, not just population. Keep the same
+    // local silhouette and minimum-size checks as for the first subdivision.
+    if next < ceiling && next > coarse {
+        let mut residuals = vec![Vec::new(); next];
+        for (i, &label) in labels.iter().enumerate() {
+            residuals[label].push(i);
         }
-        next += extra;
+        let mut ranked: Vec<_> = residuals
+            .into_iter()
+            .map(|members| {
+                let mut mean = vec![0.; rows[0].len()];
+                for &i in &members {
+                    for (m, x) in mean.iter_mut().zip(&rows[i]) {
+                        *m += x;
+                    }
+                }
+                for m in &mut mean {
+                    *m /= members.len() as f64;
+                }
+                let error: f64 = members.iter().map(|&i| distance(&rows[i], &mean)).sum();
+                (error, members)
+            })
+            .collect();
+        let threshold = 2. * ranked.iter().map(|g| g.0).sum::<f64>() / ceiling as f64;
+        ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (error, members) in ranked {
+            if next >= ceiling || error <= threshold {
+                break;
+            }
+            if members.len() < 48 {
+                continue;
+            }
+            next += subdivide(rows, &members, &mut labels, next, 3.min(ceiling - next + 1));
+        }
     }
     labels
+}
+
+fn subdivide(
+    rows: &[Vec<f64>],
+    members: &[usize],
+    labels: &mut [usize],
+    next: usize,
+    limit: usize,
+) -> usize {
+    let subset: Vec<_> = members.iter().map(|&i| rows[i].clone()).collect();
+    let local = cut(&subset, limit, true);
+    for (&i, &child) in members.iter().zip(&local) {
+        if child > 0 {
+            labels[i] = next + child - 1;
+        }
+    }
+    local.into_iter().max().unwrap_or(0)
 }
 
 fn cut(rows: &[Vec<f64>], ceiling: usize, local: bool) -> Vec<usize> {
@@ -173,6 +218,18 @@ mod tests {
                 assert!(block.iter().all(|&id| id == block[0]));
             }
         }
+    }
+
+    #[test]
+    fn a_high_variance_child_can_be_subdivided_again() {
+        let rows: Vec<_> = [0., 1., 100., 10000., 20000.]
+            .into_iter()
+            .flat_map(|x| vec![vec![x]; 32])
+            .collect();
+        let labels = select(&rows, 12);
+        assert_eq!(labels.iter().max(), Some(&4));
+        assert!(labels.chunks(32).all(|g| g.iter().all(|&id| id == g[0])));
+        assert_eq!(select(&rows, 4).iter().max(), Some(&3));
     }
 
     #[test]

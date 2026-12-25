@@ -1434,16 +1434,14 @@ impl SoundLibraryJob {
                     return Err("cancelled".into());
                 }
                 if !state.started {
-                    // Only what the index will measure: in-process sounds go first.
-                    let (here, worker) = catalog.sounds.iter().filter(|s| measurable(s)).fold(
-                        (0usize, 0usize),
-                        |(here, worker), sound| match worker_sound(&sound.source) {
-                            Some(_) => (here, worker + 1),
-                            None => (here + 1, worker),
-                        },
+                    let candidates =
+                        measurement_candidates(&catalog.sounds, None, ACOUSTIC_SOUND_LIMIT);
+                    control.set_worker_sounds(
+                        candidates
+                            .iter()
+                            .filter(|&&i| worker_sound(&catalog.sounds[i].source).is_some())
+                            .count(),
                     );
-                    control
-                        .set_worker_sounds(worker.min(ACOUSTIC_SOUND_LIMIT.saturating_sub(here)));
                     match start_index(&catalog, &mut state, None) {
                         Ok(()) => {}
                         // Four indexes are already measuring; wait for a slot like a queue.
@@ -2180,8 +2178,36 @@ fn measurable(sound: &Sound) -> bool {
     }
 }
 
-/// The order an index measures in: the application's own sounds, then SoundFont presets, then
-/// plugins — so a plugin with thousands of presets fills the index last, not first.
+/// Share slots across libraries, recycling unused shares from smaller banks.
+fn measurement_candidates(sounds: &[Sound], reference: Option<usize>, limit: usize) -> Vec<usize> {
+    let mut banks = std::collections::BTreeMap::new();
+    let mut selected: Vec<_> = reference.into_iter().take(limit).collect();
+    let pinned = selected.len();
+    for (i, sound) in sounds.iter().enumerate() {
+        if Some(i) == reference || !measurable(sound) {
+            continue;
+        }
+        let rank = measuring_rank(sound);
+        let library = if rank < 2 { "" } else { sound.library.as_str() };
+        banks
+            .entry((rank, library))
+            .or_insert_with(Vec::new)
+            .push(i);
+    }
+    let mut remaining = limit - pinned;
+    let mut banks: Vec<_> = banks.into_values().collect();
+    banks.sort_by_key(Vec::len);
+    for (i, bank) in banks.iter().enumerate() {
+        let count = bank.len().min(remaining.div_ceil(banks.len() - i));
+        // Sample stratum midpoints across the entire alphabetical range.
+        selected.extend((0..count).map(|j| bank[(2 * j + 1) * bank.len() / (2 * count)]));
+        remaining -= count;
+    }
+    selected[pinned..].sort_unstable_by_key(|&i| (measuring_rank(&sounds[i]), i));
+    selected
+}
+
+/// Measure in-process sounds before isolated workers.
 fn measuring_rank(sound: &Sound) -> u8 {
     match &sound.source {
         Source::Builtin(_) | Source::BuiltinChoice { .. } => 0,
@@ -2774,15 +2800,7 @@ fn build_index(
         .iter()
         .filter(|sound| measurable(sound))
         .count();
-    let mut ordered: Vec<usize> = (0..catalog.sounds.len())
-        .filter(|index| Some(*index) != reference && measurable(&catalog.sounds[*index]))
-        .collect();
-    ordered.sort_by_key(|index| measuring_rank(&catalog.sounds[*index]));
-    let candidates: Vec<usize> = reference
-        .into_iter()
-        .chain(ordered)
-        .take(ACOUSTIC_SOUND_LIMIT)
-        .collect();
+    let candidates = measurement_candidates(&catalog.sounds, reference, ACOUSTIC_SOUND_LIMIT);
     catalog
         .measuring_total
         .store(candidates.len(), Ordering::Relaxed);
@@ -3928,6 +3946,44 @@ mod tests {
         drop(replacement);
         drop(permits);
         assert_eq!(COUNTER.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn measurement_budget_spans_banks_and_preserves_the_reference() {
+        let sounds: Vec<_> = (0..22)
+            .map(|i| {
+                let library = if i < 12 {
+                    "A"
+                } else if i < 21 {
+                    "B"
+                } else {
+                    "C"
+                };
+                Sound::stamped(
+                    i.to_string(),
+                    library.into(),
+                    String::new(),
+                    Source::Clap {
+                        file: "test.clap".into(),
+                        id: library.into(),
+                        preset: None,
+                    },
+                    "test".into(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            measurement_candidates(&sounds, None, 7),
+            [2, 6, 10, 13, 16, 19, 21]
+        );
+        let pinned = measurement_candidates(&sounds, Some(0), 8);
+        assert_eq!(pinned[0], 0);
+        assert_eq!(pinned.len(), 8);
+        assert!(pinned[1..].iter().all(|&i| i != 0));
+        assert_eq!(
+            measurement_candidates(&sounds, None, 22),
+            (0..22).collect::<Vec<_>>()
+        );
     }
 
     #[test]
