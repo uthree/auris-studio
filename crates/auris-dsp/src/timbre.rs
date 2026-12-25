@@ -79,6 +79,7 @@ pub(crate) fn extract_raw_timbre(
         })
         .collect();
     let mut regions: [Vec<[f64; 12]>; 3] = Default::default();
+    let mut texture = Texture::default();
     for start in (0..audio.frame_count()).step_by(hop) {
         power.fill(0.0);
         for channel in audio.channels() {
@@ -126,6 +127,9 @@ pub(crate) fn extract_raw_timbre(
         } else {
             1
         };
+        if region != 2 && time >= measured.onset_seconds {
+            texture.observe(&power, total, rate / n as f64, region);
+        }
         regions[region].push(coefficients);
     }
     let region_frames = [regions[0].len(), regions[1].len(), regions[2].len()];
@@ -157,6 +161,7 @@ pub(crate) fn extract_raw_timbre(
         measured.energy_duration_seconds,
         measured.sustained_energy,
     ]);
+    features.extend(texture.finish());
     let duration_from_onset = (audio.frame_count() as f64 / rate - measured.onset_seconds).max(0.0);
     Ok(Some(RawTimbre {
         features,
@@ -164,6 +169,79 @@ pub(crate) fn extract_raw_timbre(
         onset_seconds: measured.onset_seconds,
         duration_from_onset,
     }))
+}
+
+#[derive(Default)]
+struct Texture {
+    roughness: f64,
+    frames: usize,
+    last_peak: Option<f64>,
+    motion: f64,
+    steps: usize,
+    brightness: [f64; 2],
+    counts: [usize; 2],
+    attack_diffusion: f64,
+}
+
+impl Texture {
+    fn observe(&mut self, power: &[f64], total: f64, bin_hz: f64, region: usize) {
+        let mut peaks: Vec<_> = power
+            .windows(3)
+            .enumerate()
+            .filter(|(i, w)| {
+                w[1] > w[0]
+                    && w[1] >= w[2]
+                    && w[1] > total * 0.001
+                    && (40.0..=10000.0).contains(&((*i + 1) as f64 * bin_hz))
+            })
+            .map(|(i, w)| {
+                let offset = 0.5 * (w[0] - w[2]) / (w[0] - 2. * w[1] + w[2]);
+                ((i as f64 + 1. + offset) * bin_hz, (w[1] / total).sqrt())
+            })
+            .collect();
+        peaks.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+        peaks.truncate(16);
+        // Nearby partials beat within a critical band. Weight by relative amplitude.
+        for (i, &(f, a)) in peaks.iter().enumerate() {
+            for &(g, b) in &peaks[..i] {
+                let x = (f - g).abs() / (25. + 0.1 * f.min(g));
+                self.roughness += a * b * x * (1. - x).exp();
+            }
+        }
+        self.frames += 1;
+        // Follow a salient partial. Reject octave switches and diffuse noise.
+        let current = peaks.first().filter(|p| p.1 > 0.2).map(|p| p.0);
+        if let (Some(prev), Some(now)) = (self.last_peak, current) {
+            let step = 12. * (now / prev).log2().abs();
+            if step <= 6. {
+                self.motion += step;
+                self.steps += 1;
+            }
+        }
+        self.last_peak = current;
+        let high = (2000. / bin_hz).ceil() as usize;
+        self.brightness[region] +=
+            (power[high.min(power.len())..].iter().sum::<f64>() / total).sqrt();
+        self.counts[region] += 1;
+        if region == 0 {
+            self.attack_diffusion += 1. - peaks.iter().map(|p| p.1 * p.1).sum::<f64>();
+        }
+    }
+
+    fn finish(self) -> [f64; 4] {
+        let attack = self.counts[0].max(1) as f64;
+        let contrast = if self.counts.contains(&0) {
+            0.
+        } else {
+            self.brightness[0] / attack - self.brightness[1] / self.counts[1] as f64
+        };
+        [
+            self.roughness / self.frames.max(1) as f64,
+            (self.motion / self.steps.max(1) as f64).ln_1p(),
+            contrast,
+            self.attack_diffusion / attack,
+        ]
+    }
 }
 
 /// Scaled features and deterministic memberships fitted in that space.
@@ -365,6 +443,28 @@ mod tests {
     }
 
     #[test]
+    fn texture_distinguishes_beating_glides_and_bright_attacks() {
+        let base = timbre_features(&tone(0.5, false), 0.6).unwrap().unwrap();
+        let mut audio = tone(0.5, false);
+        for channel in 0..2 {
+            for (i, sample) in audio.channel_mut(channel).iter_mut().enumerate() {
+                let t = i as f32 / 16000.;
+                let phase = std::f32::consts::TAU * t;
+                *sample = ((440. + 120. * t) * phase).sin() * 0.5
+                    + ((500. + 120. * t) * phase).sin() * 0.3;
+                if t < 0.1 {
+                    *sample += (3500. * phase).sin() * 0.4;
+                }
+            }
+        }
+        let changed = timbre_features(&audio, 0.6).unwrap().unwrap();
+        assert!(changed[93] > base[93] + 0.08);
+        assert!(changed[94] > base[94] + 0.1);
+        assert!(changed[95] > base[95] + 0.2);
+        assert!(changed[96] > base[96]);
+    }
+
+    #[test]
     fn faint_residue_does_not_supply_a_release_spectrum() {
         let mut audio = tone(0.5, false);
         for channel in 0..2 {
@@ -381,7 +481,7 @@ mod tests {
     fn descriptors_ignore_gain_and_stereo_polarity() {
         let a = timbre_features(&tone(0.5, false), 0.6).unwrap().unwrap();
         let b = timbre_features(&tone(0.05, true), 0.6).unwrap().unwrap();
-        assert_eq!(a.len(), 93);
+        assert_eq!(a.len(), NOTE_FEATURE_COUNT);
         assert!(distance(&a, &b) < 1e-6);
         assert!(
             timbre_features(&AudioBuffer::stereo(16_000, 16_000.0), 0.6)
@@ -398,7 +498,7 @@ mod tests {
     #[test]
     fn a_full_library_map_is_grouped() {
         let row = |i: usize| -> Vec<f64> {
-            (0..6 * 93)
+            (0..6 * NOTE_FEATURE_COUNT)
                 .map(|d| ((i * 7919 + d * 104_729) % 1000) as f64 / 1000.0 + (i % 5) as f64)
                 .collect()
         };

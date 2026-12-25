@@ -52,7 +52,7 @@ impl TimbreCharacter {
     }
 }
 
-/// Measure descriptors from a reference buffer and its unstandardized 93 DSP features.
+/// Measure descriptors from a reference buffer and its unstandardized 97 DSP features.
 /// Validation and silence rejection belong to `timbre_features`, called first.
 pub fn timbre_character(audio: &AudioBuffer, note_off: f64, features: &[f64]) -> TimbreCharacter {
     let block = (audio.sample_rate() * 0.01).round().max(1.) as usize;

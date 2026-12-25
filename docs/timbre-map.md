@@ -131,7 +131,7 @@ already there.
 A sound whose envelope could not be measured takes its attack and sustain from the reference
 notes instead. Colour is the full-feature group, a separate piece of information: points close
 on the map need not sound alike, so check resemblance with **Find Similar Sounds**, which uses
-all 558 dimensions.
+all 582 dimensions.
 
 ## Agent search and impressions
 
@@ -207,26 +207,30 @@ and SoundFont preset at the same velocity and duration. A source silent under an
 condition is omitted and counted explicitly.
 Analysis always measures the raw instrument output before the project mixer.
 
-Each trigger contributes 93 deterministic DSP features:
+Each trigger contributes 97 deterministic DSP features:
 
 * Twelve MFCCs (excluding coefficient zero), each with mean and standard deviation, separately
   over attack, held body and release: 72 values. The 32 mel filters cover 40 Hz to the lesser of
   10 kHz and Nyquist. Channel powers are summed before calculating normalized log energies.
 * Existing drum-analysis spectra over onset-relative attack, body and tail: low/body/high energy
   fractions, log centroid, flatness and peak concentration, for 18 values.
-* Onset delay, time to 90% of captured energy, and sustained-energy ratio: three values.
+* Onset delay, time to 90% of captured energy, and sustained-energy ratio.
+* Four texture measures use normalized frame power. Up to sixteen salient peaks supply
+  a proximity-weighted beating estimate. The mean absolute semitone step of the dominant
+  peak tracks motion, skipping weak peaks and jumps over six semitones. This can also
+  respond to a change of dominant harmonic. Attack texture uses the change in square-root
+  energy fraction above 2 kHz between attack and body, and attack power outside the peaks.
 
-The six feature blocks are concatenated, preserving corresponding pitch/velocity conditions,
-then each of the 558 dimensions is standardized over this catalogue. Constant dimensions become
-zero. Euclidean distance in this space drives nearest-neighbor search and deterministic k-means.
-The initial group count is the rounded square root of the sound count, bounded to 1–12. Groups
-larger than twice the average initial population (with a floor of twelve sounds) are candidates
-for recursive binary refinement, up to 24 total groups. Each split uses farthest-first and eight
-fixed-seed D²-weighted initializations, retaining the smallest within-group squared error. Both
-children need at least three sounds and the split must reduce the parent's error by at least 5%.
-Smaller existing groups retain their membership. Duplicate or weakly separable groups can remain
-above the population target. These are exploratory groups whose usefulness should be checked by
-listening; a finer partition does not establish distinct instrument classes.
+The six feature blocks are concatenated, preserving corresponding pitch/velocity conditions.
+The map standardizes the 582 raw dimensions with variance floors and weights by descriptor
+family. It adds spectral transitions and character axes. Ward linkage and mean silhouette
+select up to twelve broad groups. Large groups can split locally, with one more pass on
+children that retain substantial within-group squared error. The overall budget grows
+with catalogue size to at most 24 groups. The four texture measures are kept out of Ward
+merges. They contribute to nearest-neighbor distances and one local correction pass.
+An item can move to its nearest neighbor's group if at least four of its five neighbors
+agree, none support its original group, the new representative is at least 10% closer,
+and at least four members would remain behind.
 
 Refinement changes group membership only. The global feature normalization, audition
 recordings and nearest-neighbor distances stay the same. Cluster
@@ -239,7 +243,7 @@ squared error fell from 59,514 to 53,206 (10.6%). Mean silhouette fell from 0.10
 finer groups have overlapping boundaries, so the result demonstrates browsing granularity and
 lower internal error, not improved global separation or listening quality.
 
-Similarity ordering always uses all 558 dimensions. Rescanning a changed catalogue can change the
+Similarity ordering always uses all 582 dimensions. Rescanning a changed catalogue can change the
 groups, never a sound's map coordinates. The computation needs no pretrained weights, Python
 runtime or network service. Plot rendering uses Atelier's GPU path when available and its CPU
 fallback otherwise.
@@ -249,7 +253,7 @@ fallback otherwise.
 An audio query assumes a monophonic (single-note, no chords) instrument performance, decoded up to
 30 seconds. Auris segments individual notes with the instrument YIN tracker (falling back to
 energy segmentation for inharmonic or out-of-range sounds), aligns each note's onset back to its
-rising edge without pulling in the preceding note's release tail, and extracts the same 93-feature
+rising edge without pulling in the preceding note's release tail, and extracts the same 97-feature
 attack/body MFCC and onset-relative spectral descriptors as the library index.
 
 Release MFCCs and duration-dependent scalars are left out because performed notes do not share the

@@ -7,7 +7,7 @@ use crate::{EnvelopeTargets, SoundAxes, TimbreCharacter, TimbreTargets};
 use auris_core::plugin::{NoteEvent, PluginState, PrepareContext, ProcessContext};
 use auris_core::project::PresetRef;
 use auris_core::{AudioBuffer, ParamTarget, PluginRegistry, TrackId};
-use auris_dsp::timbre::{TimbreGroups, group_scaled_timbres};
+use auris_dsp::timbre::{NOTE_FEATURE_COUNT, TimbreGroups, group_scaled_timbres};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -508,7 +508,24 @@ impl TimbreMapJob {
         }
         // Reserve additional colours for large libraries, without forcing any splits.
         let ceiling = 12 + index.sounds.len().saturating_sub(256).div_ceil(64);
-        let groups = group_scaled_timbres(index.scaled, ceiling).map_err(failure)?;
+        // Keep texture out of Ward merges, where one changed tie can reshape the
+        // whole tree. Use it for local comparisons after the cut instead.
+        let base = index
+            .scaled
+            .iter()
+            .zip(&index.rows)
+            .map(|(row, raw)| {
+                row.iter()
+                    .enumerate()
+                    .filter_map(|(i, &x)| {
+                        (i >= raw.len() || i % NOTE_FEATURE_COUNT < 93).then_some(x)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut groups = group_scaled_timbres(base, ceiling).map_err(failure)?;
+        groups.standardized = index.scaled;
+        refine_neighbors(&mut groups);
         let summaries = cluster_summaries(&index.sounds, &groups);
         Ok(TimbreMap {
             sounds: index.sounds,
@@ -523,6 +540,61 @@ impl TimbreMapJob {
             sample_rate,
             registry: index.registry,
         })
+    }
+}
+
+// Require a strong local consensus and no support for the current assignment.
+// Vote against the original partition so a move cannot cause a cascade.
+fn refine_neighbors(groups: &mut TimbreGroups) {
+    let labels = &groups.clusters;
+    let mut counts = vec![0; labels.iter().max().map_or(0, |id| id + 1)];
+    for &id in labels {
+        counts[id] += 1;
+    }
+    let representatives: Vec<_> = (0..counts.len())
+        .map(|id| ranked_members(groups, id).first().copied())
+        .collect();
+    let mut moves = Vec::new();
+    for (i, row) in groups.standardized.iter().enumerate() {
+        let own = labels[i];
+        if counts[own] <= 4 {
+            continue;
+        }
+        let mut nearest = [(f64::INFINITY, usize::MAX); 5];
+        for (j, other) in groups.standardized.iter().enumerate() {
+            if i == j {
+                continue;
+            }
+            let d: f64 = row.iter().zip(other).map(|(x, y)| (x - y).powi(2)).sum();
+            if d < nearest[4].0 {
+                let pos = nearest.partition_point(|p| p.0 <= d);
+                nearest[pos..].rotate_right(1);
+                nearest[pos] = (d, labels[j]);
+            }
+        }
+        let target = nearest[0].1;
+        if nearest[4].0.is_finite()
+            && !nearest.iter().any(|p| p.1 == own)
+            && nearest.iter().filter(|p| p.1 == target).count() >= 4
+        {
+            // A boundary vote alone is fragile. Require the destination's
+            // representative to be at least 10% closer in Euclidean distance.
+            let distance = |id: usize| {
+                let other = &groups.standardized[representatives[id].unwrap()];
+                row.iter()
+                    .zip(other)
+                    .map(|(x, y)| (x - y).powi(2))
+                    .sum::<f64>()
+            };
+            if distance(target) >= 0.81 * distance(own) {
+                continue;
+            }
+            moves.push((i, target));
+            counts[own] -= 1;
+        }
+    }
+    for (i, target) in moves {
+        groups.clusters[i] = target;
     }
 }
 
@@ -683,32 +755,40 @@ impl TimbreMap {
     }
 }
 
+fn ranked_members(groups: &TimbreGroups, id: usize) -> Vec<usize> {
+    let mut members: Vec<_> = groups
+        .clusters
+        .iter()
+        .enumerate()
+        .filter_map(|(i, cluster)| (*cluster == id).then_some(i))
+        .collect();
+    let Some(&first) = members.first() else {
+        return members;
+    };
+    let mut centroid = vec![0.; groups.standardized[first].len()];
+    for &index in &members {
+        for (mean, value) in centroid.iter_mut().zip(&groups.standardized[index]) {
+            *mean += value / members.len() as f64;
+        }
+    }
+    let distance = |index: usize| {
+        groups.standardized[index]
+            .iter()
+            .zip(&centroid)
+            .map(|(a, b)| (a - b).powi(2))
+            .sum::<f64>()
+    };
+    members.sort_by(|a, b| distance(*a).total_cmp(&distance(*b)).then(a.cmp(b)));
+    members
+}
+
 fn cluster_summaries(sounds: &[TimbreSound], groups: &TimbreGroups) -> Vec<TimbreCluster> {
     let mut summaries = Vec::new();
     for id in 0..=groups.clusters.iter().copied().max().unwrap_or(0) {
-        let mut members: Vec<_> = groups
-            .clusters
-            .iter()
-            .enumerate()
-            .filter_map(|(i, cluster)| (*cluster == id).then_some(i))
-            .collect();
-        let Some(&first) = members.first() else {
+        let members = ranked_members(groups, id);
+        if members.is_empty() {
             continue;
-        };
-        let mut centroid = vec![0.; groups.standardized[first].len()];
-        for &index in &members {
-            for (mean, value) in centroid.iter_mut().zip(&groups.standardized[index]) {
-                *mean += value / members.len() as f64;
-            }
         }
-        let distance = |index: usize| {
-            groups.standardized[index]
-                .iter()
-                .zip(&centroid)
-                .map(|(a, b)| (a - b).powi(2))
-                .sum::<f64>()
-        };
-        members.sort_by(|a, b| distance(*a).total_cmp(&distance(*b)).then(a.cmp(b)));
         summaries.push(TimbreCluster {
             id,
             sound_count: members.len(),
@@ -809,6 +889,37 @@ pub(super) fn level_match(audio: &mut AudioBuffer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marginally_closer_representative_does_not_justify_a_move() {
+        let mut groups = TimbreGroups {
+            standardized: [-1.05, -1.05, -1.05, -1.05, 0., 1., 1., 1., 1., 1.]
+                .map(|v| vec![v])
+                .to_vec(),
+            clusters: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+        };
+        refine_neighbors(&mut groups);
+        assert_eq!(groups.clusters[4], 0);
+    }
+
+    #[test]
+    fn local_consensus_respects_duplicates_and_small_groups() {
+        let mut groups = TimbreGroups {
+            standardized: [0., 0., 0., 0., 10., 10.1, 10.1, 10.1, 10.1, 10.1]
+                .map(|v| vec![v])
+                .to_vec(),
+            clusters: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+        };
+        let mut duplicate = groups.clone();
+        duplicate.standardized[3][0] = 10.;
+        refine_neighbors(&mut duplicate);
+        assert_eq!(duplicate.clusters, groups.clusters);
+        refine_neighbors(&mut groups);
+        assert_eq!(groups.clusters, [0, 0, 0, 0, 1, 1, 1, 1, 1, 1]);
+        groups.standardized[3][0] = 10.;
+        refine_neighbors(&mut groups);
+        assert_eq!(groups.clusters[3], 0);
+    }
     use crate::SessionOptions;
     use auris_core::Ticks;
 
