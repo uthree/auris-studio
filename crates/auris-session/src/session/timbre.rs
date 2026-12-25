@@ -230,7 +230,11 @@ pub struct TimbreMapJob {
 }
 
 /// A reusable acoustic index. Nothing here is a project edit.
+#[derive(Clone)]
 pub struct TimbreMap {
+    automatic: Vec<usize>,
+    effects: Vec<bool>,
+    short: Vec<bool>,
     /// Audible sources in the same order as coordinates and group labels.
     pub sounds: Vec<TimbreSound>,
     /// Sources that could not be measured, each with the reason.
@@ -508,26 +512,21 @@ impl TimbreMapJob {
         }
         // Reserve additional colours for large libraries, without forcing any splits.
         let ceiling = 12 + index.sounds.len().saturating_sub(256).div_ceil(64);
-        // Keep texture out of Ward merges, where one changed tie can reshape the
-        // whole tree. Use it for local comparisons after the cut instead.
-        let base = index
-            .scaled
+        let (effects, short): (Vec<_>, Vec<_>) = index
+            .rows
             .iter()
-            .zip(&index.rows)
-            .map(|(row, raw)| {
-                row.iter()
-                    .enumerate()
-                    .filter_map(|(i, &x)| {
-                        (i >= raw.len() || i % NOTE_FEATURE_COUNT < 93).then_some(x)
-                    })
-                    .collect()
+            .map(|raw| {
+                let notes = raw.as_chunks::<NOTE_FEATURE_COUNT>().0;
+                let avg = |i: usize| notes.iter().map(|n| n[i]).sum::<f64>() / notes.len() as f64;
+                (avg(97) < 0.45, avg(98) < 0.4)
             })
-            .collect();
-        let mut groups = group_scaled_timbres(base, ceiling).map_err(failure)?;
-        groups.standardized = index.scaled;
-        refine_neighbors(&mut groups);
+            .unzip();
+        let groups = route_groups(index.scaled, &effects, ceiling.min(24)).map_err(failure)?;
         let summaries = cluster_summaries(&index.sounds, &groups);
         Ok(TimbreMap {
+            automatic: groups.clusters.clone(),
+            effects,
+            short,
             sounds: index.sounds,
             skipped: index.skipped,
             limited: index.limited,
@@ -541,6 +540,81 @@ impl TimbreMapJob {
             registry: index.registry,
         })
     }
+}
+
+// Independent Ward trees prevent broadband sounds from pulling melodic families apart.
+fn route_groups(
+    rows: Vec<Vec<f64>>,
+    effects: &[bool],
+    ceiling: usize,
+) -> Result<TimbreGroups, &'static str> {
+    let count = effects.iter().filter(|&&e| e).count();
+    let reserved = count.div_ceil(8).min(4);
+    let mut labels = vec![0; rows.len()];
+    let mut next = 0;
+    for effect in [false, true] {
+        let ids: Vec<_> = (0..rows.len()).filter(|&i| effects[i] == effect).collect();
+        if ids.is_empty() {
+            continue;
+        }
+        let budget = if effect { reserved } else { ceiling - reserved };
+        let full: Vec<_> = ids.iter().map(|&i| rows[i].clone()).collect();
+        // The first six blocks omit the two routing scalars from each note.
+        let block = NOTE_FEATURE_COUNT - 2;
+        let base = full
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .enumerate()
+                    .filter_map(|(i, &x)| (i >= 6 * block || i % block < 93).then_some(x))
+                    .collect()
+            })
+            .collect();
+        let mut partition = group_scaled_timbres(base, budget)?;
+        partition.standardized = full;
+        refine_neighbors(&mut partition);
+        let start = next;
+        for (&i, &label) in ids.iter().zip(&partition.clusters) {
+            labels[i] = start + label;
+            next = next.max(labels[i] + 1);
+        }
+    }
+    // Isolate extreme nearest-neighbor outliers without making an "other" family.
+    if rows.len() >= 12 && next < ceiling {
+        let mut gaps: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let gap = rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, _)| *j != i && effects[*j] == effects[i])
+                    .map(|(_, other)| {
+                        row.iter()
+                            .zip(other)
+                            .map(|(x, y)| (x - y).powi(2))
+                            .sum::<f64>()
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                (i, gap)
+            })
+            .collect();
+        gaps.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let limit = 6.25 * gaps[gaps.len() / 2].1;
+        for (i, gap) in gaps.into_iter().rev() {
+            if next >= ceiling || limit <= 0. || gap <= limit {
+                break;
+            }
+            if labels.iter().filter(|&&id| id == labels[i]).count() > 1 {
+                labels[i] = next;
+                next += 1;
+            }
+        }
+    }
+    Ok(TimbreGroups {
+        standardized: rows,
+        clusters: labels,
+    })
 }
 
 // Require a strong local consensus and no support for the current assignment.
@@ -599,6 +673,26 @@ fn refine_neighbors(groups: &mut TimbreGroups) {
 }
 
 impl TimbreMap {
+    /// Whether this measurement has weak periodicity across reference notes.
+    pub fn is_effect_candidate(&self, index: usize) -> bool {
+        self.effects.get(index) == Some(&true)
+    }
+    /// Whether the held sound is active for less than 40% of its frames.
+    pub fn is_short_sound(&self, index: usize) -> bool {
+        self.short.get(index) == Some(&true)
+    }
+    /// Move a sound in this scan, or restore its automatic assignment with None.
+    pub fn assign_cluster(&mut self, index: usize, target: Option<usize>) {
+        let Some(&original) = self.automatic.get(index) else {
+            return;
+        };
+        let id = target.unwrap_or(original);
+        if !self.automatic.contains(&id) {
+            return;
+        }
+        self.groups.clusters[index] = id;
+        self.summaries = cluster_summaries(&self.sounds, &self.groups);
+    }
     /// Fixed-scale reference-note descriptors, in the order of [`sounds`](Self::sounds).
     pub fn characters(&self) -> &[TimbreCharacter] {
         &self.characters
@@ -891,6 +985,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn isolated_effect_keeps_its_own_identity() {
+        let mut rows: Vec<_> = (0..16).map(|i| vec![i as f64]).collect();
+        rows[15][0] = 1000.;
+        let flags: Vec<_> = (0..16).map(|i| i >= 12).collect();
+        let g = route_groups(rows, &flags, 12).unwrap();
+        assert!(!g.clusters[..15].contains(&g.clusters[15]));
+        assert_eq!(g.clusters[12], g.clusters[14]);
+    }
+
+    #[test]
+    fn separate_trees_keep_effects_searchable_without_mixing_families() {
+        let rows: Vec<_> = (0..20).map(|i| vec![(i % 10) as f64]).collect();
+        let flags: Vec<_> = (0..20).map(|i| i >= 10).collect();
+        let g = route_groups(rows.clone(), &flags, 12).unwrap();
+        assert_eq!(g.standardized, rows);
+        assert!(
+            g.clusters[..10]
+                .iter()
+                .all(|id| !g.clusters[10..].contains(id))
+        );
+        assert!(g.clusters.iter().all(|id| *id < 12));
+    }
+
+    #[test]
     fn marginally_closer_representative_does_not_justify_a_move() {
         let mut groups = TimbreGroups {
             standardized: [-1.05, -1.05, -1.05, -1.05, 0., 1., 1., 1., 1., 1.]
@@ -1018,7 +1136,10 @@ mod tests {
         );
         assert_eq!(summaries[0].sound_count, 3);
         assert_eq!(summaries[0].representative, sounds[1]);
-        let map = TimbreMap {
+        let mut map = TimbreMap {
+            automatic: groups.clusters.clone(),
+            effects: vec![],
+            short: vec![],
             sounds,
             characters: vec![],
             envelopes: vec![],
@@ -1031,6 +1152,10 @@ mod tests {
             sample_rate: 48_000.,
             registry: crate::default_registry(auris_sampler::SoundFontBank::shared()),
         };
+        let i = map.clusters().iter().position(|&id| id == 2).unwrap();
+        map.assign_cluster(i, Some(5));
+        assert_eq!(map.clusters()[i], 5);
+        map.assign_cluster(i, None);
         assert_eq!(map.cluster_for("builtin", None), Some(2));
         assert_eq!(
             map.cluster_for(auris_sampler::SAMPLER_ID, map.sounds[3].preset()),

@@ -2306,7 +2306,8 @@ const MEASUREMENT_FAILURE_CACHE: &str = "sound-measurement-failures";
 /// 3: so is a VST3 instrument's render half.
 /// 4: peak-relative MFCC gating and centered frame times.
 /// 5: partial roughness, peak motion and attack texture.
-const MEASUREMENT_VERSION: u32 = 5;
+/// 6: held periodicity and active frame ratio.
+const MEASUREMENT_VERSION: u32 = 6;
 
 /// Lists every installed instrument plugin and its presets through the worker process.
 ///
@@ -2966,7 +2967,8 @@ fn acoustic_coordinates(
                 // Motion can also be a change of dominant harmonic.
                 93 => (0.03, 0.08),
                 94 => (0.01, 0.12),
-                _ => (0.02, 0.08),
+                95..97 => (0.02, 0.08),
+                _ => continue, // Routing metadata, excluded from acoustic distance.
             };
             let z = (value - stats.mean[i]) / stats.sd[i].max(floor);
             row.push(z.clamp(-3., 3.) * (weight / notes).sqrt());

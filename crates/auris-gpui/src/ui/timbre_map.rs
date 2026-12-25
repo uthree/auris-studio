@@ -83,6 +83,7 @@ pub(crate) struct TimbreMapState {
     naming_generation: u64,
     naming_error: Option<String>,
     editing_icon: bool,
+    editing_group: bool,
     /// Tracks waiting for the scan in progress before they can take their clusters' colours:
     /// `Some(None)` is every track, `Some(Some(id))` the one whose menu asked.
     pending_track_colors: Option<Option<TrackId>>,
@@ -121,6 +122,7 @@ impl TimbreMapState {
         self.names.clear();
         self.naming_error = None;
         self.editing_icon = false;
+        self.editing_group = false;
         self.search = Default::default();
         self.search_focused = false;
         self.similar_to = None;
@@ -415,6 +417,17 @@ impl AurisApp {
     }
 
     fn timbre_cluster_name(&self, cluster: usize) -> String {
+        if let Some(summary) = self.timbre_map.map.as_ref().and_then(|map| {
+            map.cluster_summaries()
+                .iter()
+                .find(|s| s.id == cluster && s.sound_count == 1)
+        }) {
+            return format!(
+                "{} · {}",
+                self.t(Key::TimbreUnclassified),
+                summary.representative.name
+            );
+        }
         if let Some(name) = self.timbre_map.names.iter().find(|name| name.id == cluster) {
             return name.name.clone();
         }
@@ -1768,6 +1781,15 @@ impl AurisApp {
                 let shown = self.timbre_map.selected.filter(|i| *i < map.sounds.len());
                 if let Some(index) = shown {
                     let c = map.characters()[index];
+                    for (active, key) in [
+                        (map.is_effect_candidate(index), Key::TimbreEffectCandidate),
+                        (map.is_short_sound(index), Key::TimbreShortSound),
+                    ] {
+                        if active {
+                            inspector =
+                                inspector.child(Label::new(self.t(key)).size(TextSize::XSmall));
+                        }
+                    }
                     inspector = inspector
                         .child(cluster_label(
                             self.timbre_cluster_name(map.clusters()[index]),
@@ -1820,6 +1842,52 @@ impl AurisApp {
                     )
                     .children(selected.map(|sound| self.render_sound_icon_picker(sound, cx)))
                     .children(shown.map(|index| self.render_timbre_envelope(map, index)));
+                if let Some(index) = shown {
+                    inspector = inspector.child(
+                        Button::new(
+                            "timbre-edit-group",
+                            self.t(if self.timbre_map.editing_group {
+                                Key::TimbreCloseGroups
+                            } else {
+                                Key::TimbreAssignGroup
+                            }),
+                        )
+                        .full_width()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.timbre_map.editing_group = !this.timbre_map.editing_group;
+                            cx.notify();
+                        })),
+                    );
+                    if self.timbre_map.editing_group {
+                        for target in std::iter::once(None)
+                            .chain(map.cluster_summaries().iter().map(|s| Some(s.id)))
+                        {
+                            let label = target
+                                .map(|id| self.timbre_cluster_name(id))
+                                .unwrap_or_else(|| self.t(Key::TimbreRestoreGroup).to_owned());
+                            inspector = inspector.child(
+                                Button::new(
+                                    SharedString::from(format!("timbre-group-{target:?}")),
+                                    label,
+                                )
+                                .disabled(target == Some(map.clusters()[index]))
+                                .full_width()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let state = &mut this.timbre_map;
+                                        if let Some(map) = state.map.as_mut() {
+                                            Arc::make_mut(map).assign_cluster(index, target);
+                                        }
+                                        state.cancel_naming();
+                                        state.names.clear();
+                                        state.editing_group = false;
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                }
 
                 let width = window.viewport_size().width;
                 let body = div()

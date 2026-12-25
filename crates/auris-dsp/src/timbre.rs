@@ -162,6 +162,7 @@ pub(crate) fn extract_raw_timbre(
         measured.sustained_energy,
     ]);
     features.extend(texture.finish());
+    features.extend(periodicity(audio, release_seconds));
     let duration_from_onset = (audio.frame_count() as f64 / rate - measured.onset_seconds).max(0.0);
     Ok(Some(RawTimbre {
         features,
@@ -169,6 +170,72 @@ pub(crate) fn extract_raw_timbre(
         onset_seconds: measured.onset_seconds,
         duration_from_onset,
     }))
+}
+
+// Median normalized autocorrelation over active 80 ms frames, and their duty
+// cycle. A missing held signal is unknown, not evidence of broadband noise.
+fn periodicity(audio: &AudioBuffer, release: f64) -> [f64; 2] {
+    let stride = (audio.sample_rate() / 12000.).round().max(1.) as usize;
+    let rate = audio.sample_rate() / stride as f64;
+    let n = (0.08 * rate).round() as usize;
+    let len = (2 * n).next_power_of_two();
+    let end = ((release * audio.sample_rate()) as usize).min(audio.frame_count());
+    let channel = audio
+        .channels()
+        .iter()
+        .max_by(|a, b| {
+            let energy = |s: &[f32]| s[..end].iter().map(|x| x * x).sum::<f32>();
+            energy(a).total_cmp(&energy(b))
+        })
+        .unwrap();
+    let data: Vec<_> = channel[..end]
+        .chunks_exact(stride)
+        .map(|v| v.iter().map(|&x| f64::from(x)).sum::<f64>() / stride as f64)
+        .collect();
+    let frames: Vec<_> = data
+        .windows(n)
+        .step_by(n / 4)
+        .map(|w| {
+            let mean = w.iter().sum::<f64>() / n as f64;
+            (w, mean, w.iter().map(|v| (v - mean).powi(2)).sum::<f64>())
+        })
+        .collect();
+    let peak = frames.iter().map(|f| f.2).fold(0., f64::max);
+    if peak == 0. {
+        return [1., 1.];
+    }
+    let mut planner = FftPlanner::new();
+    let forward = planner.plan_fft_forward(len);
+    let inverse = planner.plan_fft_inverse(len);
+    let mut bins = vec![Complex::default(); len];
+    let mut values = Vec::new();
+    for &(frame, mean, energy) in &frames {
+        if energy <= peak * 0.01 {
+            continue;
+        }
+        bins.fill(Complex::default());
+        for (i, &v) in frame.iter().enumerate() {
+            bins[i].re = (v - mean)
+                * (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / (n - 1) as f64).cos());
+        }
+        forward.process(&mut bins);
+        for bin in &mut bins {
+            *bin = Complex::new(bin.norm_sqr(), 0.);
+        }
+        inverse.process(&mut bins);
+        values.push(
+            bins[(rate * 0.001).round() as usize..n / 4]
+                .iter()
+                .map(|v| v.re / bins[0].re.max(1e-30))
+                .fold(0., f64::max),
+        );
+    }
+    values.sort_by(f64::total_cmp);
+    let k = values.len();
+    [
+        (values[k / 2] + values[(k - 1) / 2]) / 2.,
+        k as f64 / frames.len() as f64,
+    ]
 }
 
 #[derive(Default)]
@@ -475,6 +542,24 @@ mod tests {
         let raw = extract_raw_timbre(&audio, 0.6).unwrap().unwrap();
         assert!(raw.region_frames[1] > 0);
         assert_eq!(raw.region_frames[2], 0);
+    }
+
+    #[test]
+    fn periodicity_separates_noise_from_short_pitched_notes() {
+        let mut sound = tone(0.5, true);
+        let full = periodicity(&sound, 0.6);
+        assert!(full[0] > 0.9 && full[1] == 1.);
+        for ch in 0..2 {
+            sound.channel_mut(ch)[1600..].fill(0.);
+        }
+        let short = periodicity(&sound, 0.6);
+        assert!(short[0] > 0.8 && short[1] < 0.4);
+        let mut state = 1u32;
+        for v in sound.channel_mut(0) {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *v = state as i32 as f32 / i32::MAX as f32;
+        }
+        assert!(periodicity(&sound, 0.6)[0] < 0.3);
     }
 
     #[test]
