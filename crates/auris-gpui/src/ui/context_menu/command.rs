@@ -400,6 +400,8 @@ pub enum MenuCommand {
     WorkshopModel(usize),
     /// Re-scans available providers and models for the AI Workshop director dropdown.
     WorkshopRefreshModels,
+    /// Selects the interactive terminal without changing the Workshop composer.
+    EmbeddedAgentCli(auris_session::ExternalAgentApp),
     /// Selects which embedded CLI subagent composes parallel candidates in AI Workshop.
     WorkshopSubagentCli(auris_session::ExternalAgentApp),
     /// Selects the reasoning effort passed to composer CLI agents (workshop subagents and the
@@ -1344,8 +1346,9 @@ impl AurisApp {
             MenuCommand::NewBusTrack => self.add_bus_track(),
             MenuCommand::WorkshopModel(index) => self.choose_cli_workshop_model(index, cx),
             MenuCommand::WorkshopRefreshModels => self.refresh_cli_workshop_models(cx),
+            MenuCommand::EmbeddedAgentCli(cli) => self.agent_terminal.selected_cli = cli,
             MenuCommand::WorkshopSubagentCli(cli) => {
-                self.agent_terminal.selected_cli = cli;
+                self.choose_workshop_composer(cli);
             }
             MenuCommand::ComposerEffort(effort) => self.choose_composer_effort(effort, cx),
             MenuCommand::OpenExternalAgent(app) => self.open_in_external_agent(app, cx),

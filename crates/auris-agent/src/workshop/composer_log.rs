@@ -16,6 +16,40 @@ use std::{collections::HashSet, io::Write, path::Path, time::Instant};
 pub(super) const FILE: &str = "composer-log.jsonl";
 /// The file stops growing past this many bytes and says so once.
 const LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Older conversations kept their model only in the candidate assignment.
+pub(super) fn last_model(folder: &Path) -> Option<auris_session::workshop::ModelChoice> {
+    use std::io::{BufRead, BufReader, Read};
+    let file = std::fs::File::open(folder.join(FILE)).ok()?;
+    BufReader::new(file.take(LIMIT))
+        .lines()
+        .map_while(Result::ok)
+        .filter(|line| line.contains("\"assignment\""))
+        .filter_map(|line| {
+            let event: Value = serde_json::from_str(&line).ok()?;
+            if event["kind"] != "assignment" {
+                return None;
+            }
+            let value = &event["value"];
+            let backend = value["backend"].as_str()?;
+            let model = value["model"].as_str()?.trim();
+            if model.is_empty()
+                || !matches!(
+                    backend,
+                    "codex" | "opencode" | "antigravity" | "claude" | "rig" | ""
+                )
+            {
+                return None;
+            }
+            Some(auris_session::workshop::ModelChoice {
+                backend: backend.into(),
+                model: model.into(),
+                provider: String::new(),
+            })
+        })
+        .last()
+}
+
 /// Longest argument object kept whole, in bytes of JSON; a longer one is kept as cut text.
 const ARGUMENTS: usize = 8 * 1024;
 /// Longest result or prose text kept, in characters.

@@ -322,11 +322,7 @@ impl AurisApp {
             } else {
                 format!("{} (not found)", cli.display_name())
             };
-            menu = menu.toggle(
-                label,
-                MenuCommand::WorkshopSubagentCli(cli),
-                cli == selected,
-            );
+            menu = menu.toggle(label, MenuCommand::EmbeddedAgentCli(cli), cli == selected);
         }
         self.open_menu(menu);
     }
