@@ -166,12 +166,12 @@ pub(crate) fn extract_raw_timbre(
     }))
 }
 
-/// Standardized features and deterministic k-means memberships fitted in that space.
+/// Scaled features and deterministic memberships fitted in that space.
 #[derive(Clone, Debug)]
 pub struct TimbreGroups {
     /// Coordinates centered and scaled per feature; use these for nearest-neighbor queries.
     pub standardized: Vec<Vec<f64>>,
-    /// Zero-based k-means groups fitted in the full feature space.
+    /// Zero-based groups fitted in the full feature space.
     pub clusters: Vec<usize>,
 }
 
@@ -200,10 +200,14 @@ pub fn group_timbres_refined(
     Ok(groups)
 }
 
-/// Groups coordinates already scaled for acoustic search, preserving their relative weights.
+mod hierarchy;
+
+/// Selects a Ward hierarchy cut by penalized mean silhouette, preserving search weights.
+/// Evaluates three groups through the supplied ceiling (at most twelve), or fewer
+/// when there are too few distinct sounds. No duplicate coordinates are separated.
 pub fn group_scaled_timbres(
     data: Vec<Vec<f64>>,
-    initial: usize,
+    ceiling: usize,
 ) -> Result<TimbreGroups, &'static str> {
     let width = data.first().map_or(0, Vec::len);
     if data.len() > MAX_GROUPED_TIMBRES
@@ -214,9 +218,7 @@ pub fn group_scaled_timbres(
     {
         return Err("invalid or excessive timbre matrix");
     }
-    let rows: Vec<_> = data.iter().map(Vec::as_slice).collect();
-    let labels = kmeans(&rows, initial.clamp(1, 12).min(rows.len()));
-    let clusters = clustering::refine(&data, labels, MAX_TIMBRE_CLUSTERS);
+    let clusters = hierarchy::select(&data, ceiling.clamp(1, 12));
     Ok(TimbreGroups {
         standardized: data,
         clusters,

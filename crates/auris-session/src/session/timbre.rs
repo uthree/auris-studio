@@ -506,8 +506,7 @@ impl TimbreMapJob {
         if index.sounds.is_empty() {
             return Err(failure("no library sound could be measured"));
         }
-        let initial = (index.sounds.len() as f64).sqrt().round() as usize;
-        let groups = group_scaled_timbres(index.scaled, initial).map_err(failure)?;
+        let groups = group_scaled_timbres(index.scaled, 12).map_err(failure)?;
         let summaries = cluster_summaries(&index.sounds, &groups);
         Ok(TimbreMap {
             sounds: index.sounds,
@@ -1074,6 +1073,7 @@ mod tests {
         );
         assert!(map.sounds.len() >= 2);
         assert_eq!(map.positions().len(), map.sounds.len());
+        assert!(map.cluster_summaries().len() <= 12);
         assert_eq!(map.envelopes().len(), map.sounds.len());
         assert!(
             map.envelopes()
