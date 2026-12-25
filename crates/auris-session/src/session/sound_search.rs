@@ -2709,7 +2709,10 @@ fn build_index(
                     .features
                     .len()
                     .saturating_mul(2 * std::mem::size_of::<f64>())
-                    .saturating_add(5 * std::mem::size_of::<f64>())
+                    .saturating_add(
+                        (5 + measured.features.len() / NOTE_FEATURE_COUNT * 24)
+                            * std::mem::size_of::<f64>(),
+                    )
                     .saturating_add(std::mem::size_of::<TimbreCharacter>());
                 if row_bytes.saturating_add(bytes) > ACOUSTIC_INDEX_BYTE_LIMIT {
                     if Some(*index) == reference {
@@ -2759,8 +2762,22 @@ fn build_index(
     })
 }
 
-// Allocate squared distance by descriptor family. Keep half for the displayed axes,
-// leaving room for sounds at the same position to differ in colour and release.
+// Compare spectral evolution separately from the average overtone envelope.
+// A missing region has no observable transition to or from it.
+fn spectral_changes(note: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    note[..72].windows(48).step_by(24).flat_map(|pair| {
+        let present = pair[..24].iter().any(|v| *v != 0.) && pair[24..].iter().any(|v| *v != 0.);
+        (0..24).step_by(2).map(move |k| {
+            if present {
+                ((pair[k + 24] - pair[k]) / 4.).clamp(-3., 3.)
+            } else {
+                0.
+            }
+        })
+    })
+}
+
+// Allocate squared distance by descriptor family across matched notes.
 fn acoustic_coordinates(
     raw: &[Vec<f64>],
     characters: &[TimbreCharacter],
@@ -2771,24 +2788,28 @@ fn acoustic_coordinates(
     let notes = (width / NOTE_FEATURE_COUNT).max(1) as f64;
     let mut rows = Vec::with_capacity(raw.len());
     for ((features, character), envelope) in raw.iter().zip(characters).zip(envelopes) {
-        let mut row = Vec::with_capacity(width + 5);
+        let mut row = Vec::with_capacity(width + 5 + width / NOTE_FEATURE_COUNT * 24);
         for (i, value) in features.iter().enumerate() {
             // Floors keep a homogeneous library from amplifying tiny measurement differences.
             // MFCC pairs are mean and spread. Release frames are often absent or truncated.
             let (weight, floor) = match i % NOTE_FEATURE_COUNT {
-                d @ 0..48 if d.is_multiple_of(2) => (0.16 / 24., 0.5),
-                0..48 => (0.04 / 24., 0.5),
-                48..72 => (0.03 / 24., 0.5),
-                72..90 => (0.15 / 18., 0.03),
+                d @ 0..48 if d.is_multiple_of(2) => (0.32 / 24., 0.5),
+                0..48 => (0.12 / 24., 0.5),
+                48..72 => (0.06 / 24., 0.5),
+                76 | 82 | 88 => (0.06 / 3., 0.003),
+                72..90 => (0.12 / 15., 0.03),
                 _ => (0.02 / 3., 0.03),
             };
             let z = (value - stats.mean[i]) / stats.sd[i].max(floor);
             row.push(z.clamp(-3., 3.) * (weight / notes).sqrt());
         }
+        for note in features.as_chunks::<NOTE_FEATURE_COUNT>().0 {
+            row.extend(spectral_changes(note).map(|x| x * (0.1 / (24. * notes)).sqrt()));
+        }
         let axes = SoundAxes::new(*character, envelope.as_ref().map(|e| &e.summary));
         // A fifth of the fixed range is one typical step on a map axis.
-        row.extend(axes.position().map(|v| v / 0.4 * (0.5_f64 / 3.).sqrt()));
-        row.extend([axes.noise, character.release].map(|v| (v - 0.5) / 0.25 * 0.05_f64.sqrt()));
+        row.extend(axes.position().map(|v| v / 0.4 * (0.15_f64 / 3.).sqrt()));
+        row.extend([axes.noise, character.release].map(|v| (v - 0.5) / 0.25 * 0.025_f64.sqrt()));
         // Preserve the RMS distance convention used by search_instruments.
         let scale = (row.len() as f64).sqrt();
         row.iter_mut().for_each(|x| *x *= scale);
@@ -4081,6 +4102,19 @@ mod tests {
                 .contains("expired")
         );
         assert_eq!(&before, session.project());
+    }
+
+    #[test]
+    fn spectral_motion_preserves_direction_and_ignores_missing_release() {
+        let mut note = [0.; NOTE_FEATURE_COUNT];
+        note[0] = 2.;
+        note[24] = 6.;
+        let changes: Vec<_> = spectral_changes(&note).collect();
+        assert_eq!(changes.len(), 24);
+        assert_eq!(changes[0], 1.);
+        assert_eq!(changes[12], 0.);
+        note.swap(0, 24);
+        assert_eq!(spectral_changes(&note).next(), Some(-1.));
     }
 
     #[test]
