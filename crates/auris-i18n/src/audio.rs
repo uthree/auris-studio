@@ -906,6 +906,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Pickup Resonance", "ピックアップ共振"),
     ("Pickup Q", "ピックアップQ"),
     ("Decay per Octave", "オクターブごとの減衰"),
+    ("Notes Only", "記譜音のみ"),
     ("Finger Noise", "フィンガーノイズ"),
     ("Mute Velocity", "ミュートになるベロシティ"),
     ("Mute Length", "ミュートになる長さ"),
@@ -2351,8 +2352,12 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "伸ばした音の音程の揺れ幅です。バグパイプではトーンホール上の指の揺らしによる控えめな揺れになります。",
     ),
     (
-        "Grace Cut flicks an upper finger at the head of every note; a bagpipe does so between slurred notes whatever is chosen. Flutter rolls the breath.",
-        "グレースカット装飾は各音の頭に上指の素早い装飾音を刻みます（バグパイプのスラー間では常に入ります）。フラッターは舌で息を震わせます。",
+        "Play only the written notes, without drones or grace cuts.",
+        "ドローンやグレースカット装飾を加えず、楽譜に書かれた音だけを鳴らします。",
+    ),
+    (
+        "Grace Cut flicks an upper finger at the head of every note; a bagpipe does so between slurred notes unless Notes Only is on. Flutter rolls the breath.",
+        "グレースカット装飾は各音の頭に上指の素早い装飾音を刻みます（バグパイプでは「記譜音のみ」がオフのとき、スラーでつないだ音の間にも入ります）。フラッターは舌で息を震わせます。",
     ),
     (
         "Stick plays the standard drum kit, Brush excites coated heads and cymbals with fanned wire bristles and snare sweeps, Orchestra voices a concert bass drum, concert snare, hand piatti and timpani-tuned toms.",

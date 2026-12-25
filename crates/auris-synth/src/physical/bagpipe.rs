@@ -59,6 +59,7 @@ const P_INSTRUMENT: u32 = 11;
 const P_BREATHING: u32 = 12;
 const P_LUNGS: u32 = 13;
 const P_KEY_NOISE: u32 = 14;
+const P_NOTES_ONLY: u32 = 15;
 
 /// The instruments, in parameter-value order.
 const INSTRUMENTS: &[Cow<'static, str>] = &[
@@ -540,13 +541,15 @@ pub(super) fn descriptors() -> Vec<ParamDescriptor> {
             .with_choices(TECHNIQUES)
             .with_description(
                 "Grace Cut flicks an upper finger at the head of every note; a bagpipe does so \
-                 between slurred notes whatever is chosen. Flutter rolls the breath.",
+                 between slurred notes unless Notes Only is on. Flutter rolls the breath.",
             ),
         ParamDescriptor::new(P_INSTRUMENT, "instrument", "Instrument", 0.0, 2.0, 0.0)
             .with_choices(INSTRUMENTS),
         lungs::breathing(P_BREATHING, false),
         lungs::capacity(P_LUNGS),
         ParamDescriptor::percent(P_KEY_NOISE, "key_noise", "Finger Noise", FINGER_NOISE),
+        ParamDescriptor::toggle(P_NOTES_ONLY, "notes_only", "Notes Only", false)
+            .with_description("Play only the written notes, without drones or grace cuts."),
     ]
 }
 
@@ -556,6 +559,7 @@ struct Settings {
     reed: f32,
     noise: f32,
     drone: f32,
+    notes_only: bool,
     glide: f32,
     attack: f32,
     release: f32,
@@ -1309,7 +1313,7 @@ impl FolkReeds {
         let cutting = voice.cut > 0.0;
         if cutting && !start {
             voice.cut -= tick;
-            if voice.cut <= 0.0 {
+            if voice.cut <= 0.0 || settings.notes_only {
                 // The finger lands: the hole shuts, and the ear forgets the note it let out.
                 voice.cut = 0.0;
                 voice.snap[0] = SNAP;
@@ -1574,16 +1578,22 @@ impl Engine for FolkReeds {
                 BiquadCoefficients::identity()
             }
         };
+        let notes_only = params.at(P_NOTES_ONLY) >= 0.5;
+        let technique = Technique::from_value(params.at(P_TECHNIQUE));
         self.settings = Settings {
             pressure: params.at(P_PRESSURE),
             reed: params.at(P_REED),
             noise: params.at(P_NOISE),
-            drone: params.at(P_DRONE),
+            notes_only,
+            drone: if notes_only { 0.0 } else { params.at(P_DRONE) },
             glide: params.at(P_GLIDE),
             attack: params.at(P_ATTACK),
             release: params.at(P_RELEASE),
             vibrato: params.at(P_VIBRATO),
-            technique: Technique::from_value(params.at(P_TECHNIQUE)),
+            technique: match technique {
+                Technique::GraceCut if notes_only => Technique::Normal,
+                other => other,
+            },
             kind: Kind::from_value(params.at(P_INSTRUMENT)),
             lungs: (params.at(P_BREATHING) >= 0.5).then(|| params.at(P_LUNGS)),
             finger_noise: params.at(P_KEY_NOISE),
@@ -1655,7 +1665,9 @@ impl Engine for FolkReeds {
         voice.held = true;
         voice.moved = 0;
         // A bag cannot be tongued: without the cut, two notes slurred on it are one note bent.
-        if voice.kind == Kind::Bagpipe || technique == Technique::GraceCut {
+        if (voice.kind == Kind::Bagpipe && !self.settings.notes_only)
+            || technique == Technique::GraceCut
+        {
             voice.cut(from, note.seed);
         }
         self.lungs.slur(index, note.pitch);
@@ -1946,6 +1958,7 @@ mod tests {
             ("breathing", "Breathing", 0.0, 1.0, 0.0),
             ("lung_capacity", "Lung Capacity (L)", 1.0, 8.0, 4.0),
             ("key_noise", "Finger Noise", 0.0, 1.0, 0.20),
+            ("notes_only", "Notes Only", 0.0, 1.0, 0.0),
         ];
         let own = descriptors();
         assert_eq!(own.len(), expected.len());
@@ -2110,6 +2123,30 @@ mod tests {
     /// The level of a drone `under` semitones below `key` against the whole of `samples`.
     fn drone_level(samples: &[f32], key: u8, under: u8) -> f64 {
         db(at(samples, hz(key - under)) / f64::from(rms(samples)))
+    }
+
+    #[test]
+    fn notes_only_silences_drones_and_cuts_without_losing_the_drone_setting() {
+        let mut line = reed(
+            BAGPIPE,
+            &[
+                ("notes_only", 1.0),
+                ("drone", 1.0),
+                ("technique", 1.0),
+                ("key_noise", 0.0),
+            ],
+        );
+        let first = line.render(48_000, &[on(0, 62)]);
+        assert_eq!(
+            first,
+            reed(BAGPIPE, &[("key_noise", 0.0)]).render(48_000, &[on(0, 62)])
+        );
+        let slur = line.render(48_000, &[on(0, 64)]);
+        assert!(at(&slur[100..960], hz(69)) < 0.3 * f64::from(rms(&slur[12_000..])));
+        assert!(drone_level(&slur[24_000..], 62, 12) < -50.0);
+        line.set_param("notes_only", 0.0);
+        let restored = line.render(96_000, &[]);
+        assert!(drone_level(&restored[48_000..], 62, 12) > -24.0);
     }
 
     #[test]
