@@ -315,6 +315,7 @@ struct Catalog {
     native_status: Option<NativePluginStatus>,
     /// The user library file's metadata when it was read; a change rebuilds the catalog.
     user_sounds_stamp: Option<String>,
+    program_banks: Vec<(PathBuf, String, Option<String>)>,
     sample_rate: f64,
     registry: Arc<PluginRegistry>,
     font_paths: Vec<(SoundFontId, PathBuf)>,
@@ -369,6 +370,7 @@ impl NativePluginStatus {
 /// Native plugin sounds listed for one catalog, with what the listing found out on the way.
 #[derive(Clone, Debug, Default)]
 struct NativeCatalog {
+    program_banks: Vec<(PathBuf, String, Option<String>)>,
     sounds: Vec<Sound>,
     diagnostics: Vec<String>,
     inventory: Vec<serde_json::Value>,
@@ -1362,8 +1364,8 @@ impl SoundLibraryJob {
     /// Builds or reuses the catalog and its acoustic index, waiting for the measurement, and
     /// reports progress through `control`. Cancelling `control` stops the measuring run.
     ///
-    /// `refresh` lists every plugin file again and measures afresh what changed — what a person
-    /// asking to rescan wants — instead of reusing a finished index.
+    /// `refresh` lists plugins again and invalidates cached plugin measurements,
+    /// including failures and programs whose contents live outside the plugin file.
     pub(super) fn map_index(
         self,
         control: &TimbreMapControl,
@@ -1904,13 +1906,22 @@ impl SoundLibraryJob {
     ) -> Result<Arc<Catalog>, String> {
         let cache = CATALOGS.get_or_init(Default::default);
         // A sound saved, renamed or removed since the cached catalog was built makes it stale.
+        // Snapshot paths under the lock, but never enumerate bank files under it.
         let refresh = refresh || {
             let current = self.user_sounds.as_deref().map(stamp);
-            cache
+            let cached = cache
                 .lock()
                 .map_err(|_| "Sound catalog lock failed")?
                 .iter()
-                .any(|catalog| catalog.key == self.key && catalog.user_sounds_stamp != current)
+                .find(|catalog| catalog.key == self.key)
+                .cloned();
+            cached.is_some_and(|catalog| {
+                catalog.user_sounds_stamp != current
+                    || catalog
+                        .program_banks
+                        .iter()
+                        .any(|(path, id, old)| program_bank(path, id).map(|(_, s)| s) != *old)
+            })
         };
         if !refresh {
             let mut entries = cache.lock().map_err(|_| "Sound catalog lock failed")?;
@@ -2011,6 +2022,7 @@ impl SoundLibraryJob {
                 ),
             }
         }
+        let mut program_banks = Vec::new();
         let mut native_status = None;
         if self.scan_plugins {
             let native = match &self.native_snapshot {
@@ -2023,6 +2035,7 @@ impl SoundLibraryJob {
             for entry in native.inventory {
                 record_inventory(&mut inventory, entry);
             }
+            program_banks = native.program_banks;
             stamps.extend(native.stamps);
             for sound in native.sounds {
                 if !budget.push_sound(&mut sounds, sound) {
@@ -2066,6 +2079,7 @@ impl SoundLibraryJob {
             control: TimbreMapControl::default(),
             native_status,
             user_sounds_stamp,
+            program_banks,
             sample_rate: self.sample_rate,
             registry: Arc::clone(&self.registry),
             font_paths: self.font_paths.clone(),
@@ -2240,6 +2254,13 @@ fn patch_stamp(patch: &crate::SoundPreset) -> String {
 fn selection_stamp(source: &Source) -> String {
     match source {
         Source::Clap { file, preset, .. } => clap_selection_stamp(file, preset.as_ref()),
+        Source::Vst3 { file, preset, id } if is_slot_plugin(id) => {
+            let mut value = vst3_selection_stamp(file, preset.as_ref());
+            if let Some((_, bank)) = program_bank(file, id) {
+                value.push_str(&bank);
+            }
+            value
+        }
         Source::Vst3 { file, preset, .. } => vst3_selection_stamp(file, preset.as_ref()),
         Source::Patch { sound, .. } => patch_stamp(sound),
         Source::Builtin(_) | Source::BuiltinChoice { .. } | Source::Font(_) => String::new(),
@@ -2249,7 +2270,7 @@ fn selection_stamp(source: &Source) -> String {
 /// The disk cache kind holding plugin listings.
 const LISTING_CACHE: &str = "sound-plugins";
 /// Bumped whenever a listing would come out differently from the same plugin file.
-const LISTING_VERSION: u32 = 1;
+const LISTING_VERSION: u32 = 2;
 /// The disk cache kind holding measured sounds.
 const MEASUREMENT_CACHE: &str = "sound-measurements";
 /// The disk cache kind holding why a sound could not be measured in the worker process.
@@ -2382,8 +2403,30 @@ fn native_catalog(
         }
         let before = catalog.sounds.len();
         let mut found = Vec::new();
+        let bank = listing
+            .vst3_classes
+            .iter()
+            .find(|(id, _)| is_slot_plugin(id))
+            .and_then(|(id, _)| {
+                let bank = program_bank(&path, id);
+                catalog.program_banks.push((
+                    path.clone(),
+                    id.clone(),
+                    bank.as_ref().map(|(_, s)| s.clone()),
+                ));
+                bank
+            });
+        if let Some((_, stamp)) = &bank {
+            catalog.stamps.push(stamp.clone());
+        }
         for listed in listing.sounds {
-            found.push(listed_sound(listed));
+            if let Some((count, _)) = &bank
+                && unassigned(&listed, *count)
+            {
+                continue;
+            }
+            let sound = listed_sound(listed, bank.as_ref().map(|(_, s)| s.as_str()));
+            found.push(sound);
         }
         for (class, library) in &listing.vst3_classes {
             for (preset_path, _) in preset_files
@@ -2391,7 +2434,12 @@ fn native_catalog(
                 .filter(|(_, preset_class)| preset_class.eq_ignore_ascii_case(class))
             {
                 let preset = auris_vst3::Vst3Preset::File(preset_path.clone());
-                let stamp = vst3_selection_stamp(&path, Some(&preset));
+                let mut stamp = vst3_selection_stamp(&path, Some(&preset));
+                if is_slot_plugin(class)
+                    && let Some((_, fingerprint)) = &bank
+                {
+                    stamp.push_str(fingerprint);
+                }
                 found.push(Sound::stamped(
                     preset_path
                         .file_stem()
@@ -2410,6 +2458,14 @@ fn native_catalog(
             }
         }
         for sound in found {
+            if refresh
+                && matches!(&sound.source, Source::Vst3 { .. } | Source::Clap { .. })
+                && let Some(key) = measurement_key(&sound.source, &sound.stamp, &[])
+            {
+                for kind in [MEASUREMENT_CACHE, MEASUREMENT_FAILURE_CACHE] {
+                    super::disk_cache::invalidate(kind, &key);
+                }
+            }
             if catalog.sounds.len() < CATALOG_SOUND_LIMIT {
                 catalog.sounds.push(sound);
             } else {
@@ -2430,8 +2486,92 @@ fn native_catalog(
     Ok(catalog)
 }
 
+// OB-Xf publishes MIDI slots even when no patches are assigned. Its VST3
+// controller keeps the same program names and indices when the bank changes.
+const OBXF_ID: &str = "ABCDEF019182FAEB535354784F425846";
+
+const SURGE_ID: &str = "ABCDEF019182FAEB566D624153675854";
+
+fn is_slot_plugin(id: &str) -> bool {
+    matches!(id, OBXF_ID | SURGE_ID)
+}
+
+fn program_bank(file: &Path, id: &str) -> Option<(usize, String)> {
+    if id == SURGE_ID {
+        // Only infer slots when the user bank can be located unambiguously.
+        for root in [dirs::data_local_dir(), dirs::data_dir(), dirs::config_dir()]
+            .into_iter()
+            .flatten()
+        {
+            if root
+                .join("Surge Synth Team/Surge XT/surgeUserDirectoryLocation.xml")
+                .exists()
+            {
+                return None;
+            }
+        }
+        let root = file
+            .ancestors()
+            .take(5)
+            .map(|p| p.join("SurgeXTUserData"))
+            .find(|p| p.is_dir())
+            .or_else(|| dirs::document_dir().map(|p| p.join("Surge Synth Team/Surge XT")))?;
+        let folder = root.join("Patches/MIDI Programs");
+        return folder.is_dir().then(|| bank_snapshot(&folder)).flatten();
+    }
+    let root = std::env::var_os("OBXF_DOCUMENT_FOLDER")
+        .map(PathBuf::from)
+        .or_else(dirs::document_dir)?;
+    bank_snapshot(&root.join("Surge Synth Team/OB-Xf/Patches/MIDI Programs"))
+}
+
+fn bank_snapshot(root: &Path) -> Option<(usize, String)> {
+    let mut entries = Vec::new();
+    match std::fs::read_dir(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+        Ok(files) => {
+            for file in files {
+                let path = file.ok()?.path();
+                if path.is_dir() {
+                    return None;
+                }
+                if path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("fxp"))
+                {
+                    entries.push(stamp(&path));
+                    if entries.len() > 1024 {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    entries.sort();
+    Some((
+        entries.len(),
+        hex::encode(Sha256::digest(entries.join("|"))),
+    ))
+}
+
+fn unassigned(listed: &native::ListedSound, count: usize) -> bool {
+    let native::WorkerSound::Vst3 {
+        id,
+        preset: Some(native::Vst3PresetWire::Program { index, .. }),
+        ..
+    } = &listed.sound
+    else {
+        return false;
+    };
+    is_slot_plugin(id)
+        && (0..128).contains(index)
+        && *index as usize >= count
+        && listed.name == format!("Program {index}")
+}
+
 /// A worker's listing entry as a catalog sound, stamped with its files as they are now.
-fn listed_sound(listed: native::ListedSound) -> Sound {
+fn listed_sound(listed: native::ListedSound, bank: Option<&str>) -> Sound {
     let source = match listed.sound {
         native::WorkerSound::Clap { file, id, preset } => Source::Clap {
             file,
@@ -2448,7 +2588,12 @@ fn listed_sound(listed: native::ListedSound) -> Sound {
             sound: Arc::new(patch),
         },
     };
-    let stamp = selection_stamp(&source);
+    let stamp = match &source {
+        Source::Vst3 { file, id, preset } if is_slot_plugin(id) => {
+            vst3_selection_stamp(file, preset.as_ref()) + bank.unwrap_or_default()
+        }
+        _ => selection_stamp(&source),
+    };
     Sound::stamped(listed.name, listed.library, listed.tags, source, stamp)
 }
 
@@ -2990,6 +3135,7 @@ mod tests {
     fn listed_plugin_job(session: &Session) -> SoundLibraryJob {
         let mut job = session.sound_library_job(&[]);
         job.native_snapshot = Some(NativeCatalog {
+            program_banks: Vec::new(),
             sounds: vec![Sound::stamped(
                 "Quarantine Synth (default)".into(),
                 "Example Vendor / Quarantine Synth".into(),
@@ -3637,6 +3783,7 @@ mod tests {
             control: TimbreMapControl::default(),
             native_status: None,
             user_sounds_stamp: None,
+            program_banks: Vec::new(),
             sample_rate: 48_000.,
             registry: crate::default_registry(auris_sampler::SoundFontBank::shared()),
             font_paths: Vec::new(),
@@ -3877,6 +4024,37 @@ mod tests {
         ));
         assert_eq!(unique_sounds.len(), 2);
         assert!(!deduplicating.sounds_truncated);
+    }
+
+    #[test]
+    fn bank_changes_invalidate_measurements_and_only_hide_unassigned_obxf_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("01.fxp");
+        let mut item = native::ListedSound {
+            name: "Program 0".into(),
+            library: "Test".into(),
+            tags: String::new(),
+            sound: native::WorkerSound::Vst3 {
+                file: root.path().join("instrument.vst3"),
+                id: OBXF_ID.into(),
+                preset: Some(native::Vst3PresetWire::Program { unit: 0, index: 0 }),
+            },
+        };
+        let (empty, _) = bank_snapshot(root.path()).unwrap();
+        assert!(unassigned(&item, empty));
+        std::fs::write(&path, b"first").unwrap();
+        let (count, first) = bank_snapshot(root.path()).unwrap();
+        assert!(!unassigned(&item, count));
+        let key = |stamp: &str| {
+            let sound = listed_sound(item.clone(), Some(stamp));
+            measurement_key(&sound.source, &sound.stamp, &[]).unwrap()
+        };
+        std::fs::write(&path, b"replacement").unwrap();
+        assert_ne!(key(&first), key(&bank_snapshot(root.path()).unwrap().1));
+        if let native::WorkerSound::Vst3 { id, .. } = &mut item.sound {
+            *id = "other".into();
+        }
+        assert!(!unassigned(&item, 0));
     }
 
     #[test]

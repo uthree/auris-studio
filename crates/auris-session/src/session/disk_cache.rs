@@ -33,6 +33,13 @@ fn file(kind: &str, key: &str) -> Option<PathBuf> {
     Some(directory(kind)?.join(format!("{}.json", hex::encode(Sha256::digest(key)))))
 }
 
+/// Discard an opaque preset's previous result when its bank is explicitly rescanned.
+pub(super) fn invalidate(kind: &str, key: &str) {
+    if let Some(path) = file(kind, key) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// The value stored under `key`, if any. A file whose recorded key differs is a hash collision
 /// or a damaged file, and is ignored.
 pub(super) fn read<T: DeserializeOwned>(kind: &str, key: &str) -> Option<T> {

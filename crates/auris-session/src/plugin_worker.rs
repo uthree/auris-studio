@@ -265,6 +265,8 @@ enum WorkerRequest {
         format: PluginFormat,
         path: PathBuf,
         sample_rate: f64,
+        #[serde(default)]
+        recovery: Option<(PathBuf, Vec<u64>)>,
     },
     Measure {
         sound: WorkerSound,
@@ -301,18 +303,50 @@ pub(crate) fn list_plugin_isolated(
     cancelled: &AtomicBool,
 ) -> Result<PluginListing, SessionError> {
     let _permit = ProbePermit::acquire(&ACTIVE_PLUGIN_PROBES, cancelled, LIST_DURATION)?;
-    match run_worker(
-        WorkerRequest::List {
-            format,
-            path,
-            sample_rate,
-        },
-        cancelled,
-        LIST_DURATION,
-        LIST_DURATION,
-    )? {
-        WorkerResponse::Listing(listing) => Ok(listing),
-        _ => Err(failure("plugin worker returned the wrong response kind")),
+    let dir = tempfile::tempdir().map_err(failure)?;
+    let started = Instant::now();
+    let mut skipped = Vec::new();
+    loop {
+        let marker = dir.path().join(skipped.len().to_string());
+        // Restarting a provider replays all earlier metadata. Allow recovery
+        // time without increasing the timeout for any single worker.
+        let remaining = (LIST_DURATION * 3)
+            .checked_sub(started.elapsed())
+            .ok_or_else(|| failure("plugin listing timed out"))?;
+        let response = run_worker(
+            WorkerRequest::List {
+                format,
+                path: path.clone(),
+                sample_rate,
+                recovery: matches!(format, PluginFormat::Clap)
+                    .then(|| (marker.clone(), skipped.clone())),
+            },
+            cancelled,
+            remaining.min(LIST_DURATION),
+            LIST_DURATION,
+        );
+        match response {
+            Ok(WorkerResponse::Listing(listing)) => return Ok(listing),
+            Ok(_) => return Err(failure("plugin worker returned the wrong response kind")),
+            Err(error) => {
+                let mut bytes = [0; 8];
+                if started.elapsed() >= LIST_DURATION * 3
+                    || skipped.len() >= 4
+                    || cancelled.load(Ordering::Relaxed)
+                    || error.to_string().contains("timed out")
+                    || fs::File::open(marker)
+                        .and_then(|mut f| f.read_exact(&mut bytes))
+                        .is_err()
+                {
+                    return Err(error);
+                }
+                let token = u64::from_le_bytes(bytes);
+                if token == 0 || skipped.contains(&token) {
+                    return Err(error);
+                }
+                skipped.push(token);
+            }
+        }
     }
 }
 
@@ -537,8 +571,36 @@ fn execute_worker(request: WorkerRequest) -> Result<WorkerResponse, String> {
             format,
             path,
             sample_rate,
-        } => crate::session::sound_search::native::list_plugin(format, &path, sample_rate)
-            .map(WorkerResponse::Listing),
+            recovery,
+        } => {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            use std::io::{Seek, Write};
+            let mut journal = recovery
+                .and_then(|(path, skip)| fs::File::create_new(path).ok().map(|file| (file, skip)));
+            crate::session::sound_search::native::list_plugin(
+                format,
+                &path,
+                sample_rate,
+                |location| {
+                    let Some((file, skip)) = &mut journal else {
+                        return true;
+                    };
+                    let mut hasher = DefaultHasher::new();
+                    let token = location.map_or(0, |path| {
+                        path.hash(&mut hasher);
+                        hasher.finish().max(1)
+                    });
+                    if skip.contains(&token) {
+                        return false;
+                    }
+                    let _ = file
+                        .rewind()
+                        .and_then(|()| file.write_all(&token.to_le_bytes()));
+                    true
+                },
+            )
+            .map(WorkerResponse::Listing)
+        }
         WorkerRequest::Measure { sound, sample_rate } => {
             crate::session::sound_search::native::measure_worker_sound(&sound, sample_rate)
                 .map(WorkerResponse::Measured)

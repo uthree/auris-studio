@@ -484,9 +484,9 @@ impl TimbreMapJob {
         }
     }
 
-    /// Lists the library again and measures what changed, rather than reusing the index a
-    /// previous scan or an agent's search left behind. Plugins installed or updated since are
-    /// found only this way; sounds whose files are unchanged come back from the disk cache.
+    /// Lists the library again and remeasures plugin presets, including opaque program
+    /// slots whose contents can change independently of the plugin binary. Unchanged
+    /// SoundFonts can still reuse measurements from disk.
     pub fn refreshed(self) -> Self {
         Self {
             refresh: true,

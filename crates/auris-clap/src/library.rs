@@ -72,7 +72,16 @@ impl ClapLibrary {
     /// fixed safety limits. Reaching one leaves the usable prefix in the result and adds a
     /// truncation diagnostic instead of allowing a provider to grow process memory without bound.
     pub fn presets(&self) -> crate::PresetDiscovery {
-        crate::presets::discover(&self.entry)
+        self.presets_filtered(|_| true)
+    }
+    /// Visits file locations immediately before the native metadata callback
+    /// and passes `None` when the callback has returned.
+    /// Returning false skips a file that crashed an earlier isolated scan.
+    pub fn presets_filtered(
+        &self,
+        visit: impl FnMut(Option<&str>) -> bool,
+    ) -> crate::PresetDiscovery {
+        crate::presets::discover(&self.entry, visit)
     }
     /// Loads a `.clap` file.
     ///
