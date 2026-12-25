@@ -900,6 +900,41 @@ fn vowel_contrasts(features: &[f64]) -> [f64; 21] {
     out
 }
 
+// Separate vowel articulation from delivery without relying on speaker names
+// or assuming that every multi-speaker file represents a single singer.
+fn append_voice_profile(row: &mut Vec<f64>) {
+    use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+    let mut shape = [[0.; 11]; 5];
+    let mut delivery = [[0.; 3]; PROBE_PITCHES.len()];
+    let pitches = row
+        .as_chunks::<{ PROBE_SYLLABLES.len() * FEATURES_PER_NOTE }>()
+        .0;
+    for (pitch, style) in pitches.iter().zip(&mut delivery) {
+        for (note, vowel) in pitch
+            .as_chunks::<FEATURES_PER_NOTE>()
+            .0
+            .iter()
+            .zip(&mut shape)
+        {
+            // Skip the first cepstral coefficient, which mostly tracks tilt.
+            for (mean, value) in vowel.iter_mut().zip(&note[1..12]) {
+                *mean += value / PROBE_PITCHES.len() as f64;
+            }
+            // Tilt, log centroid and aperiodicity at this pitch.
+            for (mean, value) in style.iter_mut().zip(&note[12..15]) {
+                *mean += value / 5.;
+            }
+        }
+    }
+    // A change in vocal effort can colour every vowel alike. The differences
+    // between vowels survive that shift. The original notes retain absolute shape.
+    let common: [f64; 11] = std::array::from_fn(|k| shape.iter().map(|v| v[k]).sum::<f64>() / 5.);
+    for vowel in shape {
+        row.extend(vowel.iter().zip(common).map(|(x, mean)| x - mean));
+    }
+    row.extend(delivery.into_iter().flatten());
+}
+
 fn voice_groups(
     points: &[VoicePoint],
     width: usize,
@@ -929,8 +964,20 @@ fn voice_groups(
         }
         for (row, p) in rows.iter_mut().zip(points) {
             let contrasts = vowel_contrasts(row);
+            append_voice_profile(row);
             row.push(p.entry.descriptors.tract_scale.max(0.01).ln());
             row.extend(contrasts);
+        }
+        // Weight each family as a whole, independent of the number of coordinates.
+        // Delivery is already represented per note, so the pooled readings
+        // should only break close ties, not override a distinctive style.
+        // Ease in the extra standardized coordinates while the library is
+        // too small to estimate their spread reliably.
+        let support = (rows.len() as f64 / 24.).min(1.);
+        weights.extend([(support * 0.03 / 55., 0.5); 55]);
+        let delivery = support * 0.01 / (3 * PROBE_PITCHES.len()) as f64;
+        for _ in PROBE_PITCHES {
+            weights.extend([(delivery, 2.), (delivery, 0.08), (delivery, 0.04)]);
         }
         // The template fit is a single estimate shared by all notes. Across repeated
         // VOICEVOX renders its variation relative to speaker spread was about ten
@@ -1059,6 +1106,68 @@ mod tests {
         assert!(control.is_cancelled());
         assert_eq!(entries[0].speaker, "A");
         assert!(control.cancel_and_take_measurements().is_empty());
+    }
+
+    #[test]
+    fn a_strong_delivery_can_cross_singer_boundaries() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let mut points = Vec::new();
+        for (i, (name, colour, noise)) in [
+            ("A normal", 0., 0.),
+            ("A soft", 0., 0.02),
+            ("B normal", 1., 0.),
+            ("A whisper", 0., 0.9),
+            ("B whisper", 1., 0.9),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = vec![0.; probe_notes().len() * FEATURES_PER_NOTE];
+            for (j, note) in row
+                .as_chunks_mut::<FEATURES_PER_NOTE>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                note[2] = colour * (j % PROBE_SYLLABLES.len()) as f64;
+                note[14] = noise;
+            }
+            points.push(point(entry(name, i as u32, row, 1.)));
+        }
+        let map = VoiceMap::new(points, Vec::new(), false).unwrap();
+        assert_eq!(map.nearest(0, 1)[0].0, 1);
+        assert_eq!(map.nearest(3, 1)[0].0, 4);
+    }
+
+    #[test]
+    fn voice_profile_separates_shared_colour_from_vowel_shape_and_delivery() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let width = probe_notes().len() * FEATURES_PER_NOTE;
+        let mut row = vec![0.; width];
+        for (i, note) in row
+            .as_chunks_mut::<FEATURES_PER_NOTE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let vowel = i % PROBE_SYLLABLES.len();
+            note[1] = 3.;
+            note[2] = if vowel == 0 { 5. } else { 0. };
+            note[14] = if vowel >= 5 {
+                1.
+            } else if i < PROBE_SYLLABLES.len() {
+                0.25
+            } else {
+                0.
+            };
+        }
+        append_voice_profile(&mut row);
+        let profile = &row[width..];
+        assert_eq!(profile[0], 0.);
+        assert_eq!(profile[1], 4.);
+        assert_eq!(profile[12], -1.);
+        assert!((profile[57] - 0.25).abs() < 1e-9);
+        assert_eq!(profile[60], 0.);
     }
 
     #[test]
