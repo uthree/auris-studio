@@ -94,7 +94,10 @@ pub(crate) fn extract_raw_timbre(
             }
         }
         let total: f64 = power.iter().sum();
-        if total <= measured.peak.powi(2) * 1e-8 {
+        // Parseval for a one-sided FFT and a Hann window (mean square 3/8).
+        // Ignore frames below -60 dB relative to peak before normalizing the spectrum.
+        let scale = n as f64 * n as f64 * 3.0 / 16.0 * audio.channel_count() as f64;
+        if total <= measured.peak.powi(2) * scale * 1e-6 {
             continue;
         }
         let logs: Vec<f64> = filters
@@ -115,7 +118,7 @@ pub(crate) fn extract_raw_timbre(
                 .sum::<f64>()
                 / 32.0f64.sqrt()
         });
-        let time = start as f64 / rate;
+        let time = (start + n / 2) as f64 / rate;
         let region = if time >= release_seconds {
             2
         } else if time < measured.onset_seconds + 0.1 {
@@ -195,6 +198,29 @@ pub fn group_timbres_refined(
     groups.clusters =
         clustering::refine(&groups.standardized, groups.clusters, MAX_TIMBRE_CLUSTERS);
     Ok(groups)
+}
+
+/// Groups coordinates already scaled for acoustic search, preserving their relative weights.
+pub fn group_scaled_timbres(
+    data: Vec<Vec<f64>>,
+    initial: usize,
+) -> Result<TimbreGroups, &'static str> {
+    let width = data.first().map_or(0, Vec::len);
+    if data.len() > MAX_GROUPED_TIMBRES
+        || width > 2048
+        || data
+            .iter()
+            .any(|r| r.len() != width || r.iter().any(|x| !x.is_finite()))
+    {
+        return Err("invalid or excessive timbre matrix");
+    }
+    let rows: Vec<_> = data.iter().map(Vec::as_slice).collect();
+    let labels = kmeans(&rows, initial.clamp(1, 12).min(rows.len()));
+    let clusters = clustering::refine(&data, labels, MAX_TIMBRE_CLUSTERS);
+    Ok(TimbreGroups {
+        standardized: data,
+        clusters,
+    })
 }
 
 /// Centers and scales the full feature space for acoustic nearest-neighbor search.
@@ -333,6 +359,19 @@ mod tests {
             audio.channel_mut(1)[i] = if anti_phase { -value } else { value };
         }
         audio
+    }
+
+    #[test]
+    fn faint_residue_does_not_supply_a_release_spectrum() {
+        let mut audio = tone(0.5, false);
+        for channel in 0..2 {
+            for sample in &mut audio.channel_mut(channel)[8_000..] {
+                *sample *= 0.0001;
+            }
+        }
+        let raw = extract_raw_timbre(&audio, 0.6).unwrap().unwrap();
+        assert!(raw.region_frames[1] > 0);
+        assert_eq!(raw.region_frames[2], 0);
     }
 
     #[test]

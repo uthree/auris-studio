@@ -429,8 +429,10 @@
 //! snapshot of the sound catalog shares immutable SoundFonts with independent background
 //! instruments, measures matched reference notes through [`auris_dsp::timbre`] (in the plugin worker
 //! for anything third-party), and retains a feature-space index.
-//! The desktop places each sound on fixed [`crate::SoundAxes`] and colours it by feature-space
-//! cluster, while similarity queries use the complete standardized features. Only adopting a sound edits a track. Map audition uses independent
+//! The desktop places each sound on fixed [`crate::SoundAxes`]. Cluster colours and sound-to-sound
+//! searches share a distance combining those axes with spectral detail, noise and release.
+//! Recorded queries retain the raw note descriptors for pitch alignment.
+//! Only adopting a sound edits a track. Map audition uses independent
 //! output previews, including in an empty project. [`crate::Session::timbre_preview_job`] renders
 //! an actual note from the same immutable library snapshot on a worker thread, and a plugin's
 //! note in the plugin worker process. The desktop cancels obsolete requests before replacing or closing the preview.

@@ -7,7 +7,7 @@ use crate::{EnvelopeTargets, SoundAxes, TimbreCharacter, TimbreTargets};
 use auris_core::plugin::{NoteEvent, PluginState, PrepareContext, ProcessContext};
 use auris_core::project::PresetRef;
 use auris_core::{AudioBuffer, ParamTarget, PluginRegistry, TrackId};
-use auris_dsp::timbre::{TimbreGroups, group_timbres_refined};
+use auris_dsp::timbre::{TimbreGroups, group_scaled_timbres};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -507,7 +507,7 @@ impl TimbreMapJob {
             return Err(failure("no library sound could be measured"));
         }
         let initial = (index.sounds.len() as f64).sqrt().round() as usize;
-        let groups = group_timbres_refined(&index.rows, initial.clamp(1, 12)).map_err(failure)?;
+        let groups = group_scaled_timbres(index.scaled, initial).map_err(failure)?;
         let summaries = cluster_summaries(&index.sounds, &groups);
         Ok(TimbreMap {
             sounds: index.sounds,

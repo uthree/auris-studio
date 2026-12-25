@@ -4,7 +4,7 @@ use super::{Session, SoundEnvelope, TimbreMapControl, TimbreSound};
 use crate::prelude::*;
 use crate::{EnvelopeTargets, SoundAxes, TimbreCharacter, TimbreTargets};
 use auris_core::plugin::{Instrument, PluginState, PrepareContext};
-use auris_dsp::timbre::standardize_timbres;
+use auris_dsp::timbre::{NOTE_FEATURE_COUNT, TimbreStandardization};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
@@ -1334,6 +1334,8 @@ pub(super) struct MapIndex {
     pub(super) sounds: Vec<TimbreSound>,
     /// Their features as measured.
     pub(super) rows: Vec<Vec<f64>>,
+    /// Coordinates shared with similarity search.
+    pub(super) scaled: Vec<Vec<f64>>,
     pub(super) characters: Vec<TimbreCharacter>,
     pub(super) envelopes: Vec<Option<SoundEnvelope>>,
     /// Sounds that could not be measured, each with why.
@@ -1417,6 +1419,7 @@ impl SoundLibraryJob {
                         worker_sounds: sounds.iter().filter(|s| s.plays_in_worker()).count(),
                         sounds,
                         rows: index.raw_rows.clone(),
+                        scaled: index.rows.clone(),
                         characters: index.characters.clone(),
                         envelopes: index.envelopes.clone(),
                         skipped: index.skipped.clone(),
@@ -2254,7 +2257,8 @@ const MEASUREMENT_FAILURE_CACHE: &str = "sound-measurement-failures";
 /// Bumped whenever the measurement changes, so results measured by another rule are ignored.
 /// 2: a CLAP instrument is reactivated between notes rather than built again.
 /// 3: so is a VST3 instrument's render half.
-const MEASUREMENT_VERSION: u32 = 3;
+/// 4: peak-relative MFCC gating and centered frame times.
+const MEASUREMENT_VERSION: u32 = 4;
 
 /// Lists every installed instrument plugin and its presets through the worker process.
 ///
@@ -2705,6 +2709,7 @@ fn build_index(
                     .features
                     .len()
                     .saturating_mul(2 * std::mem::size_of::<f64>())
+                    .saturating_add(5 * std::mem::size_of::<f64>())
                     .saturating_add(std::mem::size_of::<TimbreCharacter>());
                 if row_bytes.saturating_add(bytes) > ACOUSTIC_INDEX_BYTE_LIMIT {
                     if Some(*index) == reference {
@@ -2743,7 +2748,7 @@ fn build_index(
     }
     Ok(AcousticIndex {
         sounds,
-        rows: standardize_timbres(&raw_rows).map_err(str::to_string)?,
+        rows: acoustic_coordinates(&raw_rows, &characters, &envelopes).map_err(str::to_string)?,
         raw_rows,
         characters,
         envelopes,
@@ -2752,6 +2757,44 @@ fn build_index(
             || index_bytes_limited
             || skipped_truncated,
     })
+}
+
+// Allocate squared distance by descriptor family. Keep half for the displayed axes,
+// leaving room for sounds at the same position to differ in colour and release.
+fn acoustic_coordinates(
+    raw: &[Vec<f64>],
+    characters: &[TimbreCharacter],
+    envelopes: &[Option<SoundEnvelope>],
+) -> Result<Vec<Vec<f64>>, &'static str> {
+    let stats = TimbreStandardization::fit(raw)?;
+    let width = stats.mean.len();
+    let notes = (width / NOTE_FEATURE_COUNT).max(1) as f64;
+    let mut rows = Vec::with_capacity(raw.len());
+    for ((features, character), envelope) in raw.iter().zip(characters).zip(envelopes) {
+        let mut row = Vec::with_capacity(width + 5);
+        for (i, value) in features.iter().enumerate() {
+            // Floors keep a homogeneous library from amplifying tiny measurement differences.
+            // MFCC pairs are mean and spread. Release frames are often absent or truncated.
+            let (weight, floor) = match i % NOTE_FEATURE_COUNT {
+                d @ 0..48 if d.is_multiple_of(2) => (0.16 / 24., 0.5),
+                0..48 => (0.04 / 24., 0.5),
+                48..72 => (0.03 / 24., 0.5),
+                72..90 => (0.15 / 18., 0.03),
+                _ => (0.02 / 3., 0.03),
+            };
+            let z = (value - stats.mean[i]) / stats.sd[i].max(floor);
+            row.push(z.clamp(-3., 3.) * (weight / notes).sqrt());
+        }
+        let axes = SoundAxes::new(*character, envelope.as_ref().map(|e| &e.summary));
+        // A fifth of the fixed range is one typical step on a map axis.
+        row.extend(axes.position().map(|v| v / 0.4 * (0.5_f64 / 3.).sqrt()));
+        row.extend([axes.noise, character.release].map(|v| (v - 0.5) / 0.25 * 0.05_f64.sqrt()));
+        // Preserve the RMS distance convention used by search_instruments.
+        let scale = (row.len() as f64).sqrt();
+        row.iter_mut().for_each(|x| *x *= scale);
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 fn stamp(path: &Path) -> String {
@@ -4038,6 +4081,25 @@ mod tests {
                 .contains("expired")
         );
         assert_eq!(&before, session.project());
+    }
+
+    #[test]
+    fn tiny_spectral_variations_do_not_split_matching_envelopes() {
+        let mut raw = vec![vec![0.; 6 * NOTE_FEATURE_COUNT]; 4];
+        for i in [1, 3] {
+            for note in raw[i].as_chunks_mut::<NOTE_FEATURE_COUNT>().0 {
+                note[..72].fill(0.001);
+            }
+        }
+        let mut characters = [TimbreCharacter::default(); 4];
+        characters[2].attack = 0.9;
+        characters[3].attack = 0.9;
+        let rows = acoustic_coordinates(&raw, &characters, &[None, None, None, None]).unwrap();
+        let groups = auris_dsp::timbre::group_scaled_timbres(rows, 2).unwrap();
+        let labels = groups.clusters;
+        assert_eq!(labels[0], labels[1]);
+        assert_eq!(labels[2], labels[3]);
+        assert_ne!(labels[0], labels[2]);
     }
 
     #[test]
