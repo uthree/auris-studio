@@ -3,7 +3,7 @@
 use super::distance;
 
 pub(super) fn select(rows: &[Vec<f64>], ceiling: usize) -> Vec<usize> {
-    let mut labels = cut(rows, ceiling.min(12), false);
+    let mut labels = cut(rows, ceiling.min(12), Cut::Broad);
     let coarse = labels.iter().max().map_or(0, |x| x + 1);
     let mut next = coarse;
     let mut groups = vec![Vec::new(); coarse];
@@ -68,7 +68,7 @@ fn subdivide(
     limit: usize,
 ) -> usize {
     let subset: Vec<_> = members.iter().map(|&i| rows[i].clone()).collect();
-    let local = cut(&subset, limit, true);
+    let local = cut(&subset, limit, Cut::Local);
     for (&i, &child) in members.iter().zip(&local) {
         if child > 0 {
             labels[i] = next + child - 1;
@@ -77,7 +77,57 @@ fn subdivide(
     local.into_iter().max().unwrap_or(0)
 }
 
-fn cut(rows: &[Vec<f64>], ceiling: usize, local: bool) -> Vec<usize> {
+enum Cut {
+    Broad,
+    Local,
+    Density,
+}
+
+pub(super) fn density_cut(rows: &[Vec<f64>], ceiling: usize) -> Vec<usize> {
+    cut(rows, ceiling, Cut::Density)
+}
+
+// Trace of the row-normalized Gaussian affinity matrix. In a tight family of m
+// voices each diagonal entry is about 1/m, so that family contributes about one.
+// Estimate resolution from the whole library before any greedy Ward merges.
+fn effective_groups(distances: &[f64], n: usize) -> usize {
+    let rank = (n as f64).sqrt().round() as usize;
+    // Prevent duplicate or nearly identical voices from shrinking the bandwidth
+    // to zero and turning small variations within one family into separate groups.
+    let rms = (distances.iter().map(|d| d * d).sum::<f64>() / distances.len() as f64).sqrt();
+    if rms == 0. {
+        return 1;
+    }
+    let mut scratch = Vec::with_capacity(n);
+    let scales: Vec<_> = distances
+        .chunks_exact(n)
+        .map(|row| {
+            scratch.clear();
+            scratch.extend_from_slice(row);
+            scratch.sort_unstable_by(f64::total_cmp);
+            // Smooth the distance to the sqrt(n)-th neighbour across adjacent ranks.
+            let near = &scratch[rank.saturating_sub(1).max(1)..(rank + 2).min(n)];
+            (near.iter().sum::<f64>() / near.len() as f64).max(0.5 * rms)
+        })
+        .collect();
+    let count: f64 = distances
+        .chunks_exact(n)
+        .zip(&scales)
+        .map(|(row, s)| {
+            // At the local radius a neighbour contributes roughly one third.
+            let mass: f64 = row
+                .iter()
+                .zip(&scales)
+                .map(|(d, t)| (-1.1 * (d / s) * (d / t)).exp())
+                .sum();
+            mass.recip()
+        })
+        .sum();
+    (count.round() as usize).max(2)
+}
+
+fn cut(rows: &[Vec<f64>], ceiling: usize, rule: Cut) -> Vec<usize> {
+    let local = matches!(rule, Cut::Local);
     let n = rows.len();
     if n < 2 || ceiling == 1 {
         return vec![0; n];
@@ -93,6 +143,12 @@ fn cut(rows: &[Vec<f64>], ceiling: usize, local: bool) -> Vec<usize> {
             distances[j * n + i] = distances[i * n + j];
         }
     }
+    let density = matches!(rule, Cut::Density);
+    let ceiling = if density {
+        effective_groups(&distances, n).min(ceiling)
+    } else {
+        ceiling
+    };
     let mut sizes = vec![1usize; n];
     let mut active: Vec<_> = (0..n).collect();
     let mut owners = active.clone();
@@ -115,6 +171,9 @@ fn cut(rows: &[Vec<f64>], ceiling: usize, local: bool) -> Vec<usize> {
                 .iter()
                 .map(|i| active.binary_search(i).unwrap())
                 .collect();
+            if density {
+                return labels;
+            }
             let counts: Vec<_> = active.iter().map(|&i| sizes[i]).collect();
             let score = silhouette(&distances, &labels, &counts);
             // Reject weak subdivisions and isolated presets in the second pass.
@@ -189,6 +248,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn density_counts_separated_families_under_small_perturbations() {
+        for families in [2, 4, 7] {
+            for jitter in [0., 0.01, 0.03] {
+                let rows: Vec<_> = (0..families * 12)
+                    .map(|i| {
+                        let mut row = vec![0.; families];
+                        row[i / 12] = 1. + jitter * (i as f64).sin();
+                        row
+                    })
+                    .collect();
+                let labels = density_cut(&rows, 24);
+                for (i, label) in labels.into_iter().enumerate() {
+                    assert_eq!(label, i / 12);
+                }
+                assert_eq!(density_cut(&rows, 2).iter().max(), Some(&1));
+            }
+        }
+    }
+
+    #[test]
+    fn density_keeps_duplicate_points_together() {
+        assert_eq!(density_cut(&vec![vec![1.]; 32], 12), vec![0; 32]);
+        let mut rows = vec![vec![1.]; 30];
+        rows.extend([vec![2.], vec![2.]]);
+        let labels = density_cut(&rows, 12);
+        assert_eq!(labels[30], labels[31]);
+        assert_ne!(labels[0], labels[31]);
+    }
+
+    #[test]
     fn separated_families_determine_the_cut() {
         for families in [3, 5, 8] {
             let rows: Vec<_> = (0..families * 8)
@@ -209,7 +298,7 @@ mod tests {
                 })
             })
             .collect();
-        let coarse = cut(&rows, 12, false);
+        let coarse = cut(&rows, 12, Cut::Broad);
         assert_eq!(coarse.iter().max(), Some(&2));
         for ceiling in [4, 6, 12, 24] {
             let labels = select(&rows, ceiling);

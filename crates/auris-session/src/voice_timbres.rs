@@ -948,7 +948,7 @@ fn voice_groups(
     } else {
         weights.resize(width, (1., 0.01));
     }
-    crate::probe_groups::group(rows, &weights)
+    crate::probe_groups::group_voices(rows, &weights)
 }
 
 fn summarize(standardized: &[Vec<f64>], clusters: &[usize]) -> Vec<VoiceCluster> {

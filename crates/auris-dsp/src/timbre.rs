@@ -355,6 +355,24 @@ pub fn group_scaled_timbres(
     data: Vec<Vec<f64>>,
     ceiling: usize,
 ) -> Result<TimbreGroups, &'static str> {
+    group_scaled_with(data, ceiling, hierarchy::select)
+}
+
+/// Estimates the number of families from local neighbour density, then cuts
+/// one Ward tree. Useful for repeated measurements where small changes can
+/// otherwise trigger an extra level of subdivision. Keeps search coordinates.
+pub fn group_scaled_by_density(
+    data: Vec<Vec<f64>>,
+    ceiling: usize,
+) -> Result<TimbreGroups, &'static str> {
+    group_scaled_with(data, ceiling, hierarchy::density_cut)
+}
+
+fn group_scaled_with(
+    data: Vec<Vec<f64>>,
+    ceiling: usize,
+    select: fn(&[Vec<f64>], usize) -> Vec<usize>,
+) -> Result<TimbreGroups, &'static str> {
     let width = data.first().map_or(0, Vec::len);
     if data.len() > MAX_GROUPED_TIMBRES
         || width > 2048
@@ -364,7 +382,7 @@ pub fn group_scaled_timbres(
     {
         return Err("invalid or excessive timbre matrix");
     }
-    let clusters = hierarchy::select(&data, ceiling.clamp(1, MAX_TIMBRE_CLUSTERS));
+    let clusters = select(&data, ceiling.clamp(1, MAX_TIMBRE_CLUSTERS));
     Ok(TimbreGroups {
         standardized: data,
         clusters,
