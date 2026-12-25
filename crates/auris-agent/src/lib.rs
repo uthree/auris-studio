@@ -10,6 +10,7 @@ mod lyric_repair;
 mod provider_status;
 pub mod tool_calls;
 mod tool_failures;
+pub use backends::codex::launch_cli_paths;
 pub use discovery::{ModelConnection, discover_models_background, list_selected_models};
 pub use provider_status::{
     ProviderStatus, ProviderUpdate, UpdateCommand, check_providers_background,
