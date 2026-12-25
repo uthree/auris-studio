@@ -182,6 +182,20 @@ fn a_cancelled_probe_keeps_nothing() {
 }
 
 #[test]
+fn a_map_can_probe_more_than_one_range_batch() {
+    let path = Path::new("/voices/runaway/dsconfig.yaml");
+    let mut backend = Runaway::new(path);
+    backend.info.n_speakers = 82;
+    let loaded = loaded_voice(VoiceModel::from_backend(backend), None);
+    assert!(matches!(
+        range_job(path, &loaded, None),
+        Err(SessionError::TooManyRangeSpeakers { .. })
+    ));
+    let job = timbre_job(path, &loaded, None, crate::voice_timbres::probe_notes()).unwrap();
+    assert_eq!(job.speakers(), 82);
+}
+
+#[test]
 fn a_probe_names_its_speakers_or_refuses() {
     let path = Path::new("/voices/runaway/dsconfig.yaml");
     let loaded = loaded_voice(VoiceModel::from_backend(Runaway::new(path)), None);

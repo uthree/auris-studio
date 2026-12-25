@@ -166,14 +166,18 @@ pub(crate) fn list_plugin(
     format: crate::PluginFormat,
     path: &Path,
     sample_rate: f64,
+    visit: impl FnMut(Option<&str>) -> bool,
 ) -> Result<PluginListing, String> {
     match format {
-        crate::PluginFormat::Clap => list_clap(path),
+        crate::PluginFormat::Clap => list_clap(path, visit),
         crate::PluginFormat::Vst3 => list_vst3(path, sample_rate),
     }
 }
 
-fn list_clap(path: &Path) -> Result<PluginListing, String> {
+fn list_clap(
+    path: &Path,
+    visit: impl FnMut(Option<&str>) -> bool,
+) -> Result<PluginListing, String> {
     // SAFETY: this is the isolated worker process; a malformed plugin ends it, not the caller.
     let library = unsafe { auris_clap::ClapLibrary::load(path) }.map_err(|e| e.to_string())?;
     let mut listing = PluginListing::default();
@@ -182,7 +186,7 @@ fn list_clap(path: &Path) -> Result<PluginListing, String> {
     if plugins.is_empty() {
         return Ok(listing);
     }
-    let metadata = library.presets();
+    let metadata = library.presets_filtered(visit);
     for error in metadata.errors {
         listing.error(error);
     }
@@ -795,7 +799,7 @@ mod tests {
     fn compare_reuse(format: crate::PluginFormat, path: &str, sample: usize) {
         let rate = 48_000.;
         let prepare = PrepareContext::new(rate, BLOCK, 2);
-        let listing = list_plugin(format, Path::new(path), rate).unwrap();
+        let listing = list_plugin(format, Path::new(path), rate, |_| true).unwrap();
         let control = TimbreMapControl::default();
         let first = &listing.sounds[0].sound;
         let started = Instant::now();

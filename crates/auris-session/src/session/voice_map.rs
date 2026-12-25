@@ -98,7 +98,7 @@ impl Session {
         let voices = entries
             .into_iter()
             .map(|(name, path)| VoiceMapSource {
-                load: access.load(self, &path),
+                load: access.load(self, &path).for_map(),
                 name,
                 path,
             })

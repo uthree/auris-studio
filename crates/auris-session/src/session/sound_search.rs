@@ -4,7 +4,7 @@ use super::{Session, SoundEnvelope, TimbreMapControl, TimbreSound};
 use crate::prelude::*;
 use crate::{EnvelopeTargets, SoundAxes, TimbreCharacter, TimbreTargets};
 use auris_core::plugin::{Instrument, PluginState, PrepareContext};
-use auris_dsp::timbre::standardize_timbres;
+use auris_dsp::timbre::{NOTE_FEATURE_COUNT, TimbreStandardization};
 use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::collections::{HashSet, VecDeque};
@@ -315,6 +315,7 @@ struct Catalog {
     native_status: Option<NativePluginStatus>,
     /// The user library file's metadata when it was read; a change rebuilds the catalog.
     user_sounds_stamp: Option<String>,
+    program_banks: Vec<(PathBuf, String, Option<String>)>,
     sample_rate: f64,
     registry: Arc<PluginRegistry>,
     font_paths: Vec<(SoundFontId, PathBuf)>,
@@ -369,6 +370,7 @@ impl NativePluginStatus {
 /// Native plugin sounds listed for one catalog, with what the listing found out on the way.
 #[derive(Clone, Debug, Default)]
 struct NativeCatalog {
+    program_banks: Vec<(PathBuf, String, Option<String>)>,
     sounds: Vec<Sound>,
     diagnostics: Vec<String>,
     inventory: Vec<serde_json::Value>,
@@ -1334,6 +1336,8 @@ pub(super) struct MapIndex {
     pub(super) sounds: Vec<TimbreSound>,
     /// Their features as measured.
     pub(super) rows: Vec<Vec<f64>>,
+    /// Coordinates shared with similarity search.
+    pub(super) scaled: Vec<Vec<f64>>,
     pub(super) characters: Vec<TimbreCharacter>,
     pub(super) envelopes: Vec<Option<SoundEnvelope>>,
     /// Sounds that could not be measured, each with why.
@@ -1360,8 +1364,8 @@ impl SoundLibraryJob {
     /// Builds or reuses the catalog and its acoustic index, waiting for the measurement, and
     /// reports progress through `control`. Cancelling `control` stops the measuring run.
     ///
-    /// `refresh` lists every plugin file again and measures afresh what changed — what a person
-    /// asking to rescan wants — instead of reusing a finished index.
+    /// `refresh` lists plugins again and invalidates cached plugin measurements,
+    /// including failures and programs whose contents live outside the plugin file.
     pub(super) fn map_index(
         self,
         control: &TimbreMapControl,
@@ -1417,6 +1421,7 @@ impl SoundLibraryJob {
                         worker_sounds: sounds.iter().filter(|s| s.plays_in_worker()).count(),
                         sounds,
                         rows: index.raw_rows.clone(),
+                        scaled: index.rows.clone(),
                         characters: index.characters.clone(),
                         envelopes: index.envelopes.clone(),
                         skipped: index.skipped.clone(),
@@ -1429,16 +1434,14 @@ impl SoundLibraryJob {
                     return Err("cancelled".into());
                 }
                 if !state.started {
-                    // Only what the index will measure: in-process sounds go first.
-                    let (here, worker) = catalog.sounds.iter().filter(|s| measurable(s)).fold(
-                        (0usize, 0usize),
-                        |(here, worker), sound| match worker_sound(&sound.source) {
-                            Some(_) => (here, worker + 1),
-                            None => (here + 1, worker),
-                        },
+                    let candidates =
+                        measurement_candidates(&catalog.sounds, None, ACOUSTIC_SOUND_LIMIT);
+                    control.set_worker_sounds(
+                        candidates
+                            .iter()
+                            .filter(|&&i| worker_sound(&catalog.sounds[i].source).is_some())
+                            .count(),
                     );
-                    control
-                        .set_worker_sounds(worker.min(ACOUSTIC_SOUND_LIMIT.saturating_sub(here)));
                     match start_index(&catalog, &mut state, None) {
                         Ok(()) => {}
                         // Four indexes are already measuring; wait for a slot like a queue.
@@ -1901,13 +1904,22 @@ impl SoundLibraryJob {
     ) -> Result<Arc<Catalog>, String> {
         let cache = CATALOGS.get_or_init(Default::default);
         // A sound saved, renamed or removed since the cached catalog was built makes it stale.
+        // Snapshot paths under the lock, but never enumerate bank files under it.
         let refresh = refresh || {
             let current = self.user_sounds.as_deref().map(stamp);
-            cache
+            let cached = cache
                 .lock()
                 .map_err(|_| "Sound catalog lock failed")?
                 .iter()
-                .any(|catalog| catalog.key == self.key && catalog.user_sounds_stamp != current)
+                .find(|catalog| catalog.key == self.key)
+                .cloned();
+            cached.is_some_and(|catalog| {
+                catalog.user_sounds_stamp != current
+                    || catalog
+                        .program_banks
+                        .iter()
+                        .any(|(path, id, old)| program_bank(path, id).map(|(_, s)| s) != *old)
+            })
         };
         if !refresh {
             let mut entries = cache.lock().map_err(|_| "Sound catalog lock failed")?;
@@ -2008,6 +2020,7 @@ impl SoundLibraryJob {
                 ),
             }
         }
+        let mut program_banks = Vec::new();
         let mut native_status = None;
         if self.scan_plugins {
             let native = match &self.native_snapshot {
@@ -2020,6 +2033,7 @@ impl SoundLibraryJob {
             for entry in native.inventory {
                 record_inventory(&mut inventory, entry);
             }
+            program_banks = native.program_banks;
             stamps.extend(native.stamps);
             for sound in native.sounds {
                 if !budget.push_sound(&mut sounds, sound) {
@@ -2063,6 +2077,7 @@ impl SoundLibraryJob {
             control: TimbreMapControl::default(),
             native_status,
             user_sounds_stamp,
+            program_banks,
             sample_rate: self.sample_rate,
             registry: Arc::clone(&self.registry),
             font_paths: self.font_paths.clone(),
@@ -2163,8 +2178,36 @@ fn measurable(sound: &Sound) -> bool {
     }
 }
 
-/// The order an index measures in: the application's own sounds, then SoundFont presets, then
-/// plugins — so a plugin with thousands of presets fills the index last, not first.
+/// Share slots across libraries, recycling unused shares from smaller banks.
+fn measurement_candidates(sounds: &[Sound], reference: Option<usize>, limit: usize) -> Vec<usize> {
+    let mut banks = std::collections::BTreeMap::new();
+    let mut selected: Vec<_> = reference.into_iter().take(limit).collect();
+    let pinned = selected.len();
+    for (i, sound) in sounds.iter().enumerate() {
+        if Some(i) == reference || !measurable(sound) {
+            continue;
+        }
+        let rank = measuring_rank(sound);
+        let library = if rank < 2 { "" } else { sound.library.as_str() };
+        banks
+            .entry((rank, library))
+            .or_insert_with(Vec::new)
+            .push(i);
+    }
+    let mut remaining = limit - pinned;
+    let mut banks: Vec<_> = banks.into_values().collect();
+    banks.sort_by_key(Vec::len);
+    for (i, bank) in banks.iter().enumerate() {
+        let count = bank.len().min(remaining.div_ceil(banks.len() - i));
+        // Sample stratum midpoints across the entire alphabetical range.
+        selected.extend((0..count).map(|j| bank[(2 * j + 1) * bank.len() / (2 * count)]));
+        remaining -= count;
+    }
+    selected[pinned..].sort_unstable_by_key(|&i| (measuring_rank(&sounds[i]), i));
+    selected
+}
+
+/// Measure in-process sounds before isolated workers.
 fn measuring_rank(sound: &Sound) -> u8 {
     match &sound.source {
         Source::Builtin(_) | Source::BuiltinChoice { .. } => 0,
@@ -2237,6 +2280,13 @@ fn patch_stamp(patch: &crate::SoundPreset) -> String {
 fn selection_stamp(source: &Source) -> String {
     match source {
         Source::Clap { file, preset, .. } => clap_selection_stamp(file, preset.as_ref()),
+        Source::Vst3 { file, preset, id } if is_slot_plugin(id) => {
+            let mut value = vst3_selection_stamp(file, preset.as_ref());
+            if let Some((_, bank)) = program_bank(file, id) {
+                value.push_str(&bank);
+            }
+            value
+        }
         Source::Vst3 { file, preset, .. } => vst3_selection_stamp(file, preset.as_ref()),
         Source::Patch { sound, .. } => patch_stamp(sound),
         Source::Builtin(_) | Source::BuiltinChoice { .. } | Source::Font(_) => String::new(),
@@ -2246,7 +2296,7 @@ fn selection_stamp(source: &Source) -> String {
 /// The disk cache kind holding plugin listings.
 const LISTING_CACHE: &str = "sound-plugins";
 /// Bumped whenever a listing would come out differently from the same plugin file.
-const LISTING_VERSION: u32 = 1;
+const LISTING_VERSION: u32 = 2;
 /// The disk cache kind holding measured sounds.
 const MEASUREMENT_CACHE: &str = "sound-measurements";
 /// The disk cache kind holding why a sound could not be measured in the worker process.
@@ -2254,7 +2304,10 @@ const MEASUREMENT_FAILURE_CACHE: &str = "sound-measurement-failures";
 /// Bumped whenever the measurement changes, so results measured by another rule are ignored.
 /// 2: a CLAP instrument is reactivated between notes rather than built again.
 /// 3: so is a VST3 instrument's render half.
-const MEASUREMENT_VERSION: u32 = 3;
+/// 4: peak-relative MFCC gating and centered frame times.
+/// 5: partial roughness, peak motion and attack texture.
+/// 6: held periodicity and active frame ratio.
+const MEASUREMENT_VERSION: u32 = 6;
 
 /// Lists every installed instrument plugin and its presets through the worker process.
 ///
@@ -2378,8 +2431,30 @@ fn native_catalog(
         }
         let before = catalog.sounds.len();
         let mut found = Vec::new();
+        let bank = listing
+            .vst3_classes
+            .iter()
+            .find(|(id, _)| is_slot_plugin(id))
+            .and_then(|(id, _)| {
+                let bank = program_bank(&path, id);
+                catalog.program_banks.push((
+                    path.clone(),
+                    id.clone(),
+                    bank.as_ref().map(|(_, s)| s.clone()),
+                ));
+                bank
+            });
+        if let Some((_, stamp)) = &bank {
+            catalog.stamps.push(stamp.clone());
+        }
         for listed in listing.sounds {
-            found.push(listed_sound(listed));
+            if let Some((count, _)) = &bank
+                && unassigned(&listed, *count)
+            {
+                continue;
+            }
+            let sound = listed_sound(listed, bank.as_ref().map(|(_, s)| s.as_str()));
+            found.push(sound);
         }
         for (class, library) in &listing.vst3_classes {
             for (preset_path, _) in preset_files
@@ -2387,7 +2462,12 @@ fn native_catalog(
                 .filter(|(_, preset_class)| preset_class.eq_ignore_ascii_case(class))
             {
                 let preset = auris_vst3::Vst3Preset::File(preset_path.clone());
-                let stamp = vst3_selection_stamp(&path, Some(&preset));
+                let mut stamp = vst3_selection_stamp(&path, Some(&preset));
+                if is_slot_plugin(class)
+                    && let Some((_, fingerprint)) = &bank
+                {
+                    stamp.push_str(fingerprint);
+                }
                 found.push(Sound::stamped(
                     preset_path
                         .file_stem()
@@ -2406,6 +2486,14 @@ fn native_catalog(
             }
         }
         for sound in found {
+            if refresh
+                && matches!(&sound.source, Source::Vst3 { .. } | Source::Clap { .. })
+                && let Some(key) = measurement_key(&sound.source, &sound.stamp, &[])
+            {
+                for kind in [MEASUREMENT_CACHE, MEASUREMENT_FAILURE_CACHE] {
+                    super::disk_cache::invalidate(kind, &key);
+                }
+            }
             if catalog.sounds.len() < CATALOG_SOUND_LIMIT {
                 catalog.sounds.push(sound);
             } else {
@@ -2426,8 +2514,92 @@ fn native_catalog(
     Ok(catalog)
 }
 
+// OB-Xf publishes MIDI slots even when no patches are assigned. Its VST3
+// controller keeps the same program names and indices when the bank changes.
+const OBXF_ID: &str = "ABCDEF019182FAEB535354784F425846";
+
+const SURGE_ID: &str = "ABCDEF019182FAEB566D624153675854";
+
+fn is_slot_plugin(id: &str) -> bool {
+    matches!(id, OBXF_ID | SURGE_ID)
+}
+
+fn program_bank(file: &Path, id: &str) -> Option<(usize, String)> {
+    if id == SURGE_ID {
+        // Only infer slots when the user bank can be located unambiguously.
+        for root in [dirs::data_local_dir(), dirs::data_dir(), dirs::config_dir()]
+            .into_iter()
+            .flatten()
+        {
+            if root
+                .join("Surge Synth Team/Surge XT/surgeUserDirectoryLocation.xml")
+                .exists()
+            {
+                return None;
+            }
+        }
+        let root = file
+            .ancestors()
+            .take(5)
+            .map(|p| p.join("SurgeXTUserData"))
+            .find(|p| p.is_dir())
+            .or_else(|| dirs::document_dir().map(|p| p.join("Surge Synth Team/Surge XT")))?;
+        let folder = root.join("Patches/MIDI Programs");
+        return folder.is_dir().then(|| bank_snapshot(&folder)).flatten();
+    }
+    let root = std::env::var_os("OBXF_DOCUMENT_FOLDER")
+        .map(PathBuf::from)
+        .or_else(dirs::document_dir)?;
+    bank_snapshot(&root.join("Surge Synth Team/OB-Xf/Patches/MIDI Programs"))
+}
+
+fn bank_snapshot(root: &Path) -> Option<(usize, String)> {
+    let mut entries = Vec::new();
+    match std::fs::read_dir(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+        Ok(files) => {
+            for file in files {
+                let path = file.ok()?.path();
+                if path.is_dir() {
+                    return None;
+                }
+                if path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("fxp"))
+                {
+                    entries.push(stamp(&path));
+                    if entries.len() > 1024 {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    entries.sort();
+    Some((
+        entries.len(),
+        hex::encode(Sha256::digest(entries.join("|"))),
+    ))
+}
+
+fn unassigned(listed: &native::ListedSound, count: usize) -> bool {
+    let native::WorkerSound::Vst3 {
+        id,
+        preset: Some(native::Vst3PresetWire::Program { index, .. }),
+        ..
+    } = &listed.sound
+    else {
+        return false;
+    };
+    is_slot_plugin(id)
+        && (0..128).contains(index)
+        && *index as usize >= count
+        && listed.name == format!("Program {index}")
+}
+
 /// A worker's listing entry as a catalog sound, stamped with its files as they are now.
-fn listed_sound(listed: native::ListedSound) -> Sound {
+fn listed_sound(listed: native::ListedSound, bank: Option<&str>) -> Sound {
     let source = match listed.sound {
         native::WorkerSound::Clap { file, id, preset } => Source::Clap {
             file,
@@ -2444,7 +2616,12 @@ fn listed_sound(listed: native::ListedSound) -> Sound {
             sound: Arc::new(patch),
         },
     };
-    let stamp = selection_stamp(&source);
+    let stamp = match &source {
+        Source::Vst3 { file, id, preset } if is_slot_plugin(id) => {
+            vst3_selection_stamp(file, preset.as_ref()) + bank.unwrap_or_default()
+        }
+        _ => selection_stamp(&source),
+    };
     Sound::stamped(listed.name, listed.library, listed.tags, source, stamp)
 }
 
@@ -2625,15 +2802,7 @@ fn build_index(
         .iter()
         .filter(|sound| measurable(sound))
         .count();
-    let mut ordered: Vec<usize> = (0..catalog.sounds.len())
-        .filter(|index| Some(*index) != reference && measurable(&catalog.sounds[*index]))
-        .collect();
-    ordered.sort_by_key(|index| measuring_rank(&catalog.sounds[*index]));
-    let candidates: Vec<usize> = reference
-        .into_iter()
-        .chain(ordered)
-        .take(ACOUSTIC_SOUND_LIMIT)
-        .collect();
+    let candidates = measurement_candidates(&catalog.sounds, reference, ACOUSTIC_SOUND_LIMIT);
     catalog
         .measuring_total
         .store(candidates.len(), Ordering::Relaxed);
@@ -2705,6 +2874,10 @@ fn build_index(
                     .features
                     .len()
                     .saturating_mul(2 * std::mem::size_of::<f64>())
+                    .saturating_add(
+                        (5 + measured.features.len() / NOTE_FEATURE_COUNT * 24)
+                            * std::mem::size_of::<f64>(),
+                    )
                     .saturating_add(std::mem::size_of::<TimbreCharacter>());
                 if row_bytes.saturating_add(bytes) > ACOUSTIC_INDEX_BYTE_LIMIT {
                     if Some(*index) == reference {
@@ -2743,7 +2916,7 @@ fn build_index(
     }
     Ok(AcousticIndex {
         sounds,
-        rows: standardize_timbres(&raw_rows).map_err(str::to_string)?,
+        rows: acoustic_coordinates(&raw_rows, &characters, &envelopes).map_err(str::to_string)?,
         raw_rows,
         characters,
         envelopes,
@@ -2752,6 +2925,67 @@ fn build_index(
             || index_bytes_limited
             || skipped_truncated,
     })
+}
+
+// Compare spectral evolution separately from the average overtone envelope.
+// A missing region has no observable transition to or from it.
+fn spectral_changes(note: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    note[..72].windows(48).step_by(24).flat_map(|pair| {
+        let present = pair[..24].iter().any(|v| *v != 0.) && pair[24..].iter().any(|v| *v != 0.);
+        (0..24).step_by(2).map(move |k| {
+            if present {
+                ((pair[k + 24] - pair[k]) / 4.).clamp(-3., 3.)
+            } else {
+                0.
+            }
+        })
+    })
+}
+
+// Allocate squared distance by descriptor family across matched notes.
+fn acoustic_coordinates(
+    raw: &[Vec<f64>],
+    characters: &[TimbreCharacter],
+    envelopes: &[Option<SoundEnvelope>],
+) -> Result<Vec<Vec<f64>>, &'static str> {
+    let stats = TimbreStandardization::fit(raw)?;
+    let width = stats.mean.len();
+    let notes = (width / NOTE_FEATURE_COUNT).max(1) as f64;
+    let mut rows = Vec::with_capacity(raw.len());
+    for ((features, character), envelope) in raw.iter().zip(characters).zip(envelopes) {
+        let mut row = Vec::with_capacity(width + 5 + width / NOTE_FEATURE_COUNT * 24);
+        for (i, value) in features.iter().enumerate() {
+            // Floors keep a homogeneous library from amplifying tiny measurement differences.
+            // MFCC pairs are mean and spread. Release frames are often absent or truncated.
+            let (weight, floor) = match i % NOTE_FEATURE_COUNT {
+                d @ 0..48 if d.is_multiple_of(2) => (0.32 / 24., 0.5),
+                0..48 => (0.12 / 24., 0.5),
+                48..72 => (0.06 / 24., 0.5),
+                76 | 82 | 88 => (0.06 / 3., 0.003),
+                72..90 => (0.12 / 15., 0.03),
+                90..93 => (0.02 / 3., 0.03),
+                // Motion can also be a change of dominant harmonic.
+                93 => (0.03, 0.08),
+                94 => (0.01, 0.12),
+                95..97 => (0.02, 0.08),
+                _ => continue, // Routing metadata, excluded from acoustic distance.
+            };
+            let z = (value - stats.mean[i]) / stats.sd[i].max(floor);
+            row.push(z.clamp(-3., 3.) * (weight / notes).sqrt());
+        }
+        for note in features.as_chunks::<NOTE_FEATURE_COUNT>().0 {
+            row.extend(spectral_changes(note).map(|x| x * (0.1 / (24. * notes)).sqrt()));
+        }
+        let axes = SoundAxes::new(*character, envelope.as_ref().map(|e| &e.summary));
+        // A fifth of the fixed range is one typical step on a map axis.
+        row.extend(axes.position().map(|v| v / 0.4 * (0.15_f64 / 3.).sqrt()));
+        row.extend([axes.noise, character.release].map(|v| (v - 0.5) / 0.25 * 0.025_f64.sqrt()));
+        // Preserve the RMS distance convention used by search_instruments.
+        let scale = (row.len() as f64).sqrt();
+        row.iter_mut().for_each(|x| *x *= scale);
+        rows.push(row);
+    }
+    Ok(rows)
 }
 
 fn stamp(path: &Path) -> String {
@@ -2926,6 +3160,7 @@ mod tests {
     fn listed_plugin_job(session: &Session) -> SoundLibraryJob {
         let mut job = session.sound_library_job(&[]);
         job.native_snapshot = Some(NativeCatalog {
+            program_banks: Vec::new(),
             sounds: vec![Sound::stamped(
                 "Quarantine Synth (default)".into(),
                 "Example Vendor / Quarantine Synth".into(),
@@ -3573,6 +3808,7 @@ mod tests {
             control: TimbreMapControl::default(),
             native_status: None,
             user_sounds_stamp: None,
+            program_banks: Vec::new(),
             sample_rate: 48_000.,
             registry: crate::default_registry(auris_sampler::SoundFontBank::shared()),
             font_paths: Vec::new(),
@@ -3720,6 +3956,44 @@ mod tests {
     }
 
     #[test]
+    fn measurement_budget_spans_banks_and_preserves_the_reference() {
+        let sounds: Vec<_> = (0..22)
+            .map(|i| {
+                let library = if i < 12 {
+                    "A"
+                } else if i < 21 {
+                    "B"
+                } else {
+                    "C"
+                };
+                Sound::stamped(
+                    i.to_string(),
+                    library.into(),
+                    String::new(),
+                    Source::Clap {
+                        file: "test.clap".into(),
+                        id: library.into(),
+                        preset: None,
+                    },
+                    "test".into(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            measurement_candidates(&sounds, None, 7),
+            [2, 6, 10, 13, 16, 19, 21]
+        );
+        let pinned = measurement_candidates(&sounds, Some(0), 8);
+        assert_eq!(pinned[0], 0);
+        assert_eq!(pinned.len(), 8);
+        assert!(pinned[1..].iter().all(|&i| i != 0));
+        assert_eq!(
+            measurement_candidates(&sounds, None, 22),
+            (0..22).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn bounded_acoustic_index_resets_for_a_reference_outside_its_snapshot() {
         let _serial = serial_test();
         let mut state = IndexState {
@@ -3813,6 +4087,37 @@ mod tests {
         ));
         assert_eq!(unique_sounds.len(), 2);
         assert!(!deduplicating.sounds_truncated);
+    }
+
+    #[test]
+    fn bank_changes_invalidate_measurements_and_only_hide_unassigned_obxf_slots() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("01.fxp");
+        let mut item = native::ListedSound {
+            name: "Program 0".into(),
+            library: "Test".into(),
+            tags: String::new(),
+            sound: native::WorkerSound::Vst3 {
+                file: root.path().join("instrument.vst3"),
+                id: OBXF_ID.into(),
+                preset: Some(native::Vst3PresetWire::Program { unit: 0, index: 0 }),
+            },
+        };
+        let (empty, _) = bank_snapshot(root.path()).unwrap();
+        assert!(unassigned(&item, empty));
+        std::fs::write(&path, b"first").unwrap();
+        let (count, first) = bank_snapshot(root.path()).unwrap();
+        assert!(!unassigned(&item, count));
+        let key = |stamp: &str| {
+            let sound = listed_sound(item.clone(), Some(stamp));
+            measurement_key(&sound.source, &sound.stamp, &[]).unwrap()
+        };
+        std::fs::write(&path, b"replacement").unwrap();
+        assert_ne!(key(&first), key(&bank_snapshot(root.path()).unwrap().1));
+        if let native::WorkerSound::Vst3 { id, .. } = &mut item.sound {
+            *id = "other".into();
+        }
+        assert!(!unassigned(&item, 0));
     }
 
     #[test]
@@ -4038,6 +4343,38 @@ mod tests {
                 .contains("expired")
         );
         assert_eq!(&before, session.project());
+    }
+
+    #[test]
+    fn spectral_motion_preserves_direction_and_ignores_missing_release() {
+        let mut note = [0.; NOTE_FEATURE_COUNT];
+        note[0] = 2.;
+        note[24] = 6.;
+        let changes: Vec<_> = spectral_changes(&note).collect();
+        assert_eq!(changes.len(), 24);
+        assert_eq!(changes[0], 1.);
+        assert_eq!(changes[12], 0.);
+        note.swap(0, 24);
+        assert_eq!(spectral_changes(&note).next(), Some(-1.));
+    }
+
+    #[test]
+    fn tiny_spectral_variations_do_not_split_matching_envelopes() {
+        let mut raw = vec![vec![0.; 6 * NOTE_FEATURE_COUNT]; 4];
+        for i in [1, 3] {
+            for note in raw[i].as_chunks_mut::<NOTE_FEATURE_COUNT>().0 {
+                note[..72].fill(0.001);
+            }
+        }
+        let mut characters = [TimbreCharacter::default(); 4];
+        characters[2].attack = 0.9;
+        characters[3].attack = 0.9;
+        let rows = acoustic_coordinates(&raw, &characters, &[None, None, None, None]).unwrap();
+        let groups = auris_dsp::timbre::group_scaled_timbres(rows, 2).unwrap();
+        let labels = groups.clusters;
+        assert_eq!(labels[0], labels[1]);
+        assert_eq!(labels[2], labels[3]);
+        assert_ne!(labels[0], labels[2]);
     }
 
     #[test]

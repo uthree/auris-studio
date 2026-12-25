@@ -171,7 +171,7 @@ impl VoiceTimbreJob {
     /// One synthesis per speaker, of about seventeen seconds of audio.
     pub fn sing(self, cancelled: &AtomicBool) -> Result<Option<Vec<VoiceProbe>>, SessionError> {
         let mut probes = Vec::with_capacity(self.speakers.len());
-        let finished = self.sing_each(cancelled, |probe| {
+        let finished = self.sing_each(cancelled, |_, probe| {
             probes.push(probe?);
             Ok(())
         })?;
@@ -184,7 +184,7 @@ impl VoiceTimbreJob {
     pub(crate) fn sing_each(
         self,
         cancelled: &AtomicBool,
-        mut each: impl FnMut(Result<VoiceProbe, SessionError>) -> Result<(), SessionError>,
+        mut each: impl FnMut(&str, Result<VoiceProbe, SessionError>) -> Result<(), SessionError>,
     ) -> Result<bool, SessionError> {
         let tempo = TempoMap::default();
         let tuning = auris_core::Tuning::default();
@@ -226,6 +226,7 @@ impl VoiceTimbreJob {
                 return Ok(false);
             }
             each(
+                speaker,
                 render
                     .map(|render| VoiceProbe {
                         speaker_index: *speaker_index,
@@ -253,7 +254,7 @@ pub struct VoiceTimbreEntry {
     pub speaker: String,
     /// The speaker's position in that list.
     pub speaker_index: u32,
-    /// The entry file's size and modification time when it was measured.
+    /// File stamp, plus live VOICEVOX version and query/decode IDs when available.
     pub file_stamp: String,
     /// A digest of the synthesis identity the probe was sung on.
     pub identity: String,
@@ -344,12 +345,19 @@ pub struct VoiceMapControl {
     completed: AtomicUsize,
     total: AtomicUsize,
     singing: AtomicUsize,
+    checkpoint: Mutex<Vec<VoiceTimbreEntry>>,
 }
 
 impl VoiceMapControl {
     /// Asks the worker to stop at its next speaker.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    /// Stops the scan and takes completed measurements for reuse on the next scan.
+    pub fn cancel_and_take_measurements(&self) -> Vec<VoiceTimbreEntry> {
+        self.cancel();
+        std::mem::take(&mut *self.checkpoint.lock().unwrap())
     }
 
     /// Whether [`Self::cancel`] was called.
@@ -518,7 +526,7 @@ impl VoiceMapJob {
         control: &VoiceMapControl,
     ) -> Result<VoiceMapResult, SessionError> {
         let mut points = Vec::new();
-        let mut measured = Vec::new();
+        control.checkpoint.lock().unwrap().clear();
         let mut loaded = Vec::new();
         let mut failures = Vec::new();
         let mut limited = false;
@@ -549,11 +557,18 @@ impl VoiceMapJob {
             };
             let is_voicevox = crate::library::voice_source_kind(&source.path)
                 == Some(crate::VoiceSourceKind::Voicevox);
-            let kept: Vec<_> = self
+            let mut kept: Vec<_> = self
                 .book
                 .for_voice(&source.path)
                 .into_iter()
-                .filter(|entry| entry.file_stamp == stamp)
+                .filter(|entry| {
+                    entry.file_stamp == stamp
+                        || (is_voicevox
+                            && entry
+                                .file_stamp
+                                .strip_prefix(&stamp)
+                                .is_some_and(|tail| tail.starts_with('|')))
+                })
                 .cloned()
                 .collect();
             if !self.refresh && !kept.is_empty() && !is_voicevox {
@@ -576,13 +591,40 @@ impl VoiceMapJob {
                     continue;
                 }
             };
-            let mut job = match result.timbre_job(None, probe_notes()) {
+            let start = points.len();
+            let remaining = MAX_MAPPED_VOICES - start;
+            let selection = result.map_selection(remaining);
+            limited |= selection.is_some();
+            let mut job = match result.timbre_job(selection.as_deref(), probe_notes()) {
                 Ok(job) => job,
                 Err(error) => {
                     failures.push(fail(error.to_string()));
                     continue;
                 }
             };
+
+            let mut stamps = std::collections::HashMap::new();
+            if let Some(version) = result.catalog_version() {
+                let model = result.model();
+                let model = model
+                    .lock()
+                    .map_err(|_| auris_singer::SingError::Cancelled)?;
+                for (index, name) in &job.speakers {
+                    if let Some((query, decode)) = model.voicevox_style_ids(*index) {
+                        stamps.insert(
+                            name.clone(),
+                            (*index, format!("{stamp}|{version}:{query}:{decode}")),
+                        );
+                    }
+                }
+                kept.retain_mut(|entry| {
+                    let Some((index, expected)) = stamps.get(&entry.speaker) else {
+                        return false;
+                    };
+                    entry.speaker_index = *index;
+                    entry.file_stamp == *expected
+                });
+            }
             if !self.refresh && !kept.is_empty() {
                 let kept_names: std::collections::HashSet<&str> =
                     kept.iter().map(|entry| entry.speaker.as_str()).collect();
@@ -599,13 +641,16 @@ impl VoiceMapJob {
             }
             control.total.fetch_add(job.speakers(), Ordering::Relaxed);
             let voice_name = result.voice_name();
-            let finished = job.sing_each(stop, |probe| {
-                control.completed.fetch_add(1, Ordering::Relaxed);
-                control.singing.fetch_add(1, Ordering::Relaxed);
+            let finished = job.sing_each(stop, |speaker, probe| {
+                control.sang();
                 let probe = match probe {
                     Ok(probe) => probe,
                     Err(error) => {
-                        failures.push(fail(error.to_string()));
+                        failures.push(VoiceMapFailure {
+                            speaker: Some(speaker.to_owned()),
+                            ..fail(error.to_string())
+                        });
+                        control.finished();
                         return Ok(());
                     }
                 };
@@ -615,6 +660,7 @@ impl VoiceMapJob {
                         speaker: Some(probe.speaker.clone()),
                         reason: "the probe came out silent".into(),
                     });
+                    control.finished();
                     return Ok(());
                 };
                 let entry = VoiceTimbreEntry {
@@ -622,20 +668,25 @@ impl VoiceMapJob {
                     voice_name: voice_name.clone(),
                     speaker: probe.speaker.clone(),
                     speaker_index: probe.speaker_index,
-                    file_stamp: stamp.clone(),
+                    file_stamp: stamps
+                        .get(speaker)
+                        .map_or_else(|| stamp.clone(), |(_, key)| key.clone()),
                     identity: probe.identity.clone(),
                     algorithm: ALGORITHM,
                     descriptors: descriptors.into(),
                 };
-                measured.push(entry.clone());
+                control.checkpoint.lock().unwrap().push(entry.clone());
+
                 points.push(VoicePoint {
                     axes: entry.axes(),
                     entry,
                     preview: Some(probe.excerpt(PREVIEW_PITCH).into()),
                     preview_rate: probe.sample_rate,
                 });
+                control.finished();
                 Ok(())
             })?;
+            points[start..].sort_by_key(|point| point.entry.speaker_index);
             if !finished {
                 return Err(auris_singer::SingError::Cancelled.into());
             }
@@ -646,7 +697,7 @@ impl VoiceMapJob {
         points.truncate(MAX_MAPPED_VOICES);
         Ok(VoiceMapResult {
             map: VoiceMap::new(points, failures, limited)?,
-            measured,
+            measured: std::mem::take(&mut *control.checkpoint.lock().unwrap()),
             loaded,
         })
     }
@@ -669,17 +720,11 @@ impl VoiceMap {
             .into_iter()
             .filter(|point| point.entry.descriptors.features.len() == width)
             .collect();
-        let rows: Vec<Vec<f64>> = points
-            .iter()
-            .map(|point| point.entry.descriptors.features.clone())
-            .collect();
-        let (standardized, clusters) = match rows.len() {
+        let (standardized, clusters) = match points.len() {
             0 => (Vec::new(), Vec::new()),
             1 => (vec![vec![0.0; width]], vec![0]),
-            n => {
-                let initial = (n as f64).sqrt().round() as usize;
-                let groups = auris_dsp::timbre::group_timbres_refined(&rows, initial.clamp(1, 12))
-                    .map_err(failure)?;
+            _ => {
+                let groups = voice_groups(&points, width).map_err(failure)?;
                 (groups.standardized, groups.clusters)
             }
         };
@@ -707,6 +752,26 @@ impl VoiceMap {
     /// The populated groups.
     pub fn cluster_summaries(&self) -> &[VoiceCluster] {
         &self.summaries
+    }
+
+    /// A second group when its nearest example is within 15% of the closest
+    /// same-group neighbour. This is a distance comparison, not a probability.
+    pub fn adjacent_group(&self, index: usize) -> Option<usize> {
+        let own = *self.clusters.get(index)?;
+        let mut within = f64::INFINITY;
+        let mut outside = (f64::INFINITY, own);
+        for (i, row) in self.standardized.iter().enumerate() {
+            if i == index {
+                continue;
+            }
+            let d = distance(&self.standardized[index], row);
+            if self.clusters[i] == own {
+                within = within.min(d);
+            } else if d < outside.0 {
+                outside = (d, self.clusters[i]);
+            }
+        }
+        (within.is_finite() && outside.0 <= 1.15 * within).then_some(outside.1)
     }
 
     /// The voices or speakers that could not be placed.
@@ -796,6 +861,141 @@ fn distance(a: &[f64], b: &[f64]) -> f64 {
         .map(|(x, y)| (x - y).powi(2))
         .sum::<f64>()
         .sqrt()
+}
+
+// Approximate the low-mid resonance of each vowel from the stored 32-band
+// mel cepstrum. Contrast cancels the unknown DC term. This is a cue to nasal
+// colour, not an estimate of nasal airflow.
+fn vowel_contrasts(features: &[f64]) -> [f64; 21] {
+    use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+    let mut out = [0.; 21];
+    let mut means = [[0.; FEATURES_PER_NOTE]; PROBE_PITCHES.len()];
+    let basis: [f64; 12] = std::array::from_fn(|i| {
+        let angle = std::f64::consts::PI * (i + 1) as f64 / 32.;
+        ((3.5 * angle).cos() - 0.5 * ((0.5 * angle).cos() + (7.5 * angle).cos())) * 2.
+            / 32_f64.sqrt()
+    });
+    for (mean, pitch) in means.iter_mut().zip(
+        features
+            .as_chunks::<{ PROBE_SYLLABLES.len() * FEATURES_PER_NOTE }>()
+            .0,
+    ) {
+        for (contrast, note) in out[..5]
+            .iter_mut()
+            .zip(pitch.as_chunks::<FEATURES_PER_NOTE>().0)
+        {
+            *contrast += basis.iter().zip(note).map(|(w, x)| w * x).sum::<f64>()
+                / PROBE_PITCHES.len() as f64;
+            for (sum, x) in mean.iter_mut().zip(note) {
+                *sum += x / 5.;
+            }
+        }
+    }
+    // Pool breath noise across vowels, then compare high and low registers
+    // without letting any single consonant or unreliable voiced flag dominate.
+    out[5] = means.iter().map(|p| p[14]).sum::<f64>() / means.len() as f64;
+    for (i, delta) in out[6..].iter_mut().enumerate() {
+        *delta = means[means.len() - 1][i] - means[0][i];
+    }
+    out
+}
+
+// Separate vowel articulation from delivery without relying on speaker names
+// or assuming that every multi-speaker file represents a single singer.
+fn append_voice_profile(row: &mut Vec<f64>) {
+    use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+    let mut shape = [[0.; 11]; 5];
+    let mut delivery = [[0.; 3]; PROBE_PITCHES.len()];
+    let pitches = row
+        .as_chunks::<{ PROBE_SYLLABLES.len() * FEATURES_PER_NOTE }>()
+        .0;
+    for (pitch, style) in pitches.iter().zip(&mut delivery) {
+        for (note, vowel) in pitch
+            .as_chunks::<FEATURES_PER_NOTE>()
+            .0
+            .iter()
+            .zip(&mut shape)
+        {
+            // Skip the first cepstral coefficient, which mostly tracks tilt.
+            for (mean, value) in vowel.iter_mut().zip(&note[1..12]) {
+                *mean += value / PROBE_PITCHES.len() as f64;
+            }
+            // Tilt, log centroid and aperiodicity at this pitch.
+            for (mean, value) in style.iter_mut().zip(&note[12..15]) {
+                *mean += value / 5.;
+            }
+        }
+    }
+    // A change in vocal effort can colour every vowel alike. The differences
+    // between vowels survive that shift. The original notes retain absolute shape.
+    let common: [f64; 11] = std::array::from_fn(|k| shape.iter().map(|v| v[k]).sum::<f64>() / 5.);
+    for vowel in shape {
+        row.extend(vowel.iter().zip(common).map(|(x, mean)| x - mean));
+    }
+    row.extend(delivery.into_iter().flatten());
+}
+
+fn voice_groups(
+    points: &[VoicePoint],
+    width: usize,
+) -> Result<auris_dsp::timbre::TimbreGroups, &'static str> {
+    use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+    let notes = PROBE_PITCHES.len() * PROBE_SYLLABLES.len();
+    let mut weights = Vec::new();
+    let mut rows: Vec<_> = points
+        .iter()
+        .map(|p| p.entry.descriptors.features.clone())
+        .collect();
+    if width == notes * FEATURES_PER_NOTE {
+        for i in 0..notes {
+            // Vowels are stable across languages. Give consonant transitions less leverage.
+            let share = if i % PROBE_SYLLABLES.len() < 5 {
+                1.
+            } else {
+                0.5
+            } / (6. * PROBE_PITCHES.len() as f64);
+            weights.extend([(share * 0.45 / 12., 0.5); 12]);
+            weights.extend([
+                (share * 0.13, 2.),
+                (share * 0.10, 0.08),
+                (share * 0.12, 0.04),
+                (share * 0.02, 0.3),
+            ]);
+        }
+        for (row, p) in rows.iter_mut().zip(points) {
+            let contrasts = vowel_contrasts(row);
+            append_voice_profile(row);
+            row.push(p.entry.descriptors.tract_scale.max(0.01).ln());
+            row.extend(contrasts);
+        }
+        // Weight each family as a whole, independent of the number of coordinates.
+        // Delivery is already represented per note, so the pooled readings
+        // should only break close ties, not override a distinctive style.
+        // Ease in the extra standardized coordinates while the library is
+        // too small to estimate their spread reliably.
+        let support = (rows.len() as f64 / 24.).min(1.);
+        weights.extend([(support * 0.03 / 55., 0.5); 55]);
+        let delivery = support * 0.01 / (3 * PROBE_PITCHES.len()) as f64;
+        for _ in PROBE_PITCHES {
+            weights.extend([(delivery, 2.), (delivery, 0.08), (delivery, 0.04)]);
+        }
+        // The template fit is a single estimate shared by all notes. Across repeated
+        // VOICEVOX renders its variation relative to speaker spread was about ten
+        // times that of spectral tilt. Keep it below a consistent centroid shift.
+        weights.push((0.05, 0.035));
+        // Small equal budgets preserve repeatability across independent renders.
+        weights.extend([(0.03 / 5., 0.4); 5]);
+        weights.push((0.03, 0.04));
+        weights.extend(
+            [0.5; 12]
+                .into_iter()
+                .chain([2., 0.08, 0.04])
+                .map(|floor| (0.03 / 15., floor)),
+        );
+    } else {
+        weights.resize(width, (1., 0.01));
+    }
+    crate::probe_groups::group_voices(rows, &weights)
 }
 
 fn summarize(standardized: &[Vec<f64>], clusters: &[usize]) -> Vec<VoiceCluster> {
@@ -892,6 +1092,155 @@ mod tests {
 
     fn point(entry: VoiceTimbreEntry) -> VoicePoint {
         VoicePoint::from_entry(entry)
+    }
+
+    #[test]
+    fn cancellation_hands_completed_measurements_back_once() {
+        let control = VoiceMapControl::default();
+        control
+            .checkpoint
+            .lock()
+            .unwrap()
+            .push(entry("A", 0, vec![1.0], 1.0));
+        let entries = control.cancel_and_take_measurements();
+        assert!(control.is_cancelled());
+        assert_eq!(entries[0].speaker, "A");
+        assert!(control.cancel_and_take_measurements().is_empty());
+    }
+
+    #[test]
+    fn a_strong_delivery_can_cross_singer_boundaries() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let mut points = Vec::new();
+        for (i, (name, colour, noise)) in [
+            ("A normal", 0., 0.),
+            ("A soft", 0., 0.02),
+            ("B normal", 1., 0.),
+            ("A whisper", 0., 0.9),
+            ("B whisper", 1., 0.9),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut row = vec![0.; probe_notes().len() * FEATURES_PER_NOTE];
+            for (j, note) in row
+                .as_chunks_mut::<FEATURES_PER_NOTE>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                note[2] = colour * (j % PROBE_SYLLABLES.len()) as f64;
+                note[14] = noise;
+            }
+            points.push(point(entry(name, i as u32, row, 1.)));
+        }
+        let map = VoiceMap::new(points, Vec::new(), false).unwrap();
+        assert_eq!(map.nearest(0, 1)[0].0, 1);
+        assert_eq!(map.nearest(3, 1)[0].0, 4);
+    }
+
+    #[test]
+    fn voice_profile_separates_shared_colour_from_vowel_shape_and_delivery() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let width = probe_notes().len() * FEATURES_PER_NOTE;
+        let mut row = vec![0.; width];
+        for (i, note) in row
+            .as_chunks_mut::<FEATURES_PER_NOTE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let vowel = i % PROBE_SYLLABLES.len();
+            note[1] = 3.;
+            note[2] = if vowel == 0 { 5. } else { 0. };
+            note[14] = if vowel >= 5 {
+                1.
+            } else if i < PROBE_SYLLABLES.len() {
+                0.25
+            } else {
+                0.
+            };
+        }
+        append_voice_profile(&mut row);
+        let profile = &row[width..];
+        assert_eq!(profile[0], 0.);
+        assert_eq!(profile[1], 4.);
+        assert_eq!(profile[12], -1.);
+        assert!((profile[57] - 0.25).abs() < 1e-9);
+        assert_eq!(profile[60], 0.);
+    }
+
+    #[test]
+    fn vowel_contrasts_pool_noise_and_preserve_register_direction() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let mut features = vec![0.; probe_notes().len() * FEATURES_PER_NOTE];
+        for (i, note) in features
+            .as_chunks_mut::<FEATURES_PER_NOTE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let vowel = i % PROBE_SYLLABLES.len() < 5;
+            note[14] = if vowel { 0.25 } else { 1. };
+            note[12] = (i / PROBE_SYLLABLES.len()) as f64;
+            if i % PROBE_SYLLABLES.len() == 0 {
+                note[1] = 2.;
+            }
+        }
+        let x = vowel_contrasts(&features);
+        assert!(x[0].abs() > 0.01);
+        assert_eq!(x[1..5], [0.; 4]);
+        assert!((x[5] - 0.25).abs() < 1e-9);
+        assert!((x[6 + 12] - 2.).abs() < 1e-9);
+        assert_eq!(x[6 + 14], 0.);
+    }
+
+    #[test]
+    fn a_boundary_voice_can_point_to_another_family() {
+        let mut map = VoiceMap::new(Vec::new(), Vec::new(), false).unwrap();
+        map.standardized = vec![vec![0.], vec![1.], vec![2.1], vec![2.2]];
+        map.clusters = vec![0, 0, 1, 1];
+        assert_eq!(map.adjacent_group(0), None);
+        assert_eq!(map.adjacent_group(1), Some(1));
+        assert_eq!(map.adjacent_group(2), None);
+        assert_eq!(map.adjacent_group(4), None);
+        map.clusters[0] = 2;
+        assert_eq!(map.adjacent_group(0), None);
+    }
+
+    #[test]
+    fn a_noisy_tract_fit_does_not_outweigh_a_consistent_spectral_shift() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let features = vec![0.; probe_notes().len() * FEATURES_PER_NOTE];
+        let mut shifted = features.clone();
+        for note in shifted.as_chunks_mut::<FEATURES_PER_NOTE>().0 {
+            note[13] = 0.08;
+        }
+        for error in [-0.035_f64, 0., 0.035] {
+            let points = vec![
+                point(entry("query", 0, features.clone(), 1.)),
+                point(entry("repeat", 1, features.clone(), error.exp())),
+                point(entry("brighter", 2, shifted.clone(), 1.)),
+            ];
+            let map = VoiceMap::new(points, Vec::new(), false).unwrap();
+            assert_eq!(map.nearest(0, 1)[0].0, 1);
+        }
+    }
+
+    #[test]
+    fn tract_scale_separates_voices_despite_small_probe_jitter() {
+        let width = probe_notes().len() * auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let points = (0..6)
+            .map(|i| {
+                let mut features = vec![0.; width];
+                features[0] = f64::from(i % 3) * 0.001;
+                point(entry("test", i, features, if i < 3 { 0.85 } else { 1.12 }))
+            })
+            .collect();
+        let map = VoiceMap::new(points, Vec::new(), false).unwrap();
+        assert_eq!(map.cluster_summaries().len(), 2);
+        assert_ne!(map.clusters()[0], map.clusters()[3]);
+        assert!(map.nearest(0, 2).iter().all(|(i, _)| *i < 3));
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! Decodes up to 30 seconds of a local audio file, segments individual monophonic notes with
 //! pitch estimation (falling back to energy segmentation when a sound is inharmonic or outside
 //! the tracker's pitch span), aligns each note's onset before the steady pitch begins, and
-//! extracts the same 93-feature timbre descriptors used by the library index.
+//! extracts the same 99-feature timbre descriptors used by the library index.
 
 use std::path::Path;
 use std::sync::Arc;

@@ -518,7 +518,10 @@ impl MetadataReceiverImpl for Receiver<'_> {
     fn add_extra_info(&mut self, _: &CStr, _: &CStr) {}
 }
 
-pub(crate) fn discover(entry: &PluginEntry) -> PresetDiscovery {
+pub(crate) fn discover(
+    entry: &PluginEntry,
+    mut visit: impl FnMut(Option<&str>) -> bool,
+) -> PresetDiscovery {
     let mut result = PresetDiscovery::default();
     let mut budget = DiscoveryBudget::new(DISCOVERY_LIMITS);
     let Some(factory) = entry.get_factory::<PresetDiscoveryFactory>() else {
@@ -580,6 +583,15 @@ pub(crate) fn discover(entry: &PluginEntry) -> PresetDiscovery {
         locations.sort();
         locations.dedup();
         for location in locations {
+            if let Some(file) = &location
+                && !visit(Some(file))
+            {
+                budget.push_error(
+                    &mut result.errors,
+                    &format!("Skipped preset after worker failure: {file}"),
+                );
+                continue;
+            }
             let path = location.as_deref().map(CString::new).transpose();
             let Ok(path) = path else {
                 budget.push_error(&mut result.errors, "Preset location contains NUL");
@@ -596,6 +608,7 @@ pub(crate) fn discover(entry: &PluginEntry) -> PresetDiscovery {
                     .map_or(Location::Plugin, |path| Location::File { path }),
                 &mut receiver,
             );
+            visit(None);
         }
         if result.presets.len() >= budget.limits.presets {
             budget.mark_truncated();

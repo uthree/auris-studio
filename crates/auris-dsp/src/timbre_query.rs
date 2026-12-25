@@ -1,9 +1,9 @@
 //! Comparing a monophonic instrument recording against the library's timbre index.
 //!
 //! Each catalog sound is measured at six reference conditions — three pitches (C3, C4, C5) at
-//! two velocities (0.45, 0.85) — producing 6 × 93 raw descriptors. A recorded performance has
+//! two velocities (0.45, 0.85) — producing 6 × 99 raw descriptors. A recorded performance has
 //! arbitrary note pitches, durations, and legato joins, so only the duration-independent subset
-//! of each 93-feature block is compared: attack/body MFCCs and onset-relative spectra, aligned
+//! of each 99-feature block is compared: attack/body MFCCs and onset-relative spectra, aligned
 //! to the catalog's pitch blocks by linear interpolation and projected onto the segment between
 //! each sound's soft and loud velocities.
 
@@ -12,7 +12,7 @@ use auris_core::AudioBuffer;
 use crate::timbre::extract_raw_timbre;
 
 /// Number of raw features emitted by [`crate::timbre::timbre_features`] for one reference note.
-pub const NOTE_FEATURE_COUNT: usize = 93;
+pub const NOTE_FEATURE_COUNT: usize = 99;
 
 /// MIDI pitches measured for every catalog sound, in feature-block order.
 pub const REFERENCE_PITCHES: [u8; 3] = [48, 60, 72];
@@ -23,7 +23,7 @@ pub const REFERENCE_VELOCITIES: [f32; 2] = [0.45, 0.85];
 /// Reference note hold duration, matching the catalog's timbre measurements.
 const REFERENCE_HOLD_SECONDS: f64 = 0.6;
 
-/// Expected width of one full catalog feature row: 3 pitches × 2 velocities × 93 features.
+/// Expected width of one full catalog feature row: 3 pitches × 2 velocities × 99 features.
 const CATALOG_ROW_WIDTH: usize =
     REFERENCE_PITCHES.len() * REFERENCE_VELOCITIES.len() * NOTE_FEATURE_COUNT;
 
@@ -73,7 +73,7 @@ pub struct NoteTimbreObservation {
     pub pitch: f64,
     /// Active duration from onset to note end, in seconds.
     pub duration_seconds: f64,
-    /// 93 raw descriptors in the exact layout of [`crate::timbre::timbre_features`].
+    /// 99 raw descriptors in the exact layout of [`crate::timbre::timbre_features`].
     pub features: [f64; NOTE_FEATURE_COUNT],
     /// Whether the attack MFCC region (0..100 ms) contained active frames.
     pub has_attack_mfcc: bool,
@@ -304,7 +304,7 @@ fn pitch_weights(pitch: f64) -> [f64; 3] {
     }
 }
 
-/// Per-feature comparison weights for one query note inside a 93-feature block.
+/// Per-feature comparison weights for one query note inside a 99-feature block.
 ///
 /// Release MFCCs (`48..72`) and duration-dependent scalars (`90..93`) are zeroed because a
 /// continuous performance note does not share the reference trigger's fixed 600 ms note-off.
@@ -377,7 +377,7 @@ pub fn audio_query_distances(
         return Err("audio query requires at least one measured note");
     }
     if raw_rows.iter().any(|row| row.len() != CATALOG_ROW_WIDTH) {
-        return Err("catalog raw feature rows must match the 6x93 layout");
+        return Err("catalog raw feature rows must match the 6x99 layout");
     }
     let stats = TimbreStandardization::fit(raw_rows)?;
 
