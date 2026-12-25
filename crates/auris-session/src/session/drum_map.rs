@@ -13,9 +13,7 @@ use auris_core::plugin::{Instrument, NoteEvent, PrepareContext, ProcessContext};
 use auris_core::project::DrumRole;
 use auris_core::{AudioBuffer, PluginRegistry, TrackId};
 use auris_dsp::drum_analysis::{AcousticCharacter, DrumAcoustics, analyze_drum_audio};
-use auris_dsp::timbre::{
-    MAX_GROUPED_TIMBRES, NOTE_FEATURE_COUNT, TimbreGroups, group_timbres_refined, timbre_features,
-};
+use auris_dsp::timbre::{MAX_GROUPED_TIMBRES, TimbreGroups, timbre_features};
 use serde::{Deserialize, Serialize};
 
 use super::sound_search::DrumCatalogEntry;
@@ -456,8 +454,7 @@ impl DrumMapJob {
         if points.is_empty() {
             return Err(failure("no drum kit could be measured"));
         }
-        let initial = (points.len() as f64).sqrt().round() as usize;
-        let groups = group_timbres_refined(&rows, initial.clamp(1, 12)).map_err(failure)?;
+        let groups = crate::probe_groups::group(rows, &kit_weights()).map_err(failure)?;
         let summaries = build_cluster_summaries(&points, &groups);
         Ok(DrumKitMap {
             points,
@@ -607,6 +604,29 @@ fn role_note_for(role_notes: &[(DrumRole, u8)], role: DrumRole) -> u8 {
         })
 }
 
+// Give the kick and snare more influence than any single cymbal. The twelve
+// attack coefficients share a budget rather than outvoting temporal cues.
+fn kit_weights() -> Vec<(f64, f64)> {
+    let mut weights = Vec::new();
+    for share in [0.26, 0.26, 0.13, 0.11, 0.10, 0.14] {
+        weights.extend([(share * 0.30 / 12., 0.6); 12]);
+        for (w, floor) in [
+            (0.09, 0.04),
+            (0.09, 0.04),
+            (0.10, 0.12),
+            (0.08, 0.005),
+            (0.08, 0.1),
+            (0.12, 0.12),
+            (0.08, 0.04),
+            (0.04, 0.04),
+            (0.02, 0.25),
+        ] {
+            weights.push((share * w, floor));
+        }
+    }
+    weights
+}
+
 fn measure_drum_kit(
     entry: &DrumCatalogEntry,
     registry: &PluginRegistry,
@@ -617,7 +637,7 @@ fn measure_drum_kit(
     let role_notes = role_notes_for_source(&entry.source);
     let mut measured_roles = Vec::new();
     let mut acoustics_by_role: Vec<(DrumRole, DrumAcoustics)> = Vec::new();
-    let mut features = Vec::with_capacity(GM_ROLE_NOTES.len() * (NOTE_FEATURE_COUNT + 4));
+    let mut features = Vec::new();
 
     for &(role, note) in &role_notes {
         control.check().map_err(|e| e.to_string())?;
@@ -633,18 +653,24 @@ fn measure_drum_kit(
         .map_err(|e| e.to_string())?;
         let acoustics = analyze_drum_audio(&audio).map_err(str::to_owned)?;
         if acoustics.character == AcousticCharacter::Silent {
-            features.extend(std::iter::repeat_n(0.0, NOTE_FEATURE_COUNT + 4));
+            features.extend([f64::NAN; 20]);
+            features.push(0.);
             continue;
         }
         let timbre = timbre_features(&audio, PROBE_HOLD_SECONDS)
             .map_err(str::to_owned)?
-            .unwrap_or_else(|| vec![0.0; NOTE_FEATURE_COUNT]);
-        features.extend(timbre);
+            .ok_or("missing drum timbre")?;
+        features.extend(timbre[..24].iter().step_by(2).copied());
         features.extend([
             acoustics.spectrum.low,
             acoustics.spectrum.high,
+            acoustics.attack.centroid_hz.ln_1p(),
+            acoustics.attack.flatness,
             acoustics.pitch_fall_semitones.clamp(-24.0, 24.0) / 24.0,
-            acoustics.energy_duration_seconds.clamp(0.0, 2.0),
+            (acoustics.energy_duration_seconds * 100.).ln_1p(),
+            acoustics.sustained_energy,
+            acoustics.attack.high - acoustics.body.high,
+            1.,
         ]);
         measured_roles.push(role);
         acoustics_by_role.push((role, acoustics));
@@ -890,6 +916,18 @@ fn failure(message: impl Into<String>) -> SessionError {
 mod tests {
     use super::*;
     use crate::SessionOptions;
+
+    #[test]
+    fn missing_hits_are_neutral_and_do_not_dominate_kit_distance() {
+        let weights = kit_weights();
+        let mut rows = vec![vec![1.; weights.len()]; 3];
+        rows[1][..20].fill(f64::NAN);
+        rows[1][20] = 0.;
+        rows[2][12] = 0.;
+        let g = crate::probe_groups::group(rows, &weights).unwrap();
+        assert_eq!(g.standardized[1][12], 0.);
+        assert!(g.standardized[1][20].abs() < g.standardized[2][12].abs());
+    }
 
     #[test]
     fn drum_map_measures_builtin_kits_and_previews_beats_and_roles() {

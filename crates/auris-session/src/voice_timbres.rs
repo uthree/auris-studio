@@ -669,17 +669,11 @@ impl VoiceMap {
             .into_iter()
             .filter(|point| point.entry.descriptors.features.len() == width)
             .collect();
-        let rows: Vec<Vec<f64>> = points
-            .iter()
-            .map(|point| point.entry.descriptors.features.clone())
-            .collect();
-        let (standardized, clusters) = match rows.len() {
+        let (standardized, clusters) = match points.len() {
             0 => (Vec::new(), Vec::new()),
             1 => (vec![vec![0.0; width]], vec![0]),
-            n => {
-                let initial = (n as f64).sqrt().round() as usize;
-                let groups = auris_dsp::timbre::group_timbres_refined(&rows, initial.clamp(1, 12))
-                    .map_err(failure)?;
+            _ => {
+                let groups = voice_groups(&points, width).map_err(failure)?;
                 (groups.standardized, groups.clusters)
             }
         };
@@ -798,6 +792,43 @@ fn distance(a: &[f64], b: &[f64]) -> f64 {
         .sqrt()
 }
 
+fn voice_groups(
+    points: &[VoicePoint],
+    width: usize,
+) -> Result<auris_dsp::timbre::TimbreGroups, &'static str> {
+    use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+    let notes = PROBE_PITCHES.len() * PROBE_SYLLABLES.len();
+    let mut weights = Vec::new();
+    let mut rows: Vec<_> = points
+        .iter()
+        .map(|p| p.entry.descriptors.features.clone())
+        .collect();
+    if width == notes * FEATURES_PER_NOTE {
+        for i in 0..notes {
+            // Vowels are stable across languages. Give consonant transitions less leverage.
+            let share = if i % PROBE_SYLLABLES.len() < 5 {
+                1.
+            } else {
+                0.5
+            } / (6. * PROBE_PITCHES.len() as f64);
+            weights.extend([(share * 0.45 / 12., 0.5); 12]);
+            weights.extend([
+                (share * 0.13, 2.),
+                (share * 0.10, 0.08),
+                (share * 0.12, 0.04),
+                (share * 0.02, 0.3),
+            ]);
+        }
+        for (row, p) in rows.iter_mut().zip(points) {
+            row.push(p.entry.descriptors.tract_scale.max(0.01).ln());
+        }
+        weights.push((0.18, 0.035));
+    } else {
+        weights.resize(width, (1., 0.01));
+    }
+    crate::probe_groups::group(rows, &weights)
+}
+
 fn summarize(standardized: &[Vec<f64>], clusters: &[usize]) -> Vec<VoiceCluster> {
     let mut summaries = Vec::new();
     for id in 0..=clusters.iter().copied().max().unwrap_or(0) {
@@ -892,6 +923,22 @@ mod tests {
 
     fn point(entry: VoiceTimbreEntry) -> VoicePoint {
         VoicePoint::from_entry(entry)
+    }
+
+    #[test]
+    fn tract_scale_separates_voices_despite_small_probe_jitter() {
+        let width = probe_notes().len() * auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let points = (0..6)
+            .map(|i| {
+                let mut features = vec![0.; width];
+                features[0] = f64::from(i % 3) * 0.001;
+                point(entry("test", i, features, if i < 3 { 0.85 } else { 1.12 }))
+            })
+            .collect();
+        let map = VoiceMap::new(points, Vec::new(), false).unwrap();
+        assert_eq!(map.cluster_summaries().len(), 2);
+        assert_ne!(map.clusters()[0], map.clusters()[3]);
+        assert!(map.nearest(0, 2).iter().all(|(i, _)| *i < 3));
     }
 
     #[test]
