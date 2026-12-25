@@ -873,7 +873,10 @@ fn voice_groups(
         for (row, p) in rows.iter_mut().zip(points) {
             row.push(p.entry.descriptors.tract_scale.max(0.01).ln());
         }
-        weights.push((0.18, 0.035));
+        // The template fit is a single estimate shared by all notes. Across repeated
+        // VOICEVOX renders its variation relative to speaker spread was about ten
+        // times that of spectral tilt. Keep it below a consistent centroid shift.
+        weights.push((0.05, 0.035));
     } else {
         weights.resize(width, (1., 0.01));
     }
@@ -988,6 +991,25 @@ mod tests {
         assert!(control.is_cancelled());
         assert_eq!(entries[0].speaker, "A");
         assert!(control.cancel_and_take_measurements().is_empty());
+    }
+
+    #[test]
+    fn a_noisy_tract_fit_does_not_outweigh_a_consistent_spectral_shift() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let features = vec![0.; probe_notes().len() * FEATURES_PER_NOTE];
+        let mut shifted = features.clone();
+        for note in shifted.as_chunks_mut::<FEATURES_PER_NOTE>().0 {
+            note[13] = 0.08;
+        }
+        for error in [-0.035_f64, 0., 0.035] {
+            let points = vec![
+                point(entry("query", 0, features.clone(), 1.)),
+                point(entry("repeat", 1, features.clone(), error.exp())),
+                point(entry("brighter", 2, shifted.clone(), 1.)),
+            ];
+            let map = VoiceMap::new(points, Vec::new(), false).unwrap();
+            assert_eq!(map.nearest(0, 1)[0].0, 1);
+        }
     }
 
     #[test]
