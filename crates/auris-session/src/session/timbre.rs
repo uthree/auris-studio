@@ -506,7 +506,9 @@ impl TimbreMapJob {
         if index.sounds.is_empty() {
             return Err(failure("no library sound could be measured"));
         }
-        let groups = group_scaled_timbres(index.scaled, 12).map_err(failure)?;
+        // Reserve additional colours for large libraries, without forcing any splits.
+        let ceiling = 12 + index.sounds.len().saturating_sub(256).div_ceil(64);
+        let groups = group_scaled_timbres(index.scaled, ceiling).map_err(failure)?;
         let summaries = cluster_summaries(&index.sounds, &groups);
         Ok(TimbreMap {
             sounds: index.sounds,

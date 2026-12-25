@@ -203,8 +203,9 @@ pub fn group_timbres_refined(
 mod hierarchy;
 
 /// Selects a Ward hierarchy cut by penalized mean silhouette, preserving search weights.
-/// Evaluates three groups through the supplied ceiling (at most twelve), or fewer
-/// when there are too few distinct sounds. No duplicate coordinates are separated.
+/// Evaluates up to twelve broad groups, then scores local cuts within large groups
+/// up to the supplied total ceiling (at most [`MAX_TIMBRE_CLUSTERS`]).
+/// No duplicate coordinates are separated.
 pub fn group_scaled_timbres(
     data: Vec<Vec<f64>>,
     ceiling: usize,
@@ -218,7 +219,7 @@ pub fn group_scaled_timbres(
     {
         return Err("invalid or excessive timbre matrix");
     }
-    let clusters = hierarchy::select(&data, ceiling.clamp(1, 12));
+    let clusters = hierarchy::select(&data, ceiling.clamp(1, MAX_TIMBRE_CLUSTERS));
     Ok(TimbreGroups {
         standardized: data,
         clusters,
