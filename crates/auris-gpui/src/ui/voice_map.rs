@@ -538,7 +538,7 @@ impl AurisApp {
             well = well.tooltip(crate::ui::tooltip::text_tip(format!(
                 "{} · {}",
                 map.points()[index].name(),
-                voice_group_name(self.language(), map, map.clusters()[index])
+                voice_finder::voice_group_caption(self.language(), map, index)
             )));
         }
         let views = SegmentedControl::new(

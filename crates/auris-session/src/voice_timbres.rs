@@ -754,6 +754,26 @@ impl VoiceMap {
         &self.summaries
     }
 
+    /// A second group when its nearest example is within 15% of the closest
+    /// same-group neighbour. This is a distance comparison, not a probability.
+    pub fn adjacent_group(&self, index: usize) -> Option<usize> {
+        let own = *self.clusters.get(index)?;
+        let mut within = f64::INFINITY;
+        let mut outside = (f64::INFINITY, own);
+        for (i, row) in self.standardized.iter().enumerate() {
+            if i == index {
+                continue;
+            }
+            let d = distance(&self.standardized[index], row);
+            if self.clusters[i] == own {
+                within = within.min(d);
+            } else if d < outside.0 {
+                outside = (d, self.clusters[i]);
+            }
+        }
+        (within.is_finite() && outside.0 <= 1.15 * within).then_some(outside.1)
+    }
+
     /// The voices or speakers that could not be placed.
     pub fn failures(&self) -> &[VoiceMapFailure] {
         &self.failures
@@ -843,6 +863,43 @@ fn distance(a: &[f64], b: &[f64]) -> f64 {
         .sqrt()
 }
 
+// Approximate the low-mid resonance of each vowel from the stored 32-band
+// mel cepstrum. Contrast cancels the unknown DC term. This is a cue to nasal
+// colour, not an estimate of nasal airflow.
+fn vowel_contrasts(features: &[f64]) -> [f64; 21] {
+    use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+    let mut out = [0.; 21];
+    let mut means = [[0.; FEATURES_PER_NOTE]; PROBE_PITCHES.len()];
+    let basis: [f64; 12] = std::array::from_fn(|i| {
+        let angle = std::f64::consts::PI * (i + 1) as f64 / 32.;
+        ((3.5 * angle).cos() - 0.5 * ((0.5 * angle).cos() + (7.5 * angle).cos())) * 2.
+            / 32_f64.sqrt()
+    });
+    for (mean, pitch) in means.iter_mut().zip(
+        features
+            .as_chunks::<{ PROBE_SYLLABLES.len() * FEATURES_PER_NOTE }>()
+            .0,
+    ) {
+        for (contrast, note) in out[..5]
+            .iter_mut()
+            .zip(pitch.as_chunks::<FEATURES_PER_NOTE>().0)
+        {
+            *contrast += basis.iter().zip(note).map(|(w, x)| w * x).sum::<f64>()
+                / PROBE_PITCHES.len() as f64;
+            for (sum, x) in mean.iter_mut().zip(note) {
+                *sum += x / 5.;
+            }
+        }
+    }
+    // Pool breath noise across vowels, then compare high and low registers
+    // without letting any single consonant or unreliable voiced flag dominate.
+    out[5] = means.iter().map(|p| p[14]).sum::<f64>() / means.len() as f64;
+    for (i, delta) in out[6..].iter_mut().enumerate() {
+        *delta = means[means.len() - 1][i] - means[0][i];
+    }
+    out
+}
+
 fn voice_groups(
     points: &[VoicePoint],
     width: usize,
@@ -871,12 +928,23 @@ fn voice_groups(
             ]);
         }
         for (row, p) in rows.iter_mut().zip(points) {
+            let contrasts = vowel_contrasts(row);
             row.push(p.entry.descriptors.tract_scale.max(0.01).ln());
+            row.extend(contrasts);
         }
         // The template fit is a single estimate shared by all notes. Across repeated
         // VOICEVOX renders its variation relative to speaker spread was about ten
         // times that of spectral tilt. Keep it below a consistent centroid shift.
         weights.push((0.05, 0.035));
+        // Small equal budgets preserve repeatability across independent renders.
+        weights.extend([(0.03 / 5., 0.4); 5]);
+        weights.push((0.03, 0.04));
+        weights.extend(
+            [0.5; 12]
+                .into_iter()
+                .chain([2., 0.08, 0.04])
+                .map(|floor| (0.03 / 15., floor)),
+        );
     } else {
         weights.resize(width, (1., 0.01));
     }
@@ -991,6 +1059,44 @@ mod tests {
         assert!(control.is_cancelled());
         assert_eq!(entries[0].speaker, "A");
         assert!(control.cancel_and_take_measurements().is_empty());
+    }
+
+    #[test]
+    fn vowel_contrasts_pool_noise_and_preserve_register_direction() {
+        use auris_analysis::voice_timbre::FEATURES_PER_NOTE;
+        let mut features = vec![0.; probe_notes().len() * FEATURES_PER_NOTE];
+        for (i, note) in features
+            .as_chunks_mut::<FEATURES_PER_NOTE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let vowel = i % PROBE_SYLLABLES.len() < 5;
+            note[14] = if vowel { 0.25 } else { 1. };
+            note[12] = (i / PROBE_SYLLABLES.len()) as f64;
+            if i % PROBE_SYLLABLES.len() == 0 {
+                note[1] = 2.;
+            }
+        }
+        let x = vowel_contrasts(&features);
+        assert!(x[0].abs() > 0.01);
+        assert_eq!(x[1..5], [0.; 4]);
+        assert!((x[5] - 0.25).abs() < 1e-9);
+        assert!((x[6 + 12] - 2.).abs() < 1e-9);
+        assert_eq!(x[6 + 14], 0.);
+    }
+
+    #[test]
+    fn a_boundary_voice_can_point_to_another_family() {
+        let mut map = VoiceMap::new(Vec::new(), Vec::new(), false).unwrap();
+        map.standardized = vec![vec![0.], vec![1.], vec![2.1], vec![2.2]];
+        map.clusters = vec![0, 0, 1, 1];
+        assert_eq!(map.adjacent_group(0), None);
+        assert_eq!(map.adjacent_group(1), Some(1));
+        assert_eq!(map.adjacent_group(2), None);
+        assert_eq!(map.adjacent_group(4), None);
+        map.clusters[0] = 2;
+        assert_eq!(map.adjacent_group(0), None);
     }
 
     #[test]

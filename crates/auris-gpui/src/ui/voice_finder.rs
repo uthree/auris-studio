@@ -245,6 +245,15 @@ pub(crate) fn voice_group_name(language: Language, map: &VoiceMap, group: usize)
         .unwrap_or_default()
 }
 
+/// Show the closest alternative only for voices near a group boundary.
+pub(crate) fn voice_group_caption(language: Language, map: &VoiceMap, index: usize) -> String {
+    let primary = voice_group_name(language, map, map.clusters()[index]);
+    match map.adjacent_group(index) {
+        Some(other) => format!("{primary} / {}", voice_group_name(language, map, other)),
+        None => primary,
+    }
+}
+
 /// The axes in brightness, breathiness and depth order.
 pub(crate) fn voice_axis_labels(language: Language) -> [&'static str; 3] {
     VoiceAxis::ALL.map(|axis| axis.label().get(language))
@@ -597,9 +606,7 @@ pub(crate) fn selected_details(
         return Vec::new();
     };
     let mut lines = vec![point.entry.voice_name.clone()];
-    if let Some(&group) = map.clusters().get(index) {
-        lines.push(voice_group_name(language, map, group));
-    }
+    lines.push(voice_group_caption(language, map, index));
     lines.push(axis_summary(language, point));
     lines.push(voice_range_text(
         session,
