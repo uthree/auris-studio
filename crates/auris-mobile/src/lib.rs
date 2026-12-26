@@ -109,6 +109,9 @@ mod gpui_project_picker;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
+#[path = "gpui_preview_keys.rs"]
+mod preview_keys;
+#[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
 #[path = "gpui_ruler_labels.rs"]
 mod ruler_labels;
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
