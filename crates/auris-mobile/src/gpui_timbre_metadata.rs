@@ -46,16 +46,14 @@ impl TimbreCategories {
         let path = self
             .path
             .as_ref()
-            .ok_or("Sound category storage is unavailable")?;
+            .ok_or_else(|| t(Key::MobileCategoryStorage))?;
         let mut icons = self.icons.clone();
         if let Some(icon) = icon {
             icons.insert(key, icon);
         } else {
             icons.remove(&key);
         }
-        let parent = path
-            .parent()
-            .ok_or("Missing sound category storage directory")?;
+        let parent = path.parent().ok_or_else(|| t(Key::MobileCategoryStorage))?;
         let mut file =
             tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
         serde_json::to_writer(file.as_file_mut(), &icons).map_err(|error| error.to_string())?;
