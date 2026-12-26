@@ -2,8 +2,26 @@
 
 #[cfg(target_os = "android")]
 use crate::gpui;
-use auris_session::prelude::{AutomationCurve, AutomationLane, Ticks};
+use auris_session::prelude::{AutomationCurve, AutomationLane, Ticks, TrackId};
 use gpui::{Bounds, Hsla, PathBuilder, Pixels, Point, Window, fill, point, px, size, white};
+
+/// Destination after removal, using the midpoint of each track and its automation rows.
+pub(super) fn reorder_target(
+    blocks: &[(TrackId, Pixels, Pixels)],
+    dragged: TrackId,
+    y: Pixels,
+) -> Option<usize> {
+    let from = blocks.iter().position(|(track, ..)| *track == dragged)?;
+    // Gaps run 0..=len: one before the first track, one after the last, and one between each pair.
+    let gap = blocks
+        .iter()
+        .position(|(_, top, height)| y < *top + *height * 0.5)
+        .unwrap_or(blocks.len());
+    // `Project::move_track` removes before it inserts, so a gap below the track's own position has
+    // already closed up by one frame by the time the insert happens.
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
 
 /// Height of an automation row, in pixels.
 pub const ROW_HEIGHT: Pixels = px(56.0);

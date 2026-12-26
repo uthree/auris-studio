@@ -314,9 +314,12 @@ impl HandleDrag {
             .midi_clip(self.clip)
             .and_then(|c| c.notes.get(self.index))
             .cloned()
-            .ok_or("The note changed")?;
+            .ok_or_else(|| Key::SingerClipChanged.get(ui_language()))?;
         let target = self.spot + (self.current - self.origin);
-        let top = *grid.pitches.first().ok_or("No pitch rows")?;
+        let top = *grid
+            .pitches
+            .first()
+            .ok_or_else(|| Key::MobilePitchRowsMissing.get(ui_language()))?;
         let pitch = top as f32 + 0.5 - (target.y - grid.area.origin.y) / grid.row_height();
         let start = editor.clip_start();
         roll_singing::shape_ornament(

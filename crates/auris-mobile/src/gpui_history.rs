@@ -40,13 +40,15 @@ impl PianoRoll {
     ) {
         let Ok(editor) = &self.editor else { return };
         let document = editor.document().to_owned();
-        let mut title = t(Key::HistoryNameVersion).to_owned();
-        if let Some(issue) = issue {
-            title.push('\n');
-            title.push_str(&issue);
-        }
         self.request_text(
-            &title,
+            crate::gpui_text_input::DialogTitle::new(|lang| {
+                let mut title = Key::HistoryNameVersion.get(lang).to_owned();
+                if let Some(issue) = &issue {
+                    title.push('\n');
+                    title.push_str(issue);
+                }
+                title
+            }),
             initial,
             move |view, name, cx| {
                 let Ok(editor) = &view.editor else { return };

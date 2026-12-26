@@ -359,7 +359,7 @@ impl PianoRoll {
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.request_text(
-                        t(Key::TimbreSearchPlaceholder),
+                        Key::TimbreSearchPlaceholder,
                         &query,
                         |view, value, cx| {
                             if view.panel == Panel::TimbreMap {

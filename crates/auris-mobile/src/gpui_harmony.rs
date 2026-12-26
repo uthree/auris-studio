@@ -267,6 +267,7 @@ pub(super) fn harmony_lanes(
     editor: &Editor,
     (from, to): (Ticks, Ticks),
     key_width: Pixels,
+    font: Pixels,
     listen: bool,
     show_keys: bool,
     cx: &Context<PianoRoll>,
@@ -363,11 +364,13 @@ pub(super) fn harmony_lanes(
         div()
             .w(key_width)
             .flex_shrink_0()
-            .text_size(px(12.))
-            .pt(px(4.))
+            .truncate()
+            .pt(px(2.))
             .child(text)
     };
     div()
+        .text_size(font)
+        .line_height(px(20.))
         .flex()
         .flex_col()
         .flex_shrink_0()
@@ -418,7 +421,6 @@ fn lane_block(from: f32, to: f32, name: String, color: u32) -> Div {
         .bg(rgb(color))
         .flex()
         .items_center()
-        .text_size(px(12.))
         .child(div().min_w_0().truncate().px(px(5.)).child(name))
 }
 
@@ -438,7 +440,7 @@ impl PianoRoll {
         let position = format_position(initial, editor.signatures());
         let shown = position.clone();
         self.request_text(
-            t(TextKey::HintPosition),
+            TextKey::HintPosition,
             &position,
             move |view, text, cx| {
                 let Ok(editor) = &view.editor else {
@@ -491,14 +493,14 @@ impl PianoRoll {
         };
         let harmony = editor.harmony();
         let (title, initial) = match kind {
-            HarmonyKind::Key => (t(TextKey::HintKey), harmony.key_at(at).to_text()),
+            HarmonyKind::Key => (TextKey::HintKey, harmony.key_at(at).to_text()),
             HarmonyKind::Chord => (
-                t(TextKey::SetChordTitle),
+                TextKey::SetChordTitle,
                 harmony
                     .numeral_at(at)
                     .map_or_else(String::new, |numeral| numeral.to_text()),
             ),
-            HarmonyKind::Progression => (t(TextKey::HintProgression), "| I | IV V |".to_owned()),
+            HarmonyKind::Progression => (TextKey::HintProgression, "| I | IV V |".to_owned()),
         };
         self.request_editor_text(
             title,

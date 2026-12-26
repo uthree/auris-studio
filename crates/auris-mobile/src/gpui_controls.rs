@@ -8,7 +8,7 @@ use auris_i18n::{Key, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
 use crate::{
-    editor::{BatchClipEdit, ClipAction, ClipRow, Editor},
+    editor::{BatchClipEdit, ClipAction, ClipRow, Editor, TrackSwitch},
     gpui::{
         AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
         ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
@@ -20,7 +20,8 @@ use super::{
     PianoRoll, button,
     mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
     param_widget::{
-        self, ParamAction, ParamControl, SliderLook, control_for, slider_face, slider_fill_for,
+        self, ParamAction, ParamControl, SliderLook, control_for, slider_face_with_scale,
+        slider_fill_for,
     },
     picker_label::bounded_picker_label,
     pointer_input::{Pointer, pointer_input},
@@ -217,7 +218,7 @@ fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
                 let document = editor.document().to_owned();
                 let revision = editor.session().revision();
                 view.request_text(
-                    Key::PerformPresetName.get(lang),
+                    Key::PerformPresetName,
                     "",
                     move |view, name, cx| {
                         let Ok(editor) = &view.editor else { return };
@@ -317,6 +318,15 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(super) fn close_active_finder(&mut self) {
+        match self.panel {
+            Panel::Sound => self.close_voice_finder(),
+            Panel::TimbreMap => self.close_timbre_finder(),
+            _ => {}
+        }
+    }
+
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.arrangement.progression_at = None;
         self.arrangement.tuning_open = false;
@@ -363,12 +373,7 @@ impl PianoRoll {
                 if self.panel == Panel::TrackColor {
                     self.timbre_colours.cancel();
                 }
-                if self.panel == Panel::Sound {
-                    self.close_voice_finder();
-                }
-                if self.panel == Panel::TimbreMap {
-                    self.close_timbre_finder();
-                }
+                self.close_active_finder();
                 self.curve_lane.cancel_drag();
                 self.arrangement.cancel_structure_interaction();
             }
@@ -530,6 +535,7 @@ impl PianoRoll {
                                 cx,
                                 #[cfg(target_os = "android")]
                                 self.singer.header_badge(editor, track.id),
+                                None,
                             ));
                     if track.selected {
                         row.child(track_actions(
@@ -930,6 +936,7 @@ pub(super) fn track_header(
     index: usize,
     cx: &Context<PianoRoll>,
     #[cfg(target_os = "android")] badge: Option<Div>,
+    grip: Option<crate::gpui::AnyElement>,
 ) -> Div {
     let session = editor.session();
     let id = track.id;
@@ -997,6 +1004,8 @@ pub(super) fn track_header(
                 .child(
                     div()
                         .id(("track", index))
+                        .relative()
+                        .children(grip)
                         .when(compact, |title| title.w_full())
                         .flex_1()
                         .min_w_0()
@@ -1026,17 +1035,27 @@ pub(super) fn track_header(
                         )
                         .children(badge)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.select(index as i32), cx)
+                            view.edit(|editor| editor.select_header(id), cx)
                         })),
                 )
                 .child(
                     div().flex().flex_shrink_0().gap(px(4.)).children(
                         [
-                            (Key::MuteInitial, mixer.mute, "track-mute"),
-                            (Key::SoloInitial, mixer.solo, "track-solo"),
+                            (
+                                Key::MuteInitial,
+                                mixer.mute,
+                                "track-mute",
+                                TrackSwitch::Mute,
+                            ),
+                            (
+                                Key::SoloInitial,
+                                mixer.solo,
+                                "track-solo",
+                                TrackSwitch::Solo,
+                            ),
                         ]
                         .into_iter()
-                        .map(|(key, active, control)| {
+                        .map(|(key, active, control, switch)| {
                             button((control, index), key.get(lang))
                                 .w(px(44.))
                                 .h(px(44.))
@@ -1049,17 +1068,7 @@ pub(super) fn track_header(
                                     }))
                                 })
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.edit(
-                                        |editor| {
-                                            editor.select(index as i32)?;
-                                            if key == Key::MuteInitial {
-                                                editor.set_mute(!active)
-                                            } else {
-                                                editor.set_solo(!active)
-                                            }
-                                        },
-                                        cx,
-                                    )
+                                    view.edit(|editor| editor.toggle_track_switch(id, switch), cx)
                                 }))
                         }),
                     ),
@@ -1445,7 +1454,7 @@ pub(super) fn clip_actions(
             button("clip-rename", Key::Rename.get(ui_language())).on_click(cx.listener(
                 move |view, _, _, cx| {
                     view.request_editor_text(
-                        Key::MenuRenameClip.get(ui_language()),
+                        Key::MenuRenameClip,
                         &name,
                         move |editor, value| editor.rename_clip(id, value),
                         cx,
@@ -1471,7 +1480,7 @@ pub(super) fn clip_actions(
                     button("audio-clip-gain", Key::MenuClipGain.get(ui_language())).on_click(
                         cx.listener(move |view, _, _, cx| {
                             view.request_editor_text(
-                                Key::SetClipGainTitle.get(ui_language()),
+                                Key::SetClipGainTitle,
                                 &format!("{gain:.2}"),
                                 move |editor, text| {
                                     editor.set_audio_clip_gain(id, text.trim().parse()?)
@@ -1520,7 +1529,7 @@ fn track_actions(
                 button("rename-track", auris_i18n::Key::Rename.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.request_editor_text(
-                            auris_i18n::Key::MenuRenameTrack.get(ui_language()),
+                            auris_i18n::Key::MenuRenameTrack,
                             &name,
                             move |editor, value| editor.rename_track(id, value),
                             cx,
@@ -1664,7 +1673,7 @@ fn drum_panel_button(editor: &Editor, cx: &Context<PianoRoll>) -> Option<AnyElem
     editor.is_drum().then(|| {
         button(
             "open-drum-lanes",
-            auris_i18n::Key::MobileLanes.get(ui_language()),
+            auris_i18n::Key::MobileDrumLanes.get(ui_language()),
         )
         .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)))
         .into_any_element()
@@ -1779,10 +1788,7 @@ fn drum_controls(
                     button("add-lane", Key::DrumEditorAddLane.get(lang)).on_click(cx.listener(
                         move |view, _, _, cx| {
                             view.await_text(
-                                crate::gpui_text_input::request_midi_note(
-                                    Key::DrumMidiNote.get(lang),
-                                    note,
-                                ),
+                                crate::gpui_text_input::request_midi_note(Key::DrumMidiNote, note),
                                 move |view, value, cx| {
                                     let mut added = None;
                                     view.edit(
@@ -1830,7 +1836,7 @@ fn drum_controls(
                         button(("rename-lane", key), Key::Rename.get(lang)).on_click(cx.listener(
                             move |view, _, _, cx| {
                                 view.request_editor_text(
-                                    Key::DrumLaneName.get(lang),
+                                    Key::DrumLaneName,
                                     &name,
                                     move |editor, value| editor.rename_drum_lane(track, id, value),
                                     cx,
@@ -1850,7 +1856,7 @@ fn drum_controls(
                             button(("lane-roll", key), Key::MenuEditInPianoRoll.get(lang))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.show_panel(Panel::Roll, cx);
-                                    view.event_list.open = false;
+                                    view.event_list.suspended = true;
                                     if let Ok(editor) = &mut view.editor {
                                         editor.drum_mode = crate::editor::DrumRowsMode::Map;
                                     }
@@ -1872,10 +1878,7 @@ fn drum_controls(
                                 actions.child(button((action, key), title.get(lang)).on_click(
                                     cx.listener(move |view, _, _, cx| {
                                         view.await_text(
-                                            crate::gpui_text_input::request_midi_note(
-                                                title.get(lang),
-                                                pitch,
-                                            ),
+                                            crate::gpui_text_input::request_midi_note(title, pitch),
                                             move |view, value, cx| {
                                                 view.edit(
                                                     |editor| {
@@ -2163,28 +2166,33 @@ impl PianoRoll {
                                 ParamAction::Set => {
                                     #[cfg(target_os = "android")]
                                     {
-                                        let lang = ui_language();
-                                        let title = format!(
-                                            "{} ({} – {})",
-                                            auris_i18n::audio::parameter(&descriptor.name, lang),
-                                            param_widget::format_param(
-                                                &descriptor,
-                                                descriptor.min,
-                                                lang
-                                            ),
-                                            param_widget::format_param(
-                                                &descriptor,
-                                                descriptor.max,
-                                                lang
-                                            )
-                                        );
+                                        let title =
+                                            crate::gpui_text_input::DialogTitle::new(|lang| {
+                                                format!(
+                                                    "{} ({} – {})",
+                                                    auris_i18n::audio::parameter(
+                                                        &descriptor.name,
+                                                        lang
+                                                    ),
+                                                    param_widget::format_param(
+                                                        &descriptor,
+                                                        descriptor.min,
+                                                        lang
+                                                    ),
+                                                    param_widget::format_param(
+                                                        &descriptor,
+                                                        descriptor.max,
+                                                        lang
+                                                    )
+                                                )
+                                            });
                                         view.request_editor_text(
-                                            &title,
+                                            title,
                                             &value.to_string(),
                                             move |editor, text| {
                                                 let value = param_widget::parse_param_value(text)
                                                     .ok_or_else(|| {
-                                                    messages::not_a_number(lang, text)
+                                                    messages::not_a_number(ui_language(), text)
                                                 })?;
                                                 editor.set_parameter(target, value)
                                             },
@@ -2373,7 +2381,15 @@ fn value_bar(
         ParamTarget::TrackPan(_) | ParamTarget::MasterPan => ("pan", 0),
         _ => ("slider", descriptor.id.index()),
     };
-    slider_bar(key, target, descriptor, value, readout, px(32.), cx)
+    slider_bar(
+        key,
+        target,
+        descriptor,
+        value,
+        readout,
+        SliderSize::Fixed(px(32.)),
+        cx,
+    )
 }
 
 pub(super) fn slider_look() -> SliderLook {
@@ -2387,26 +2403,36 @@ pub(super) fn slider_look() -> SliderLook {
     }
 }
 
+pub(super) enum SliderSize {
+    Fixed(Pixels),
+    Graph(f32),
+}
+
 pub(super) fn slider_bar(
     id: impl Into<ElementId>,
     target: ParamTarget,
     descriptor: ParamDescriptor,
     value: f32,
     readout: String,
-    height: Pixels,
+    size: SliderSize,
     cx: &Context<PianoRoll>,
 ) -> Stateful<Div> {
+    let (height, scale) = match size {
+        SliderSize::Fixed(height) => (height, None),
+        SliderSize::Graph(zoom) => (px(24. * zoom), Some(zoom)),
+    };
     let widget = div()
         .id(id)
         .relative()
         .flex()
         .w_full()
         .h(height)
-        .child(slider_face(
+        .child(slider_face_with_scale(
             descriptor.normalize(value),
             slider_fill_for(&descriptor),
             readout.into(),
             slider_look(),
+            scale,
         ));
     pointer_input(widget, cx, move |view, area, phase, position, cx| {
         if area.size.width <= px(0.) {

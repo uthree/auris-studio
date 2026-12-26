@@ -51,11 +51,14 @@ pub(super) fn controls(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
             .child(choices);
     #[cfg(target_os = "android")]
     let panel = {
+        let prompt = crate::gpui_text_input::DialogTitle::new(|lang| {
+            tuning_ui::reference_prompt(tuning, lang).0
+        });
         let mut panel = panel.child(
             button("tuning-hz", format!("{title} · {current} Hz")).on_click(cx.listener(
                 move |view, _, _, cx| {
                     view.request_text(
-                        &title,
+                        prompt.clone(),
                         &current,
                         move |view, text, cx| {
                             view.change_tuning(

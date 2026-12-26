@@ -3,7 +3,7 @@ use auris_i18n::Key;
 use auris_session::prelude::{EffectSlotId, ParamTarget, Session, TrackId, gain_to_db};
 
 use crate::{
-    editor::Editor,
+    editor::{Editor, TrackSwitch},
     gpui::{Axis, Context, Div, Stateful, div, prelude::*, px, rgb},
 };
 
@@ -145,7 +145,7 @@ pub(super) fn mixer_controls(
             let descriptor = Session::mixer_descriptor(target).expect("built-in mixer descriptor");
             parameter_row(target, descriptor, value, preview, cx)
         }))
-        .children(owner.map(|_| {
+        .children(owner.map(|track| {
             div()
                 .flex()
                 .gap(px(6.))
@@ -157,7 +157,10 @@ pub(super) fn mixer_controls(
                             palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_mute(!mute), cx)
+                            view.edit(
+                                |editor| editor.toggle_track_switch(track, TrackSwitch::Mute),
+                                cx,
+                            )
                         })),
                 )
                 .child(
@@ -168,7 +171,10 @@ pub(super) fn mixer_controls(
                             palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.set_solo(!solo), cx)
+                            view.edit(
+                                |editor| editor.toggle_track_switch(track, TrackSwitch::Solo),
+                                cx,
+                            )
                         })),
                 )
         }));
@@ -257,7 +263,7 @@ pub(super) fn track_faders(
                     descriptor,
                     value,
                     readout,
-                    px(40.),
+                    super::controls::SliderSize::Fixed(px(40.)),
                     cx,
                 ))
             }
@@ -316,8 +322,8 @@ pub(super) fn scaled_level_meter(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(title)
-                .child(label),
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(div().flex_shrink_0().child(label)),
         )
         .child(div().h(px(14. * scale)).child(channel_meter(
             reading,

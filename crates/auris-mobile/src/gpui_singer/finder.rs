@@ -59,8 +59,22 @@ impl Drop for Finder {
 }
 
 impl PianoRoll {
+    fn stop_voice_scan(&mut self) {
+        if let Menu::Finder(finder) = &mut self.singer.menu
+            && let Some(control) = finder.scan.take()
+        {
+            // Detach first so an already queued completion cannot replace the next scan.
+            if let Ok(editor) = &mut self.editor {
+                editor.singer_session().cancel_voice_map_scan(&control);
+            } else {
+                control.cancel();
+            }
+        }
+    }
+
     pub(in crate::gpui_roll) fn close_voice_finder(&mut self) {
         if matches!(self.singer.menu, Menu::Finder(_)) {
+            self.stop_voice_scan();
             self.singer.menu = Menu::Hidden;
         }
     }
@@ -167,10 +181,10 @@ impl PianoRoll {
     }
 
     fn measure_mapped_ranges(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.finder() else { return };
-        if f.measuring.is_some() {
+        if self.singer.range_worker.active().is_some() {
             return;
         }
+        let Some(f) = self.finder() else { return };
         let Some(map) = f.map.clone() else { return };
         f.stop();
         let Ok(editor) = &mut self.editor else { return };
@@ -181,8 +195,12 @@ impl PianoRoll {
         if job.speakers() == 0 {
             return;
         }
-        let control = Arc::new(VoiceMapControl::default());
-        let Some(f) = self.finder() else { return };
+        let Menu::Finder(f) = &mut self.singer.menu else {
+            return;
+        };
+        let Some(control) = self.singer.range_worker.begin() else {
+            return;
+        };
         f.measuring = Some(control.clone());
         f.report = None;
         self.watch_voice_scan(control.clone(), cx);
@@ -193,14 +211,18 @@ impl PianoRoll {
                 .spawn(async move { job.run(&worker) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if !view.finder().is_some_and(|f| f.owns(&control)) {
-                    return;
-                }
+                // The session owns the measurements. Only the original picker owns the report.
                 let Ok(editor) = &mut view.editor else { return };
-                let report = editor.singer_session().finish_voice_range_scan(result);
-                if let Some(f) = view.finder() {
+                let Some(report) = view.singer.range_worker.finish(&control, || {
+                    editor.singer_session().finish_voice_range_scan(result)
+                }) else {
+                    return;
+                };
+                if let Some(f) = view.finder().filter(|f| f.owns(&control)) {
                     f.measuring = None;
                     f.report = Some(report);
+                } else if let Some(error) = report.unsaved {
+                    log::warn!("Could not save partial voice ranges: {error}");
                 }
                 cx.notify();
             });
@@ -243,11 +265,11 @@ impl PianoRoll {
     }
 
     fn audition_mapped_voice(&mut self, pitch: u8, cx: &mut Context<Self>) {
-        let Some(f) = self.finder() else { return };
-        f.stop();
-        if f.measuring.is_some() {
+        if self.singer.range_worker.active().is_some() {
             return;
         }
+        let Some(f) = self.finder() else { return };
+        f.stop();
         let Some((map, index)) = f.map.clone().zip(f.selected) else {
             return;
         };
@@ -311,10 +333,11 @@ impl PianoRoll {
     }
 
     fn use_mapped_voice(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.finder() else { return };
-        if f.measuring.is_some() {
+        if self.singer.range_worker.active().is_some() {
             return;
         }
+        let Some(f) = self.finder() else { return };
+
         let Some(point) = f.map.as_ref().and_then(|map| map.points().get(f.selected?)) else {
             return;
         };
@@ -505,6 +528,7 @@ impl PianoRoll {
         }
         let session = editor.session();
         let track = f.track;
+        let range_scan = self.singer.range_worker.active();
         let lang = ui_language();
         let t = |k: Key| k.get(lang);
         let c = Touch(cx);
@@ -533,9 +557,18 @@ impl PianoRoll {
                             },
                         )),
                     )
-                    .when(f.scan.is_none() && f.measuring.is_none(), |d| {
+                    .when(f.scan.is_some(), |d| {
+                        d.child(button("vf-cancel", t(Key::Cancel)).on_click(cx.listener(
+                            |v, _, _, cx| {
+                                v.stop_voice_scan();
+                                cx.notify();
+                            },
+                        )))
+                    })
+                    .when(f.scan.is_none() && range_scan.is_none(), |d| {
+                        let refresh = f.map.is_some();
                         d.child(button("vf-refresh", t(Key::VoiceMapRescan)).on_click(
-                            cx.listener(move |v, _, _, cx| v.open_voice_finder(track, true, cx)),
+                            cx.listener(move |v, _, _, cx| v.open_voice_finder(track, refresh, cx)),
                         ))
                     }),
             )
@@ -550,6 +583,9 @@ impl PianoRoll {
                 page = page
                     .child(t(Key::VoiceMapSlow).replace("{count}", &scan.singing().to_string()));
             }
+        }
+        if f.scan.is_none() && f.map.is_none() && f.error.is_none() {
+            page = page.child(t(Key::AnalysisCancelled));
         }
         if let Some(map) = &f.map {
             if map.limited() {
@@ -591,7 +627,7 @@ impl PianoRoll {
                                 .flex_wrap()
                                 .flex_shrink_0()
                                 .gap(gap)
-                                .when(f.measuring.is_none(), |d| {
+                                .when(range_scan.is_none(), |d| {
                                     d.child(button("vf-use", t(Key::VoiceMapUse)).on_click(
                                         cx.listener(|v, _, _, cx| v.use_mapped_voice(cx)),
                                     ))
@@ -610,7 +646,7 @@ impl PianoRoll {
                             &c,
                             lang,
                             &KeyboardControls {
-                                enabled: f.measuring.is_none(),
+                                enabled: range_scan.is_none(),
                                 pressed: f.pitch,
                                 singing: f.pending.is_some(),
                             },
@@ -646,7 +682,7 @@ impl PianoRoll {
                             manual: f.manual,
                             track: session.project().track(track).map(|tr| tr.name.as_str()),
                             track_span,
-                            scan: f.measuring.as_deref(),
+                            scan: range_scan,
                             report: f.report.as_ref(),
                             fits: fits.as_deref(),
                         },

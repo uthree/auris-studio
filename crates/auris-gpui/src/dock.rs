@@ -18,6 +18,9 @@ use std::path::PathBuf;
 use atelier::workspace::{Dock as AtelierDock, DockConstraints, DockLayout, DockPanelState};
 use auris_i18n::Key;
 use auris_session::prelude::ClipCurve;
+#[path = "curve_lanes.rs"]
+mod curve_lanes;
+use curve_lanes::CurveLanes;
 use gpui::{Pixels, px};
 use serde::{Deserialize, Serialize};
 
@@ -318,18 +321,8 @@ pub struct PanelLayout {
     pub header_width: Pixels,
     /// Which strips above the clip lanes are drawn.
     pub lanes: TimelineLanes,
-    /// Whether the piano roll draws its pitch bend strip.
-    ///
-    /// Off until asked for. A bend is a thing a few parts do and most do not, and a strip that is
-    /// always there takes seventy pixels off the notes of every clip that never bends.
-    pub bend_lane: bool,
-    /// Which controllers the piano roll draws a strip for, in number order.
-    ///
-    /// A set rather than a flag each, on the same terms as the bend: a lane is opened when it is
-    /// wanted and takes its seventy pixels only then. Empty to begin with — even the modulation
-    /// wheel, which was a flag here before a clip could hold anything else, and which is one menu
-    /// item away like all the rest.
-    controller_lanes: Vec<u8>,
+    /// Curve strips are hidden until requested and remembered across projects.
+    curves: CurveLanes,
     /// Whether the piano roll shows its event list down its left-hand side.
     ///
     /// Off until asked for, like the curve strips: most editing is done on the grid, and the
@@ -346,40 +339,17 @@ pub struct PanelLayout {
 impl PanelLayout {
     /// Whether one of the roll's curve strips is drawn.
     pub fn curve_lane(&self, which: ClipCurve) -> bool {
-        match which {
-            ClipCurve::Bend => self.bend_lane,
-            ClipCurve::Controller(number) => self.controller_lanes.contains(&number),
-        }
+        self.curves.contains(which)
     }
 
     /// Shows or hides one of them.
     pub fn set_curve_lane(&mut self, which: ClipCurve, shown: bool) {
-        match which {
-            ClipCurve::Bend => self.bend_lane = shown,
-            ClipCurve::Controller(number) => match shown {
-                // In number order, because that is the order the strips are stacked in and the
-                // order the menu lists them in — a lane that appeared wherever it was asked for
-                // would move the others every time one was opened.
-                true => {
-                    if let Err(at) = self.controller_lanes.binary_search(&number) {
-                        self.controller_lanes.insert(at, number);
-                    }
-                }
-                false => self.controller_lanes.retain(|open| *open != number),
-            },
-        }
+        self.curves.set(which, shown);
     }
 
     /// Every strip the roll draws, the bend first and the controllers in number order.
     pub fn curve_lanes(&self) -> Vec<ClipCurve> {
-        let bend = self.bend_lane.then_some(ClipCurve::Bend);
-        bend.into_iter()
-            .chain(
-                self.controller_lanes
-                    .iter()
-                    .map(|n| ClipCurve::Controller(*n)),
-            )
-            .collect()
+        self.curves.ordered().collect()
     }
 }
 
@@ -424,8 +394,7 @@ impl Default for PanelLayout {
             layout,
             header_width: Metrics::TRACK_HEADER_WIDTH,
             lanes: TimelineLanes::default(),
-            bend_lane: false,
-            controller_lanes: Vec::new(),
+            curves: CurveLanes::default(),
             event_list: false,
             sung_pitch: true,
         }
@@ -619,10 +588,8 @@ struct StoredLayout {
     header_width: Option<f32>,
     /// Which strips above the clip lanes are drawn.
     lanes: TimelineLanes,
-    /// Whether the piano roll draws its pitch bend strip.
-    bend_lane: bool,
-    /// Which controllers it draws a strip for.
-    controller_lanes: Vec<u8>,
+    #[serde(flatten)]
+    curves: CurveLanes,
     /// Whether it shows its event list.
     event_list: bool,
     /// Whether it hides a singer's sung pitch: stored inverted, so a file from before the
@@ -652,8 +619,7 @@ impl From<&PanelLayout> for StoredLayout {
                 .collect(),
             header_width: Some(f32::from(layout.header_width)),
             lanes: layout.lanes,
-            bend_lane: layout.bend_lane,
-            controller_lanes: layout.controller_lanes.clone(),
+            curves: layout.curves.clone(),
             event_list: layout.event_list,
             hide_sung_pitch: !layout.sung_pitch,
         }
@@ -680,14 +646,9 @@ impl From<StoredLayout> for PanelLayout {
             layout.header_width = Self::resized_headers(px(width), px(0.0));
         }
         layout.lanes = stored.lanes;
-        layout.bend_lane = stored.bend_lane;
+        layout.curves = stored.curves;
         layout.event_list = stored.event_list;
         layout.sung_pitch = !stored.hide_sung_pitch;
-        // Through the setter, so a file naming the same controller twice, or naming them out of
-        // order, still produces the stack the roll draws rather than a duplicate strip.
-        for number in stored.controller_lanes {
-            layout.set_curve_lane(ClipCurve::Controller(number), true);
-        }
         layout.layout.normalize_single_open_per_dock();
         layout
     }

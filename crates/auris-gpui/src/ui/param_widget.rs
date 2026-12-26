@@ -187,6 +187,17 @@ pub(super) fn slider_face(
     value_text: SharedString,
     look: SliderLook,
 ) -> Div {
+    slider_face_with_scale(fraction, origin, value_text, look, None)
+}
+
+/// Graph nodes scale their readouts with the canvas. Other sliders use the theme.
+pub(super) fn slider_face_with_scale(
+    fraction: f32,
+    origin: SliderFill,
+    value_text: SharedString,
+    look: SliderLook,
+    scale: Option<f32>,
+) -> Div {
     let fraction = fraction.clamp(0.0, 1.0);
     let (fill_start, fill_width) = match origin {
         SliderFill::FromStart => (0.0, fraction),
@@ -261,6 +272,9 @@ pub(super) fn slider_face(
                 .w_full()
                 .px_1p5()
                 .text_xs()
+                .when_some(scale, |label, scale| {
+                    label.px(px(6. * scale)).text_size(px(12. * scale))
+                })
                 .text_color(look.ink)
                 .child(value_text),
         )

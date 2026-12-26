@@ -1,7 +1,27 @@
 //! Clip-curve labels and geometry used by both piano rolls.
 
 use auris_i18n::{Key, Language};
-use auris_session::prelude::{ClipCurve, CurvePoint, Ticks};
+use auris_session::prelude::{CONTROLLER_MAX, ClipCurve, CurvePoint, Ticks};
+
+/// A number that tells one strip's elements from another's.
+///
+/// gpui needs an id per interactive element, and two strips sharing one would share their scroll
+/// state and their hover. The bend is 128 because that is the one number no controller can be.
+pub(super) fn lane_id(which: ClipCurve) -> usize {
+    match which {
+        ClipCurve::Bend => usize::from(CONTROLLER_MAX) + 1,
+        ClipCurve::Controller(number) => usize::from(number),
+    }
+}
+
+#[test]
+fn bend_and_all_controller_strips_have_distinct_widget_ids() {
+    let ids = std::iter::once(ClipCurve::Bend)
+        .chain((0..=CONTROLLER_MAX).map(ClipCurve::Controller))
+        .map(lane_id)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), usize::from(CONTROLLER_MAX) + 2);
+}
 
 /// What a strip is called, in the gutter and in the menu that opens it.
 ///

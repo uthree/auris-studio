@@ -209,6 +209,13 @@ pub(super) fn roll_translation(
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 #[derive(Clone, Copy)]
+pub(super) enum TrackSwitch {
+    Mute,
+    Solo,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
 pub(super) enum BatchClipEdit {
     Mute(bool),
     Loop,
@@ -1169,7 +1176,9 @@ impl Editor {
         at: Option<Ticks>,
     ) -> Result<()> {
         if self.roll_clip() != Some(clip) {
-            return Err("The MIDI clip changed. Select the curve again.".into());
+            return Err(auris_i18n::Key::MobileCurveChanged
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         if let Some(at) = at {
             self.session.remove_curve_point(clip, which, at);
@@ -2641,7 +2650,9 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn move_track(&mut self, track: TrackId, index: usize) -> Result<()> {
+        let revision = self.session.revision();
         self.session.move_track(track, index)?;
+        self.retain_clip_selection(revision);
         Ok(())
     }
 
@@ -3267,10 +3278,54 @@ impl Editor {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn select_header(&mut self, track: TrackId) -> Result<()> {
+        if self.track() != track {
+            let index = self
+                .session
+                .project()
+                .track_index(track)
+                .ok_or(auris_session::SessionError::UnknownTrack(track.0))?;
+            self.select(index as i32)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn toggle_track_switch(
+        &mut self,
+        track: TrackId,
+        switch: TrackSwitch,
+    ) -> Result<()> {
+        let revision = self.session.revision();
+        let strip = self
+            .strip(Some(track))
+            .ok_or(auris_session::SessionError::UnknownTrack(track.0))?;
+        match switch {
+            TrackSwitch::Mute => self.session.set_track_mute(track, !strip.mute)?,
+            TrackSwitch::Solo => self.session.set_track_solo(track, !strip.solo)?,
+        }
+        self.select_header(track)?;
+        self.retain_clip_selection(revision);
+        Ok(())
+    }
+
+    // Only for edits that leave all clips untouched. Never revive stale selections.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn retain_clip_selection(&mut self, revision: u64) {
+        if let Some(draft) = &mut self.clip_draft
+            && draft.revision == revision
+        {
+            draft.revision = self.session.revision();
+        }
+    }
+
+    #[cfg(any(test, target_os = "android"))]
     pub(super) fn set_mute(&mut self, mute: bool) -> Result<()> {
         Ok(self.session.set_track_mute(self.track(), mute)?)
     }
 
+    #[cfg(any(test, target_os = "android"))]
     pub(super) fn set_solo(&mut self, solo: bool) -> Result<()> {
         Ok(self.session.set_track_solo(self.track(), solo)?)
     }
@@ -4438,6 +4493,77 @@ fn sample_paths_preserve_order_and_duplicate_names() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_tracks_preserves_only_live_clip_selections() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.track();
+        let a = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let second = editor.track();
+        let b = editor.clip().unwrap().id;
+        editor.begin_clip_selection(b).unwrap();
+        editor.toggle_clip_target(b, a).unwrap();
+        editor.move_track(first, 1).unwrap();
+        assert_eq!(editor.session().project().tracks[0].id, second);
+        assert_eq!(editor.track(), second);
+        assert_eq!(editor.clip().unwrap().id, b);
+        assert_eq!(editor.drag_selection(), &[b, a]);
+        editor.undo();
+        assert_eq!(editor.session().project().tracks[0].id, first);
+        editor.move_track(second, 0).unwrap();
+        assert!(editor.drag_selection().is_empty());
+    }
+
+    #[test]
+    fn track_switches_preserve_current_selection_and_follow_ids_after_reorder() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.track();
+        let a = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let other = editor.track();
+        let b = editor.clip().unwrap().id;
+        editor.add_clip(other, BAR, BAR + BAR).unwrap();
+        let c = editor.clip().unwrap().id;
+        editor.begin_clip_selection(c).unwrap();
+        editor.toggle_clip_target(c, a).unwrap();
+        editor.select_header(other).unwrap();
+        for switch in [TrackSwitch::Solo, TrackSwitch::Mute, TrackSwitch::Mute] {
+            editor.toggle_track_switch(other, switch).unwrap();
+            assert_eq!(editor.clip().unwrap().id, c);
+            assert_eq!(editor.drag_selection(), &[c, a]);
+        }
+        assert!(editor.strip(Some(other)).unwrap().solo);
+        assert!(!editor.strip(Some(other)).unwrap().mute);
+        editor.undo();
+        assert!(editor.strip(Some(other)).unwrap().mute);
+        editor
+            .toggle_track_switch(other, TrackSwitch::Mute)
+            .unwrap();
+        assert!(
+            editor.drag_selection().is_empty(),
+            "do not revive a stale selection"
+        );
+        editor.move_track(first, 1).unwrap();
+        editor
+            .toggle_track_switch(first, TrackSwitch::Mute)
+            .unwrap();
+        assert_eq!(editor.track(), first);
+        assert_eq!(editor.clip().unwrap().id, a);
+        assert!(editor.strip(Some(first)).unwrap().mute);
+        assert!(!editor.strip(Some(other)).unwrap().mute);
+        editor.remove_track().unwrap();
+        assert!(
+            editor
+                .toggle_track_switch(first, TrackSwitch::Solo)
+                .is_err()
+        );
+        assert_eq!(editor.track(), other);
+        assert_eq!(editor.clip().unwrap().id, b);
+        assert!(editor.strip(Some(other)).unwrap().solo);
+    }
 
     #[test]
     fn moving_between_tracks_keeps_the_selected_clip_and_undoes_the_entire_drop() {

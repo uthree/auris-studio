@@ -224,8 +224,7 @@ impl AurisApp {
             .track(track)
             .map(|track| track.name.clone())
             .unwrap_or_default();
-        let mut menu =
-            ContextMenu::new(at, format!("{} · {title}", self.t(Key::SingerSpeakerLabel)));
+        let mut menu = ContextMenu::new(at, labels::speaker_title(self.language(), &title));
         match self.session.singer_speakers(track) {
             Ok(speakers) => {
                 let selected = self
@@ -298,7 +297,7 @@ impl AurisApp {
         let voice_generation = self.sung_preview_generation;
         let mut menu = fallback.separator().item_greyed_unless(
             false,
-            self.t(Key::VoiceSetupChecking),
+            self.t(labels::catalog_loading(&connection.url)),
             MenuCommand::RefreshVoicevoxSpeakers { track, at },
         );
         menu.async_request = Some(request);
@@ -375,7 +374,7 @@ impl AurisApp {
                 menu
             }
             Err(error) => {
-                let guidance = messages::voicevox_connection_failed(self.language(), &error);
+                let guidance = labels::catalog_failure(&connection.url, self.language(), &error);
                 self.set_failed_status(guidance.clone());
                 self.singer_speaker_menu(track, at)
                     .separator()

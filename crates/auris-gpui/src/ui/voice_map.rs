@@ -231,12 +231,7 @@ impl AurisApp {
 
     fn stop_voice_map_scan(&mut self) {
         if let Some(control) = &self.voice_map.control {
-            let entries = control.cancel_and_take_measurements();
-            if !entries.is_empty()
-                && let Err(error) = self.session.keep_voice_timbres(entries)
-            {
-                log::warn!("could not save partial voice scan: {error}");
-            }
+            self.session.cancel_voice_map_scan(control);
         }
         self.voice_map.cancel();
     }

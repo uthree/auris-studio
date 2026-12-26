@@ -454,3 +454,32 @@ fn ruler_taps_snap_on_both_sides_of_the_bar_but_preserve_intentional_offsets() {
         bar + Ticks(30)
     );
 }
+
+/// Keep the roll at least as wide as at the 900 px side-by-side threshold.
+/// A small window can still pan the table instead of shrinking its text.
+#[cfg(any(test, target_os = "android"))]
+pub(super) fn event_pane_width(width: f32, rem: f32) -> f32 {
+    let preferred = 370. * (rem / 16.).clamp(1., 1.5);
+    preferred.min((width - 530.).max(0.))
+}
+
+/// Use the same text scale and row extent for drawing and playback following.
+#[cfg(any(test, target_os = "android"))]
+pub(super) fn event_metrics(rem: f32) -> (f32, f32) {
+    let font = (rem * 13. / 16.).clamp(13., 20.);
+    (font, (font * 2.5).max(48.))
+}
+
+#[test]
+fn event_table_keeps_touch_targets_and_room_for_the_roll() {
+    assert_eq!(event_metrics(16.), (13., 48.));
+    assert_eq!(event_metrics(24.), (19.5, 48.75));
+    assert_eq!(event_metrics(32.), (20., 50.));
+    assert_eq!(event_pane_width(900., 32.), 370.);
+    assert_eq!(event_pane_width(1200., 24.), 555.);
+    assert_eq!(event_pane_width(1200., 16.), 370.);
+    for width in 900..1400 {
+        let width = width as f32;
+        assert!(width - event_pane_width(width, 24.) - 8. >= 522.);
+    }
+}

@@ -14,7 +14,7 @@ pub(crate) fn media() -> Vec<&'static str> {
     .concat()
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub name: String,
     pub directory: bool,
@@ -22,7 +22,14 @@ pub(crate) struct Entry {
     modified: Option<SystemTime>,
 }
 
+pub(crate) struct Selection {
+    root: PathBuf,
+    relative: String,
+    entry: Entry,
+}
+
 pub(crate) struct Folder {
+    root: PathBuf,
     pub relative: String,
     pub entries: Vec<Entry>,
     pub page: usize,
@@ -82,10 +89,51 @@ impl Folder {
         }
         entries.sort_by(|a, b| b.directory.cmp(&a.directory).then(a.name.cmp(&b.name)));
         Ok(Self {
+            root: root.to_owned(),
             relative,
             entries,
             page: 0,
         })
+    }
+
+    // A refresh can replace the file at a row while its action is still queued.
+    pub(crate) fn selection(&self, entry: &Entry) -> Selection {
+        Selection {
+            root: self.root.clone(),
+            relative: self.relative.clone(),
+            entry: entry.clone(),
+        }
+    }
+
+    pub(crate) fn selected_file(
+        &self,
+        index: usize,
+        selection: &Selection,
+        session: &Session,
+    ) -> Result<Option<(&Entry, PathBuf)>, String> {
+        let Some(entry) = self.entries.get(index) else {
+            return Ok(None);
+        };
+        if self.root != selection.root
+            || self.relative != selection.relative
+            || self.root != session.workspace_folder()
+            || entry != &selection.entry
+        {
+            return Ok(None);
+        }
+        let folder = &self.relative;
+        let path = session
+            .resolve_workspace_path(&child(folder, &entry.name).map_err(|e| e.to_string())?)?;
+        directory(&session.workspace_folder(), folder).map_err(|e| e.to_string())?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if entry.directory
+            || !meta.is_file()
+            || meta.len() != entry.bytes
+            || meta.modified().ok() != entry.modified
+        {
+            return Ok(None);
+        }
+        Ok(Some((entry, path)))
     }
 
     pub(crate) fn parent(&self) -> Option<String> {
@@ -99,21 +147,6 @@ impl Folder {
 }
 
 impl Entry {
-    pub(crate) fn source(&self, session: &Session, folder: &str) -> Result<PathBuf, String> {
-        let path = session
-            .resolve_workspace_path(&child(folder, &self.name).map_err(|e| e.to_string())?)?;
-        directory(&session.workspace_folder(), folder).map_err(|e| e.to_string())?;
-        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if self.directory
-            || !meta.is_file()
-            || meta.len() != self.bytes
-            || meta.modified().ok() != self.modified
-        {
-            return Err("The workspace file changed. Refresh the list.".into());
-        }
-        Ok(path)
-    }
-
     pub(crate) fn mime(&self) -> &'static str {
         file_mime(&self.name)
     }
@@ -224,7 +257,25 @@ mod tests {
         assert_eq!(entry.mime(), "audio/wav");
         assert!(media().contains(&"m4a") && media().contains(&"mid"));
         assert!(import(&root, "renders", &temp.path().join("hidden.so")).is_err());
-        let path = entry.source(&session, &list.relative).unwrap();
+        let selection = list.selection(entry);
+        let (_, path) = list
+            .selected_file(0, &selection, &session)
+            .unwrap()
+            .unwrap();
+        fs::write(root.join("renders/A.wav"), b"two").unwrap();
+        let refreshed = Folder::read(&root, "renders".into()).unwrap();
+        assert!(
+            refreshed
+                .selected_file(0, &selection, &session)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            refreshed
+                .selected_file(1, &selection, &session)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(fs::read(&path).unwrap(), b"one");
         assert!(
             session
@@ -233,6 +284,10 @@ mod tests {
                 .contains("renders/Mix.WAV")
         );
         fs::write(path, b"replaced").unwrap();
-        assert!(entry.source(&session, &list.relative).is_err());
+        assert!(
+            list.selected_file(0, &selection, &session)
+                .unwrap()
+                .is_none()
+        );
     }
 }

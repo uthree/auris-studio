@@ -8,9 +8,12 @@
 use auris_i18n::Key;
 use auris_session::prelude::*;
 
+#[path = "header_state.rs"]
+mod header_state;
+
 use gpui::{
-    Axis, IntoElement, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*, px,
-    relative,
+    self, Axis, IntoElement, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*,
+    px, relative,
 };
 
 use crate::app::{AurisApp, Drag};
@@ -188,7 +191,7 @@ impl AurisApp {
                 let id = track.id;
                 let color = theme.track_color(track.color.0);
                 let height = track.height;
-                let dimmed = has_solo && !track.mixer.solo;
+                let dimmed = header_state::dimmed(has_solo, track.mixer.solo);
                 let gain_db = track.mixer.gain_db;
                 let pan = track.mixer.pan;
                 let muted = track.mixer.mute;
@@ -260,16 +263,13 @@ impl AurisApp {
                 let stacked = height >= STACKED_TRACK_HEADER_FROM;
 
                 if height < COMPACT_TRACK_HEADER_BELOW {
-                    let status = [
-                        muted.then(|| self.t(Key::MuteInitial).to_string()),
-                        soloed.then(|| self.t(Key::SoloInitial).to_string()),
-                        (armed == Latch::On).then(|| self.t(Key::RecordInitial).to_string()),
-                        monitored.then(|| self.t(Key::MonitorInitial).to_string()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                    let status = header_state::Switches {
+                        muted,
+                        soloed,
+                        armed: armed == Latch::On,
+                        monitored,
+                    }
+                    .strip(|key| self.t(key));
 
                     return div()
                         .id(("track-header", index))
@@ -290,7 +290,7 @@ impl AurisApp {
                         } else {
                             theme.surface
                         })
-                        .when(dimmed, |this| this.opacity(0.55))
+                        .when(dimmed, |this| this.opacity(header_state::SOLO_DIM))
                         .when(is_dragging, |this| {
                             this.bg(theme.surface_raised).opacity(0.8)
                         })
@@ -370,15 +370,7 @@ impl AurisApp {
                                         ),
                                 )
                                 .child(sound_label(format!("track-sound-compact-{index}")))
-                                .when(!status.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(theme.text)
-                                            .child(status),
-                                    )
-                                }),
+                                .children(status.map(|strip| strip.text_color(theme.text))),
                         )
                         .children(input.map(|(level, input_clipped)| {
                             let db = gain_to_db(level);
@@ -423,7 +415,7 @@ impl AurisApp {
                     } else {
                         theme.surface
                     })
-                    .when(dimmed, |this| this.opacity(0.55))
+                    .when(dimmed, |this| this.opacity(header_state::SOLO_DIM))
                     // A header in hand is lifted off the list, so the row that follows the pointer
                     // is the row the drop will land on rather than a guess about it.
                     .when(is_dragging, |this| {
@@ -893,6 +885,51 @@ mod tests {
         }
         app.update(cx, |this, _| this.auto_sing = None);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[gpui::test]
+    fn header_switches_follow_track_selection_without_resetting_the_current_clip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx, first, first_clip) = with_a_clip(cx);
+        let (other, second) = app.update(cx, |this, _| {
+            let other = this.session.add_default_instrument_track("Other").unwrap();
+            let second = this
+                .session
+                .add_midi_clip(other, "Other clip", Ticks::ZERO, Ticks::QUARTER)
+                .unwrap();
+            this.select_track(first);
+            (other, second)
+        });
+        paint(&app, cx);
+        let press = |name: &'static str, track, cx: &mut gpui::VisualTestContext| {
+            let index = app.read_with(cx, |this, _| {
+                this.project()
+                    .tracks
+                    .iter()
+                    .position(|row| row.id == track)
+                    .unwrap()
+            });
+            let selector = gpui::ElementId::from((name, index)).to_string();
+            crate::harness::click(Box::leak(selector.into_boxed_str()), cx);
+        };
+        press("mute", other, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.project().track(other).unwrap().mixer.mute);
+            assert_eq!(this.selected_track, Some(other));
+            assert_eq!(this.selected_clip, Some(second));
+        });
+        app.update(cx, |this, _| {
+            this.select_track(first);
+            this.select_clips([first_clip, second].into_iter().collect(), Some(first_clip));
+        });
+        paint(&app, cx);
+        press("solo", first, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.project().track(first).unwrap().mixer.solo);
+            assert_eq!(this.selected_clip, Some(first_clip));
+            assert!(this.selected_clips.contains(&second));
+        });
     }
 
     #[gpui::test]

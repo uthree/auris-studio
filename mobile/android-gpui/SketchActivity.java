@@ -212,6 +212,8 @@ public final class SketchActivity extends NativeActivity {
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         boolean dark = isDarkMode(this);
         refreshComposerColors(dark);
+        if (refreshComposerLanguage != null) refreshComposerLanguage.run();
+        if (refreshDialogLanguage != null) refreshDialogLanguage.run();
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
             getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
@@ -1099,8 +1101,16 @@ public final class SketchActivity extends NativeActivity {
         view.setMinimumHeight(Math.max(size, view.getMinimumHeight()));
     }
 
-    public void focusComposer(String hint, String current, String action, String commands,
-                              boolean search, String suggest, String confirm) {
+    private Runnable refreshComposerLanguage;
+    private Runnable refreshDialogLanguage;
+
+    private String translationCode(org.json.JSONObject labels, String fallback) {
+        java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
+        if (labels.has(locale.toLanguageTag())) return locale.toLanguageTag();
+        return labels.has(locale.getLanguage()) ? locale.getLanguage() : fallback;
+    }
+
+    public void focusComposer(String current, String catalogue, boolean search) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || composer != null) {
                 finishTextInput(false, "");
@@ -1128,13 +1138,11 @@ public final class SketchActivity extends NativeActivity {
             input.setVerticalScrollBarEnabled(!search);
             input.setTextSize(16);
             minimumTouchTarget(input);
-            input.setHint(hint);
-
             input.setText(current);
             input.setSelection(input.length());
             row.addView(input, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
             android.widget.Button send = new android.widget.Button(this);
-            send.setText(action);
+
             send.setAllCaps(false);
             android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
             background.setCornerRadius(24 * density);
@@ -1187,16 +1195,66 @@ public final class SketchActivity extends NativeActivity {
             android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
             final int[] colors = new int[6];
             java.util.List<String[]> entries = new java.util.ArrayList<>();
+            final org.json.JSONObject translations;
+            final String fallback;
             try {
-                org.json.JSONArray list = new org.json.JSONArray(commands);
+                org.json.JSONObject data = new org.json.JSONObject(catalogue);
+                translations = data.getJSONObject("labels");
+                fallback = data.getString("fallback");
+                org.json.JSONArray list = data.getJSONArray("commands");
                 for (int i = 0; i < list.length(); i++) {
-                    org.json.JSONArray item = list.getJSONArray(i);
-                    entries.add(new String[]{item.getString(0), item.getString(1)});
+                    entries.add(new String[]{list.getString(i), ""});
                 }
             } catch (org.json.JSONException invalid) {
-                entries.clear();
+                finishTextInput(false, "");
+                return;
             }
-            android.text.TextWatcher filter = new android.text.TextWatcher() {
+            class Labels {
+                org.json.JSONObject active;
+                Runnable updateAssist;
+
+                void refresh() {
+                    org.json.JSONObject next = translations.optJSONObject(translationCode(translations, fallback));
+                    if (active == next) return;
+                    active = next;
+                    input.setHint(active.optString("hint"));
+                    send.setText(active.optString("action"));
+                    if (updateAssist != null) updateAssist.run();
+                    org.json.JSONArray descriptions = active.optJSONArray("descriptions");
+                    for (int i = 0; i < entries.size(); i++) {
+                        entries.get(i)[1] = descriptions.optString(i);
+                    }
+                    // Rebind in place, keeping the scroll offset and the current IME session.
+                    for (int i = 0; i < options.getChildCount(); i++) {
+                        TextView option = (TextView)options.getChildAt(i);
+                        label(option, (String[])option.getTag());
+                    }
+                    if (bar.isShowing()) bar.update();
+                }
+
+                void label(TextView option, String[] entry) {
+                    option.setText(entry[0].trim() + "\n" + entry[1]);
+                }
+            }
+            Labels labels = new Labels();
+            labels.refresh();
+            refreshComposerLanguage = labels::refresh;
+            class CommandFilter implements android.text.TextWatcher {
+                final CommandSuggestions matches = new CommandSuggestions(entries);
+
+                void append() {
+                    int before = options.getChildCount();
+                    int count = matches.append(this::bind);
+                    if (count > before && bar.isShowing()) bar.update();
+                }
+
+                void bind(int index, String[] entry) {
+                    TextView option = choice(index);
+                    option.setTag(entry);
+                    labels.label(option, entry);
+                    option.setVisibility(android.view.View.VISIBLE);
+                }
+
                 public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
@@ -1219,7 +1277,7 @@ public final class SketchActivity extends NativeActivity {
                     tintComposerButton(option, colors[1], colors[3]);
                     minimumTouchTarget(option);
                     option.setOnClickListener(v -> {
-                        input.setText((String)v.getTag());
+                        input.setText(((String[])v.getTag())[0]);
                         input.setSelection(input.length());
                     });
                     android.widget.LinearLayout.LayoutParams layout = new android.widget.LinearLayout.LayoutParams(-2, -2);
@@ -1233,23 +1291,8 @@ public final class SketchActivity extends NativeActivity {
                         previewSearch(s.toString());
                         return;
                     }
-                    String prefix = s.toString();
-                    int count = 0;
-                    if (prefix.startsWith("/")) {
-                        boolean argument = prefix.contains(" ");
-                        for (String[] entry : entries) {
-                            String fill = entry[0];
-                            String label = fill.trim();
-                            if (argument != label.contains(" ") || !fill.startsWith(prefix)
-                                    || fill.equals(prefix)) continue;
-                            android.widget.TextView option = choice(count++);
-                            option.setTag(fill);
-                            option.setText(label + "\n" + entry[1]);
-                            option.setVisibility(android.view.View.VISIBLE);
-                            // Narrow a long operation list by typing instead of allocating hundreds of views.
-                            if (count == 24) break;
-                        }
-                    }
+                    matches.reset(s.toString());
+                    int count = matches.append(this::bind);
                     for (int i = count; i < options.getChildCount(); i++) {
                         options.getChildAt(i).setVisibility(android.view.View.GONE);
                     }
@@ -1257,8 +1300,13 @@ public final class SketchActivity extends NativeActivity {
                     suggestions.scrollTo(0, 0);
                     if (bar.isShowing()) bar.update();
                 }
-            };
-            final Button assist = suggest.isEmpty() ? null : new Button(this);
+            }
+            CommandFilter filter = new CommandFilter();
+            suggestions.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+                // Bind the next batch within one viewport of the end.
+                if (x > oldX && x + 2 * v.getWidth() >= options.getWidth()) filter.append();
+            });
+            final Button assist = labels.active.optString("suggest").isEmpty() ? null : new Button(this);
             if (assist != null) {
                 assist.setAllCaps(false);
                 assist.setMaxLines(3);
@@ -1273,6 +1321,12 @@ public final class SketchActivity extends NativeActivity {
                 class Brief implements android.text.TextWatcher {
                     long request;
                     String suffix;
+                    boolean retry;
+                    void refresh() {
+                        BriefAction action = BriefAction.forState(request, suffix, retry, labels.active::optString);
+                        assist.setContentDescription(action.description);
+                        assist.setText(action.caption);
+                    }
                     boolean atEnd() {
                         return input.getSelectionStart() == input.length()
                             && input.getSelectionEnd() == input.length()
@@ -1282,8 +1336,8 @@ public final class SketchActivity extends NativeActivity {
                         if (request != 0) requestBriefSuggestion(request, "");
                         request = 0;
                         suffix = null;
-                        assist.setContentDescription(null);
-                        assist.setText(suggest);
+                        retry = false;
+                        refresh();
                     }
                     public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                     public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -1298,7 +1352,7 @@ public final class SketchActivity extends NativeActivity {
                     void tap() {
                         if (request != 0) { reset(); return; }
                         if (!atEnd()) {
-                            android.widget.Toast.makeText(SketchActivity.this, confirm,
+                            android.widget.Toast.makeText(SketchActivity.this, labels.active.optString("confirm"),
                                     android.widget.Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -1307,8 +1361,8 @@ public final class SketchActivity extends NativeActivity {
                             input.setSelection(input.length());
                         } else {
                             request = ++nextBriefRequest;
-                            assist.setContentDescription(getString(android.R.string.cancel));
-                            assist.setText("...  \u00d7");
+                            retry = false;
+                            refresh();
                             requestBriefSuggestion(request, input.getText().toString());
                         }
                     }
@@ -1317,12 +1371,13 @@ public final class SketchActivity extends NativeActivity {
                         request = 0;
                         if (!atEnd()) { reset(); return; }
                         suffix = value.isEmpty() ? null : value;
-                        assist.setContentDescription(null);
-                        assist.setText(suffix == null ? "\u21bb " + suggest : "+ " + suffix);
+                        retry = suffix == null;
+                        refresh();
                         bar.update();
                     }
                 }
                 Brief brief = new Brief();
+                labels.updateAssist = brief::refresh;
                 briefResult = brief::result;
                 assist.setOnClickListener(v -> brief.tap());
                 input.addTextChangedListener(brief);
@@ -1375,6 +1430,7 @@ public final class SketchActivity extends NativeActivity {
             });
             bar.setOnDismissListener(() -> {
                 composer = null;
+                refreshComposerLanguage = null;
                 applyComposerColors = null;
                 if (briefResult != null) requestBriefSuggestion(0, "");
                 briefResult = null;
@@ -1391,12 +1447,12 @@ public final class SketchActivity extends NativeActivity {
 
     // With a landscape keyboard the stock title and button panels can leave
     // the custom view zero pixels. Measure again when the IME or rotation changes.
-    private AlertDialog multilineDialog(AlertDialog.Builder builder, String title, EditText input) {
+    private AlertDialog multilineDialog(AlertDialog.Builder builder, java.util.function.Supplier<String> title, EditText input) {
         Context context = builder.getContext();
         float density = getResources().getDisplayMetrics().density;
         int gap = Math.round(8 * density);
         TextView description = new TextView(context);
-        description.setText(title);
+        description.setText(title.get());
         input.setId(android.view.View.generateViewId());
         description.setLabelFor(input.getId());
         description.setTextSize(16);
@@ -1414,6 +1470,11 @@ public final class SketchActivity extends NativeActivity {
         cancel.setText(android.R.string.cancel);
         Button accept = new Button(context, null, android.R.attr.borderlessButtonStyle);
         accept.setText(android.R.string.ok);
+        refreshDialogLanguage = () -> {
+            description.setText(title.get());
+            cancel.setText(getString(android.R.string.cancel));
+            accept.setText(getString(android.R.string.ok));
+        };
         minimumTouchTarget(cancel);
         minimumTouchTarget(accept);
         actions.addView(cancel);
@@ -1460,25 +1521,25 @@ public final class SketchActivity extends NativeActivity {
         return dialog;
     }
 
-    // Keep one IME connection across notes. Replacing the window for every
-    // syllable can leave Android showing a non-interactive keyboard snapshot.
-    private EditText advancingLyric;
+    // Keep one IME connection across lyrics and MIDI cells. Replacing the window for every
+    // field can leave Android showing a non-interactive keyboard snapshot.
+    private EditText advancingField;
 
-    // Called only when Rust finished accepting a lyric without a follow-up
+    // Called only when Rust finished accepting a field without a follow-up
     // request (for example, when the project changed during editing).
-    public void endLyricAdvance() {
+    public void endFieldAdvance() {
         runOnUiThread(() -> {
-            if (advancingLyric != null && textDialog != null) {
+            if (advancingField != null && textDialog != null) {
                 AlertDialog previous = textDialog;
-                advancingLyric = null;
+                advancingField = null;
                 textDialog = null;
                 previous.dismiss();
             }
         });
     }
 
-    private void bindLyric(AlertDialog target, EditText input, String current, boolean hasNext) {
-        advancingLyric = null;
+    private void bindAdvancingField(AlertDialog target, EditText input, String current, boolean hasNext) {
+        advancingField = null;
         input.setText(current);
         input.selectAll();
         input.setImeOptions(hasNext ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
@@ -1490,7 +1551,7 @@ public final class SketchActivity extends NativeActivity {
             ok.setEnabled(false);
             String value = input.getText().toString();
             if (hasNext) {
-                advancingLyric = input;
+                advancingField = input;
             } else {
                 textDialog = null;
                 target.dismiss();
@@ -1532,31 +1593,68 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    private java.util.function.Supplier<String> dialogLabel(String catalogue)
+            throws org.json.JSONException {
+        org.json.JSONObject data = new org.json.JSONObject(catalogue);
+        org.json.JSONObject labels = data.getJSONObject("labels");
+        String fallback = data.getString("fallback");
+        return () -> labels.optString(translationCode(labels, fallback));
+    }
+
     public void requestTextInput(String title, String current, boolean multiline, boolean secret,
-                                 boolean lyric, boolean hasNext) {
-        showTextInput(title, current, multiline, secret, lyric, hasNext, null);
+                                 boolean advancing, boolean hasNext) {
+        try {
+            showTextInput(dialogLabel(title), current, multiline, secret, advancing, hasNext, null);
+        } catch (org.json.JSONException invalid) {
+            finishTextInput(false, "");
+        }
     }
 
     public void requestMidiNote(String title, String current, String hint) {
-        showTextInput(title, current, false, false, false, false, hint);
+        try {
+            showTextInput(dialogLabel(title), current, false, false, false, false, dialogLabel(hint));
+        } catch (org.json.JSONException invalid) {
+            finishTextInput(false, "");
+        }
     }
 
-    private void showTextInput(String title, String current, boolean multiline, boolean secret,
-                               boolean lyric, boolean hasNext, String midiHint) {
+    private Runnable dialogRefresh(AlertDialog target, EditText input,
+                                   java.util.function.Supplier<String> label,
+                                   java.util.function.Supplier<String> midiHint) {
+        return () -> {
+            if (target != textDialog || !target.isShowing()) return;
+            String updated = label.get();
+            int split = updated.indexOf('\n');
+            String heading = split < 0 ? updated : updated.substring(0, split);
+            target.setTitle(heading);
+            input.setHint(heading);
+            if (split >= 0) target.setMessage(updated.substring(split + 1));
+            if (midiHint != null && input.getError() != null) input.setError(midiHint.get());
+            target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
+            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(getString(android.R.string.ok));
+        };
+    }
+
+    private void showTextInput(java.util.function.Supplier<String> label, String current,
+                               boolean multiline, boolean secret, boolean advancing, boolean hasNext,
+                               java.util.function.Supplier<String> midiHint) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
                 return;
             }
-            if (advancingLyric != null && textDialog != null) {
-                if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
+            String title = label.get();
+            if (advancingField != null && textDialog != null) {
+                if (advancing && title.indexOf('\n') < 0 && textDialog.isShowing()) {
                     textDialog.setTitle(title);
-                    advancingLyric.setHint(title);
-                    bindLyric(textDialog, advancingLyric, current, hasNext);
+                    advancingField.setHint(title);
+                    textDialog.setMessage(null);
+                    refreshDialogLanguage = dialogRefresh(textDialog, advancingField, label, null);
+                    bindAdvancingField(textDialog, advancingField, current, hasNext);
                     return;
                 }
                 AlertDialog previous = textDialog;
-                advancingLyric = null;
+                advancingField = null;
                 textDialog = null;
                 previous.dismiss();
             }
@@ -1577,14 +1675,14 @@ public final class SketchActivity extends NativeActivity {
                     | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
                 input.setSelectAllOnFocus(true);
             }
-            if (lyric) {
+            if (advancing) {
                 input.setSingleLine(true);
                 input.setSelectAllOnFocus(true);
             }
             input.setText(current);
             input.setSelection(input.length());
             if (multiline) {
-                textDialog = multilineDialog(builder, title, input);
+                textDialog = multilineDialog(builder, label, input);
             } else {
                 FrameLayout content = new FrameLayout(builder.getContext());
                 int padding = Math.round(20 * getResources().getDisplayMetrics().density);
@@ -1603,12 +1701,14 @@ public final class SketchActivity extends NativeActivity {
                         finishTextInput(true, input.getText().toString());
                     })
                     .create();
+                refreshDialogLanguage = dialogRefresh(textDialog, input, label, midiHint);
             }
             textDialog.setOnDismissListener(dialog -> {
+                if (textDialog == null || textDialog == dialog) refreshDialogLanguage = null;
                 if (textDialog == dialog) {
                     textDialog = null;
-                    boolean pending = advancingLyric == null;
-                    advancingLyric = null;
+                    boolean pending = advancingField == null;
+                    advancingField = null;
                     if (pending) finishTextInput(false, "");
                 }
             });
@@ -1618,7 +1718,7 @@ public final class SketchActivity extends NativeActivity {
             }
             textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             textDialog.show();
-            if (lyric) bindLyric(textDialog, input, current, hasNext);
+            if (advancing) bindAdvancingField(textDialog, input, current, hasNext);
             if (midiHint != null) {
                 AlertDialog target = textDialog;
                 android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);
@@ -1631,7 +1731,7 @@ public final class SketchActivity extends NativeActivity {
                         note = -1;
                     }
                     if (note < 0 || note > 127) {
-                        input.setError(midiHint);
+                        input.setError(midiHint.get());
                         input.selectAll();
                         return;
                     }
