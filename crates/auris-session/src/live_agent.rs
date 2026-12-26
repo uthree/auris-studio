@@ -1209,7 +1209,7 @@ pub enum Command {
         sections: Vec<HarmonySectionSpec>,
     },
 
-    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords, style and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Best for drafting standard section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes; use edit_notes directly for vocal/foreground melodies, signature riffs, countermelodies, unison hits, or solo/chamber pieces. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums and optional settings.figure on bass/chords/arp (generated bass follows the drums' groove on the same bars, or the project genre's default groove). Items may come in any order: drums are written first, then leads, then the parts that follow them, and clips are returned in the order asked for. Pass settings.foreground_clips on chords/arp to make room around hand-authored lead clips, and omit placeholder clips in setup_tracks on tracks filled here.
+    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords, style and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Best for drafting standard section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes; use edit_notes directly for vocal/foreground melodies, signature riffs, countermelodies, unison hits, or solo/chamber pieces. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums and optional settings.figure on bass/chords/arp (power on chords for driving root-and-fifth power chords; generated bass follows the drums' groove on the same bars, or the project genre's default groove). For a stop before the next section, give every part ending there the same settings.break_beats. Items may come in any order: drums are written first, then leads, then the parts that follow them, and clips are returned in the order asked for. Pass settings.foreground_clips on chords/arp to make room around hand-authored lead clips, and omit placeholder clips in setup_tracks on tracks filled here.
     GeneratePhrases {
         /// Phrase specs, 1..64.
         #[schemars(length(min = 1, max = 64))]
@@ -3466,6 +3466,7 @@ mod tests {
         for (name, figure) in [
             ("bass", "walk"),
             ("chords", "charleston"),
+            ("chords", "power"),
             ("arp", "alberti"),
         ] {
             let (clip, reply) = generate(
@@ -3546,6 +3547,73 @@ mod tests {
         assert_eq!(recipe.figure.as_deref(), Some("pulse"));
         patch(&mut session, serde_json::json!({"figure": "auto"})).unwrap();
         assert_eq!(session.clip_recipe(clip).unwrap().figure, None);
+    }
+
+    #[test]
+    fn a_break_stops_every_part_together_and_can_be_patched_away() {
+        let mut session = session();
+        session
+            .agent_edit_harmony(1, 4, Some("A minor"), Some("| i | VI |"), false, None)
+            .unwrap();
+        let drums = session.add_default_drum_track("Drums").unwrap();
+        let bass = session.add_default_instrument_track("Bass").unwrap();
+        let chords = session.add_default_instrument_track("Chords").unwrap();
+        let settings = serde_json::json!({"break_beats": 2.0});
+        let batch = serde_json::json!({"action": "generate_phrases", "phrases": [
+            {"track": drums.0, "part": "drums", "start_bar": 1, "bars": 4, "seed": 7, "settings": settings},
+            {"track": bass.0, "part": "bass", "start_bar": 1, "bars": 4, "seed": 7, "settings": settings},
+            {"track": chords.0, "part": "chords", "start_bar": 1, "bars": 4, "seed": 7, "settings": settings}
+        ]});
+        let reply: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(serde_json::from_value(batch).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let cutoff = Ticks::QUARTER * 14;
+        let end = |session: &Session, clip: ClipId| {
+            let (_, clip) = session.project().midi_clip(clip).unwrap();
+            clip.notes
+                .iter()
+                .map(|note| note.start + note.length)
+                .max()
+                .expect("the part wrote notes")
+        };
+        let clips: Vec<ClipId> = reply["clips"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|clip| {
+                assert!(clip.get("notes_on_settings").is_none(), "{clip}");
+                ClipId(clip["clip"].as_u64().unwrap())
+            })
+            .collect();
+        assert_eq!(clips.len(), 3);
+        for clip in &clips {
+            assert_eq!(session.clip_recipe(*clip).unwrap().break_beats, Some(2.0));
+            assert!(end(&session, *clip) <= cutoff);
+        }
+
+        let patch = |session: &mut Session, beats: f32| {
+            let operation =
+                serde_json::json!({"kind": "patch", "settings": {"break_beats": beats}});
+            session
+                .agent_edit_recipe(
+                    vec![clips[1].0],
+                    None,
+                    serde_json::from_value(operation).unwrap(),
+                )
+                .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap())
+        };
+        let reply = patch(&mut session, 1.0).unwrap();
+        assert_eq!(reply["clips"][0]["recipe"]["break_beats"], 1.0);
+        for beats in [-1.0, 8.5] {
+            assert!(patch(&mut session, beats).is_err(), "{beats} beats");
+        }
+        let reply = patch(&mut session, 0.0).unwrap();
+        assert!(reply["clips"][0]["recipe"].get("break_beats").is_none());
+        assert_eq!(session.clip_recipe(clips[1]).unwrap().break_beats, None);
+        assert!(end(&session, clips[1]) > cutoff);
     }
 
     #[test]

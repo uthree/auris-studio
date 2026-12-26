@@ -74,11 +74,7 @@ pub(super) fn arrange_generated_backing(
     notes: &mut Vec<Note>,
 ) {
     // Keep the automatic writer's fast path: these parts need no foreground scan.
-    if !matches!(recipe.preset, ClipPreset::Chords | ClipPreset::Arp)
-        || recipe.rhythm.is_some()
-        || (recipe.preset == ClipPreset::Chords
-            && auris_compose::arrangement::chord_subdivision_fill(recipe.density) > 0.0)
-    {
+    if !matches!(recipe.preset, ClipPreset::Chords | ClipPreset::Arp) || recipe.rhythm.is_some() {
         return;
     }
     let end = start + length;
@@ -138,6 +134,9 @@ pub(super) fn arrange_generated_backing(
 }
 
 /// Applies the same arrangement pass to explicitly selected, clip-relative foreground notes.
+///
+/// Chords dense enough to drive keep every strike and are only moved out of the foreground's
+/// register. A figure asked for by name is never filled in, so it is arranged like any other.
 pub(super) fn arrange_backing_around_notes(
     project: &auris_core::Project,
     start: Ticks,
@@ -150,8 +149,15 @@ pub(super) fn arrange_backing_around_notes(
         return "explicit_rhythm";
     }
     if recipe.preset == ClipPreset::Chords
+        && recipe.figure.is_none()
         && auris_compose::arrangement::chord_subdivision_fill(recipe.density) > 0.0
     {
+        auris_compose::arrangement::avoid_foreground_register(
+            notes,
+            foreground,
+            auris_compose::Role::Chords,
+            recipe.style,
+        );
         return "driving_chord_density";
     }
     let role = match recipe.preset {
@@ -513,6 +519,70 @@ mod tests {
         assert_eq!(thinned(&[38, 60, 64, 67]), rootless);
         // A note of neither the chord nor its bass still marks the harmony as changed.
         assert_eq!(thinned(&[42, 60, 64, 67]).len(), 8);
+    }
+
+    #[test]
+    fn driving_chords_leave_the_register_and_a_named_figure_is_thinned() {
+        let mut session = session();
+        let bar = TimeSignature::default().ticks_per_bar();
+        session
+            .project
+            .harmony
+            .chords
+            .set_point(Ticks::ZERO, Numeral::parse("I"));
+        // The line sits on the comp's top voice.
+        let foreground: Vec<_> = (0..8)
+            .map(|at| Note::new(67, Ticks(at * 480), Ticks(480)))
+            .collect();
+        let original: Vec<_> = (0..16)
+            .flat_map(|at| [60, 64, 67].map(|pitch| Note::new(pitch, Ticks(at * 240), Ticks(240))))
+            .collect();
+        let mut recipe = auris_core::ClipRecipe::new(ClipPreset::Chords, 1);
+        recipe.density = 0.95;
+        let arranged = |recipe: &auris_core::ClipRecipe| {
+            let mut notes = original.clone();
+            let status = arrange_backing_around_notes(
+                &session.project,
+                Ticks::ZERO,
+                bar,
+                recipe,
+                &foreground,
+                &mut notes,
+            );
+            assert!(notes.iter().all(|note| note.pitch <= 64), "{notes:?}");
+            let mut onsets: Vec<_> = notes.iter().map(|note| note.start).collect();
+            onsets.dedup();
+            (status, onsets.len(), notes)
+        };
+        let (status, strikes, driving) = arranged(&recipe);
+        assert_eq!((status, strikes), ("driving_chord_density", 16));
+        assert_eq!(driving.len(), original.len());
+
+        recipe.figure = Some("beats".into());
+        let (status, strikes, _) = arranged(&recipe);
+        assert_eq!(status, "evaluated");
+        assert!(strikes < 16, "{strikes} strikes under a busy line");
+
+        // The automatic pass finds the same line for itself.
+        recipe.figure = None;
+        let lead = session.project.add_instrument_track("Lead", "test-piano");
+        let clip = session
+            .project
+            .add_midi_clip(lead, "lead", Ticks::ZERO, bar)
+            .unwrap();
+        let clip = session.project.midi_clip_mut(clip).unwrap();
+        clip.recipe = Some(auris_core::ClipRecipe::new(ClipPreset::Lead, 1));
+        clip.notes = foreground.clone();
+        let mut notes = original.clone();
+        arrange_generated_backing(
+            &session.project,
+            Ticks::ZERO,
+            bar,
+            &recipe,
+            None,
+            &mut notes,
+        );
+        assert_eq!(notes, driving);
     }
 
     #[test]

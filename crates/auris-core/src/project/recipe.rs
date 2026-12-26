@@ -279,7 +279,7 @@ pub struct ClipRecipe {
     /// The accompaniment figure the part plays, by name, or `None` to let the writer draw one
     /// from the seed and the style.
     ///
-    /// Read by the bass (`root`, `walk`, …), the chords (`held`, `charleston`, …) and the
+    /// Read by the bass (`root`, `walk`, …), the chords (`held`, `power`, …) and the
     /// arpeggio (`up`, `alberti`, …). A name the part does not know is left to the writer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub figure: Option<String>,
@@ -351,6 +351,14 @@ pub struct ClipRecipe {
     /// bar after it. At 0 it does none of that and the clip is a loop.
     #[serde(default = "default_fill")]
     pub fill: f32,
+    /// How many felt beats of silence end the clip, or `None` to play through to its end.
+    ///
+    /// Read by every part: notes that would begin inside the break are not written, and one
+    /// still sounding when it begins is cut there. Giving the parts of a section the same number
+    /// stops the band together. A beat is the one the meter is felt in, so a dotted quarter in
+    /// 6/8. A break as long as the clip or longer is ignored rather than silencing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_beats: Option<f32>,
     /// Whether a chord part adds the chord's root below its voicing, in the octave under it.
     ///
     /// Read by the chords and the pad. The left hand of a piano comp: the voicing stays where
@@ -472,6 +480,7 @@ impl ClipRecipe {
             syncopation: default_syncopation(),
             octave: 0,
             fill: default_fill(),
+            break_beats: None,
             low_root: false,
             strum: 0,
             centre: None,
@@ -577,6 +586,24 @@ mod tests {
         };
         let saved = serde_json::to_string(&chosen).unwrap();
         assert_eq!(serde_json::from_str::<ClipRecipe>(&saved).unwrap(), chosen);
+    }
+
+    #[test]
+    fn a_break_is_stored_only_when_asked_for() {
+        let plain = ClipRecipe::new(ClipPreset::Drums, 5);
+        let saved = serde_json::to_value(&plain).unwrap();
+        assert!(saved.get("break_beats").is_none());
+        assert_eq!(serde_json::from_value::<ClipRecipe>(saved).unwrap(), plain);
+
+        let stopping = ClipRecipe {
+            break_beats: Some(1.5),
+            ..plain
+        };
+        let saved = serde_json::to_string(&stopping).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ClipRecipe>(&saved).unwrap(),
+            stopping
+        );
     }
 
     #[test]

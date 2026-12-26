@@ -3,7 +3,8 @@
 //! This offline pass edits ordinary notes before they enter the document. The rhythm section
 //! keeps its clock; chord and arpeggio parts leave space during busy foreground phrases, stay
 //! under the line wherever the two sound together, and can answer in an existing breath.
-//! Authored rhythm patterns bypass this pass.
+//! Chords asked to drive keep every strike and only stay under the line, which is
+//! [`avoid_foreground_register`]. Authored rhythm patterns bypass both.
 
 use std::ops::Range;
 
@@ -13,8 +14,9 @@ use crate::{PerformanceStyle, Role};
 
 /// How much of a chord's subdivision to fill above the ordinary comping range.
 ///
-/// A positive value requests a driving rhythm, which foreground arrangement must preserve.
-/// Full density reaches every subdivision, independently of the part's intensity.
+/// A positive value requests a driving rhythm, whose strikes foreground arrangement must
+/// preserve. Full density reaches every subdivision, independently of the part's intensity. A
+/// part whose figure was asked for by name plays that figure and is not filled.
 pub fn chord_subdivision_fill(density: f32) -> f32 {
     ((density - 0.75) * 4.0).clamp(0.0, 1.0)
 }
@@ -127,6 +129,30 @@ fn stay_under(notes: &mut [Note], foreground: &[Note], arpeggio: bool) {
     }
 }
 
+/// Keeps a chord or arpeggio part out of the foreground's register without touching its rhythm.
+///
+/// The half of [`accompany_foreground`] that is about pitch: a voice that sounds with a
+/// foreground note at its pitch, above it or within a second of it moves down by octaves, or is
+/// played softer where it cannot. No note is added, removed or moved in time, so this is safe for
+/// a part whose driving rhythm was asked for. Bass and drum parts and sustained ambient textures
+/// are left alone, and the foreground is never edited.
+pub fn avoid_foreground_register(
+    notes: &mut [Note],
+    foreground: &[Note],
+    role: Role,
+    style: Option<PerformanceStyle>,
+) {
+    if foreground.is_empty()
+        || !matches!(role, Role::Chords | Role::Arp)
+        || style == Some(PerformanceStyle::Ambient)
+    {
+        return;
+    }
+    notes.sort_by_key(|note| (note.start, note.pitch));
+    stay_under(notes, foreground, role == Role::Arp);
+    notes.sort_by_key(|note| (note.start, note.pitch));
+}
+
 /// Shapes one generated accompaniment clip around a foreground line in clip-relative ticks.
 ///
 /// The foreground is never edited. Sustained ambient textures keep their attacks, and bass
@@ -138,7 +164,8 @@ fn stay_under(notes: &mut [Note], foreground: &[Note], arpeggio: bool) {
 /// as a whole, and a thinned arpeggio holds each note it keeps into the next.
 ///
 /// However few notes the foreground has, a voice that sounds with one of them at its pitch, above
-/// it or within a second of it moves down by octaves, or is played softer where it cannot.
+/// it or within a second of it moves down by octaves, or is played softer where it cannot. That
+/// half alone is [`avoid_foreground_register`].
 pub fn accompany_foreground(
     notes: &mut Vec<Note>,
     foreground: &[Note],
@@ -343,9 +370,7 @@ pub fn accompany_foreground(
         }
         notes.extend(answer);
     }
-    notes.sort_by_key(|n| (n.start, n.pitch));
-    stay_under(notes, foreground, arpeggio);
-    notes.sort_by_key(|n| (n.start, n.pitch));
+    avoid_foreground_register(notes, foreground, role, style);
 }
 
 #[cfg(test)]
@@ -655,6 +680,36 @@ mod tests {
                 .collect();
             assert_eq!(placed(&notes), whole, "under {held}");
             assert!(notes.iter().all(|n| n.velocity == comp[0].velocity));
+        }
+    }
+
+    #[test]
+    fn a_driving_comp_leaves_the_register_and_keeps_every_strike() {
+        // Sixteenths under a busy line, which thinning would have opened up.
+        let comp: Vec<_> = (0..16)
+            .flat_map(|step| strum(&[60, 64, 67], step * 240, 0, 240))
+            .collect();
+        let line: Vec<_> = (0..8)
+            .map(|i| Note::new(67, Ticks(i * 480), Ticks(480)))
+            .collect();
+        let mut notes = comp.clone();
+        avoid_foreground_register(&mut notes, &line, Role::Chords, None);
+        let expected: Vec<_> = (0..16)
+            .flat_map(|step| [55, 60, 64].map(|pitch| (step * 240, pitch)))
+            .collect();
+        assert_eq!(placed(&notes), expected);
+        assert!(notes.iter().all(|note| note.length == Ticks(240)));
+
+        // Nothing to avoid, or a part that is not this pass's to move.
+        let untouched: [(&[Note], Role, Option<PerformanceStyle>); 3] = [
+            (&[], Role::Chords, None),
+            (&line, Role::Bass, None),
+            (&line, Role::Chords, Some(PerformanceStyle::Ambient)),
+        ];
+        for (line, role, style) in untouched {
+            let mut notes = comp.clone();
+            avoid_foreground_register(&mut notes, line, role, style);
+            assert_eq!(notes, comp, "{role:?}, {style:?}");
         }
     }
 

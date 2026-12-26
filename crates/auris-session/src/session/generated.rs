@@ -938,6 +938,9 @@ fn update_kit_dials(previous: &ClipRecipe, next: &mut ClipRecipe) {
         if previous.fill != next.fill {
             writer.fill = next.fill;
         }
+        if previous.break_beats != next.break_beats {
+            writer.break_beats = next.break_beats;
+        }
         if previous.rhythm != next.rhythm {
             writer.rhythm = next.rhythm.clone();
         }

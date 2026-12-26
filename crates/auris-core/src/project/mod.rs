@@ -338,9 +338,10 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
-    /// Version 45 adds the clips a generated part makes room for and the figure it plays
-    /// ([`ClipRecipe::foreground_clips`], [`ClipRecipe::figure`]), and new built-in groove
-    /// names; an older build would drop both dials and play an unknown groove as another one.
+    /// Version 45 adds the clips a generated part makes room for, the figure it plays, and
+    /// trailing break beats ([`ClipRecipe::foreground_clips`], [`ClipRecipe::figure`],
+    /// [`ClipRecipe::break_beats`]), plus new built-in groove names; an older build would drop
+    /// those dials and play an unknown groove as another one.
     /// Version 44 adds clip-local score dynamic markings ([`DynamicMark`]) and the
     /// [`NoteTransform::Dynamics`] performance stage (plus [`Interpretation::register`] pitch
     /// tilt); an older build would ignore the markings and play the clip flat.

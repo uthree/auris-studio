@@ -7,7 +7,15 @@ use serde::{Deserialize, Serialize};
 fn figures(preset: ClipPreset) -> &'static [&'static str] {
     match preset {
         ClipPreset::Bass => &["root", "fifth", "octave", "approach", "walk", "pulse"],
-        ClipPreset::Chords => &["held", "beats", "offbeats", "charleston", "cross", "rolled"],
+        ClipPreset::Chords => &[
+            "held",
+            "beats",
+            "offbeats",
+            "charleston",
+            "cross",
+            "rolled",
+            "power",
+        ],
         ClipPreset::Arp => &["up", "down", "up-down", "down-up", "broken", "alberti"],
         _ => &[],
     }
@@ -47,6 +55,10 @@ pub struct RecipePatch {
     /// Drum fill amount, 0..1.
     #[schemars(range(min = 0.0, max = 1.0))]
     pub fill: Option<f32>,
+    /// Every part: beats of silence at the end of the clip, 0..8, for a stop before the next
+    /// section. Give the same value to every part in the section to stop them together; 0 clears it.
+    #[schemars(range(min = 0.0, max = 8.0))]
+    pub break_beats: Option<f32>,
     /// Octave offset -2..2 relative to the writer's native register; 0 keeps it.
     #[schemars(range(min = -2, max = 2))]
     pub octave: Option<i32>,
@@ -83,8 +95,8 @@ pub struct RecipePatch {
     /// plays it exactly.
     pub vary_rhythm: Option<bool>,
     /// The figure played throughout; auto lets the writer choose. bass: root, fifth, octave,
-    /// approach, walk, pulse. chords: held, beats, offbeats, charleston, cross, rolled. arp: up,
-    /// down, up-down, down-up, broken, alberti.
+    /// approach, walk, pulse. chords: held, beats, offbeats, charleston, cross, rolled, power.
+    /// arp: up, down, up-down, down-up, broken, alberti.
     #[serde(default)]
     #[schemars(schema_with = "figure_schema")]
     pub figure: Option<String>,
@@ -151,6 +163,10 @@ pub struct PhraseSettings {
     /// defaults to 0.5.
     #[schemars(range(min = 0.0, max = 1.0))]
     pub fill: Option<f32>,
+    /// Every part: beats of silence at the end of the clip, 0..8, for a stop before the next
+    /// section. Give the same value to every part in the section to stop them together; 0 or omitted, none.
+    #[schemars(range(min = 0.0, max = 8.0))]
+    pub break_beats: Option<f32>,
     /// Chords and pad only: notes per chord, 2..6, or 0 for the chord's own tones.
     #[schemars(extend("enum" = [0, 2, 3, 4, 5, 6, null]))]
     pub voices: Option<u8>,
@@ -168,7 +184,7 @@ pub struct PhraseSettings {
     pub vary_rhythm: Option<bool>,
     /// Bass, chords and arp only: the figure played throughout; omitted or auto, the writer
     /// chooses. bass: root, fifth, octave, approach, walk, pulse. chords: held, beats, offbeats,
-    /// charleston, cross, rolled. arp: up, down, up-down, down-up, broken, alberti.
+    /// charleston, cross, rolled, power. arp: up, down, up-down, down-up, broken, alberti.
     #[serde(default)]
     #[schemars(schema_with = "figure_schema")]
     pub figure: Option<String>,
@@ -293,6 +309,7 @@ impl PhraseSettings {
             dynamics: kept.dynamics,
             syncopation: kept.syncopation,
             fill: kept.fill,
+            break_beats: kept.break_beats,
             voices: kept.voices,
             strum: kept.strum,
             motif: kept.motif,
@@ -398,6 +415,12 @@ impl RecipePatch {
                 *target = value;
             }
         }
+        if let Some(value) = self.break_beats {
+            if !(0.0..=8.0).contains(&value) {
+                return Err("break_beats must be finite within 0..8".into());
+            }
+            recipe.break_beats = (value > 0.0).then_some(value);
+        }
         if let Some(value) = self.octave {
             if !(-2..=2).contains(&value) {
                 return Err("octave must be -2..2".into());
@@ -494,7 +517,11 @@ impl RecipePatch {
 }
 
 pub(crate) fn summary(recipe: &ClipRecipe) -> serde_json::Value {
-    serde_json::json!({"part":recipe.preset.name(),"seed":recipe.seed,"density":recipe.density,"intensity":recipe.intensity,"dynamics":recipe.dynamics,"syncopation":recipe.syncopation,"fill":recipe.fill,"octave":recipe.octave,"low_root":recipe.low_root,"strum":recipe.strum,"centre":recipe.chord_centre(),"voices":recipe.voices,"groove":recipe.groove,"subdivision":recipe.subdivision,"motif":recipe.motif,"rhythm":recipe.rhythm,"vary_rhythm":recipe.vary_rhythm,"style":recipe.style,"figure":recipe.figure,"foreground_clips":recipe.foreground_clips,"drum_voices":recipe.drum_voices.iter().map(|voice|serde_json::json!({"name":voice.name,"has_recipe":voice.recipe.is_some()})).collect::<Vec<_>>()})
+    let mut summary = serde_json::json!({"part":recipe.preset.name(),"seed":recipe.seed,"density":recipe.density,"intensity":recipe.intensity,"dynamics":recipe.dynamics,"syncopation":recipe.syncopation,"fill":recipe.fill,"octave":recipe.octave,"low_root":recipe.low_root,"strum":recipe.strum,"centre":recipe.chord_centre(),"voices":recipe.voices,"groove":recipe.groove,"subdivision":recipe.subdivision,"motif":recipe.motif,"rhythm":recipe.rhythm,"vary_rhythm":recipe.vary_rhythm,"style":recipe.style,"figure":recipe.figure,"foreground_clips":recipe.foreground_clips,"drum_voices":recipe.drum_voices.iter().map(|voice|serde_json::json!({"name":voice.name,"has_recipe":voice.recipe.is_some()})).collect::<Vec<_>>()});
+    if let Some(beats) = recipe.break_beats {
+        summary["break_beats"] = beats.into();
+    }
+    summary
 }
 
 impl Session {

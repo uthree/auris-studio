@@ -373,6 +373,14 @@ impl Ground {
 /// and the sequenced idioms run them at any setting.
 const PULSE_EIGHTHS_FROM: f32 = 0.45;
 
+/// The dial setting from which a root-and-fifth or an approach line runs eighths between the
+/// kick's hits, rather than waiting for them.
+///
+/// Those two figures follow the kick, so how busy they were was the groove's decision and not
+/// the dial's: an approach asked for at 0.88 over `open-rock` played 23 notes in eight bars,
+/// where a pulse at 0.72 played 64. A drawn sparse ground stands aside here for the same reason.
+const DRIVE_FROM: f32 = 0.7;
+
 /// The dial setting from which the run into a new phrase is two sixteenths, not two eighths.
 const QUICK_RUN_FROM: f32 = 0.66;
 
@@ -440,10 +448,18 @@ pub(super) fn bass(
     // that relationship throughout. Styled parts retain the register their vocabulary
     // establishes.
     let fifth_above = bar_stream(frame, part, section, "voicing", 0).chance(0.5);
-    // What a root-and-fifth line is played on, for the section.
-    let ground = Ground::pick(&mut bar_stream(frame, part, section, "ground", 0), busy);
-    // The dial as it was set, for the two things it switches rather than scales.
+    // The dial as it was set, for the things it switches rather than scales.
     let dial = part.density.unwrap_or_else(|| settings.mood.density());
+    // Whether a line that follows the kick also drives between its hits. A rhythm somebody
+    // wrote already says where its notes are.
+    let driving = part.rhythm.is_none() && dial >= DRIVE_FROM;
+    // What a root-and-fifth line is played on, for the section. A driving one is always the
+    // kick's: the eighths under it already cover the beats and the halves.
+    let ground = if driving {
+        Ground::Kick
+    } else {
+        Ground::pick(&mut bar_stream(frame, part, section, "ground", 0), busy)
+    };
     // Whether the chord in hand was pushed into by the one before it. See `band_pushes`.
     let mut pushed_in = false;
 
@@ -509,7 +525,8 @@ pub(super) fn bass(
                 // the way.
                 BassFigure::Root => Vec::new(),
                 // Follow the kick, which is what locks a rhythm section together — or the
-                // beats, or the two halves of the bar. See `Ground`.
+                // beats, or the two halves of the bar. See `Ground`. Past `DRIVE_FROM` the
+                // eighths between those hits are struck as well.
                 BassFigure::Fifth | BassFigure::Approach => (0..steps)
                     .filter(|offset| {
                         let at = (first + offset) % per_bar;
@@ -520,13 +537,14 @@ pub(super) fn bass(
                             (Ground::Halves, BassFigure::Approach) => Ground::Beats,
                             (ground, _) => ground,
                         };
-                        match ground {
+                        let grounded = match ground {
                             Ground::Kick => kick_at(event.start + grid.tick_of(*offset)),
                             Ground::Beats => at.is_multiple_of(beat),
                             Ground::Halves => {
                                 at == 0 || ((per_bar / beat).is_multiple_of(2) && at * 2 == per_bar)
                             }
-                        }
+                        };
+                        grounded || (driving && at.is_multiple_of(grid.sub_beat_steps()))
                     })
                     .collect(),
                 // The kick and the beats: a busier, walking feel. The leaps are the kick's hits
@@ -1355,6 +1373,72 @@ mod tests {
             (12..=44).contains(&middle),
             "{middle} of 64 unstyled takes run eighths"
         );
+    }
+
+    #[test]
+    fn a_dense_approach_or_fifth_drives_eighths_over_a_sparse_kick() {
+        // Both figures waited for the kick whatever the dial said: three notes a bar over
+        // open-rock at a density of 0.88.
+        use crate::fixture::bar_steps;
+        const EIGHTHS: [usize; 8] = [0, 2, 4, 6, 8, 10, 12, 14];
+        for figure in ["approach", "fifth"] {
+            for seed in 0..16u64 {
+                let draw = |density: f32, rhythm: Option<&str>| {
+                    let mut song = line(seed, None);
+                    song.bars = 8;
+                    song.settings.groove = "open-rock".into();
+                    song.settings.mood.syncopation = 0.0;
+                    song.parts[0].figure = Some(figure.into());
+                    song.parts[0].density = Some(density);
+                    song.parts[0].rhythm = rhythm.and_then(crate::rhythm::Pattern::parse);
+                    song.draft()
+                };
+                let (frame, parts) = draw(0.88, None);
+                let bass = part(&parts, "bass");
+                assert_eq!(bar_steps(&frame, bass, 0), EIGHTHS, "{figure}, seed {seed}");
+                assert!(
+                    bass.notes.len() >= 48,
+                    "{figure}, seed {seed}: {} notes in eight bars",
+                    bass.notes.len()
+                );
+
+                let section = &frame.sections[0];
+                let class = |note: &Draft| PitchClass::new(i32::from(note.pitch));
+                let bar_ticks = frame.grid.bar_ticks();
+                if figure == "approach" {
+                    // Each bar still ends a scale step under the chord it is going to.
+                    for bar in 1..8 {
+                        let line = bar_ticks * bar;
+                        let last = bass
+                            .notes
+                            .iter()
+                            .rfind(|note| note.start < line)
+                            .expect("a note before the bar line");
+                        let arriving = section.chord_at(line).expect("a chord").chord.bass_class();
+                        let below = class(last).distance_up_to(arriving);
+                        assert!(
+                            (1..=3).contains(&below),
+                            "seed {seed}: bar {bar} is entered from {below} semitones under it"
+                        );
+                    }
+                } else {
+                    let chord = section.events[0].chord;
+                    let fifths = bass
+                        .notes
+                        .iter()
+                        .filter(|note| note.start < bar_ticks && class(note) == chord.classes()[2])
+                        .count();
+                    assert_eq!(fifths, 1, "seed {seed}: one hit answers with the fifth");
+                }
+
+                // Under the threshold the line still waits for its ground, and a written rhythm
+                // is played as it was written wherever the dial stands.
+                let (frame, parts) = draw(0.5, None);
+                assert!(bar_steps(&frame, part(&parts, "bass"), 0).len() <= 4);
+                let (frame, parts) = draw(0.88, Some("x.......x......."));
+                assert_eq!(bar_steps(&frame, part(&parts, "bass"), 0), vec![0, 8]);
+            }
+        }
     }
 
     #[test]

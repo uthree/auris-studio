@@ -4,8 +4,9 @@
 //! set differently, and splitting them would mean three copies of everything below. What the
 //! file is really about is the six figures a keyboard player actually comps: they are written
 //! against the beat rather than against a note value, so the same six mean the same six things on
-//! whatever grid the part divides its beats into. Which notes a chord sounds, and how its voices
-//! are led from the chord before, is `voicing`, which the arpeggio reads as well.
+//! whatever grid the part divides its beats into. A seventh, the guitarist's power chord, is only
+//! ever asked for by name. Which notes a chord sounds, and how its voices are led from the chord
+//! before, is `voicing`, which the arpeggio reads as well.
 
 use auris_core::time::Ticks;
 
@@ -31,8 +32,8 @@ use super::{Draft, ScoreSettings};
 /// asking it for another take gave back what it had already given. These are the ways a keyboard
 /// player actually comps, and one of them is chosen per bar.
 ///
-/// Every one is written against the *beat* rather than against a note value, so the same six
-/// figures mean the same six things whether the part is dividing its beats in two, three, four or
+/// Every one is written against the *beat* rather than against a note value, so the same
+/// figures mean the same things whether the part is dividing its beats in two, three, four or
 /// six. That is what lets a triplet grid be a setting rather than a separate set of figures.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum CompFigure {
@@ -51,11 +52,15 @@ pub(super) enum CompFigure {
     /// a rhythm. This is the fast one — with the gate most of the way down it is the release-cut
     /// piano dance music is built on.
     Rolled,
+    /// A guitarist's power chord: root and fifth with no third, on the beats, or in driving
+    /// eighths from [`DRIVING_FROM`] up. Never drawn, because it changes which notes the chord
+    /// sounds and not only when. See [`power_chord`].
+    Power,
 }
 
 impl CompFigure {
     /// The figure a part asked for by name, whatever its case, or `None` for a name that is not
-    /// one of the six.
+    /// one of them.
     fn parse(name: &str) -> Option<Self> {
         Some(match name.trim().to_ascii_lowercase().as_str() {
             "held" => CompFigure::Held,
@@ -64,16 +69,17 @@ impl CompFigure {
             "charleston" => CompFigure::Charleston,
             "cross" => CompFigure::Cross,
             "rolled" => CompFigure::Rolled,
+            "power" => CompFigure::Power,
             _ => return None,
         })
     }
 
     /// The steps of one bar this figure strikes, ascending. `rolled` is the section's own rolled
-    /// rhythm.
+    /// rhythm, and `busy` how busy the part comes out, which only the power chord reads.
     ///
     /// Half a beat is the meter's own division of it: the second eighth of a dotted quarter in
     /// 6/8, not the dotted eighth that halving it would give.
-    fn steps(self, grid: Grid, rolled: &[(usize, Accent)]) -> Vec<usize> {
+    fn steps(self, grid: Grid, rolled: &[(usize, Accent)], busy: f32) -> Vec<usize> {
         let per_bar = grid.steps_per_bar().max(1);
         let beat = grid.steps_per_beat().max(1);
         let half = grid.sub_beat_steps().max(1);
@@ -89,10 +95,15 @@ impl CompFigure {
                 CompFigure::Charleston => *at == 0 || *at == beat + half,
                 CompFigure::Cross => cross.at(*at).is_some(),
                 CompFigure::Rolled => rolled.iter().any(|(step, _)| step == at),
+                CompFigure::Power if busy >= DRIVING_FROM => (at % beat).is_multiple_of(half),
+                CompFigure::Power => at.is_multiple_of(beat),
             })
             .collect()
     }
 }
+
+/// How busy a part has to be before its power chords leave the beats for driving eighths.
+const DRIVING_FROM: f32 = 0.55;
 
 /// How busy a part has to be before a figure drawn for it is struck whole. Below this its
 /// weaker strikes go first. See [`thinned`].
@@ -250,6 +261,38 @@ fn low_root(chord: Chord, voicing: &[i32]) -> Option<i32> {
     (root < lowest).then_some(root)
 }
 
+/// The lowest root of a power chord: E2, the open bottom string of a guitar.
+const LOWEST_POWER_ROOT: i32 = 40;
+
+/// `chord` as a guitarist's power chord: its root, the perfect fifth over it and, unless exactly
+/// two voices were asked for, the root again an octave up.
+///
+/// The fifth is perfect whatever the chord's own is, and the third is left out; that is what
+/// makes it a power chord. The shape is fixed, so there are no voices to lead: each root is the
+/// one that puts the middle of the shape nearest `centre`, from [`LOWEST_POWER_ROOT`] up.
+///
+/// The centre every chord part starts from is a keyboard's, an octave over where this shape is
+/// played. Left there, the root sits between E2 and the D sharp under E3 instead.
+fn power_chord(chord: Chord, centre: i32, voices: usize) -> Vec<i32> {
+    let shape: &[i32] = match voices {
+        1 | 2 => &[0, 7],
+        _ => &[0, 7, OCTAVE],
+    };
+    let count = shape.len() as i32;
+    let lowest = LOWEST_POWER_ROOT + PitchClass::new(LOWEST_POWER_ROOT).distance_up_to(chord.root);
+    let root = if centre == i32::from(auris_core::DEFAULT_CHORD_CENTRE) {
+        lowest
+    } else {
+        // Compared as sums, so the middle needs no rounding.
+        let off = |root: i32| (root * count + shape.iter().sum::<i32>() - centre * count).abs();
+        (lowest..=127 - OCTAVE)
+            .step_by(OCTAVE as usize)
+            .min_by_key(|root| off(*root))
+            .unwrap_or(lowest)
+    };
+    shape.iter().map(|interval| root + interval).collect()
+}
+
 /// How late each note of a strummed chord begins, for `count` notes sounding `length`, lowest
 /// first.
 ///
@@ -300,9 +343,6 @@ pub(super) fn comp(
     let upper = crate::arrangement::chord_subdivision_fill(dial);
     let mut thicken = bar_stream(frame, part, section, "comp-doubling", 0);
     let mut doubled = false;
-    // It fills the subdivision independently of loudness: at full density even a quiet section
-    // must reach every step. Authored rests and pads retain their own timing contract.
-    let drive = if pad || written { 0.0 } else { upper };
     // A figure somebody asked for by name. A written rhythm outranks it, and a pad has no
     // figure to choose: it holds.
     let named = part
@@ -310,6 +350,15 @@ pub(super) fn comp(
         .as_deref()
         .filter(|_| !pad && !written)
         .and_then(CompFigure::parse);
+    // It fills the subdivision independently of loudness: at full density even a quiet section
+    // must reach every step. Authored rests and pads retain their own timing contract, and so
+    // does a named figure: somebody who asks for held chords is owed held chords, however far up
+    // the dial is.
+    let drive = if pad || written || named.is_some() {
+        0.0
+    } else {
+        upper
+    };
     // How much of the figure's bar is struck. See `thinned`.
     let share = if named.is_some() {
         dial / NAMED_WHOLE_FROM
@@ -392,15 +441,19 @@ pub(super) fn comp(
             0 => auto_voices(event.chord, doubled),
             asked => usize::from(asked),
         };
-        let voicing = voiced(
-            event.chord,
-            &previous,
-            range,
-            target,
-            voices,
-            settings.style,
-            Some(&mut choose),
-        );
+        let voicing = if chosen_figure == CompFigure::Power {
+            power_chord(event.chord, target, usize::from(part.voices))
+        } else {
+            voiced(
+                event.chord,
+                &previous,
+                range,
+                target,
+                voices,
+                settings.style,
+                Some(&mut choose),
+            )
+        };
         previous.clone_from(&voicing);
         // The root under the voicing is struck with it but is not part of the voice leading:
         // `previous` keeps only the voicing, so the next chord is led from the right hand and
@@ -479,7 +532,7 @@ pub(super) fn comp(
         let mut onsets: Vec<usize> = if held_whole {
             vec![0]
         } else {
-            let struck = thinned(grid, figure.steps(grid, &rolled), share);
+            let struck = thinned(grid, figure.steps(grid, &rolled, busy), share);
             // Measured against the bar rather than against the chord, so a figure stays in step
             // with the beat when two chords share a bar.
             let mut chosen: Vec<usize> = (0..grid.step_of(event.length))
@@ -834,6 +887,118 @@ mod tests {
     }
 
     #[test]
+    fn a_named_figure_is_not_filled_in_at_a_high_density() {
+        let figures: [(&str, &[usize]); 4] = [
+            ("held", &[0]),
+            ("beats", &[0, 4, 8, 12]),
+            ("offbeats", &[0, 2, 6, 10, 14]),
+            ("charleston", &[0, 6]),
+        ];
+        for (name, expected) in figures {
+            for density in [0.85, 0.95, 1.0] {
+                for seed in 0..4u64 {
+                    let mut song = chords("@axis", 8, seed, 0.0);
+                    song.parts[0].density = Some(density);
+                    song.parts[0].figure = Some(name.into());
+                    let (frame, parts) = song.draft();
+                    for bar in 0..8 {
+                        assert_eq!(
+                            bar_steps(&frame, part(&parts, "chords"), bar),
+                            expected,
+                            "{name} at {density}, seed {seed}, bar {bar}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_power_chord_is_root_fifth_and_octave_on_the_low_strings() {
+        assert_eq!(CompFigure::parse(" Power "), Some(CompFigure::Power));
+        let shapes: [(u8, &[i32]); 3] = [(0, &[0, 7, 12]), (2, &[0, 7]), (3, &[0, 7, 12])];
+        for (voices, shape) in shapes {
+            for density in [0.4, 1.0] {
+                // A minor chord and a diminished one get the same shape as a major.
+                let mut song = chords("| I | vi | IV | vii |", 4, 3, 0.0);
+                song.parts[0].figure = Some("POWER".into());
+                song.parts[0].voices = voices;
+                song.parts[0].density = Some(density);
+                let (frame, parts) = song.draft();
+                let section = &frame.sections[0];
+                let mut by_onset: std::collections::BTreeMap<Ticks, Vec<i32>> = Default::default();
+                for note in &part(&parts, "chords").notes {
+                    let pitches = by_onset.entry(note.start).or_default();
+                    pitches.push(i32::from(note.pitch));
+                }
+                for (start, mut pitches) in by_onset {
+                    pitches.sort_unstable();
+                    let chord = section.chord_at(start - section.start).unwrap().chord;
+                    let root = pitches[0];
+                    assert!((40..52).contains(&root), "{chord} rooted at {root}");
+                    assert_eq!(PitchClass::new(root), chord.root);
+                    let intervals: Vec<_> = pitches.iter().map(|pitch| pitch - root).collect();
+                    assert_eq!(intervals, shape, "{chord}, {voices} voices");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_power_chord_follows_the_centre_but_not_off_the_bottom_of_a_guitar() {
+        for semitones in 0..12 {
+            let chord = Chord {
+                root: PitchClass::new(semitones),
+                quality: crate::theory::chord::Quality::Major,
+                bass: None,
+            };
+            for voices in [0, 2] {
+                for centre in [52, 55, 65, 72, 84] {
+                    let pitches = power_chord(chord, centre, voices);
+                    let mean = pitches.iter().sum::<i32>() as f32 / pitches.len() as f32;
+                    assert!(
+                        (mean - centre as f32).abs() <= 6.5,
+                        "{pitches:?} around {centre}"
+                    );
+                }
+                for centre in [0, 36, 48, 127] {
+                    let pitches = power_chord(chord, centre, voices);
+                    assert!(pitches.iter().all(|pitch| (40..=127).contains(pitch)));
+                    assert_eq!(PitchClass::new(pitches[0]), chord.root);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn power_chords_leave_the_beats_for_eighths_when_the_part_is_busy() {
+        let steps = |density: f32| {
+            let mut song = chords("@axis", 4, 1, 0.0);
+            song.intensity = 1.0;
+            song.parts[0].figure = Some("power".into());
+            song.parts[0].density = Some(density);
+            let (frame, parts) = song.draft();
+            let comp = part(&parts, "chords");
+            let first = bar_steps(&frame, comp, 0);
+            for bar in 1..4 {
+                assert_eq!(bar_steps(&frame, comp, bar), first, "bar {bar}");
+            }
+            first
+        };
+        // A chord part comes out at eight tenths of the dial when it is played flat out.
+        assert_eq!(steps(0.6), [0, 4, 8, 12]);
+        assert_eq!(steps(0.75), [0, 2, 4, 6, 8, 10, 12, 14]);
+        assert_eq!(steps(1.0), [0, 2, 4, 6, 8, 10, 12, 14]);
+        // The eighths of a compound beat are its thirds.
+        let compound = Grid::new(auris_core::time::TimeSignature::new(6, 8), 4);
+        assert_eq!(CompFigure::Power.steps(compound, &[], 0.5), [0, 6]);
+        assert_eq!(
+            CompFigure::Power.steps(compound, &[], 0.55),
+            [0, 2, 4, 6, 8, 10]
+        );
+    }
+
+    #[test]
     fn a_name_that_is_no_comp_figure_leaves_the_take_alone() {
         let write = |figure: Option<&str>, role: Role| {
             let mut song = chords("@axis", 8, 5, 0.0);
@@ -914,7 +1079,7 @@ mod tests {
     #[test]
     fn thinning_a_figure_takes_its_weakest_strikes_first_and_never_the_downbeat() {
         let grid = Grid::new(auris_core::time::TimeSignature::new(4, 4), 4);
-        let left = |figure: CompFigure, share| thinned(grid, figure.steps(grid, &[]), share);
+        let left = |figure: CompFigure, share| thinned(grid, figure.steps(grid, &[], 0.0), share);
         assert_eq!(left(CompFigure::Beats, 0.0), [0]);
         assert_eq!(left(CompFigure::Beats, 0.3), [0, 8]);
         assert_eq!(left(CompFigure::Beats, 0.5), [0, 4, 8]);
@@ -941,7 +1106,7 @@ mod tests {
                 last = now;
             }
             let whole = left(figure, 1.0);
-            assert_eq!(whole, figure.steps(grid, &[]), "{figure:?}");
+            assert_eq!(whole, figure.steps(grid, &[], 0.0), "{figure:?}");
             assert!(whole.iter().all(|step| last.contains(step)), "{figure:?}");
         }
     }

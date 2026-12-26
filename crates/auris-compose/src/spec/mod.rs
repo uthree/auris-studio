@@ -90,7 +90,8 @@ pub struct PartSpec {
     ///
     /// Each role's writer has names of its own, and one it does not know is read as `None`; see
     /// [`ClipRecipe::figure`](auris_core::ClipRecipe::figure). The bass knows `root`, `fifth`,
-    /// `octave`, `approach`, `walk` and `pulse`, in any case.
+    /// `octave`, `approach`, `walk` and `pulse`, and the chords `held`, `beats`, `offbeats`,
+    /// `charleston`, `cross`, `rolled` and `power`, in any case.
     pub figure: Option<String>,
 }
 

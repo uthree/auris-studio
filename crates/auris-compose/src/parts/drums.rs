@@ -62,7 +62,7 @@ pub(super) fn drums(
     // Above the middle, the steps the groove left empty start taking strokes of their own. That
     // is how a drummer gets busier without playing something else — and it is why they land on
     // the weak steps only, and why `added` gives each voice the stroke that voice has for it.
-    let filling = (dialled - 0.5).max(0.0) * 2.0;
+    let filling = (dialled - 0.5).max(0.0) * 2.0 * FILLING;
     // A groove is a bar and is mapped onto this bar; a rhythm somebody wrote is a cell and
     // repeats, or is longer than a bar and runs on over the bar line. See `Pattern::at_in_bar`
     // for what a sixteen-step groove used to do to a bar that is not 4/4, and
@@ -184,6 +184,9 @@ pub(super) fn drums(
                 // A rhythm somebody wrote is played as written, so nothing is added to one
                 // either: thinning and filling are both what to do with a suggestion.
                 None if written || filling <= 0.0 => continue,
+                // An open hat rings into the stroke after it, so a groove that keeps time on one
+                // takes the offbeat eighths and leaves the sixteenths between them empty.
+                None if open_groove && weight == 0 => continue,
                 None => match added(voice, weight) {
                     Some(stroke) if haunt.chance(filling * 0.45) => stroke,
                     _ => continue,
@@ -334,6 +337,14 @@ const LONG_SECTION_BARS: usize = 8;
 /// pop and rock score corpus, a bar's kick is the bar before it six times in ten and the bar
 /// *two* before it, but not the one before, two times in ten.
 const CELL_BARS: usize = 2;
+
+/// How much of the empty steps' own chance the top of the density dial reaches.
+///
+/// All of it put a stroke on nearly half of the free steps of every voice: eight bars of
+/// `open-rock` at a density of 0.9 came to about 150 notes over a groove of 72, and a trial's
+/// chorus had 70 of its 151 deleted by hand straight afterwards. At this much the same bars
+/// carry some thirty extra strokes, which is a busier groove rather than a filled grid.
+const FILLING: f32 = 0.55;
 
 /// The stroke the dial's upper half puts on a step the groove left empty, or `None` where this
 /// voice has nothing to add there.
@@ -968,6 +979,42 @@ mod tests {
             ghosts <= 20,
             "{ghosts} of 64 ghosts survived a nearly silent verse"
         );
+    }
+
+    #[test]
+    fn a_dense_kit_adds_strokes_without_filling_the_grid() {
+        // Ten strokes a bar arrived on top of open-rock's nine at a density of 0.9, and an agent
+        // deleted nearly half of the clip it had just asked for.
+        const SEEDS: u64 = 16;
+        const BARS: usize = 8;
+        let strokes = |density: f32| -> usize {
+            (0..SEEDS)
+                .map(|seed| {
+                    let (_, parts) = kit("open-rock", density, 0.8, seed, BARS).draft();
+                    parts.iter().map(|part| part.notes.len()).sum::<usize>()
+                })
+                .sum()
+        };
+        let (written, dense) = (strokes(0.5), strokes(0.9));
+        let added_per_bar = (dense - written) as f32 / (SEEDS as usize * BARS) as f32;
+        assert!(
+            (1.0..=5.0).contains(&added_per_bar),
+            "{added_per_bar} strokes a bar were added"
+        );
+
+        // The open hat keeps to the eighths however far the dial is turned.
+        for groove in ["open-rock", "house"] {
+            for seed in 0..SEEDS {
+                let (frame, parts) = kit(groove, 1.0, 0.8, seed, 2).draft();
+                for bar in 0..2 {
+                    let steps = bar_steps(&frame, part(&parts, "hat"), bar);
+                    assert!(
+                        steps.iter().all(|step| step.is_multiple_of(2)),
+                        "{groove}, seed {seed}: the open hat struck {steps:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
