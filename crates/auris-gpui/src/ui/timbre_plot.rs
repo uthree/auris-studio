@@ -89,8 +89,11 @@ impl Projection {
             max[0] = max[0].max(x);
             max[1] = max[1].max(y);
         }
-        camera.scale = ((width - 2. * Self::MARGIN).max(1.) / (max[0] - min[0]))
-            .min((height - 2. * Self::MARGIN).max(1.) / (max[1] - min[1]));
+        // Keep the desktop margin on full plots. On short touch surfaces, leave
+        // enough space for the dots without collapsing the entire projection.
+        let margin = ((width.min(height) - 100.) / 3.).clamp(8., Self::MARGIN);
+        camera.scale = ((width - 2. * margin).max(1.) / (max[0] - min[0]))
+            .min((height - 2. * margin).max(1.) / (max[1] - min[1]));
         camera.origin = [
             width / 2. - (max[0] + min[0]) / 2. * camera.scale,
             height / 2. + (max[1] + min[1]) / 2. * camera.scale,
@@ -161,6 +164,26 @@ mod tests {
             assert_eq!(view.elevation, expected.1 * 6.);
             view.set_view(0);
             assert_eq!(view.preset, Some(0));
+        }
+    }
+
+    #[test]
+    fn compact_touch_projection_keeps_markers_visible_and_separated() {
+        for (width, height) in [(600., 92.), (110., 260.), (600., 120.)] {
+            for index in 0..4 {
+                let mut view = TimbreView::default();
+                view.set_view(index);
+                let projection = Projection::new(view, 1.1, width, height);
+                let mut span = 0.0_f32;
+                for [x, y, _] in projection.corners().map(|p| projection.project(p)) {
+                    assert!((7.9..=width - 7.9).contains(&x));
+                    assert!((7.9..=height - 7.9).contains(&y));
+                    span = span
+                        .max((x - width / 2.).abs())
+                        .max((y - height / 2.).abs());
+                }
+                assert!(span * 2. >= width.min(height) * 0.75);
+            }
         }
     }
 

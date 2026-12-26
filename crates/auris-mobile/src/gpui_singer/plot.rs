@@ -77,7 +77,7 @@ pub(in crate::gpui_roll) fn render_points(
         })
         .relative()
         .w_full()
-        .h(px(260.))
+        .h_full()
         .bg(rgb(palette().background))
         .child(
             canvas(

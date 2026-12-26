@@ -264,7 +264,7 @@ impl PianoRoll {
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(next) = MapTab::from_index(index)
                             && (next != active
-                                || next == MapTab::Voices && v.render_voice_finder(cx).is_none())
+                                || next == MapTab::Voices && !v.voice_finder_active())
                         {
                             v.switch_library(next, cx);
                         }
@@ -274,7 +274,7 @@ impl PianoRoll {
     pub(super) fn render_timbre_finder(&self, window: &Window, cx: &Context<Self>) -> Div {
         let rows = div().flex().flex_col().gap(px(6.));
         match self.timbre_finder.tab {
-            Some(MapTab::Drums) => return self.render_kits(cx),
+            Some(MapTab::Drums) => return self.render_kits(window, cx),
             Some(MapTab::Voices) => return rows.child(t(Key::VoiceMapReady)),
             _ => {}
         }
@@ -294,7 +294,7 @@ impl PianoRoll {
         };
         let width = window.viewport_size().width;
         if width >= window.rem_size() * 48. && !map.sounds.is_empty() {
-            let figure = self.render_timbre_plot(map, cx);
+            let figure = self.render_timbre_plot(map, window, cx);
             let finder = self.render_timbre_sounds(map, cx);
             let inspector = self
                 .render_timbre_selected(map, cx)
@@ -348,7 +348,7 @@ impl PianoRoll {
             .and_then(|index| map.sounds.get(index));
         let rows = match self.timbre_finder.pane {
             Pane::Map if map.sounds.is_empty() => rows.child(t(Key::TimbreMapEmpty)),
-            Pane::Map => rows.child(self.render_timbre_plot(map, cx)),
+            Pane::Map => rows.child(self.render_timbre_plot(map, window, cx)),
             Pane::Sounds => rows.child(self.render_timbre_sounds(map, cx)),
             Pane::Selected => rows.child(self.render_timbre_selected(map, cx)),
         };

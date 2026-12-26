@@ -408,7 +408,7 @@ impl PianoRoll {
         self.watch_music_route(cx);
         #[cfg(target_os = "android")]
         if self.panel == Panel::Sound
-            && let Some(finder) = self.render_voice_finder(cx)
+            && let Some(finder) = self.render_voice_finder(_window, cx)
         {
             return finder;
         }
@@ -422,7 +422,7 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::TimbreMap {
             let content = content.child(self.library_tabs(cx));
-            if let Some(finder) = self.render_voice_finder(cx) {
+            if let Some(finder) = self.render_voice_finder(_window, cx) {
                 return content.child(finder).into_any_element();
             }
             return content
@@ -2092,8 +2092,6 @@ pub(super) fn parameter_row(
     }
 }
 
-const PARAMETER_CHOICE_HEIGHT: crate::gpui::Pixels = px(38.);
-
 pub(super) struct ParameterChoice {
     actions: Option<f32>,
     target: ParamTarget,
@@ -2241,8 +2239,15 @@ impl PianoRoll {
             .child(rows)
     }
 
-    pub(super) fn render_parameter_choice(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_parameter_choice(
+        &self,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
         let choice = self.parameter_choice.as_ref()?;
+        // The virtual list and its rows must agree after a font scale change.
+        let row_height = px(38.).max(window.rem_size() * 1.8);
+        let help_height = (window.viewport_size().height * 0.16).min(px(72.));
         let target = choice.target;
         let selected_index = choice.selected;
         let descriptor = choice.descriptor.clone();
@@ -2261,7 +2266,7 @@ impl PianoRoll {
                         div()
                             .id(("param-choice", index))
                             .w_full()
-                            .h(PARAMETER_CHOICE_HEIGHT)
+                            .h(row_height)
                             .flex()
                             .items_center()
                             .gap(px(8.))
@@ -2287,7 +2292,7 @@ impl PianoRoll {
             }),
         )
         .w_full()
-        .h(PARAMETER_CHOICE_HEIGHT * count as f32)
+        .h(row_height * count as f32)
         .min_h_0();
         #[cfg(target_os = "android")]
         let list = list.track_scroll(&choice.scroll);
@@ -2314,7 +2319,7 @@ impl PianoRoll {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .h(px(36.))
+                            .h(row_height)
                             .child(bounded_picker_label(
                                 auris_i18n::audio::parameter(
                                     &choice.descriptor.name,
@@ -2341,7 +2346,7 @@ impl PianoRoll {
                 menu.child(
                     div()
                         .id("parameter-help")
-                        .max_h(px(72.))
+                        .max_h(help_height)
                         .overflow_y_scroll()
                         .child(parameter_help(text.to_owned())),
                 )

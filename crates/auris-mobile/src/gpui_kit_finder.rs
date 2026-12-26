@@ -158,7 +158,7 @@ impl PianoRoll {
         .detach();
     }
 
-    pub(super) fn render_kits(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_kits(&self, window: &Window, cx: &Context<Self>) -> Div {
         let state = &self.timbre_finder.drums;
         let row = || div().flex().flex_wrap().gap(px(6.)).flex_none();
         let mut page = div().flex().flex_col().gap(px(8.));
@@ -218,14 +218,17 @@ impl PianoRoll {
             .child(surface::view_buttons("kit-view", state.camera, cx, |v| {
                 Some(&mut v.timbre_finder.drums.camera)
             }))
-            .child(acoustic::render_points(
-                &map.positions(),
-                map.clusters(),
-                state.selected,
-                highlights,
-                state.camera,
-                true,
-                cx,
+            .child(surface::plot_frame(
+                window,
+                acoustic::render_points(
+                    &map.positions(),
+                    map.clusters(),
+                    state.selected,
+                    highlights,
+                    state.camera,
+                    true,
+                    cx,
+                ),
             ))
             .child(t(Key::DrumMapGeometry));
         if let Some((index, p)) = state

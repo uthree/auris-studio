@@ -510,8 +510,13 @@ impl PianoRoll {
         }
         cx.notify();
     }
+    pub(in crate::gpui_roll) fn voice_finder_active(&mut self) -> bool {
+        self.finder().is_some()
+    }
+
     pub(in crate::gpui_roll) fn render_voice_finder(
         &self,
+        window: &crate::gpui::Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let Menu::Finder(f) = &self.singer.menu else {
@@ -641,7 +646,7 @@ impl PianoRoll {
                         Some(&mut f.camera)
                     }))
                     .child(section(
-                        plot::render(map, f.selected, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), f.camera, cx).into_any_element(),
+                        crate::gpui_roll::timbre_finder::surface::plot_frame(window,plot::render(map, f.selected, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), f.camera, cx)).into_any_element(),
                     ))
                     .child(c.text(t(Key::VoiceMapGeometry).to_owned(),VoiceFinderText::Caption))
                     .child(div().flex().flex_wrap().flex_shrink_0().gap(gap).children(map.cluster_summaries().iter().map(|group| {
