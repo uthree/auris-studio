@@ -1277,6 +1277,26 @@ const THEORY_DESCRIPTIONS: &[(&str, &str)] = &[
         "The 12/8 shuffle: a backbeat under a ride that skips",
         "12/8 のシャッフル。跳ねるライドの下にバックビート",
     ),
+    (
+        "A lazy hip-hop beat: a kick that drags into the and of three, ghosts behind the backbeat",
+        "ゆったりとしたヒップホップビート。3 拍目の裏に食い込むキックとバックビートのゴースト",
+    ),
+    (
+        "The swung ride pattern over a feathered kick, with hardly any snare",
+        "スウィングするライドパターンと軽いキック、スネアは控えめ",
+    ),
+    (
+        "A tight sixteenth-note funk beat: crisp hats over a kick that leaves the bass room",
+        "タイトな 16 ビートのファンク。歯切れよいハットとベースに余白を残すキック",
+    ),
+    (
+        "The fast J-rock two-beat: kick and snare trading eighths under a driving hat",
+        "疾走感のある J-ROCK の 2 ビート。刻むハットの下でキックとスネアが 8 分で交互に鳴る",
+    ),
+    (
+        "House led by its open hat: every offbeat accented over a kick on every beat",
+        "オープンハット主体のハウス。毎拍のキックの上で裏拍ごとにアクセント",
+    ),
 ];
 
 /// Japanese names for the browser's category headings.

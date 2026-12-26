@@ -11,7 +11,7 @@ A form built on a four- or eight-bar loop that changes by adding and removing pa
 ## Arrangement
 
 - Every part swings alike: swing_percent 58 to 64 on the sixteenth grid, drums, bass and keys together.
-- Drums: kick on one and the and-of-two (or similar), snare or clap on two and four, hats with ghost notes and velocity variation; humanize so the hits sit loosely. Rests and dropped kicks give the groove its lazy feel.
+- Drums: kick on one and the and-of-two (or similar), snare or clap on two and four, hats with ghost notes and velocity variation (e.g. `generate_phrases` with `breakbeat` or `half-time` at low density, then refine); humanize so the hits sit loosely. Rests and dropped kicks give the groove its lazy feel.
 - Keys: electric piano (`electric_piano_soul`) or a muted piano (`piano_ballad` with a short gate), voiced close and low-mid; a round bass that follows the chord roots with long notes; an occasional pad or vinyl-like texture.
 - Change the loop by subtraction and addition every four or eight bars: drop the drums for a bar, bring the bass in late, filter the keys.
 - Texture is part of the sound: `auris.fx.tube` on the keys for warmth, and a light bitcrush on the drums when they sound too clean (`auris.fx.distortion` mode 3, `bits` 10 to 12, `mix` 0.2 to 0.3).
