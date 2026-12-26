@@ -8,9 +8,12 @@
 use auris_i18n::Key;
 use auris_session::prelude::*;
 
+#[path = "header_state.rs"]
+mod header_state;
+
 use gpui::{
-    Axis, IntoElement, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*, px,
-    relative,
+    self, Axis, IntoElement, MouseButton, MouseDownEvent, Pixels, SharedString, div, prelude::*,
+    px, relative,
 };
 
 use crate::app::{AurisApp, Drag};
@@ -188,7 +191,7 @@ impl AurisApp {
                 let id = track.id;
                 let color = theme.track_color(track.color.0);
                 let height = track.height;
-                let dimmed = has_solo && !track.mixer.solo;
+                let dimmed = header_state::dimmed(has_solo, track.mixer.solo);
                 let gain_db = track.mixer.gain_db;
                 let pan = track.mixer.pan;
                 let muted = track.mixer.mute;
@@ -260,16 +263,13 @@ impl AurisApp {
                 let stacked = height >= STACKED_TRACK_HEADER_FROM;
 
                 if height < COMPACT_TRACK_HEADER_BELOW {
-                    let status = [
-                        muted.then(|| self.t(Key::MuteInitial).to_string()),
-                        soloed.then(|| self.t(Key::SoloInitial).to_string()),
-                        (armed == Latch::On).then(|| self.t(Key::RecordInitial).to_string()),
-                        monitored.then(|| self.t(Key::MonitorInitial).to_string()),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                    let status = header_state::Switches {
+                        muted,
+                        soloed,
+                        armed: armed == Latch::On,
+                        monitored,
+                    }
+                    .strip(|key| self.t(key));
 
                     return div()
                         .id(("track-header", index))
@@ -290,7 +290,7 @@ impl AurisApp {
                         } else {
                             theme.surface
                         })
-                        .when(dimmed, |this| this.opacity(0.55))
+                        .when(dimmed, |this| this.opacity(header_state::SOLO_DIM))
                         .when(is_dragging, |this| {
                             this.bg(theme.surface_raised).opacity(0.8)
                         })
@@ -370,15 +370,7 @@ impl AurisApp {
                                         ),
                                 )
                                 .child(sound_label(format!("track-sound-compact-{index}")))
-                                .when(!status.is_empty(), |this| {
-                                    this.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(theme.text)
-                                            .child(status),
-                                    )
-                                }),
+                                .children(status.map(|strip| strip.text_color(theme.text))),
                         )
                         .children(input.map(|(level, input_clipped)| {
                             let db = gain_to_db(level);
@@ -423,7 +415,7 @@ impl AurisApp {
                     } else {
                         theme.surface
                     })
-                    .when(dimmed, |this| this.opacity(0.55))
+                    .when(dimmed, |this| this.opacity(header_state::SOLO_DIM))
                     // A header in hand is lifted off the list, so the row that follows the pointer
                     // is the row the drop will land on rather than a guess about it.
                     .when(is_dragging, |this| {
