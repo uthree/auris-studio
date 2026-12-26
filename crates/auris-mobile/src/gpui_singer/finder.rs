@@ -87,6 +87,43 @@ impl PianoRoll {
         (editor.track() == finder.track && editor.is_singer()).then_some(finder)
     }
 
+    pub(in crate::gpui_roll) fn voice_shortcut(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let editor = self.editor.as_ref().ok()?;
+        if !matches!(self.singer.menu, Menu::Hidden)
+            || self.singer.busy()
+            || editor.session().is_recording()
+        {
+            return None;
+        }
+        let track = singer_target(editor.project(), Some(editor.track()))?;
+        let name = &editor.project().track(track)?.name;
+        let label = format!("{} → {}", Key::VoiceMap.get(ui_language()), name);
+        Some(
+            button("show-voice-finder", label)
+                .min_h(px(44.))
+                .max_w_full()
+                .overflow_hidden()
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    let Ok(editor) = &view.editor else { return };
+                    if !matches!(view.singer.menu, Menu::Hidden)
+                        || view.singer.busy()
+                        || editor.session().is_recording()
+                        || singer_target(editor.project(), Some(editor.track())) != Some(track)
+                    {
+                        return;
+                    }
+                    if editor.track() != track {
+                        view.edit(|editor| editor.select_header(track), cx);
+                    }
+                    view.open_voice_finder(track, false, cx);
+                }))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn open_voice_finder(
         &mut self,
         track: TrackId,

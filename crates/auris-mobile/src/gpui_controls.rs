@@ -457,6 +457,7 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let content = content.when(self.panel == Panel::Sound, |content| {
             content
+                .children(self.voice_shortcut(cx))
                 .child(
                     button(
                         "show-drum-finder",

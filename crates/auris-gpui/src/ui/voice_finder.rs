@@ -4,12 +4,24 @@ use crate::gpui;
 use std::path::Path;
 
 use auris_i18n::{Key, Language};
-use auris_session::prelude::{Session, midi_name};
+use auris_session::prelude::{Project, Session, TrackId, midi_name};
 use auris_session::voice_ranges::{RangeFit, RangeScanReport, range_fit, range_offset};
 use auris_session::voice_timbres::{
     PREVIEW_PITCH, VoiceMap, VoiceMapControl, VoicePoint, VoiceTargets,
 };
 use gpui::{AnyElement, IntoElement, Pixels, SharedString, div, prelude::*};
+
+/// Prefer the selected singer and fall back only to a unique singer.
+pub(crate) fn singer_target(project: &Project, selected: Option<TrackId>) -> Option<TrackId> {
+    if let Some(id) = selected
+        && project.track(id).is_some_and(|t| t.kind.is_singer())
+    {
+        return Some(id);
+    }
+    let mut singers = project.tracks.iter().filter(|t| t.kind.is_singer());
+    let only = singers.next()?.id;
+    singers.next().is_none().then_some(only)
+}
 
 /// Keep catalog discovery distinct from a scan with a known speaker count.
 pub(crate) fn scan_summary(lang: Language, done: usize, total: usize) -> String {
@@ -872,6 +884,23 @@ pub(crate) fn render_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn singer_destination_requires_a_selection_only_for_multiple_singers() {
+        use auris_session::{Session, SessionOptions};
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let keys = session.add_default_instrument_track("Keys").unwrap();
+        let target = super::singer_target;
+        assert_eq!(target(session.project(), Some(keys)), None);
+        let lead = session.add_singer_track("Lead");
+        assert_eq!(target(session.project(), Some(keys)), Some(lead));
+        assert_eq!(target(session.project(), None), Some(lead));
+        let backing = session.add_singer_track("Backing");
+        assert_eq!(target(session.project(), Some(keys)), None);
+        assert_eq!(target(session.project(), None), None);
+        assert_eq!(target(session.project(), Some(backing)), Some(backing));
+        assert_eq!(target(session.project(), Some(lead)), Some(lead));
+    }
+
     use super::highlighted_voices;
 
     #[test]
