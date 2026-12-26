@@ -417,29 +417,15 @@ impl AurisApp {
     }
 
     fn timbre_cluster_name(&self, cluster: usize) -> String {
-        if let Some(summary) = self.timbre_map.map.as_ref().and_then(|map| {
-            map.cluster_summaries()
-                .iter()
-                .find(|s| s.id == cluster && s.sound_count == 1)
-        }) {
-            return format!(
-                "{} · {}",
-                self.t(Key::TimbreUnclassified),
-                summary.representative.name
-            );
-        }
-        if let Some(name) = self.timbre_map.names.iter().find(|name| name.id == cluster) {
-            return name.name.clone();
-        }
         self.timbre_map
             .map
             .as_ref()
             .and_then(|map| {
                 map.cluster_summaries()
                     .iter()
-                    .find(|summary| summary.id == cluster)
+                    .find(|group| group.id == cluster)
             })
-            .map(|summary| super::inspector::audio_name(self, &summary.representative.name))
+            .map(|group| labels::group_name(group, &self.timbre_map.names, self.language))
             .unwrap_or_default()
     }
 
@@ -1824,12 +1810,9 @@ impl AurisApp {
                         })),
                     );
                     if self.timbre_map.editing_group {
-                        for target in std::iter::once(None)
-                            .chain(map.cluster_summaries().iter().map(|s| Some(s.id)))
+                        for (target, label) in
+                            labels::group_choices(map, &self.timbre_map.names, self.language)
                         {
-                            let label = target
-                                .map(|id| self.timbre_cluster_name(id))
-                                .unwrap_or_else(|| self.t(Key::TimbreRestoreGroup).to_owned());
                             inspector = inspector.child(
                                 Button::new(
                                     SharedString::from(format!("timbre-group-{target:?}")),
@@ -2421,6 +2404,16 @@ mod tests {
         cx.run_until_parked();
         app.update(cx, |this, cx| {
             let map = this.timbre_map.map.clone().expect("the scan finished");
+            let choices = labels::group_choices(&map, &[], this.language);
+            assert_eq!(
+                choices[0],
+                (None, this.t(Key::TimbreRestoreGroup).to_owned())
+            );
+            assert_eq!(choices.len(), map.cluster_summaries().len() + 1);
+            for ((target, label), group) in choices[1..].iter().zip(map.cluster_summaries()) {
+                assert_eq!(*target, Some(group.id));
+                assert!(!label.is_empty());
+            }
             let clusters = this.session.timbre_track_clusters(&map);
             let tint = |id| {
                 let cluster = clusters

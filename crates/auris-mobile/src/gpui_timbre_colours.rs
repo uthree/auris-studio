@@ -59,6 +59,28 @@ impl PianoRoll {
         )
     }
 
+    pub(super) fn assign_timbre_group(&mut self, index: usize, target: Option<usize>) -> bool {
+        let Ok(editor) = &self.editor else {
+            return false;
+        };
+        if self.current_timbre_map(editor.session()).is_none() {
+            return false;
+        }
+        let Some((_, map)) = &mut self.timbre_colours.map else {
+            return false;
+        };
+        if index >= map.sounds.len()
+            || target.is_some_and(|id| {
+                map.clusters()[index] == id
+                    || !map.cluster_summaries().iter().any(|group| group.id == id)
+            })
+        {
+            return false;
+        }
+        map.assign_cluster(index, target);
+        true
+    }
+
     pub(super) fn current_timbre_map(&self, session: &Session) -> Option<&TimbreMap> {
         self.timbre_colours
             .map

@@ -55,6 +55,7 @@ pub(super) struct TimbreFinder {
     pane: Pane,
     plot: surface::PlotState,
     selected: Option<usize>,
+    editing_group: bool,
     similar_to: Option<usize>,
     query: String,
     audio: audio::Reference,
@@ -81,6 +82,7 @@ impl TimbreFinder {
         self.audio = Default::default();
         self.metadata.reset_names();
         self.metadata.editing_category = false;
+        self.editing_group = false;
         self.selected = None;
         self.similar_to = None;
         self.pane = Pane::Map;
@@ -132,6 +134,7 @@ impl PianoRoll {
     }
 
     fn select_timbre_sound(&mut self, index: usize, from_list: bool, cx: &mut Context<Self>) {
+        self.timbre_finder.editing_group = false;
         self.timbre_finder.selected = Some(index);
         self.timbre_finder.metadata.editing_category = false;
         if from_list {
@@ -633,6 +636,7 @@ impl PianoRoll {
                     })),
             )
             .child(self.render_timbre_categories(map, index, cx))
+            .child(self.render_timbre_groups(map, index, cx))
             .child(
                 map.envelopes()[index]
                     .as_ref()
