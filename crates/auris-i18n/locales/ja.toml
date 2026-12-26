@@ -3206,6 +3206,8 @@ VoicevoxEngineNotLocal = "AurisがEngineを起動できるのは、http://127.0.
 VoicevoxEngineStarting = "VOICEVOX Engineを起動しています…"
 DialogVoicevoxEngine = "VOICEVOX Engineの実行ファイルを選択"
 VoiceSetupCheck = "接続を確認"
+VoiceCoreChecking = "VOICEVOX COREの歌手一覧を読み込んでいます…"
+VoiceCoreReady = "VOICEVOX COREの歌手一覧を読み込みました。"
 VoiceSetupChecking = "VOICEVOX Engineへの接続を確認しています…"
 VoiceSetupSave = "接続を保存"
 VoicevoxRemoteSetupHelp = "この端末から接続できる、実行中のVOICEVOX EngineのURLを入力してください。"
@@ -3758,6 +3760,7 @@ voicevox_engine_failed = "Engineを起動できませんでした: {detail}"
 # Confirmation that the configured VOICEVOX Engine answered.
 voicevox_engine_connected = "VOICEVOX Engine {version} に接続できました"
 # Recovery guidance when a VOICEVOX catalogue cannot be fetched.
+voice_core_catalog_failed = "VOICEVOX COREの歌手一覧を読み込めません。取り込んだモデルを確認して、再試行してください。{detail}"
 voicevox_connection_failed = "VOICEVOXを利用できません。VOICEVOXが起動していることを確認して、再試行してください。{detail}"
 # Confirmation that a singing-backend configuration was written.
 voice_setup_saved = "{path} に保存しました"

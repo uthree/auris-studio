@@ -3206,6 +3206,8 @@ VoicevoxEngineNotLocal = "Auris starts an Engine only at a loopback address such
 VoicevoxEngineStarting = "Starting VOICEVOX Engine…"
 DialogVoicevoxEngine = "Choose the VOICEVOX Engine executable"
 VoiceSetupCheck = "Check Connection"
+VoiceCoreChecking = "Loading VOICEVOX CORE singers…"
+VoiceCoreReady = "Loaded VOICEVOX CORE singers."
 VoiceSetupChecking = "Checking VOICEVOX Engine…"
 VoiceSetupSave = "Save Connection"
 VoicevoxRemoteSetupHelp = "Enter the URL of a running VOICEVOX Engine reachable from this device."
@@ -3758,6 +3760,7 @@ voicevox_engine_failed = "Could not start the Engine: {detail}"
 # Confirmation that the configured VOICEVOX Engine answered.
 voicevox_engine_connected = "Connected to VOICEVOX Engine {version}"
 # Recovery guidance when a VOICEVOX catalogue cannot be fetched.
+voice_core_catalog_failed = "Could not load VOICEVOX CORE singers. Check the imported models and try again. {detail}"
 voicevox_connection_failed = "VOICEVOX is unavailable. Check that VOICEVOX Engine is running, then try again. {detail}"
 # Confirmation that a singing-backend configuration was written.
 voice_setup_saved = "Saved {path}"
