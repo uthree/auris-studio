@@ -74,6 +74,12 @@ impl EventColumn {
         }
     }
 
+    /// Continue down this column in the order after an edit, skipping inapplicable cells.
+    pub(super) fn next_row(self, events: &[ClipEvent], landed: EventRef) -> Option<usize> {
+        let at = events.iter().position(|row| row.event == landed)?;
+        (at + 1..events.len()).find(|&i| self.applies_to(events[i].event))
+    }
+
     /// The line under the sheet's field saying what it takes.
     pub fn hint(self, event: EventRef) -> Key {
         match self {
@@ -111,7 +117,7 @@ fn place(signatures: &SignatureMap, at: Ticks) -> Place {
 }
 
 /// What a row's event column says.
-fn event_name(kind: ClipEventKind, language: Language) -> String {
+pub(super) fn event_name(kind: ClipEventKind, language: Language) -> String {
     match kind {
         ClipEventKind::Note { pitch, .. } => midi_name(i32::from(pitch)),
         ClipEventKind::Controller { number, .. } => match controller_name(number, language) {
@@ -120,6 +126,18 @@ fn event_name(kind: ClipEventKind, language: Language) -> String {
         },
         ClipEventKind::Bend { .. } => Key::CmdShowBendLane.get(language).to_string(),
     }
+}
+
+/// Song position and step as displayed in the first three columns.
+pub(super) fn row_position(
+    event: &ClipEvent,
+    clip_start: Ticks,
+    previous: Ticks,
+    signatures: &SignatureMap,
+) -> [i64; 3] {
+    let at = clip_start + event.at;
+    let Place { bar, tick } = place(signatures, at);
+    [i64::from(bar), tick, (at - previous).raw()]
 }
 
 /// Every cell of one row, as text, in [`EventColumn::ALL`] order.
@@ -134,8 +152,7 @@ pub(super) fn row_cells(
     signatures: &SignatureMap,
     language: Language,
 ) -> [String; 6] {
-    let at = clip_start + event.at;
-    let Place { bar, tick } = place(signatures, at);
+    let [bar, tick, step] = row_position(event, clip_start, previous, signatures);
     let (gate, value) = match event.kind {
         ClipEventKind::Note { gate, velocity, .. } => {
             (gate.raw().to_string(), velocity.to_string())
@@ -146,7 +163,7 @@ pub(super) fn row_cells(
     [
         bar.to_string(),
         tick.to_string(),
-        (at - previous).raw().to_string(),
+        step.to_string(),
         event_name(event.kind, language),
         gate,
         value,

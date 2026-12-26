@@ -683,9 +683,8 @@ impl SingerPanel {
                             &std::collections::BTreeSet::from([index]),
                             index,
                         );
-                        v.event_list.open = false;
-                        v.curve_lane.menu = false;
-                        v.curve_lane.shown = None;
+                        v.event_list.suspended = true;
+                        v.curve_lane = Default::default();
                         v.show_panel(super::Panel::Roll, cx);
                     }))
             }))
@@ -1824,11 +1823,9 @@ impl PianoRoll {
         let revision = editor.session().revision();
         let notes = notes.to_vec();
         self.request_text_with_mode(
-            &super::roll_singing::lyric_phrase_title(
-                Key::MobileWrittenLyrics,
-                ui_language(),
-                notes.len(),
-            ),
+            crate::gpui_text_input::DialogTitle::new(|lang| {
+                super::roll_singing::lyric_phrase_title(Key::MobileWrittenLyrics, lang, notes.len())
+            }),
             "",
             true,
             move |view, text, cx| {
@@ -1897,19 +1894,22 @@ impl PianoRoll {
             LyricField::Phonemes => (Key::PromptPhonemes, false),
             LyricField::Reading(_) => (Key::MobileKanaReading, true),
         };
-        let mut title = if multiline {
-            super::roll_singing::lyric_phrase_title(key, ui_language(), prompt.notes.len())
-        } else {
-            key.get(ui_language()).to_owned()
-        };
-        if let Some(reason) = error {
-            title.push('\n');
-            title.push_str(&reason);
-        }
-        if let LyricField::Reading(written) = &prompt.field {
-            title.push('\n');
-            title.push_str(written.trim());
-        }
+        let title = crate::gpui_text_input::DialogTitle::new(|lang| {
+            let mut title = if multiline {
+                super::roll_singing::lyric_phrase_title(key, lang, prompt.notes.len())
+            } else {
+                key.get(lang).to_owned()
+            };
+            if let Some(reason) = &error {
+                title.push('\n');
+                title.push_str(reason);
+            }
+            if let LyricField::Reading(written) = &prompt.field {
+                title.push('\n');
+                title.push_str(written.trim());
+            }
+            title
+        });
         let request = if matches!(prompt.field, LyricField::Note) {
             let first = prompt.notes[0];
             let has_next = self.editor.as_ref().is_ok_and(|editor| {
@@ -1918,15 +1918,15 @@ impl PianoRoll {
                     .next_sung_note(first.clip, first.index)
                     .is_some()
             });
-            crate::gpui_text_input::request_lyric(&title, initial, has_next)
+            crate::gpui_text_input::request_advancing_field(title, initial, has_next)
         } else {
-            crate::gpui_text_input::request_text(&title, initial, multiline)
+            crate::gpui_text_input::request_text(title, initial, multiline)
         };
         self.await_text(
             request,
             move |view, text, cx| {
                 let _advance = matches!(prompt.field, LyricField::Note)
-                    .then(|| crate::gpui_text_input::LyricAdvance);
+                    .then(|| crate::gpui_text_input::FieldAdvance);
                 let Ok(editor) = &mut view.editor else { return };
                 if !editor.singer_prompt_matches(&prompt.document, prompt.revision, &prompt.notes) {
                     view.message = Some(Key::MobileLyricsChanged.get(ui_language()).into());

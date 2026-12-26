@@ -24,7 +24,7 @@ impl PianoRoll {
         let revision = editor.session().revision();
         let current = rule.reason.clone();
         self.request_editor_text(
-            t(Key::ProblemsWriteReason),
+            Key::ProblemsWriteReason,
             &current,
             move |editor, reason| {
                 if editor.document() != document {
@@ -78,9 +78,8 @@ impl PianoRoll {
                 .map(|page| (editor.track(), page));
             #[cfg(target_os = "android")]
             {
-                self.event_list.open = false;
-                self.curve_lane.menu = false;
-                self.curve_lane.shown = None;
+                self.event_list.suspended = true;
+                self.curve_lane = Default::default();
             }
             self.show_panel(Panel::Roll, cx);
             self.lane_page = page;
@@ -465,7 +464,7 @@ impl PianoRoll {
                             let Ok(editor) = &view.editor else { return };
                             let document = editor.document().to_owned();
                             view.request_text_with_mode(
-                                t(Key::ProblemsAskAgent),
+                                Key::ProblemsAskAgent,
                                 &text,
                                 true,
                                 move |view, value, cx| {

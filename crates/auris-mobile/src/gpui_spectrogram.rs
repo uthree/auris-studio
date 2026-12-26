@@ -373,7 +373,18 @@ impl PianoRoll {
         )
     }
 
-    pub(super) fn arrangement_spectrum_controls(&self, track: TrackId, cx: &Context<Self>) -> Div {
+    pub(super) fn arrangement_spectrum_controls(
+        &self,
+        track: TrackId,
+        pane_width: Pixels,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        let title = Key::MenuProjectSpectrogram.get(ui_language());
+        let font = window.rem_size();
+        // Reserve button padding, split borders and a small shaping margin.
+        let width = super::canvas_text::measure_label(window, title, font);
+        let scale = (f32::from(pane_width - px(36.)) / f32::from(width.max(px(1.)))).clamp(0.7, 1.);
         div()
             .flex()
             .flex_wrap()
@@ -387,17 +398,15 @@ impl PianoRoll {
                 ),
             )
             .child(
-                button(
-                    "project-spectrum",
-                    Key::MenuProjectSpectrogram.get(ui_language()),
-                )
-                .when(self.spectrograms.project, |row| {
-                    row.bg(rgb(palette().selected))
-                })
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.spectrograms.project = !view.spectrograms.project;
-                    cx.notify();
-                })),
+                button("project-spectrum", title)
+                    .text_size(font * scale)
+                    .when(self.spectrograms.project, |row| {
+                        row.bg(rgb(palette().selected))
+                    })
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.spectrograms.project = !view.spectrograms.project;
+                        cx.notify();
+                    })),
             )
             .children(self.spectrograms.menu.then(|| {
                 div()

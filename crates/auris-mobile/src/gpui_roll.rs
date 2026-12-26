@@ -976,7 +976,7 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn request_editor_text(
         &mut self,
-        title: &str,
+        title: impl Into<crate::gpui_text_input::DialogTitle>,
         initial: &str,
         commit: impl FnOnce(&mut Editor, &str) -> Result<()> + 'static,
         cx: &mut Context<Self>,
@@ -994,7 +994,7 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn request_text(
         &mut self,
-        title: &str,
+        title: impl Into<crate::gpui_text_input::DialogTitle>,
         initial: &str,
         commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -1005,7 +1005,7 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn request_text_with_mode(
         &mut self,
-        title: &str,
+        title: impl Into<crate::gpui_text_input::DialogTitle>,
         initial: &str,
         multiline: bool,
         commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
@@ -1438,13 +1438,21 @@ impl Render for PianoRoll {
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.event_list.open && width < px(900.) {
+        if self.panel == Panel::Roll && self.event_list_visible() && width < px(900.) {
             return panel
-                .child(self.render_event_list(width, true, cx))
+                .child(self.render_event_list(width, window, true, cx))
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.curve_lane.shown.is_some() && compact {
+        // With curve strips open, the full transport and four tool rows can
+        // crowd out the keyboard even above the usual compact breakpoint.
+        let compact = compact
+            || (self.panel == Panel::Roll
+                && self.grid.source_curves_visible()
+                && !self.event_list_visible()
+                && window.viewport_size().height - top - bottom < px(600.));
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.grid.source_curves_visible() && compact {
             let tools = div()
                 .flex()
                 .items_center()
@@ -1480,7 +1488,7 @@ impl Render for PianoRoll {
                 );
             return panel
                 .child(tools)
-                .child(self.render_grid(window.rem_size(), width, compact, cx))
+                .child(self.render_grid(window.rem_size(), width, compact, None, cx))
                 .children(self.message.clone().map(panel_message));
         }
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
@@ -1543,7 +1551,7 @@ impl Render for PianoRoll {
             .children(split_available.then(|| {
                 let active = self.split_arrangement;
                 #[cfg(target_os = "android")]
-                let active = active && (self.panel != Panel::Roll || !self.event_list.open);
+                let active = active && (self.panel != Panel::Roll || !self.event_list_visible());
                 button(
                     "roll-arrangement-split",
                     auris_i18n::Key::MobileSplitArrangement.get(ui_language()),
@@ -1559,7 +1567,7 @@ impl Render for PianoRoll {
                     #[cfg(target_os = "android")]
                     {
                         if view.panel == Panel::Roll {
-                            view.event_list.open = false;
+                            view.set_event_list(false);
                         }
                         if active {
                             view.spectrograms.cancel_render();
@@ -1684,11 +1692,15 @@ impl Render for PianoRoll {
             return panel.child(self.render_automation_choices(cx));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.event_list.open {
+        if self.panel == Panel::Roll && self.event_list_visible() {
+            let table_width = px(ruler_labels::event_pane_width(
+                width.into(),
+                window.rem_size().into(),
+            ));
             let table = self
-                .render_event_list(px(370.), false, cx)
+                .render_event_list(table_width, window, false, cx)
                 .flex_none()
-                .w(px(370.));
+                .w(table_width);
             return panel
                 .child(
                     div().relative().flex_1().min_h_0().child(
@@ -1699,8 +1711,9 @@ impl Render for PianoRoll {
                             .gap(px(8.))
                             .child(self.render_grid(
                                 window.rem_size(),
-                                width - px(378.),
+                                width - table_width - px(8.),
                                 compact,
+                                None,
                                 cx,
                             ))
                             .child(table),
@@ -1797,8 +1810,14 @@ impl Render for PianoRoll {
             let detail = if self.panel == Panel::Mixer {
                 self.controls(window, cx)
             } else {
-                self.render_grid(window.rem_size(), right, false, cx)
-                    .into_any_element()
+                self.render_grid(
+                    window.rem_size(),
+                    right,
+                    false,
+                    Some(&self.arrangement.split_roll_tools),
+                    cx,
+                )
+                .into_any_element()
             };
             let pane = |id: &'static str, width, content: crate::gpui::AnyElement, clips: bool| {
                 div()
@@ -1855,7 +1874,7 @@ impl Render for PianoRoll {
                 .children(self.render_parameter_choice(cx));
         }
         panel
-            .child(self.render_grid(window.rem_size(), width, compact, cx))
+            .child(self.render_grid(window.rem_size(), width, compact, None, cx))
             .children(self.message.clone().map(panel_message))
     }
 }

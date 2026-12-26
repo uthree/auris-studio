@@ -126,7 +126,14 @@ impl PianoRoll {
                             palette().border
                         }))
                     }))
-                    .child(div().px(px(4.)).text_size(px(11.)).truncate().child(shown))
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .text_size(range.title_font)
+                            .line_height(range.title_height())
+                            .truncate()
+                            .child(shown),
+                    )
             }));
         let lane = pointer_input(lane, cx, move |view, area, phase, point, cx| {
             view.structure_pointer(range, area, phase, point, cx);
@@ -139,7 +146,9 @@ impl PianoRoll {
                         .w(label_width)
                         .flex_shrink_0()
                         .pt(px(5.))
-                        .text_size(px(12.))
+                        .text_size(range.song_font())
+                        .line_height(px(20.))
+                        .truncate()
                         .child(Key::CmdShowStructureLane.get(ui_language())),
                 )
                 .child(lane),
@@ -229,7 +238,7 @@ impl PianoRoll {
                             view.arrangement.structure.menu = None;
                             let document = document.clone();
                             view.request_editor_text(
-                                Key::SetSectionTitle.get(ui_language()),
+                                Key::SetSectionTitle,
                                 &initial,
                                 move |editor, name| {
                                     if editor.document() == document.as_path() {

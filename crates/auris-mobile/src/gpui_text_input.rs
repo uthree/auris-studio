@@ -58,26 +58,60 @@ enum Entry {
     Text,
     MidiNote,
     Secret,
-    Lyric { has_next: bool },
+    Advancing { has_next: bool },
+}
+
+/// A prompt translated against the same selection for every supported locale.
+#[derive(Clone)]
+pub(super) struct DialogTitle(String);
+
+impl DialogTitle {
+    pub(super) fn new(render: impl Fn(Language) -> String) -> Self {
+        let labels: serde_json::Map<_, _> = Language::ALL
+            .into_iter()
+            .map(|lang| {
+                (
+                    lang.code().to_owned(),
+                    serde_json::Value::from(render(lang)),
+                )
+            })
+            .collect();
+        Self(
+            serde_json::json!({"labels": labels, "fallback": Language::default().code()})
+                .to_string(),
+        )
+    }
+}
+
+impl From<Key> for DialogTitle {
+    fn from(key: Key) -> Self {
+        Self::new(|lang| key.get(lang).to_owned())
+    }
 }
 
 pub(super) fn request_text(
-    title: &str,
+    title: impl Into<DialogTitle>,
     value: &str,
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, value, multiline, Entry::Text, None)
+    request(&title.into().0, value, multiline, Entry::Text, None)
 }
 
 pub(super) fn request_midi_note(
-    title: &str,
+    title: Key,
     note: u8,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, &note.to_string(), false, Entry::MidiNote, None)
+    request(
+        &DialogTitle::from(title).0,
+        &note.to_string(),
+        false,
+        Entry::MidiNote,
+        None,
+    )
 }
 
-pub(super) fn request_secret(title: &str) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, "", false, Entry::Secret, None)
+pub(super) fn request_secret(title: Key) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(&DialogTitle::from(title).0, "", false, Entry::Secret, None)
 }
 
 // Keep only the latest IME edit. Final values still travel through PENDING.
@@ -154,36 +188,75 @@ pub(super) fn show_brief_result(id: i64, suffix: Option<&str>) {
     }
 }
 
+use auris_i18n::{Key, Language};
+
+// Keep translations tied to the original actions. A locale change must not
+// replace the draft, reset the IME or reinterpret a queued send as a new turn.
+fn composer_labels(
+    hint: Key,
+    action: Key,
+    commands: &[(String, Key)],
+    suggest: Option<Key>,
+) -> String {
+    let mut labels = serde_json::Map::new();
+    for lang in Language::ALL {
+        labels.insert(
+            lang.code().to_owned(),
+            serde_json::json!({
+                "hint": hint.get(lang),
+                "action": action.get(lang),
+                "suggest": suggest.map_or("", |key| key.get(lang)),
+                "confirm": Key::MobileBriefConfirm.get(lang),
+                "cancelSuggestion": Key::MobileBriefCancel.get(lang),
+                "retrySuggestion": Key::MobileBriefRetry.get(lang),
+                "insertSuggestion": Key::MobileBriefInsert.get(lang),
+                "descriptions": commands.iter().map(|(_, key)| key.get(lang)).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    serde_json::json!({
+        "labels": labels,
+        "fallback": Language::default().code(),
+        "commands": commands.iter().map(|(fill, _)| fill).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
 pub(super) fn focus_search(
-    hint: &str,
+    hint: Key,
     current: &str,
-    close: &str,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, false, Entry::Text, Some((close, "[]", None)))
+    request(
+        "",
+        current,
+        false,
+        Entry::Text,
+        Some(&composer_labels(hint, Key::Close, &[], None)),
+    )
 }
 
 pub(super) fn focus_composer(
-    hint: &str,
+    hint: Key,
     current: &str,
-    action: &str,
-    commands: &str,
-    suggest: Option<&str>,
+    action: Key,
+    commands: &[(String, Key)],
+    suggest: Option<Key>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let _ = take_brief_request();
     request(
-        hint,
+        "",
         current,
         true,
         Entry::Text,
-        Some((action, commands, suggest)),
+        Some(&composer_labels(hint, action, commands, suggest)),
     )
 }
 
 // A follow-up dialog takes PENDING synchronously before the edit callback
 // returns. Only release the held native window when the walk actually stops.
-pub(super) struct LyricAdvance;
+pub(super) struct FieldAdvance;
 
-impl Drop for LyricAdvance {
+impl Drop for FieldAdvance {
     fn drop(&mut self) {
         if PENDING
             .lock()
@@ -194,23 +267,23 @@ impl Drop for LyricAdvance {
         }
         if mobile_jni::with_env(|env| {
             let activity = mobile_jni::activity(env)?;
-            env.call_method(&activity, jni_str!("endLyricAdvance"), jni_sig!("()V"), &[])
+            env.call_method(&activity, jni_str!("endFieldAdvance"), jni_sig!("()V"), &[])
                 .map_err(|error| error.to_string())?;
             Ok(())
         })
         .is_err()
         {
-            log::warn!("Could not close the Android lyric editor");
+            log::warn!("Could not close the Android field editor");
         }
     }
 }
 
-pub(super) fn request_lyric(
-    title: &str,
+pub(super) fn request_advancing_field(
+    title: DialogTitle,
     value: &str,
     has_next: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, value, false, Entry::Lyric { has_next }, None)
+    request(&title.0, value, false, Entry::Advancing { has_next }, None)
 }
 
 fn request(
@@ -218,7 +291,7 @@ fn request(
     value: &str,
     multiline: bool,
     entry: Entry,
-    composer_action: Option<(&str, &str, Option<&str>)>,
+    composer: Option<&str>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let (sender, receiver) = mpsc::channel();
     {
@@ -226,7 +299,9 @@ fn request(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_some() {
-            return Err("A text dialog is already open".into());
+            return Err(auris_i18n::Key::MobileTextDialogOpen
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         *pending = Some(sender);
     }
@@ -236,9 +311,7 @@ fn request(
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
             if matches!(entry, Entry::MidiNote) {
-                let hint = env.new_string(
-                    auris_i18n::Key::HintMidiNote.get(crate::gpui_roll::ui_language()),
-                )?;
+                let hint = env.new_string(&DialogTitle::from(Key::HintMidiNote).0)?;
                 env.call_method(
                     &activity,
                     jni_str!("requestMidiNote"),
@@ -251,11 +324,8 @@ fn request(
                 )?;
                 return Ok(());
             }
-            if let Some((action, commands, suggest)) = composer_action {
-                let suggest = env.new_string(suggest.unwrap_or_default())?;
-                let confirm = env.new_string(
-                    auris_i18n::Key::MobileBriefConfirm.get(crate::gpui_roll::ui_language()),
-                )?;
+            if let Some(labels) = composer {
+                let labels = env.new_string(labels)?;
                 let search = !multiline;
                 if search {
                     let _ = take_search_preview();
@@ -263,20 +333,14 @@ fn request(
                 // Both search and the composer move focus to a native overlay.
                 // Keep the underlying conversation rendering as the window resizes.
                 mobile_jni::set_live_input_overlay(true);
-                let commands = env.new_string(commands)?;
-                let action = env.new_string(action)?;
                 env.call_method(
                     &activity,
                     jni_str!("focusComposer"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
                     &[
-                        JValue::Object(&title),
                         JValue::Object(&value),
-                        JValue::Object(&action),
-                        JValue::Object(&commands),
+                        JValue::Object(&labels),
                         JValue::Bool(search),
-                        JValue::Object(&suggest),
-                        JValue::Object(&confirm),
                     ],
                 )?;
                 return Ok(());
@@ -290,8 +354,8 @@ fn request(
                     JValue::Object(&value),
                     JValue::Bool(multiline),
                     JValue::Bool(matches!(entry, Entry::Secret)),
-                    JValue::Bool(matches!(entry, Entry::Lyric { .. })),
-                    JValue::Bool(matches!(entry, Entry::Lyric { has_next: true })),
+                    JValue::Bool(matches!(entry, Entry::Advancing { .. })),
+                    JValue::Bool(matches!(entry, Entry::Advancing { has_next: true })),
                 ],
             )?;
             Ok(())

@@ -130,7 +130,9 @@ pub(super) fn graph(
                     view.edit(
                         |editor| {
                             if editor.session().revision() != drag.revision {
-                                return Err("The instrument or effect changed".into());
+                                return Err(auris_i18n::Key::MobileEnvelopeChanged
+                                    .get(crate::gpui_roll::ui_language())
+                                    .into());
                             }
                             editor.set_parameters(&drag.changes())
                         },
