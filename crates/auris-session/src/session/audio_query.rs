@@ -17,9 +17,6 @@ use auris_dsp::timbre::{NoteTimbreObservation, measure_note_observation};
 
 use crate::SoundAxes;
 
-/// Maximum audio file size accepted as a sound-search query.
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-
 /// Maximum duration decoded from a query audio file, in seconds.
 pub const MAX_QUERY_SECONDS: f64 = 30.0;
 
@@ -64,6 +61,9 @@ pub struct AudioTimbreQuery {
 }
 
 impl AudioTimbreQuery {
+    /// Maximum reference size in bytes, also used when staging a picked file.
+    pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
+
     /// Decodes up to [`MAX_QUERY_SECONDS`] of `path` and extracts a monophonic timbre query.
     ///
     /// Runs blocking file I/O and DSP analysis; call from a worker thread, never the UI or audio
@@ -79,7 +79,7 @@ impl AudioTimbreQuery {
         if !metadata.is_file() {
             return Err("Audio query path must be a regular file".into());
         }
-        if metadata.len() > MAX_FILE_BYTES {
+        if metadata.len() > Self::MAX_FILE_BYTES as u64 {
             return Err("Audio query file exceeds 64 MiB".into());
         }
         let decoded = auris_io::decode_audio_prefix(path, MAX_QUERY_SECONDS)

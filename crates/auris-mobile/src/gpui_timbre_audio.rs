@@ -37,7 +37,7 @@ impl PianoRoll {
         let reply = crate::gpui_document_picker::pick_import(
             staging.path(),
             auris_session::supported_audio_extensions(),
-            None,
+            Some(AudioTimbreQuery::MAX_FILE_BYTES),
         )?;
         let flag = Arc::new(AtomicBool::new(false));
         let audio = &mut self.timbre_finder.audio;
@@ -52,7 +52,9 @@ impl PianoRoll {
                     executor
                         .spawn(async move {
                             let _staging = staging;
-                            AudioTimbreQuery::from_file(&path, Some(rate), Some(&worker)).map(Some)
+                            AudioTimbreQuery::from_file(&path, Some(rate), Some(&worker))
+                                .map(Some)
+                                .map_err(|error| search::audio_error(&error, ui_language()))
                         })
                         .await
                 }

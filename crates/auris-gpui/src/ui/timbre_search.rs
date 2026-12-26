@@ -40,6 +40,21 @@ pub(super) fn ranked_audio(
     results
 }
 
+/// Give actionable guidance while retaining unexpected decoder diagnostics.
+pub(super) fn audio_error(error: &str, language: Language) -> String {
+    let key = match error {
+        "Audio query file exceeds 64 MiB" => Key::TimbreAudioSizeError,
+        "Audio query is silent"
+        | "Audio query is empty"
+        | "No measurable instrument note was found in the audio file" => Key::TimbreAudioNoNotes,
+        message if message.starts_with("Could not decode query audio:") => {
+            Key::TimbreAudioDecodeError
+        }
+        _ => return format!("{} {error}", Key::TimbreAudioFailure.get(language)),
+    };
+    key.get(language).to_owned()
+}
+
 pub(super) fn audio_summary(query: &auris_session::AudioTimbreQuery, language: Language) -> String {
     let notes_text = Key::TimbreAudioNotes
         .get(language)
@@ -146,6 +161,19 @@ pub(super) fn ranked_sounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_errors_explain_bad_files_and_retain_unknown_failures() {
+        let lang = Language::Japanese;
+        let invalid = audio_error("Could not decode query audio: unsupported format", lang);
+        assert_eq!(invalid, Key::TimbreAudioDecodeError.get(lang));
+        assert_eq!(
+            audio_error("Audio query is silent", lang),
+            Key::TimbreAudioNoNotes.get(lang)
+        );
+        assert!(audio_error("Audio query file exceeds 64 MiB", lang).contains("64 MiB"));
+        assert!(audio_error("disk full", lang).contains("disk full"));
+    }
 
     #[test]
     fn clearing_one_condition_preserves_the_other_active_filters() {

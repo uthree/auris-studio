@@ -987,7 +987,8 @@ impl AurisApp {
                     }
                     Err(error) => {
                         if !error.contains("cancelled") {
-                            this.timbre_map.error = Some(error);
+                            this.timbre_map.error =
+                                Some(search::audio_error(&error, this.language));
                         }
                     }
                 }
