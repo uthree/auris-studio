@@ -16,6 +16,7 @@ use crate::spec::{PartSpec, Role};
 use crate::theory::chord::Chord;
 use crate::theory::pitch::{OCTAVE, PitchClass};
 
+use super::drums::accent_level;
 use super::voicing::voiced;
 use super::writer::{
     band_pushes, bar_onsets, bar_stream, breath_before, density, lift_before, part_grid,
@@ -237,18 +238,12 @@ pub(super) fn comp(
     } else {
         pick_figure(&mut invent, busy, settings.style)
     };
-    // The rolled figure's own rhythm — or the written one, played as written. Drawn from the
-    // same stream so that it belongs to the section too, and drawn whether or not it is wanted,
-    // so that a turnaround reaching for it later finds the section's rhythm rather than a
-    // different one — and so the stream does not shift under everything else depending on which
-    // figure came out.
-    let rolled = bar_onsets(
-        grid,
-        part.rhythm.as_ref(),
-        busy,
-        settings.mood.syncopation,
-        &mut invent,
-    );
+    // The rolled figure's own rhythm. A written one is read where it is struck instead, because
+    // it may be longer than the one bar this holds. Drawn from the same stream so that it belongs
+    // to the section too, and drawn whether or not it is wanted, so that a turnaround reaching for
+    // it later finds the section's rhythm rather than a different one — and so the stream does not
+    // shift under everything else depending on which figure came out.
+    let rolled = bar_onsets(grid, None, busy, settings.mood.syncopation, &mut invent);
     // The steps of the bar the dial's upper quarter strikes on top of the figure.
     let mut driven = vec![false; grid.steps_per_bar()];
     if drive > 0.0 {
@@ -351,6 +346,15 @@ pub(super) fn comp(
             && drive < 1.0
             && pushed_by > Ticks::ZERO
             && event.start >= pushed_by;
+        // What a written rhythm says at a step of this chord, counted from the section's start
+        // so that a rhythm longer than a bar is heard to its end.
+        let from = grid.step_of(event.start);
+        let per_bar = grid.steps_per_bar().max(1);
+        let written_at = |offset: usize| {
+            part.rhythm
+                .as_ref()
+                .and_then(|pattern| pattern.at_in_section(from + offset, per_bar))
+        };
         // A held chord is held until the dial starts filling the bar in round it.
         let held_whole = figure == CompFigure::Held && drive == 0.0;
         let mut onsets: Vec<usize> = if held_whole {
@@ -358,8 +362,6 @@ pub(super) fn comp(
         } else {
             let beat = grid.steps_per_beat().max(1);
             let half = (beat / 2).max(1);
-            let per_bar = grid.steps_per_bar().max(1);
-            let from = grid.step_of(event.start);
             // Three hits to the bar's eight, which is the tresillo on an eighth grid and the
             // 3-3-2 of every dance record on a sixteenth one. Rounded up so a grid of twelve
             // gets five rather than the four that would just be the beats again.
@@ -374,6 +376,7 @@ pub(super) fn comp(
                         CompFigure::Offbeats => at % beat == half,
                         CompFigure::Charleston => at == 0 || at == beat + half,
                         CompFigure::Cross => cross.at(at).is_some(),
+                        CompFigure::Rolled if written => written_at(*offset).is_some(),
                         CompFigure::Rolled => rolled.iter().any(|(step, _)| *step == at),
                         CompFigure::Held => false,
                     };
@@ -468,10 +471,19 @@ pub(super) fn comp(
                 }
             }
             let weight = grid.weight(grid.step_of(at));
+            // The strength somebody wrote; a figure of the part's own has none.
+            let accent =
+                written_at(*onset).map_or(1.0, |accent| accent_level(accent, settings.dynamics));
             // Every note of a strum still lets go where the strike does: the strum delays the
-            // attacks, it does not move the chord.
-            let delays = strum_offsets(voicing.len(), auris_core::strum_ticks(part.strum), length);
-            for (pitch, delay) in voicing.iter().zip(&delays) {
+            // attacks, it does not move the chord. Only the voices struck here take a place in
+            // it: counting the ones a pad is still holding left the first new voice late.
+            let attacking = voicing
+                .iter()
+                .filter(|pitch| !sustaining.iter().any(|(voice, _)| voice == *pitch))
+                .count();
+            let mut delays =
+                strum_offsets(attacking, auris_core::strum_ticks(part.strum), length).into_iter();
+            for pitch in &voicing {
                 // A pad holds whatever two chords have in common rather than striking it again.
                 // This is most of what makes a pad a pad and not a comp playing whole notes: the
                 // voices with somewhere to go move, and the ones without stay exactly where they
@@ -485,15 +497,17 @@ pub(super) fn comp(
                     still_sounding.push((*pitch, sounding));
                     continue;
                 }
+                let delay = delays.next().unwrap_or(Ticks::ZERO);
                 notes.push(Draft {
                     section: index,
                     pitch: (*pitch).clamp(0, 127) as u8,
                     velocity: (velocity(weight, section.intensity, settings.dynamics)
                         * if held { 0.7 } else { 0.9 }
+                        * accent
                         * phrase_shape(grid, section, at, settings.dynamics))
                     .clamp(0.05, 1.0),
-                    start: section.start + at + *delay,
-                    length: (length - *delay).max(Ticks(1)),
+                    start: section.start + at + delay,
+                    length: (length - delay).max(Ticks(1)),
                 });
                 if pad {
                     still_sounding.push((*pitch, notes.len() - 1));
@@ -524,6 +538,81 @@ mod tests {
         };
         song.settings.mood.syncopation = syncopation;
         song
+    }
+
+    #[test]
+    fn a_written_rhythm_longer_than_a_bar_is_played_to_its_end() {
+        let mut song = chords("@axis", 4, 3, 0.0);
+        song.parts[0].rhythm = crate::rhythm::Pattern::parse("x...x...x...x... | ..x...x.........");
+        let (frame, parts) = song.draft();
+        let comp = part(&parts, "chords");
+        for bar in 0..4 {
+            let expected: &[usize] = if bar % 2 == 0 {
+                &[0, 4, 8, 12]
+            } else {
+                &[2, 6]
+            };
+            assert_eq!(bar_steps(&frame, comp, bar), expected, "bar {bar}");
+        }
+    }
+
+    #[test]
+    fn a_written_rhythm_is_struck_with_the_accents_it_spells() {
+        let velocities = |rhythm: &str, dynamics: f32| -> Vec<f32> {
+            let mut song = chords("| I |", 1, 3, 0.0);
+            song.settings.dynamics = dynamics;
+            song.parts[0].rhythm = crate::rhythm::Pattern::parse(rhythm);
+            let (frame, parts) = song.draft();
+            let notes = &part(&parts, "chords").notes;
+            [0, 4, 8, 12]
+                .map(|step| {
+                    let at = frame.grid.tick_of(step);
+                    notes.iter().find(|n| n.start == at).unwrap().velocity
+                })
+                .to_vec()
+        };
+        let plain = velocities("x...x...x...x...", 1.0);
+        let spelled = velocities("X...x...o...x...", 1.0);
+        assert!(spelled[0] > plain[0], "{spelled:?} against {plain:?}");
+        assert_eq!(spelled[1], plain[1]);
+        assert!(spelled[2] < plain[2] * 0.7, "{spelled:?} against {plain:?}");
+        // The dial closes the difference like every other.
+        assert_eq!(
+            velocities("X...x...o...x...", 0.0),
+            velocities("x...x...x...x...", 0.0)
+        );
+    }
+
+    #[test]
+    fn a_strummed_pad_starts_its_first_new_voice_on_the_change() {
+        let mut held_through = 0;
+        for seed in 0..8u64 {
+            let song = Song {
+                seed,
+                chords: "| I | vi | IV | ii |".into(),
+                ..Song::with_parts([Song::part(Role::Pad, |pad| pad.strum = 32)])
+            };
+            let (frame, parts) = song.draft();
+            let pad = part(&parts, "pad");
+            let section = &frame.sections[0];
+            for event in &section.events {
+                let line = section.start + event.start;
+                let delays: Vec<_> = pad
+                    .notes
+                    .iter()
+                    .filter(|note| note.start >= line && note.start < section.start + event.end())
+                    .map(|note| (note.start - line).raw())
+                    .collect();
+                let expected: Vec<_> = (0..delays.len() as i64).map(|index| index * 120).collect();
+                assert_eq!(delays, expected, "seed {seed}, {}", event.chord);
+                held_through += pad
+                    .notes
+                    .iter()
+                    .filter(|note| note.start < line && note.start + note.length > line)
+                    .count();
+            }
+        }
+        assert!(held_through > 0, "no pad held a voice through a change");
     }
 
     #[test]

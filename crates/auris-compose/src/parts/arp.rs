@@ -15,6 +15,7 @@ use crate::rng::{Key as RngKey, Rng};
 use crate::spec::PartSpec;
 use crate::theory::pitch::OCTAVE;
 
+use super::drums::accent_level;
 use super::voicing::voiced_closed;
 use super::writer::{density, part_grid, phrase_shape, velocity};
 use super::{Draft, ScoreSettings};
@@ -217,7 +218,7 @@ pub(super) fn arp(
         }
         let order = shape.order(voicing.len());
         let figure = |strike: usize| voicing[order[strike % order.len()]];
-        let draft = |at: auris_core::time::Ticks, pitch: i32, length| Draft {
+        let draft = |at: auris_core::time::Ticks, pitch: i32, length, accent: f32| Draft {
             section: index,
             pitch: pitch.clamp(0, 127) as u8,
             velocity: (velocity(
@@ -225,23 +226,26 @@ pub(super) fn arp(
                 section.intensity,
                 settings.dynamics,
             ) * 0.8
+                * accent
                 * phrase_shape(grid, section, at, settings.dynamics))
             .clamp(0.05, 1.0),
             start: section.start + at,
             length,
         };
         // A rhythm the user wrote is played as written: the figure strikes on those steps and
-        // only those, in the same order it always runs.
+        // only those, in the same order it always runs, as hard as each step is written. Counted
+        // from the section's start, so a rhythm longer than a bar is heard to its end.
         if let Some(pattern) = part.rhythm.as_ref() {
             let per_bar = grid.steps_per_bar().max(1);
             let from = grid.step_of(event.start);
             let mut strike = 0usize;
             for offset in 0..grid.step_of(event.length) {
-                if pattern.at((from + offset) % per_bar).is_none() {
+                let Some(accent) = pattern.at_in_section(from + offset, per_bar) else {
                     continue;
-                }
+                };
                 let at = event.start + grid.tick_of(offset);
-                notes.push(draft(at, figure(strike), grid.step_ticks()));
+                let accent = accent_level(accent, settings.dynamics);
+                notes.push(draft(at, figure(strike), grid.step_ticks(), accent));
                 strike += 1;
             }
             // A rhythm somebody wrote is played as written, repeats and all.
@@ -285,6 +289,7 @@ pub(super) fn arp(
                 event.start + here,
                 figure(position),
                 (next - here).max(auris_core::time::Ticks(1)),
+                1.0,
             ));
         }
         carried_on = (0..order.len())
@@ -297,7 +302,7 @@ pub(super) fn arp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Song, part};
+    use crate::fixture::{Song, bar_steps, part};
     use crate::spec::Role;
 
     #[test]
@@ -364,6 +369,50 @@ mod tests {
             seed,
             ..Song::with_parts([PartSpec::of_role("arp", Role::Arp)])
         }
+    }
+
+    #[test]
+    fn a_written_rhythm_is_heard_past_its_first_bar_with_its_accents() {
+        let write = |rhythm: &str, dynamics: f32| {
+            let mut song = arpeggio("@axis", 3);
+            song.settings.dynamics = dynamics;
+            song.parts[0].rhythm = crate::rhythm::Pattern::parse(rhythm);
+            song.draft()
+        };
+        let plain = "x...x...x...x... | ..x...x.........";
+        let spelled = "X...x...o...x... | ..x...X.........";
+        let (frame, parts) = write(spelled, 1.0);
+        let accented = part(&parts, "arp");
+        for bar in 0..8 {
+            let expected: &[usize] = if bar % 2 == 0 {
+                &[0, 4, 8, 12]
+            } else {
+                &[2, 6]
+            };
+            assert_eq!(bar_steps(&frame, accented, bar), expected, "bar {bar}");
+        }
+        let (_, parts) = write(plain, 1.0);
+        let even = part(&parts, "arp");
+        assert_eq!(accented.notes.len(), even.notes.len());
+        let accents = [1, 0, -1, 0, 0, 1].into_iter().cycle();
+        for ((note, plain), accent) in accented.notes.iter().zip(&even.notes).zip(accents) {
+            assert_eq!((note.start, note.pitch), (plain.start, plain.pitch));
+            match accent {
+                1 => assert!(note.velocity > plain.velocity),
+                0 => assert_eq!(note.velocity, plain.velocity),
+                _ => assert!(note.velocity < plain.velocity * 0.7),
+            }
+        }
+        // The dial closes the difference like every other.
+        let levels = |rhythm| -> Vec<f32> {
+            let (_, parts) = write(rhythm, 0.0);
+            part(&parts, "arp")
+                .notes
+                .iter()
+                .map(|n| n.velocity)
+                .collect()
+        };
+        assert_eq!(levels(spelled), levels(plain));
     }
 
     #[test]

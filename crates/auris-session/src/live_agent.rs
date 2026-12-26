@@ -301,7 +301,7 @@ pub struct PhraseSpec {
     /// Optional deterministic take seed.
     #[serde(default)]
     pub seed: Option<u64>,
-    /// Optional starting controls: density, range, rhythm, groove, intensity, dynamics, syncopation, fill, voices, strum (same fields as generate_phrase settings).
+    /// Optional starting controls: density, range, rhythm, motif, subdivision, groove, intensity, dynamics, syncopation, fill, voices, strum, low_root (same fields as generate_phrase settings).
     #[serde(default)]
     pub settings: recipes::PhraseSettings,
 }
@@ -1167,9 +1167,9 @@ pub enum Command {
         /// unused one is drawn at random and returned, so the take can be asked for again.
         #[serde(default)]
         seed: Option<u64>,
-        /// Optional starting controls: density, pitch range, a grid rhythm, groove, intensity,
-        /// dynamics, syncopation, fill, voices and strum. The phrase is
-        /// written straight; swing it with set_performance swing_percent.
+        /// Optional starting controls: density, pitch range, a grid rhythm and its subdivision,
+        /// a lead's motif, groove, intensity, dynamics, syncopation, fill, voices, strum and
+        /// low_root. The phrase is written straight; swing it with set_performance swing_percent.
         #[serde(default)]
         settings: recipes::PhraseSettings,
     },
@@ -1207,7 +1207,7 @@ pub enum Command {
         sections: Vec<HarmonySectionSpec>,
     },
 
-    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords, style and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Ideal for drafting section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums (generated bass follows the drums' groove on the same bars, or the project genre's default groove), pass settings.foreground_clips on chords/arp to make room around hand-authored lead clips, and omit placeholder clips in setup_tracks on tracks filled here.
+    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords, style and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Ideal for drafting section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums (generated bass follows the drums' groove on the same bars, or the project genre's default groove). Items may come in any order: drums are written first, then leads, then the parts that follow them, and clips are returned in the order asked for. Pass settings.foreground_clips on chords/arp to make room around hand-authored lead clips, and omit placeholder clips in setup_tracks on tracks filled here.
     GeneratePhrases {
         /// Phrase specs, 1..64.
         #[schemars(length(min = 1, max = 64))]
@@ -1633,6 +1633,27 @@ fn trim_float_noise(text: &str) -> String {
         at += width;
     }
     out
+}
+
+/// The preset a requested phrase part names.
+fn phrase_preset(part: &str) -> Result<ClipPreset, String> {
+    ClipPreset::parse(part).ok_or_else(|| {
+        format!(
+            "Unknown part '{part}'; use lead, chords, pad, arp, bass, drums, kick, snare or hat"
+        )
+    })
+}
+
+/// When a part of a batch is written, relative to the others.
+///
+/// A bass takes the groove of the drums already under it, and chords and arpeggios make room
+/// for a lead already there, so whatever is read goes first.
+fn writing_order(preset: ClipPreset) -> u8 {
+    match preset {
+        ClipPreset::Drums | ClipPreset::Kick | ClipPreset::Snare | ClipPreset::Hat => 0,
+        ClipPreset::Lead => 1,
+        ClipPreset::Chords | ClipPreset::Pad | ClipPreset::Arp | ClipPreset::Bass => 2,
+    }
 }
 
 /// Whether a byte continues a word or a number, so a digit beside it is not a number of its own.
@@ -2369,103 +2390,15 @@ impl Session {
                 seed,
                 settings,
             } => {
-                if start_bar == 0 || !(1..=1024).contains(&bars) {
-                    return Err("Use start_bar >= 1 and bars 1..1024".into());
-                }
-                let range = settings.range()?;
-                let preset = ClipPreset::parse(&part).ok_or(
-                    "Unknown part; use lead, chords, pad, arp, bass, drums, kick, snare or hat",
-                )?;
-                let after = start_bar.checked_add(bars).ok_or("Bar range overflow")?;
-                let start = self.project().signatures.bar_start(start_bar);
-                let end = self.project().signatures.bar_start(after);
-                if !preset.is_drums()
-                    && self
-                        .project()
-                        .harmony
-                        .events_in(start, end, &self.project().signatures)
-                        .is_empty()
-                {
-                    return Err("No chords in this range; use edit_harmony before generating a melodic phrase".into());
-                }
-                if range.is_some() && preset.is_drums() {
-                    return Err("range is for melodic parts; a drum part has no register".into());
-                }
-                let seed = seed.unwrap_or_else(|| self.fresh_seed());
-                let mut recipe = ClipRecipe::new(preset, seed);
-                let heard = settings.apply(&mut recipe)?;
-                if preset.is_drums() {
-                    self.require_drum_sounds(TrackId(track), preset)?;
-                }
-                let section = (preset.is_drums() && settings.intensity.is_none())
-                    .then(|| {
-                        crate::session::arrangement_shape::drum_intensity(
-                            self.project(),
-                            start,
-                            end,
-                        )
-                    })
-                    .flatten();
-                if let Some((_, intensity)) = &section {
-                    recipe.intensity = *intensity;
-                }
-                let intensity = recipe.intensity;
-                let foreground = (matches!(preset, ClipPreset::Chords | ClipPreset::Arp))
-                    .then(|| settings.foreground_clips.as_deref())
-                    .flatten();
-                if let Some(ids) = foreground
-                    && !(1..=16).contains(&ids.len())
-                {
-                    return Err("foreground_clips requires 1..16 clip IDs".into());
-                }
-                let (clip, foreground_status) = self
-                    .generate_clip_with_foreground(
-                        TrackId(track),
-                        start,
-                        end - start,
-                        recipe,
-                        range,
-                        settings.groove.is_some(),
-                        foreground,
-                    )
-                    .map_err(error)?;
-                let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
-                let notes = written.map_or(0, |clip| clip.notes.len());
-                let pitches = written
-                    .into_iter()
-                    .flat_map(|clip| &clip.notes)
-                    .map(|note| note.pitch);
-                let pitch_range = pitches.clone().min().zip(pitches.max());
-                let mut result = serde_json::json!({"clip":clip.0,"track":track,
-                    "part":preset.name(),"start_bar":start_bar,"bars":bars,"seed":seed,
-                    "notes":notes,"intensity":intensity,"unsaved":true});
-                if (preset.is_drums() || preset == ClipPreset::Bass)
-                    && let Some(recipe) = written.and_then(|clip| clip.recipe.as_ref())
-                {
-                    result["groove"] = recipe.groove.as_str().into();
-                }
-                if !preset.is_drums()
-                    && let Some((low, high)) = pitch_range
-                {
-                    result["pitch_range"] = serde_json::json!([low, high]);
-                    let missed = range.is_some_and(|(from, to)| {
-                        (i32::from(low) + i32::from(high) - i32::from(from) - i32::from(to)).abs()
-                            > 12
-                    });
-                    if missed {
-                        // A part moves at most two octaves from its own register.
-                        result["range_missed"] = true.into();
-                    }
-                }
-                if let Some((label, _)) = section {
-                    result["struck_for"] = label.into();
-                }
-                if let Some(status) = foreground_status {
-                    result["foreground_adaptation"] = status.into();
-                }
-                if !heard.is_empty() {
-                    result["notes_on_settings"] = heard.into();
-                }
+                let mut result = self.agent_generate_phrase(&PhraseSpec {
+                    track,
+                    part,
+                    start_bar,
+                    bars,
+                    seed,
+                    settings,
+                })?;
+                result["unsaved"] = true.into();
                 Ok(result.to_string())
             }
             Command::SetLoop { start_bar, bars } => {
@@ -2596,132 +2529,31 @@ impl Session {
                 if !(1..=64).contains(&phrases.len()) {
                     return Err("phrases must contain 1..64 items".into());
                 }
+                // Some parts read what others have already put in the document, so the order
+                // they are written in is the music's and only the answer's is the caller's.
+                let mut order = Vec::with_capacity(phrases.len());
+                for (index, spec) in phrases.iter().enumerate() {
+                    let preset = phrase_preset(&spec.part)
+                        .map_err(|error| format!("phrases[{index}]: {error}"))?;
+                    order.push((writing_order(preset), index));
+                }
+                order.sort_unstable();
                 self.begin_transaction(crate::Edit::GenerateClip);
-                let built = (|| -> Result<Vec<serde_json::Value>, String> {
-                    let mut out = Vec::with_capacity(phrases.len());
-                    for (index, spec) in phrases.into_iter().enumerate() {
-                        if spec.start_bar == 0 || !(1..=1024).contains(&spec.bars) {
-                            return Err(format!(
-                                "phrases[{index}]: use start_bar >= 1 and bars 1..1024"
-                            ));
+                let mut clips = vec![serde_json::Value::Null; phrases.len()];
+                for (_, index) in order {
+                    match self.agent_generate_phrase(&phrases[index]) {
+                        Ok(item) => clips[index] = item,
+                        Err(error) => {
+                            self.revert_transaction();
+                            return Err(format!("phrases[{index}]: {error}"));
                         }
-                        let range = spec
-                            .settings
-                            .range()
-                            .map_err(|e| format!("phrases[{index}]: {e}"))?;
-                        let preset = ClipPreset::parse(&spec.part).ok_or_else(|| {
-                            format!(
-                                "phrases[{index}]: unknown part '{}'; use lead, chords, pad, arp, bass, drums, kick, snare or hat",
-                                spec.part
-                            )
-                        })?;
-                        let after = spec
-                            .start_bar
-                            .checked_add(spec.bars)
-                            .ok_or("Bar range overflow")?;
-                        let start = self.project().signatures.bar_start(spec.start_bar);
-                        let end = self.project().signatures.bar_start(after);
-                        if !preset.is_drums()
-                            && self
-                                .project()
-                                .harmony
-                                .events_in(start, end, &self.project().signatures)
-                                .is_empty()
-                        {
-                            return Err(format!(
-                                "phrases[{index}]: no chords in bars {}..{}; use set_harmony or edit_harmony first",
-                                spec.start_bar, after
-                            ));
-                        }
-                        if range.is_some() && preset.is_drums() {
-                            return Err(format!(
-                                "phrases[{index}]: range is for melodic parts; a drum part has no register"
-                            ));
-                        }
-                        let seed = spec.seed.unwrap_or_else(|| self.fresh_seed());
-                        let mut recipe = ClipRecipe::new(preset, seed);
-                        let heard = spec
-                            .settings
-                            .apply(&mut recipe)
-                            .map_err(|e| format!("phrases[{index}]: {e}"))?;
-                        if preset.is_drums() {
-                            self.require_drum_sounds(TrackId(spec.track), preset)
-                                .map_err(|e| format!("phrases[{index}]: {e}"))?;
-                        }
-                        let section = (preset.is_drums() && spec.settings.intensity.is_none())
-                            .then(|| {
-                                crate::session::arrangement_shape::drum_intensity(
-                                    self.project(),
-                                    start,
-                                    end,
-                                )
-                            })
-                            .flatten();
-                        if let Some((_, intensity)) = &section {
-                            recipe.intensity = *intensity;
-                        }
-                        let intensity = recipe.intensity;
-                        let foreground = (matches!(preset, ClipPreset::Chords | ClipPreset::Arp))
-                            .then(|| spec.settings.foreground_clips.as_deref())
-                            .flatten();
-                        if let Some(ids) = foreground
-                            && !(1..=16).contains(&ids.len())
-                        {
-                            return Err(format!(
-                                "phrases[{index}]: foreground_clips requires 1..16 clip IDs"
-                            ));
-                        }
-                        let (clip, foreground_status) = self
-                            .generate_clip_with_foreground(
-                                TrackId(spec.track),
-                                start,
-                                end - start,
-                                recipe,
-                                range,
-                                spec.settings.groove.is_some(),
-                                foreground,
-                            )
-                            .map_err(|e| format!("phrases[{index}]: {e}"))?;
-                        let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
-                        let notes = written.map_or(0, |clip| clip.notes.len());
-                        let mut item = serde_json::json!({
-                            "clip": clip.0,
-                            "track": spec.track,
-                            "part": preset.name(),
-                            "start_bar": spec.start_bar,
-                            "bars": spec.bars,
-                            "seed": seed,
-                            "notes": notes,
-                            "intensity": intensity,
-                        });
-                        if (preset.is_drums() || preset == ClipPreset::Bass)
-                            && let Some(recipe) = written.and_then(|clip| clip.recipe.as_ref())
-                        {
-                            item["groove"] = recipe.groove.as_str().into();
-                        }
-                        if let Some((label, _)) = section {
-                            item["struck_for"] = label.into();
-                        }
-                        if let Some(status) = foreground_status {
-                            item["foreground_adaptation"] = status.into();
-                        }
-                        if !heard.is_empty() {
-                            item["notes_on_settings"] = heard.into();
-                        }
-                        out.push(item);
-                    }
-                    Ok(out)
-                })();
-                match built {
-                    Ok(clips) => {
-                        self.end_transaction();
-                        Ok(serde_json::json!({"clips": clips, "count": clips.len(), "unsaved": true}).to_string())
-                    }
-                    Err(err) => {
-                        self.revert_transaction();
-                        Err(err)
                     }
                 }
+                self.end_transaction();
+                Ok(
+                    serde_json::json!({"clips": clips, "count": clips.len(), "unsaved": true})
+                        .to_string(),
+                )
             }
             Command::EditClips { operations } => {
                 let pairs = operations
@@ -2877,6 +2709,111 @@ impl Session {
                 .sound_library_job(plugin_paths)
                 .run_batch(requests, refresh, None),
         }
+    }
+
+    /// Generates one requested phrase and describes what was written: the shared body of the
+    /// single and the batch command, so that a phrase answers alike through either.
+    fn agent_generate_phrase(&mut self, spec: &PhraseSpec) -> Result<serde_json::Value, String> {
+        let &PhraseSpec {
+            track,
+            start_bar,
+            bars,
+            ref settings,
+            ..
+        } = spec;
+        if start_bar == 0 || !(1..=1024).contains(&bars) {
+            return Err("Use start_bar >= 1 and bars 1..1024".into());
+        }
+        let range = settings.range()?;
+        let preset = phrase_preset(&spec.part)?;
+        let after = start_bar.checked_add(bars).ok_or("Bar range overflow")?;
+        let start = self.project().signatures.bar_start(start_bar);
+        let end = self.project().signatures.bar_start(after);
+        if !preset.is_drums()
+            && self
+                .project()
+                .harmony
+                .events_in(start, end, &self.project().signatures)
+                .is_empty()
+        {
+            return Err(format!(
+                "No chords in bars {start_bar}..{}; use set_harmony or edit_harmony before generating a melodic phrase",
+                after - 1
+            ));
+        }
+        if range.is_some() && preset.is_drums() {
+            return Err("range is for melodic parts; a drum part has no register".into());
+        }
+        let seed = spec.seed.unwrap_or_else(|| self.fresh_seed());
+        let mut recipe = ClipRecipe::new(preset, seed);
+        let heard = settings.apply(&mut recipe)?;
+        if preset.is_drums() {
+            self.require_drum_sounds(TrackId(track), preset)?;
+        }
+        let section = (preset.is_drums() && settings.intensity.is_none())
+            .then(|| crate::session::arrangement_shape::drum_intensity(self.project(), start, end))
+            .flatten();
+        if let Some((_, intensity)) = &section {
+            recipe.intensity = *intensity;
+        }
+        let intensity = recipe.intensity;
+        let foreground = settings
+            .foreground_clips
+            .as_deref()
+            .filter(|_| matches!(preset, ClipPreset::Chords | ClipPreset::Arp));
+        if let Some(ids) = foreground
+            && !(1..=16).contains(&ids.len())
+        {
+            return Err("foreground_clips requires 1..16 clip IDs".into());
+        }
+        let (clip, foreground_status) = self
+            .generate_clip_with_foreground(
+                TrackId(track),
+                start,
+                end - start,
+                recipe,
+                range,
+                settings.groove.is_some(),
+                foreground,
+            )
+            .map_err(|error| error.to_string())?;
+        let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
+        let notes = written.map_or(0, |clip| clip.notes.len());
+        let pitches = written
+            .into_iter()
+            .flat_map(|clip| &clip.notes)
+            .map(|note| note.pitch);
+        let pitch_range = pitches.clone().min().zip(pitches.max());
+        let mut result = serde_json::json!({"clip":clip.0,"track":track,
+            "part":preset.name(),"start_bar":start_bar,"bars":bars,"seed":seed,
+            "notes":notes,"intensity":intensity});
+        if (preset.is_drums() || preset == ClipPreset::Bass)
+            && let Some(recipe) = written.and_then(|clip| clip.recipe.as_ref())
+        {
+            result["groove"] = recipe.groove.as_str().into();
+        }
+        if !preset.is_drums()
+            && let Some((low, high)) = pitch_range
+        {
+            result["pitch_range"] = serde_json::json!([low, high]);
+            let missed = range.is_some_and(|(from, to)| {
+                (i32::from(low) + i32::from(high) - i32::from(from) - i32::from(to)).abs() > 12
+            });
+            if missed {
+                // A part moves at most two octaves from its own register.
+                result["range_missed"] = true.into();
+            }
+        }
+        if let Some((label, _)) = section {
+            result["struck_for"] = label.into();
+        }
+        if let Some(status) = foreground_status {
+            result["foreground_adaptation"] = status.into();
+        }
+        if !heard.is_empty() {
+            result["notes_on_settings"] = heard.into();
+        }
+        Ok(result)
     }
 
     /// Runs `melody_shape`, score `lint_project`, and (for a singer track) `lyric_rhythm` and
@@ -3820,6 +3757,197 @@ mod tests {
             assert_eq!(result["groove"], groove);
             session.undo();
         }
+    }
+
+    /// Runs one JSON command and reads its answer.
+    fn answer(session: &mut Session, command: serde_json::Value) -> serde_json::Value {
+        let command = serde_json::from_value(command).unwrap();
+        serde_json::from_str(&session.agent_command(command).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_phrase_batch_is_written_in_musical_order_and_answered_in_the_callers() {
+        // The same four parts, whichever way round they are asked for.
+        let write = |order: [&str; 4]| {
+            let mut session = session();
+            session
+                .agent_edit_harmony(
+                    1,
+                    8,
+                    Some("C major"),
+                    Some("| I | vi | IV | V |"),
+                    false,
+                    None,
+                )
+                .unwrap();
+            let drums = session.add_default_drum_track("Drums").unwrap();
+            let [lead, chords, bass] = ["Lead", "Chords", "Bass"]
+                .map(|name| session.add_default_instrument_track(name).unwrap());
+            let phrases: Vec<_> = order
+                .iter()
+                .map(|part| {
+                    let (track, settings) = match *part {
+                        "drums" => (drums, serde_json::json!({"groove": "half-time"})),
+                        "lead" => (lead, serde_json::json!({"rhythm": "x.x.x.x.x.x.x.x."})),
+                        "chords" => (chords, serde_json::json!({"density": 0.65})),
+                        _ => (bass, serde_json::json!({})),
+                    };
+                    serde_json::json!({"track": track.0, "part": part, "start_bar": 1,
+                        "bars": 8, "seed": 11, "settings": settings})
+                })
+                .collect();
+            let reply = answer(
+                &mut session,
+                serde_json::json!({"action": "generate_phrases", "phrases": phrases}),
+            );
+            let clips = reply["clips"].as_array().unwrap();
+            let parts: Vec<_> = clips.iter().map(|c| c["part"].as_str().unwrap()).collect();
+            assert_eq!(parts, order);
+            let written = |part: &str| {
+                let item = clips.iter().find(|clip| clip["part"] == part).unwrap();
+                let clip = ClipId(item["clip"].as_u64().unwrap());
+                let clip = session.project().midi_clip(clip).unwrap().1;
+                assert_eq!(item["notes"], clip.notes.len());
+                let notes: Vec<_> = clip
+                    .notes
+                    .iter()
+                    .map(|note| (note.start, note.pitch, note.length))
+                    .collect();
+                (item["groove"].clone(), notes)
+            };
+            let result = ["drums", "lead", "chords", "bass"].map(written);
+            session.undo();
+            assert!(
+                session
+                    .project()
+                    .tracks
+                    .iter()
+                    .all(|track| track.kind.note_clips().is_none_or(|clips| clips.is_empty())),
+                "one Undo removes the batch"
+            );
+            result
+        };
+        let forward = write(["drums", "lead", "chords", "bass"]);
+        let backward = write(["bass", "chords", "lead", "drums"]);
+        assert_eq!(forward, backward);
+        assert_eq!(backward[3].0, "half-time", "the bass follows the kit");
+    }
+
+    #[test]
+    fn a_phrase_batch_reports_ranges_like_a_single_phrase_and_names_the_item_that_failed() {
+        let mut session = session();
+        session
+            .agent_edit_harmony(1, 4, Some("C major"), Some("| I | V |"), false, None)
+            .unwrap();
+        let track = session.add_default_instrument_track("Part").unwrap();
+        let drums = session.add_default_drum_track("Beat").unwrap();
+        let phrase = |low: u8, high: u8| {
+            serde_json::json!({"track": track.0, "part": "lead", "start_bar": 1, "bars": 4,
+                "seed": 3, "settings": {"range": {"low": low, "high": high}}})
+        };
+        let kit = serde_json::json!({"track": drums.0, "part": "drums", "start_bar": 1, "bars": 4});
+        let reply = answer(
+            &mut session,
+            serde_json::json!({"action": "generate_phrases",
+                "phrases": [phrase(24, 40), kit, phrase(48, 64)]}),
+        );
+        session.undo();
+        for (index, (low, high)) in [(0_usize, (24, 40)), (2, (48, 64))] {
+            let mut command = phrase(low, high);
+            command["action"] = "generate_phrase".into();
+            let single = answer(&mut session, command);
+            session.undo();
+            let item = &reply["clips"][index];
+            assert!(item["pitch_range"].is_array(), "{item}");
+            for field in ["pitch_range", "range_missed", "notes", "intensity"] {
+                assert_eq!(
+                    item.get(field),
+                    single.get(field),
+                    "{field} of item {index}"
+                );
+            }
+        }
+        assert_eq!(reply["clips"][0]["range_missed"], true);
+        assert!(reply["clips"][1].get("pitch_range").is_none());
+
+        // The failing item is named by where the caller put it, and nothing is kept.
+        let before = session.project().clone();
+        let mut late = phrase(48, 64);
+        late["start_bar"] = 99.into();
+        for (bad, said) in [
+            (late, "No chords in bars 99..102"),
+            (phrase(60, 65), "octave"),
+        ] {
+            let command = serde_json::json!({"action": "generate_phrases",
+                "phrases": [bad, kit]});
+            let error = session
+                .agent_command(serde_json::from_value(command).unwrap())
+                .unwrap_err();
+            assert!(error.starts_with("phrases[0]: "), "{error}");
+            assert!(error.contains(said), "{error}");
+            assert_eq!(session.project(), &before);
+        }
+    }
+
+    #[test]
+    fn a_phrase_takes_a_motif_a_subdivision_and_a_low_root_where_they_are_read() {
+        let mut session = session();
+        session
+            .agent_edit_harmony(1, 4, Some("C major"), Some("| I | V |"), false, None)
+            .unwrap();
+        let track = session.add_default_instrument_track("Part").unwrap();
+        let drums = session.add_default_drum_track("Beat").unwrap();
+        let settings = serde_json::json!({"motif": "0 2 4 2", "subdivision": "eighth-triplet",
+            "low_root": true});
+        for (part, ignored) in [
+            ("lead", &["low_root"][..]),
+            ("chords", &["motif"][..]),
+            ("pad", &["motif"][..]),
+            ("arp", &["low_root", "motif"][..]),
+            ("bass", &["low_root", "motif"][..]),
+            ("drums", &["low_root", "motif", "subdivision"][..]),
+        ] {
+            let on = if part == "drums" { drums } else { track };
+            let result = answer(
+                &mut session,
+                serde_json::json!({"action": "generate_phrase", "track": on.0, "part": part,
+                    "start_bar": 1, "bars": 4, "seed": 3, "settings": settings}),
+            );
+            let clip = ClipId(result["clip"].as_u64().unwrap());
+            let recipe = session.clip_recipe(clip).unwrap().clone();
+            session.undo();
+            let said = result["notes_on_settings"].to_string();
+            let reads = |name: &str| {
+                let reads = !ignored.contains(&name);
+                assert_eq!(said.contains(&format!("{name} ignored")), !reads, "{said}");
+                reads
+            };
+            let fresh = ClipRecipe::new(recipe.preset, 3);
+            assert_eq!(
+                recipe.low_root,
+                reads("low_root") || fresh.low_root,
+                "{part}"
+            );
+            let motif = if reads("motif") {
+                vec![0, 2, 4, 2]
+            } else {
+                fresh.motif
+            };
+            assert_eq!(recipe.motif, motif, "{part}");
+            let subdivision = if reads("subdivision") {
+                Subdivision::EighthTriplet
+            } else {
+                fresh.subdivision
+            };
+            assert_eq!(recipe.subdivision, subdivision, "{part}");
+        }
+        let refused = serde_json::json!({"action": "generate_phrase", "track": track.0,
+            "part": "lead", "start_bar": 1, "bars": 4, "settings": {"motif": "0 x"}});
+        assert!(
+            session
+                .agent_command(serde_json::from_value(refused).unwrap())
+                .is_err()
+        );
     }
 
     #[test]

@@ -10,13 +10,14 @@ use auris_core::time::Ticks;
 
 use crate::PerformanceStyle;
 use crate::frame::{Frame, SectionPlan};
-use crate::rhythm::DrumVoice;
+use crate::rhythm::{DrumVoice, Grid};
 use crate::rng::Rng;
 use crate::spec::PartSpec;
 use crate::theory::chord::Chord;
 use crate::theory::chord_scale::ChordScale;
 use crate::theory::pitch::{OCTAVE, PitchClass, fold_into};
 
+use super::drums::accent_level;
 use super::writer::{
     band_pushes, bar_stream, breath_before, density, lift_before, part_grid, phrase_shape, velocity,
 };
@@ -71,7 +72,8 @@ enum BassFigure {
     /// The root, with the fifth on the one hit where the chord turns: the oldest bass line
     /// there is. See `answering_hit`.
     Fifth,
-    /// The root, jumping an octave on the weak hits.
+    /// The root, jumping an octave on the weak hits: the kick's own where it leaves the beat,
+    /// and the half-beats where it never does. See `offbeat`.
     Octave,
     /// Root and fifth, stepping into the next chord on the last hit before it.
     Approach,
@@ -248,6 +250,23 @@ fn answering_hit(onsets: &[usize], steps: usize) -> Option<usize> {
         .position(|offset| *offset > 0 && *offset * 2 >= steps)
 }
 
+/// Whether `step` is the half-beat an octave line leaps on, over a kick that never leaves the
+/// beat.
+///
+/// The halfway point of a simple beat, and the last third of one that divides in three — a
+/// compound beat, or a triplet grid — because half of a dotted beat is a syncopation and not a
+/// position the meter offers. A grid with nothing between its beats has none.
+fn offbeat(grid: Grid, step: usize) -> bool {
+    let beat = grid.steps_per_beat().max(1);
+    let thirds = grid.signature.is_compound() || !beat.is_multiple_of(2);
+    let at = if thirds && beat.is_multiple_of(3) {
+        beat - beat / 3
+    } else {
+        beat / 2
+    };
+    at > 0 && step % beat == at
+}
+
 /// How many bars a bass line's cell is: the bar that states the figure and the bar that turns
 /// it. See [`Turn`].
 ///
@@ -376,6 +395,10 @@ pub(super) fn bass(
         kick.at_in_bar(step, drums.steps_per_bar(), drums.steps_per_beat(), own)
             .is_some()
     };
+    // Whether the kick is ever off the beat, as this part's grid hears it. An octave line leaps
+    // on the hits between the beats, and a kick on the beats alone gives it none.
+    let kick_leaves_the_beat =
+        (0..grid.steps_per_bar()).any(|step| grid.weight(step) < 2 && kick_at(grid.tick_of(step)));
     let mut notes: Vec<Draft> = Vec::new();
 
     // How the part plays, drawn once for the section and kept over every chord in it.
@@ -425,8 +448,16 @@ pub(super) fn bass(
         // The groove is written as one bar, so it is read modulo the bar rather than modulo its
         // own length — otherwise a meter that is not sixteen steps drifts against the drums.
         let per_bar = grid.steps_per_bar().max(1);
-        let first = grid.step_of(event.start) % per_bar;
-        let bar = grid.step_of(event.start) / grid.steps_per_bar().max(1);
+        let from = grid.step_of(event.start);
+        let first = from % per_bar;
+        // What a rhythm somebody wrote says at a step of this chord. Counted from the start of
+        // the section and not of the bar, so one longer than a bar is heard to its end.
+        let written_at = |offset: usize| {
+            part.rhythm
+                .as_ref()
+                .and_then(|pattern| pattern.at_in_section(from + offset, per_bar))
+        };
+        let bar = from / per_bar;
         let fifth = if settings.style.is_none() {
             voice_on_side(fifth, root, fifth_above, low, high)
         } else {
@@ -446,11 +477,12 @@ pub(super) fn bass(
         // the same beats and differ only on the weak ones are the same line to a listener.
         // A rhythm the user wrote replaces the figure's rhythm outright — the figure still
         // chooses the notes, which is the half of the job the field never claimed.
-        let mut onsets: Vec<usize> = match part.rhythm.as_ref() {
-            Some(pattern) => (0..steps)
-                .filter(|offset| pattern.at((first + offset) % per_bar).is_some())
-                .collect(),
-            None => match figure {
+        let mut onsets: Vec<usize> = if part.rhythm.is_some() {
+            (0..steps)
+                .filter(|offset| written_at(*offset).is_some())
+                .collect()
+        } else {
+            match figure {
                 // One note under the chord, held: the sound of a bass player staying out of
                 // the way.
                 BassFigure::Root => Vec::new(),
@@ -475,12 +507,16 @@ pub(super) fn bass(
                         }
                     })
                     .collect(),
-                // The kick, and the half-beats between it: a busier, walking feel.
+                // The kick and the beats: a busier, walking feel. The leaps are the kick's hits
+                // between the beats, and over a kick that has none — house, an eight-beat,
+                // half-time — the half-beats carry them, or the octave line would be the root
+                // on every beat and never leap at all.
                 BassFigure::Octave => (0..steps)
                     .filter(|offset| {
+                        let at = (first + offset) % per_bar;
                         kick_at(event.start + grid.tick_of(*offset))
-                            || ((first + offset) % per_bar)
-                                .is_multiple_of(grid.steps_per_beat().max(1))
+                            || at.is_multiple_of(grid.steps_per_beat().max(1))
+                            || (!kick_leaves_the_beat && offbeat(grid, at))
                     })
                     .collect(),
                 // Every beat and nothing else. The walk does not follow the kick because the
@@ -512,7 +548,7 @@ pub(super) fn bass(
                         })
                         .collect()
                 }
-            },
+            }
         };
         // Always sound the chord's start, so a change of chord is heard whatever the figure —
         // except under a written rhythm, whose rests are part of the instruction even when it
@@ -698,6 +734,10 @@ pub(super) fn bass(
                     .copied()
                     .unwrap_or(root),
             };
+            // The strength somebody wrote. A figure of the bass's own has none, and neither has
+            // a note it put where the written rhythm rests.
+            let accent =
+                written_at(*offset).map_or(1.0, |accent| accent_level(accent, settings.dynamics));
             notes.push(Draft {
                 section: index,
                 pitch: pitch.clamp(0, 127) as u8,
@@ -705,7 +745,8 @@ pub(super) fn bass(
                     grid.weight(grid.step_of(at)),
                     section.intensity,
                     settings.dynamics,
-                ) * phrase_shape(grid, section, at, settings.dynamics))
+                ) * accent
+                    * phrase_shape(grid, section, at, settings.dynamics))
                 .clamp(0.05, 1.0),
                 start: section.start + at,
                 // Floored at a tick, not at a step. A step is often *longer* than the room left
@@ -815,6 +856,151 @@ mod tests {
             assert_eq!(bars[0], vec![2, 6, 10, 14], "seed {seed}");
             let struck = bars.iter().filter(|bar| bar.contains(&0)).count();
             assert!(struck <= 4, "seed {seed}: {struck} downbeats in {bars:?}");
+        }
+    }
+
+    /// The bass alone for `bars` bars, playing `rhythm` exactly.
+    fn written(rhythm: &str, bars: usize) -> Song {
+        Song {
+            bars,
+            ..Song::with_parts([Song::part(Role::Bass, |bass| {
+                bass.rhythm = crate::rhythm::Pattern::parse(rhythm);
+            })])
+        }
+    }
+
+    #[test]
+    fn a_written_rhythm_longer_than_a_bar_runs_over_the_bar_line() {
+        // Every bar read the pattern from its own first step, so the second bar of a two-bar
+        // riff was never played.
+        use crate::fixture::bar_steps;
+        let (frame, parts) = written("x...x...x...x...|x.....x...x.....", 5).draft();
+        let bass = part(&parts, "bass");
+        for bar in 0..5 {
+            let expected = if bar % 2 == 0 {
+                vec![0, 4, 8, 12]
+            } else {
+                vec![0, 6, 10]
+            };
+            assert_eq!(bar_steps(&frame, bass, bar), expected, "bar {bar}");
+        }
+
+        // One no longer than the bar still starts again at every bar line, and so it does under
+        // two chords in one bar.
+        for chords in ["@axis", "| I IV | V I |"] {
+            let mut song = written("x.....x.....", 4);
+            song.chords = chords.into();
+            let (frame, parts) = song.draft();
+            for bar in 0..4 {
+                assert_eq!(
+                    bar_steps(&frame, part(&parts, "bass"), bar),
+                    vec![0, 6, 12],
+                    "{chords}, bar {bar}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_accents_of_a_written_rhythm_are_played() {
+        // The same step under the three strengths, so nothing but the accent differs. All three
+        // used to come out at one velocity.
+        let struck = |rhythm: &str, dynamics: f32| {
+            let mut song = written(rhythm, 1);
+            song.settings.dynamics = dynamics;
+            let (_, parts) = song.draft();
+            let notes = &part(&parts, "bass").notes;
+            assert_eq!(notes.len(), 2, "{rhythm}");
+            notes[1].velocity
+        };
+        let [strong, normal, ghost] = ["x.......X.......", "x.......x.......", "x.......o......."];
+        let plain = struck(normal, 1.0);
+        for (rhythm, accent) in [
+            (strong, crate::rhythm::Accent::Strong),
+            (ghost, crate::rhythm::Accent::Ghost),
+        ] {
+            let ratio = struck(rhythm, 1.0) / plain;
+            assert!(
+                (ratio - accent_level(accent, 1.0)).abs() < 1e-4,
+                "{accent:?} is struck at {ratio} of a plain note"
+            );
+        }
+        assert!(struck(strong, 1.0) > plain);
+        assert!(
+            struck(ghost, 1.0) < plain * 0.6,
+            "a ghost is another stroke"
+        );
+
+        // The dial closes them like every other difference in strength.
+        for rhythm in [strong, ghost] {
+            assert!((struck(rhythm, 0.0) - struck(normal, 0.0)).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn an_octave_line_leaps_over_a_kick_that_stays_on_the_beat() {
+        // The leap was given to the hits between the beats, and over a kick with none there the
+        // octave figure was the root on every beat: another name for a plain line.
+        use crate::fixture::bar_steps;
+        let octaves = |groove: &str, meter: auris_core::TimeSignature| {
+            let mut found = Vec::new();
+            for seed in 0..64u64 {
+                let mut song = line(seed, Some(PerformanceStyle::Synthwave));
+                // A push into the next chord takes the last half-beat, which is not the figure's.
+                song.settings.mood.syncopation = 0.0;
+                song.bars = 4;
+                song.meter = meter;
+                song.settings.groove = groove.into();
+                song.parts[0].density = Some(1.0);
+                let frame = song.frame();
+                let section = &frame.sections[0];
+                let busy = density(&song.settings, &song.parts[0], section);
+                let mut choose = bar_stream(&frame, &song.parts[0], section, "figure", 0);
+                if pick_figure(&mut choose, busy, song.settings.style) == BassFigure::Octave {
+                    found.push(song.draft());
+                }
+            }
+            assert!(found.len() > 8, "{} octave takes", found.len());
+            found
+        };
+        let four_four = auris_core::TimeSignature::default();
+        for groove in [
+            "house",
+            "eight-beat",
+            "four-on-the-floor",
+            "build",
+            "half-time",
+            "bossa-nova",
+            "sparse",
+        ] {
+            for (frame, parts) in octaves(groove, four_four) {
+                let bass = part(&parts, "bass");
+                assert_eq!(
+                    bar_steps(&frame, bass, 0),
+                    vec![0, 2, 4, 6, 8, 10, 12, 14],
+                    "{groove}"
+                );
+                let root = i32::from(bass.notes[0].pitch);
+                for (index, note) in bass.notes.iter().take(8).enumerate() {
+                    let leap = (i32::from(note.pitch) - root).abs();
+                    let expected = if index % 2 == 0 { 0 } else { OCTAVE };
+                    assert_eq!(leap, expected, "{groove}: note {index} of the bar");
+                }
+            }
+        }
+        // A kick that leaves the beat already says where the leaps are.
+        for (frame, parts) in octaves("basic-rock", four_four) {
+            assert_eq!(
+                bar_steps(&frame, part(&parts, "bass"), 0),
+                vec![0, 4, 6, 8, 10, 12]
+            );
+        }
+        // A dotted beat is answered on its last eighth, not half way through it.
+        for (frame, parts) in octaves("six-eight", auris_core::TimeSignature::new(6, 8)) {
+            assert_eq!(
+                bar_steps(&frame, part(&parts, "bass"), 0),
+                vec![0, 4, 6, 10]
+            );
         }
     }
 

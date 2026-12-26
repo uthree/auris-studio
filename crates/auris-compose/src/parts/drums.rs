@@ -15,7 +15,7 @@ use crate::frame::{Frame, SectionPlan};
 use crate::rhythm::{Accent, DrumVoice};
 use crate::spec::PartSpec;
 
-use super::writer::{bar_stream, dynamic, part_grid, phrase_shape, struck, width};
+use super::writer::{bar_stream, dynamic, part_grid, phrase_shape, struck};
 use super::{Draft, ScoreSettings};
 
 /// One drum voice.
@@ -34,7 +34,8 @@ pub(super) fn drums(
     // because that is the composer's suggestion rather than an instruction — and a written one
     // handed over to be varied, which is the same suggestion in the writer's own words.
     let written = part.exact_rhythm();
-    // A written rhythm is a cell that repeats, varied or not; a groove is a bar.
+    // A written rhythm is a cell that repeats or a phrase of several bars, varied or not; a
+    // groove is a bar.
     let cell_rhythm = part.rhythm.is_some();
     let pattern = part
         .rhythm
@@ -63,12 +64,13 @@ pub(super) fn drums(
     // the weak steps only, and why `added` gives each voice the stroke that voice has for it.
     let filling = (dialled - 0.5).max(0.0) * 2.0;
     // A groove is a bar and is mapped onto this bar; a rhythm somebody wrote is a cell and
-    // repeats. See `Pattern::at_in_bar` for what a sixteen-step groove used to do to a bar that
-    // is not 4/4.
+    // repeats, or is longer than a bar and runs on over the bar line. See `Pattern::at_in_bar`
+    // for what a sixteen-step groove used to do to a bar that is not 4/4, and
+    // `Pattern::at_in_section` for the written one.
     let own = crate::frame::groove_steps_per_beat(&settings.groove);
-    let spelled = |step: usize| {
+    let spelled = |bar: usize, step: usize| {
         if cell_rhythm {
-            pattern.at(step)
+            pattern.at_in_section(bar * grid.steps_per_bar() + step, grid.steps_per_bar())
         } else {
             pattern.at_in_bar(step, grid.steps_per_bar(), grid.steps_per_beat(), own)
         }
@@ -98,7 +100,15 @@ pub(super) fn drums(
         None
     } else {
         let mut choose = bar_stream(frame, part, section, "answer", 0);
-        answer(voice, grid, dialled, spelled, &mut choose)
+        // Asked of the cell's second bar, which is the one it is played in. A groove spells
+        // every bar alike; a rhythm written over two does not.
+        answer(
+            voice,
+            grid,
+            dialled,
+            |step| spelled(CELL_BARS - 1, step),
+            &mut choose,
+        )
     };
     // A fill is a departure from a groove, so there has to be a groove to depart from. A name
     // nobody recognises leaves every voice a bar of rests, and running a fill over that would
@@ -158,7 +168,7 @@ pub(super) fn drums(
             let spell = if building {
                 roll_step(grid, section.bars, bar, step)
             } else {
-                spelled(step)
+                spelled(bar, step)
             };
             let accent = match spell {
                 Some(accent) => {
@@ -402,7 +412,10 @@ const ANSWERS: f32 = 0.3;
 /// beside a backbeat at 0.68. That is not a ghost, it is a second backbeat in the wrong place.
 /// A ghost is a different stroke rather than a softer one, so it keeps the whole of its
 /// distance, and the dial still closes it: at zero every stroke is struck alike.
-fn accent_level(accent: Accent, dynamics: f32) -> f32 {
+///
+/// The bass reads it too, for the accents of a rhythm somebody wrote: it is locked to the kit, and
+/// one row of `X`, `x` and `o` under both of them has to mean the same three strengths.
+pub(super) fn accent_level(accent: Accent, dynamics: f32) -> f32 {
     match accent {
         Accent::Ghost => 1.0 + (accent.scale() - 1.0) * dynamics.clamp(0.0, 1.0),
         Accent::Normal | Accent::Strong => dynamic(accent.scale(), dynamics),
@@ -578,6 +591,9 @@ fn roll_step(grid: crate::rhythm::Grid, bars: usize, bar: usize, step: usize) ->
 ///
 /// A part with a written rhythm is left alone, on the same principle as thinning: an instruction
 /// is not a suggestion.
+///
+/// Struck at the level of the section it closes. It used to rise around one fixed level whatever
+/// the intensity, so the same run shouted over a quiet verse and sank under a loud chorus.
 #[allow(clippy::too_many_arguments)]
 fn fill(
     settings: &ScoreSettings,
@@ -626,6 +642,10 @@ fn fill(
     let travels = choose.chance(TOM_FILLS);
     let snare = part.drum_note().unwrap_or_else(|| voice.pitch());
     let tom = part.tom.filter(|_| travels);
+    // What an unaccented stroke of this bar's groove is struck at. One grid weight for the whole
+    // run: weighed step by step, the hierarchy would put dents in the rise.
+    let level = struck(1, section.intensity, settings.dynamics)
+        * phrase_shape(grid, section, bar_start, settings.dynamics);
 
     for step in fill_steps(shape, from, steps, per_beat) {
         if played.get(step).copied().unwrap_or(false) {
@@ -635,15 +655,14 @@ fn fill(
         // rise is a dynamic like any other, so it flattens with the rest of them rather than
         // being the one crescendo left standing in a part played at one level on purpose.
         let through = (step - from) as f32 / (steps - from).max(1) as f32;
-        let mean = 0.70;
-        let rise = mean + (0.45 + 0.5 * through - mean) * width(settings.dynamics);
+        let rise = dynamic((0.45 + 0.5 * through) / 0.70, settings.dynamics);
         notes.push(Draft {
             section: index,
             // The same note the groove is being played on, or the fill would run on the snare a
             // General MIDI kit has rather than the one this instrument actually carries — and
             // from half way through, the tom, when this fill is one that travels.
             pitch: tom.filter(|_| through >= 0.5).unwrap_or(snare),
-            velocity: rise.clamp(0.08, 1.0),
+            velocity: (level * rise).clamp(0.08, 1.0),
             start: section.start + bar_start + grid.tick_of(step),
             length: Ticks(120),
         });
@@ -1134,6 +1153,98 @@ mod tests {
             .map(|note| frame.grid.step_of(note.start))
             .collect();
         assert_eq!(steps, vec![0, 4, 8, 12]);
+    }
+
+    #[test]
+    fn a_written_rhythm_longer_than_a_bar_runs_over_the_bar_line() {
+        // Each bar read the pattern from its own first step, so the second bar of a two-bar
+        // rhythm was never played.
+        for vary in [false, true] {
+            let mut song = written_kick("x...x...x...x...|x.....x.........", 0.55);
+            song.bars = 5;
+            song.settings.fill = 0.0;
+            song.parts[0].vary_rhythm = vary;
+            // The answer a varied kick may add belongs to the cell's second bar, on an offbeat
+            // eighth of its back half; everything written is still there under it.
+            let (frame, parts) = song.draft();
+            let kick = part(&parts, "kick");
+            for bar in 0..5 {
+                let steps = bar_steps(&frame, kick, bar);
+                if bar % 2 == 0 {
+                    assert_eq!(steps, vec![0, 4, 8, 12], "bar {bar}, varied: {vary}");
+                } else if vary {
+                    assert!(steps.starts_with(&[0, 6]), "bar {bar}: {steps:?}");
+                    assert!(steps.len() <= 3, "bar {bar}: {steps:?}");
+                } else {
+                    assert_eq!(steps, vec![0, 6], "bar {bar}");
+                }
+            }
+        }
+
+        // One no longer than the bar still starts again at every bar line.
+        let mut song = written_kick("x ~ ~ ~ ~ ~ x ~ ~ ~ ~ ~", 0.55);
+        song.bars = 3;
+        let (frame, parts) = song.draft();
+        for bar in 0..3 {
+            assert_eq!(
+                bar_steps(&frame, part(&parts, "kick"), bar),
+                vec![0, 6, 12],
+                "bar {bar}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fill_is_struck_at_the_level_of_its_section() {
+        // One fixed level at every intensity: louder than the backbeat of a quiet verse and
+        // softer than the hat of a loud chorus.
+        let levels = |intensity: f32, dynamics: f32, seed: u64| {
+            let mut song = kit("basic-rock", 0.5, intensity, seed, 4);
+            song.settings.fill = 1.0;
+            song.settings.dynamics = dynamics;
+            let (frame, parts) = song.draft();
+            // The answer a cell may carry is a ghost, and stops where the fill begins.
+            let from = super::fill_from(&song.settings, &frame.sections[0], frame.grid, 3)
+                .expect("the last bar fills");
+            let last = frame.grid.bar_ticks() * 3;
+            let (mut backbeat, mut fill) = (Vec::new(), Vec::new());
+            for note in &part(&parts, "snare").notes {
+                let step = frame.grid.step_of(note.start) % 16;
+                if step == 4 || step == 12 {
+                    backbeat.push(note.velocity);
+                } else if note.start >= last && step >= from {
+                    fill.push(note.velocity);
+                }
+            }
+            assert!(!fill.is_empty(), "seed {seed}: nothing filled");
+            (backbeat, fill)
+        };
+        let mean = |levels: &[f32]| levels.iter().sum::<f32>() / levels.len() as f32;
+        for seed in 0..8u64 {
+            for intensity in [0.2, 0.55, 0.9] {
+                let (backbeat, fill) = levels(intensity, 1.0, seed);
+                let beside = mean(&fill) / mean(&backbeat);
+                assert!(
+                    (0.8..=1.1).contains(&beside),
+                    "seed {seed} at {intensity}: the fill is {beside:.2} of the backbeat"
+                );
+                assert!(
+                    fill.windows(2).all(|pair| pair[0] < pair[1]),
+                    "seed {seed} at {intensity}: the fill does not rise: {fill:?}"
+                );
+            }
+            let (quiet, loud) = (levels(0.2, 1.0, seed).1, levels(0.9, 1.0, seed).1);
+            assert!(mean(&loud) > mean(&quiet) * 1.5, "seed {seed}");
+
+            // And with the dynamics closed it is struck exactly like everything else.
+            let (backbeat, fill) = levels(0.9, 0.0, seed);
+            for velocity in &fill {
+                assert!(
+                    (velocity - backbeat[0]).abs() < 1e-6,
+                    "seed {seed}: {fill:?}"
+                );
+            }
+        }
     }
 
     #[test]

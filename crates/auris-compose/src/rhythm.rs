@@ -222,6 +222,21 @@ impl Pattern {
         self.steps[step % self.steps.len()]
     }
 
+    /// The accent at `step`, counted from the start of a section, for a rhythm somebody wrote.
+    ///
+    /// A pattern no longer than the bar is a cell of that bar and starts again at every bar line,
+    /// so a figure shorter than the meter does not drift across it. A longer one is a phrase of
+    /// its own and runs on over the bar line, coming round when it ends: cut back to the bar, a
+    /// two-bar rhythm played its first bar twice and its second never.
+    pub fn at_in_section(&self, step: usize, steps_per_bar: usize) -> Option<Accent> {
+        let steps_per_bar = steps_per_bar.max(1);
+        if self.len() > steps_per_bar {
+            self.at(step)
+        } else {
+            self.at(step % steps_per_bar)
+        }
+    }
+
     /// The accent at `step` for a pattern that is a whole *bar* rather than a repeating cell.
     ///
     /// [`Self::at`] wraps, which is right for the four-step cell somebody writes under a bar four
@@ -706,6 +721,22 @@ mod tests {
 
         // And an ordinary pairing is left exactly as asked.
         assert_eq!(Grid::new(TimeSignature::new(4, 4), 2).steps_per_bar(), 8);
+    }
+
+    #[test]
+    fn a_written_rhythm_restarts_at_the_bar_unless_it_is_longer_than_one() {
+        // Twelve steps under a bar of sixteen: the bar line starts it again.
+        let short = Pattern::parse("X...x...x...").unwrap();
+        for step in 0..48 {
+            assert_eq!(short.at_in_section(step, 16), short.at(step % 16), "{step}");
+        }
+        // Two bars are two bars, and come round in the third.
+        let long = Pattern::parse("X...............|....o...........").unwrap();
+        let hits: Vec<usize> = (0..64)
+            .filter(|step| long.at_in_section(*step, 16).is_some())
+            .collect();
+        assert_eq!(hits, vec![0, 20, 32, 52]);
+        assert_eq!(long.at_in_section(20, 16), Some(Accent::Ghost));
     }
 
     #[test]

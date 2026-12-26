@@ -48,10 +48,12 @@ pub fn plan_phrases(bars: usize, style: Option<PerformanceStyle>) -> Vec<PhraseP
     (0..count)
         .map(|index| {
             let length = bars / count + usize::from(index < bars % count);
-            let role = if index == 0 || index % 4 == 2 {
-                PhraseRole::Statement
-            } else if index + 1 == count && count > 2 {
+            // The end of a passage outranks the cycle of functions: a third or seventh phrase
+            // would restate its material, but as the last one it has to let the section go.
+            let role = if index + 1 == count && count > 2 {
                 PhraseRole::Release
+            } else if index == 0 || index % 4 == 2 {
+                PhraseRole::Statement
             } else if index % 4 == 1 && index + 1 < count {
                 PhraseRole::Continuation
             } else {
@@ -99,5 +101,36 @@ mod tests {
                 .collect::<Vec<_>>(),
             [4, 3, 3]
         );
+    }
+
+    #[test]
+    fn a_section_of_three_or_more_phrases_ends_in_a_release() {
+        let roles = |bars| {
+            plan_phrases(bars, None)
+                .iter()
+                .map(|phrase| phrase.role)
+                .collect::<Vec<_>>()
+        };
+        for bars in 9..=12 {
+            assert_eq!(
+                roles(bars),
+                [
+                    PhraseRole::Statement,
+                    PhraseRole::Continuation,
+                    PhraseRole::Release
+                ],
+                "{bars} bars"
+            );
+        }
+        for bars in 9..65 {
+            let roles = roles(bars);
+            let (last, before) = roles.split_last().unwrap();
+            assert_eq!(*last, PhraseRole::Release, "{bars} bars");
+            assert!(!before.contains(&PhraseRole::Release), "{bars} bars");
+        }
+        // The cycle is untouched everywhere but at the end, and two phrases still answer.
+        assert_eq!(roles(16)[2], PhraseRole::Statement);
+        assert_eq!(roles(8), [PhraseRole::Statement, PhraseRole::Answer]);
+        assert_eq!(roles(4), [PhraseRole::Statement]);
     }
 }

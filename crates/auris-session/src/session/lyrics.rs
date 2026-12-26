@@ -5,6 +5,7 @@
 
 use auris_compose::vocal::{VocalRhythm, vocal_rhythm, vocal_rhythm_in_bars};
 use auris_core::theory::contour::Contour;
+use auris_core::theory::pitch::PitchClass;
 use auris_core::time::{TICKS_PER_QUARTER, Ticks, TimeSignature};
 use auris_core::{ClipId, ClipPreset, Note};
 use auris_vocal::{SungMora, kana_accent_phrase};
@@ -179,11 +180,14 @@ pub(super) fn arrange_backing_around_notes(
         &phrase_ends,
         |at, pitch, desired| {
             let onset = start + at;
+            // A slash bass belongs to the chord although it is no tone of its quality. Judged a
+            // stranger, one low root made every strike look like a change of harmony, and a
+            // comp over C/D was never thinned at all.
             let valid = |tick| {
-                project
-                    .harmony
-                    .chord_at(tick)
-                    .is_some_and(|chord| chord.contains_midi(i32::from(pitch)))
+                project.harmony.chord_at(tick).is_some_and(|chord| {
+                    let midi = i32::from(pitch);
+                    chord.contains_midi(midi) || chord.bass == Some(PitchClass::new(midi))
+                })
             };
             if !valid(onset) {
                 return Ticks::ZERO;
@@ -466,6 +470,49 @@ mod tests {
             &mut reordered,
         );
         assert_eq!(reordered, expected);
+    }
+
+    #[test]
+    fn a_slash_bass_under_the_voicing_does_not_defeat_thinning() {
+        let mut session = session();
+        let bar = TimeSignature::default().ticks_per_bar();
+        // C over D: the bass is no tone of the triad above it.
+        session
+            .project
+            .harmony
+            .chords
+            .set_point(Ticks::ZERO, Numeral::parse("I/2"));
+        let chord = session.project.harmony.chord_at(Ticks::ZERO).unwrap();
+        assert!(chord.bass.is_some() && !chord.contains_midi(38));
+        let foreground: Vec<_> = (0..8)
+            .map(|at| Note::new(72, Ticks(at * 480), Ticks(480)))
+            .collect();
+        let thinned = |pitches: &[u8]| {
+            let mut notes: Vec<_> = (0..8)
+                .flat_map(|at| {
+                    pitches
+                        .iter()
+                        .map(move |pitch| Note::new(*pitch, Ticks(at * 480), Ticks(480)))
+                })
+                .collect();
+            let status = arrange_backing_around_notes(
+                &session.project,
+                Ticks::ZERO,
+                bar,
+                &auris_core::ClipRecipe::new(ClipPreset::Chords, 1),
+                &foreground,
+                &mut notes,
+            );
+            assert_eq!(status, "evaluated");
+            let mut onsets: Vec<_> = notes.iter().map(|note| note.start).collect();
+            onsets.dedup();
+            onsets
+        };
+        let rootless = thinned(&[60, 64, 67]);
+        assert!(rootless.len() < 8, "{rootless:?}");
+        assert_eq!(thinned(&[38, 60, 64, 67]), rootless);
+        // A note of neither the chord nor its bass still marks the harmony as changed.
+        assert_eq!(thinned(&[42, 60, 64, 67]).len(), 8);
     }
 
     #[test]

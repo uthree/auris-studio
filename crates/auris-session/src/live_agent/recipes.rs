@@ -91,6 +91,14 @@ pub struct PhraseSettings {
     /// and on a kit it replaces the groove's pattern. Prefer groove for a kit, and a kick, snare or hat part for one voice.
     #[schemars(length(max = 4096), regex(pattern = r"^[xXo.~ 	|-]*$"))]
     pub rhythm: Option<String>,
+    /// Lead only: the tune's contour, as 2..32 space-separated scale steps from -9 to 9 around
+    /// the anchor (0 2 4 2). It is the shape alone; the rhythm stays the part's own or rhythm's.
+    #[schemars(length(max = 4096))]
+    pub motif: Option<String>,
+    /// Every part but drums: the grid the figures and rhythm's steps land on, sixteenth by
+    /// default: eighth, sixteenth, eighth-triplet or sixteenth-triplet.
+    #[schemars(with = "Option<String>", extend("enum" = ["eighth","sixteenth","eighth-triplet","sixteenth-triplet",null]))]
+    pub subdivision: Option<Subdivision>,
     /// Drum and bass parts: the groove the kit plays, or whose kick the bass follows. Omitted,
     /// a kit plays basic-rock and a bass follows the generated drums under it.
     // `schema_with` alone would list the field as required; the default says it may be omitted.
@@ -117,6 +125,9 @@ pub struct PhraseSettings {
     /// 0 strikes the notes together.
     #[schemars(extend("enum" = [0, 16, 32, 64, 128, null]))]
     pub strum: Option<u16>,
+    /// Chords and pad only: also strike the chord's root (its slash bass) an octave or more
+    /// below the voicing, like a pianist's left hand.
+    pub low_root: Option<bool>,
     /// Drum and bass parts given a rhythm: true (the default here) treats it as the part's basic
     /// figure and varies it the way the part varies a groove (answers in every second bar,
     /// pickups and pushes into the next chord, fills at phrase ends, density thinning or
@@ -155,6 +166,24 @@ impl PhraseSettings {
             ("voices", self.voices.is_some(), chordal, "chords and pad"),
             ("strum", self.strum.is_some(), chordal, "chords and pad"),
             (
+                "low_root",
+                self.low_root.is_some(),
+                chordal,
+                "chords and pad",
+            ),
+            (
+                "motif",
+                self.motif.is_some(),
+                preset == ClipPreset::Lead,
+                "lead",
+            ),
+            (
+                "subdivision",
+                self.subdivision.is_some(),
+                !preset.is_drums(),
+                "melodic parts",
+            ),
+            (
                 "vary_rhythm",
                 self.vary_rhythm.is_some(),
                 rhythmic,
@@ -177,6 +206,9 @@ impl PhraseSettings {
                     "fill" => kept.fill = None,
                     "voices" => kept.voices = None,
                     "strum" => kept.strum = None,
+                    "low_root" => kept.low_root = None,
+                    "motif" => kept.motif = None,
+                    "subdivision" => kept.subdivision = None,
                     "foreground_clips" => kept.foreground_clips = None,
                     _ => kept.vary_rhythm = None,
                 }
@@ -214,6 +246,9 @@ impl PhraseSettings {
             fill: kept.fill,
             voices: kept.voices,
             strum: kept.strum,
+            motif: kept.motif,
+            subdivision: kept.subdivision,
+            low_root: kept.low_root,
             ..RecipePatch::default()
         }
         .apply(recipe)?;
