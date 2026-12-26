@@ -1444,7 +1444,15 @@ impl Render for PianoRoll {
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.curve_lane.shown.is_some() && compact {
+        // With curve strips open, the full transport and four tool rows can
+        // crowd out the keyboard even above the usual compact breakpoint.
+        let compact = compact
+            || (self.panel == Panel::Roll
+                && self.curve_lane.is_open()
+                && !self.event_list.open
+                && window.viewport_size().height - top - bottom < px(600.));
+        #[cfg(target_os = "android")]
+        if self.panel == Panel::Roll && self.curve_lane.is_open() && compact {
             let tools = div()
                 .flex()
                 .items_center()

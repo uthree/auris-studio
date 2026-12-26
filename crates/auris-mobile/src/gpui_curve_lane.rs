@@ -19,7 +19,7 @@ use super::{
 mod shared;
 use shared::{
     curve_label, curve_lane_choices, curve_line, curve_of_row, curve_point_at, curve_row,
-    curve_scale, curve_tag,
+    curve_scale, curve_tag, lane_id,
 };
 
 const LANE_HEIGHT: Pixels = px(72.);
@@ -28,14 +28,37 @@ const GRAB_RADIUS: Pixels = px(10.);
 #[derive(Default)]
 pub(super) struct CurveLane {
     pub(super) menu: bool,
-    pub(super) shown: Option<ClipCurve>,
+    shown: Vec<ClipCurve>,
+    scroll: crate::gpui::ScrollHandle,
     selected: Option<(ClipId, ClipCurve, Ticks)>,
     drag: Option<CurveDrag>,
 }
 
 impl CurveLane {
+    pub(super) fn is_open(&self) -> bool {
+        !self.shown.is_empty()
+    }
+
+    fn reveal(&mut self, which: ClipCurve) {
+        // ClipCurve sorts bend before the numbered controllers, like the desktop dock.
+        let index = self.shown.binary_search(&which).unwrap_or_else(|at| {
+            self.shown.insert(at, which);
+            at
+        });
+        self.scroll.scroll_to_item(index);
+        self.drag = None;
+    }
+
+    fn close(&mut self, which: ClipCurve) {
+        self.shown.retain(|lane| *lane != which);
+        if self.selected.is_some_and(|(_, lane, _)| lane == which) {
+            self.selected = None;
+        }
+        self.drag = None;
+    }
+
     pub(super) fn focus(&mut self, clip: ClipId, which: ClipCurve, at: Ticks) {
-        self.shown = Some(which);
+        self.reveal(which);
         self.selected = Some((clip, which, at));
         self.drag = None;
     }
@@ -56,9 +79,14 @@ pub(super) struct LaneWindow {
     pub(super) end: Ticks,
     pub(super) grid: Ticks,
     pub(super) gutter: Pixels,
+    pub(super) rem: Pixels,
 }
 
 impl LaneWindow {
+    fn scale_font(self) -> Pixels {
+        (self.rem * 0.625).clamp(px(10.), px(16.))
+    }
+
     fn span(self) -> f32 {
         (self.end - self.start).raw().max(1) as f32
     }
@@ -98,7 +126,7 @@ struct CurveDrag {
 impl PianoRoll {
     pub(super) fn curve_menu_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         button("roll-curve-lanes", Key::CurveLanes.get(ui_language()))
-            .bg(rgb(if self.curve_lane.shown.is_some() {
+            .bg(rgb(if self.curve_lane.is_open() {
                 palette().selected
             } else {
                 palette().raised
@@ -111,7 +139,7 @@ impl PianoRoll {
     }
 
     pub(super) fn render_curve_menu(&self, cx: &Context<Self>) -> Div {
-        let selected = self.curve_lane.shown;
+        let selected = self.curve_lane.shown.clone();
         let carried: Vec<_> = self
             .editor
             .as_ref()
@@ -124,7 +152,7 @@ impl PianoRoll {
                     .map(ClipCurve::Controller)
                     .collect()
             });
-        let mut choices = curve_lane_choices(&selected.into_iter().collect::<Vec<_>>(), &carried);
+        let mut choices = curve_lane_choices(&selected, &carried);
         for number in 0..=CONTROLLER_MAX {
             let lane = ClipCurve::Controller(number);
             if !choices.contains(&lane) {
@@ -144,15 +172,19 @@ impl PianoRoll {
                         )
                         .w_full()
                         .h(px(38.))
-                        .bg(rgb(if selected == Some(which) {
+                        .bg(rgb(if selected.contains(&which) {
                             palette().selected
                         } else {
                             palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.curve_lane.shown = Some(which);
-                            view.curve_lane.menu = false;
-                            view.curve_lane.selected = None;
+                            let lanes = &mut view.curve_lane;
+                            if lanes.shown.contains(&which) {
+                                lanes.close(which);
+                            } else {
+                                lanes.reveal(which);
+                            }
+                            lanes.menu = false;
                             cx.notify();
                         }))
                     })
@@ -201,6 +233,7 @@ impl PianoRoll {
                     .w(view.gutter)
                     .flex_none()
                     .truncate()
+                    .text_size(view.scale_font())
                     .child(curve_tag(ClipCurve::Bend, ui_language())),
             )
             .child(
@@ -230,7 +263,37 @@ impl PianoRoll {
     }
 
     pub(super) fn render_curve_lane(&self, view: LaneWindow, cx: &Context<Self>) -> Option<Div> {
-        let which = self.curve_lane.shown?;
+        if !self.curve_lane.is_open() {
+            return None;
+        }
+        let strips = self
+            .curve_lane
+            .shown
+            .iter()
+            .filter_map(|&which| self.curve_strip(view, which, cx));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .flex_shrink_0()
+                .max_h(crate::gpui::relative(0.55))
+                .child(
+                    div()
+                        .id("roll-curve-stack")
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .gap(px(4.))
+                        .track_scroll(&self.curve_lane.scroll)
+                        .overflow_y_scroll()
+                        .children(strips),
+                ),
+        )
+    }
+
+    fn curve_strip(&self, view: LaneWindow, which: ClipCurve, cx: &Context<Self>) -> Option<Div> {
+        let id = lane_id(which);
         let editor = self.editor.as_ref().ok()?;
         let clip = editor.session().midi_clip(view.clip)?;
         let original = clip.curve(which).to_vec();
@@ -255,7 +318,7 @@ impl PianoRoll {
         let highlight = held.map(|held| held.point.at).or(selected);
         let playhead = self.playhead;
         let surface = div()
-            .id("midi-curve-body")
+            .id(("midi-curve-body", id))
             .relative()
             .flex_1()
             .min_w_0()
@@ -281,6 +344,13 @@ impl PianoRoll {
             );
         let revision = editor.session().revision();
         let surface = pointer_input(surface, cx, move |host, area, phase, position, cx| {
+            if host
+                .curve_lane
+                .drag
+                .is_some_and(|drag| drag.curve != which || drag.clip != view.clip)
+            {
+                return;
+            }
             match phase {
                 Pointer::Start => {
                     let tick = view.raw_tick(area, position.x);
@@ -361,29 +431,34 @@ impl PianoRoll {
                     .child(curve_label(which, ui_language())),
             )
             .children(selected.map(|at| {
-                button("delete-curve-point", Key::MenuDelete.get(ui_language()))
-                    .h(px(28.))
-                    .on_click(cx.listener(move |host, _, _, cx| {
-                        host.edit(
-                            |editor| editor.erase_roll_curve(view.clip, which, Some(at)),
-                            cx,
-                        );
-                        host.curve_lane.selected = None;
-                    }))
+                button(
+                    ("delete-curve-point", id),
+                    Key::MenuDelete.get(ui_language()),
+                )
+                .h(px(28.))
+                .on_click(cx.listener(move |host, _, _, cx| {
+                    host.edit(
+                        |editor| editor.erase_roll_curve(view.clip, which, Some(at)),
+                        cx,
+                    );
+                    host.curve_lane.selected = None;
+                }))
             }))
             .children(has_points.then(|| {
-                button("clear-curve", Key::StraightenCurve.get(ui_language()))
+                button(("clear-curve", id), Key::StraightenCurve.get(ui_language()))
                     .h(px(28.))
                     .on_click(cx.listener(move |host, _, _, cx| {
                         host.edit(|editor| editor.erase_roll_curve(view.clip, which, None), cx);
-                        host.curve_lane.selected = None;
+                        if selected.is_some() {
+                            host.curve_lane.selected = None;
+                        }
                     }))
             }))
             .child(
-                button("close-curve-lane", Key::Close.get(ui_language()))
+                button(("close-curve-lane", id), Key::Close.get(ui_language()))
                     .h(px(28.))
-                    .on_click(cx.listener(|host, _, _, cx| {
-                        host.curve_lane = Default::default();
+                    .on_click(cx.listener(move |host, _, _, cx| {
+                        host.curve_lane.close(which);
                         cx.notify();
                     })),
             );
@@ -393,7 +468,7 @@ impl PianoRoll {
                 .flex_col()
                 .flex_shrink_0()
                 .gap(px(3.))
-                .text_size(px(12.))
+                .text_size((view.rem * 0.75).clamp(px(12.), px(16.)))
                 .child(tools)
                 .child(
                     div()
@@ -408,7 +483,8 @@ impl PianoRoll {
                                 .flex()
                                 .flex_col()
                                 .justify_between()
-                                .text_size(px(10.))
+                                .text_size(view.scale_font())
+                                .line_height(px(21.))
                                 .child(high)
                                 .child(div().truncate().child(curve_tag(which, ui_language())))
                                 .child(low),

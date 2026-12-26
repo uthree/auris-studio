@@ -1941,6 +1941,7 @@ impl PianoRoll {
             end,
             grid: cell,
             gutter: key_width,
+            rem,
         };
         #[cfg(target_os = "android")]
         let curve = if editable {

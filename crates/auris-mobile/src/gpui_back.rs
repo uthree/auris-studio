@@ -176,7 +176,7 @@ impl PianoRoll {
         Some(match self.panel {
             Panel::Roll if self.curve_lane.menu => Action::CurveMenu,
             Panel::Roll if self.event_list.open => Action::Events,
-            Panel::Roll if self.curve_lane.shown.is_some() => Action::Curve,
+            Panel::Roll if self.curve_lane.is_open() => Action::Curve,
             Panel::Roll => return None,
             Panel::Agent if self.agent_preview_open() => Action::Preview,
             Panel::Agent if self.workshop.open => Action::Workshop,

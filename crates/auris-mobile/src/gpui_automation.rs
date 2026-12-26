@@ -152,7 +152,7 @@ impl AutomationPlot {
             )
     }
 
-    pub(super) fn label(&self, cx: &Context<PianoRoll>) -> Div {
+    pub(super) fn label(&self, font: Pixels, cx: &Context<PianoRoll>) -> Div {
         let target = self.target;
         div().h(ROW_HEIGHT).flex_shrink_0().w_full().child(
             button(
@@ -165,7 +165,8 @@ impl AutomationPlot {
             .h_full()
             .w_full()
             .overflow_hidden()
-            .text_size(px(11.))
+            .text_size(font)
+            .line_height(px(18.))
             .px(px(4.))
             .on_click(cx.listener(move |view, _, _, cx| {
                 let Some(track) = target.track() else { return };

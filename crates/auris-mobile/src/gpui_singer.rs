@@ -684,8 +684,7 @@ impl SingerPanel {
                             index,
                         );
                         v.event_list.open = false;
-                        v.curve_lane.menu = false;
-                        v.curve_lane.shown = None;
+                        v.curve_lane = Default::default();
                         v.show_panel(super::Panel::Roll, cx);
                     }))
             }))
