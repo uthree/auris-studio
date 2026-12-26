@@ -50,6 +50,7 @@ mod drum_pad_ui;
 pub mod drum_pads;
 pub mod drums;
 pub(crate) mod dynamics;
+pub(crate) mod effect_view;
 pub mod envelope;
 mod envelope_ui;
 pub mod event_list;

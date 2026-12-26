@@ -1,12 +1,15 @@
-//! The effects that are bodies: what they are doing, and keeping them tuned to the song.
+//! What the effects are doing, and keeping the ones that follow the song tuned to it.
 //!
-//! A resonating effect publishes a [`ResonanceFrame`] the way a physical instrument publishes
-//! its motion, and the window reads it through here by effect slot. Such an effect may also be
-//! tuned to the song's key and chords, which it was handed as a timeline when the graph was
-//! built. Harmony edits deliberately leave the engine alone — nothing else that plays depends
-//! on them — so while a graph holds such an effect, [`Session::poll`] notices a changed harmony
-//! and rebuilds it, which is the one cost of following the song and is paid only by a project
-//! that does.
+//! An effect publishes a [`ResonanceFrame`] the way a physical instrument publishes its motion,
+//! and the window reads it through here by effect slot. Every built-in effect does but the
+//! equaliser, whose picture is its curve over the analyser's spectrum; a hosted plugin has a
+//! window of its own.
+//!
+//! An effect may also be tuned to the song's key and chords, which it was handed as a timeline
+//! when the graph was built. Harmony edits deliberately leave the engine alone — nothing else
+//! that plays depends on them — so while a graph holds such an effect, [`Session::poll`] notices
+//! a changed harmony and rebuilds it, which is the one cost of following the song and is paid
+//! only by a project that does.
 
 use auris_core::EffectSlotId;
 use auris_core::resonance::ResonanceFrame;
@@ -15,7 +18,7 @@ use auris_engine::RenderGraph;
 use super::Session;
 
 impl Session {
-    /// Collects the resonator readers of a freshly built graph, by slot, and remembers the
+    /// Collects the effects' readers out of a freshly built graph, by slot, and remembers the
     /// harmony its followers were tuned to.
     pub(super) fn collect_resonance_monitors(&mut self, graph: &RenderGraph) {
         for monitor in self.resonance_monitors.values() {
@@ -60,22 +63,52 @@ impl Session {
         }
     }
 
-    /// Whether the effect in `slot` is a resonator with something to draw.
+    /// Whether the effect in `slot` has something to draw besides its parameters.
     pub fn has_effect_resonance(&self, slot: EffectSlotId) -> bool {
         self.resonance_monitors.contains_key(&slot)
     }
 
-    /// Asks the resonator in `slot` to publish what it is doing, and every other one to stop;
+    /// Asks the effect in `slot` to publish what it is doing, and every other one to stop;
     /// `None` stops them all.
     pub fn watch_effect_resonance(&mut self, slot: Option<EffectSlotId>) {
         self.resonance_slot = slot;
         self.refresh_resonance_watch();
     }
 
-    /// The resonator in `slot` as it last published itself, without waiting for the audio
-    /// thread. `None` before its first frame, and for a slot that is not a resonator.
+    /// The effect in `slot` as it last published itself, without waiting for the audio thread.
+    /// `None` before its first frame, and for a slot with nothing to draw.
+    ///
+    /// The last thing it published is not always what it is doing now: an effect nothing runs —
+    /// bypassed, or on a muted track — leaves its last frame standing.
+    /// [`Self::effect_resonance_count`] is what tells the two apart.
     pub fn effect_resonance(&self, slot: EffectSlotId) -> Option<ResonanceFrame> {
         self.resonance_monitors.get(&slot)?.read()
+    }
+
+    /// How many frames the effect in `slot` has published since the graph it is in was built.
+    ///
+    /// Only whether the count has moved means anything. While it stands still nothing is running
+    /// the effect, however loud the last frame it left behind was; a rebuild starts it again.
+    pub fn effect_resonance_count(&self, slot: EffectSlotId) -> u32 {
+        self.resonance_monitors
+            .get(&slot)
+            .map_or(0, |monitor| monitor.published())
+    }
+
+    /// Puts a writer of the caller's own in the place of the effect in `slot`, and hands it over.
+    ///
+    /// A session without an audio device has nobody to run its effects, so what a test publishes
+    /// through this is what the session answers for the slot, until the next rebuild gives it the
+    /// effect's own reader back.
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn stand_in_for_effect(
+        &mut self,
+        slot: EffectSlotId,
+    ) -> auris_core::resonance::ResonanceCapture {
+        let writer = auris_core::resonance::ResonanceCapture::default();
+        self.resonance_monitors.insert(slot, writer.monitor());
+        self.refresh_resonance_watch();
+        writer
     }
 
     /// Readers by slot, for tests.
@@ -95,13 +128,16 @@ mod tests {
     use crate::session::fixtures::session;
 
     #[test]
-    fn a_resonator_on_a_track_is_found_by_its_slot_and_watched_only_while_shown() {
+    fn an_effect_on_a_track_is_found_by_its_slot_and_watched_only_while_shown() {
         let mut session = session();
         let track = session.add_default_instrument_track("Lead").unwrap();
         let body = session.add_effect(Some(track), "auris.fx.body").unwrap();
         let reverb = session.add_effect(Some(track), "auris.fx.reverb").unwrap();
+        let equalizer = session.add_effect(Some(track), "auris.fx.eq").unwrap();
         assert!(session.has_effect_resonance(body));
-        assert!(!session.has_effect_resonance(reverb));
+        assert!(session.has_effect_resonance(reverb));
+        // The one that is drawn over the analyser instead.
+        assert!(!session.has_effect_resonance(equalizer));
         let monitor = session.resonance_monitor(body).unwrap();
         assert!(!monitor.is_watched());
         session.watch_effect_resonance(Some(body));
@@ -113,6 +149,40 @@ mod tests {
         assert!(session.resonance_monitor(body).unwrap().is_watched());
         session.watch_effect_resonance(None);
         assert!(!session.resonance_monitor(body).unwrap().is_watched());
+    }
+
+    #[test]
+    fn a_rebuild_forgets_what_an_effect_last_published() {
+        use auris_core::resonance::ResonanceFrame;
+
+        let mut session = session();
+        let track = session.add_default_instrument_track("Lead").unwrap();
+        let slot = session.add_effect(Some(track), "auris.fx.gate").unwrap();
+        session.watch_effect_resonance(Some(slot));
+        assert_eq!(session.effect_resonance_count(slot), 0);
+        assert!(session.effect_resonance(slot).is_none());
+
+        let mut writer = session.stand_in_for_effect(slot);
+        assert!(writer.is_watched());
+        for input in [0.25, 0.5] {
+            writer.publish(&ResonanceFrame {
+                input,
+                ..ResonanceFrame::default()
+            });
+        }
+        assert_eq!(session.effect_resonance_count(slot), 2);
+        assert_eq!(session.effect_resonance(slot).unwrap().input, 0.5);
+
+        // Bypassing rebuilds the graph, and what was heard before it is not what a bypassed
+        // effect is doing.
+        session.set_effect_enabled(Some(track), slot, false);
+        assert!(session.has_effect_resonance(slot));
+        assert_eq!(session.effect_resonance_count(slot), 0);
+        assert!(session.effect_resonance(slot).is_none());
+        // A slot nobody has is one nothing was ever heard from.
+        session.remove_effect(slot);
+        assert!(!session.has_effect_resonance(slot));
+        assert_eq!(session.effect_resonance_count(slot), 0);
     }
 
     #[test]

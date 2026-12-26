@@ -17,6 +17,7 @@
 #![warn(missing_docs)]
 
 mod bank;
+mod telemetry;
 
 /// Divisor for parameters stored in milliseconds.
 ///
@@ -86,33 +87,34 @@ pub mod true_peak;
 
 pub use adsr::{Adsr, EnvelopeStage};
 pub use biquad::{Biquad, BiquadCoefficients};
-pub use chorus::Chorus;
-pub use compressor::Compressor;
-pub use delay::Delay;
+pub use chorus::{Chorus, chorus_cycle, chorus_detune_cents};
+pub use compressor::{Compressor, compressor_curve_db};
+pub use delay::{Delay, delay_time_ms, echo_taps};
 pub use delay_line::DelayLine;
-pub use distortion::{Distortion, DistortionMode};
+pub use distortion::{Distortion, DistortionMode, distortion_curve};
 pub use envelope::{EnvelopeFollower, EnvelopeMode};
 pub use envelope_measure::{EnvelopeProbe, MeasuredEnvelope};
 pub use eq::{
     BAND_COUNT as EQ_BAND_COUNT, EqBandKind, EqBandLayout, EqBandSetting, Equalizer,
     ID as EQUALIZER_ID, LAYOUT as EQ_LAYOUT, response_db as eq_response_db,
 };
-pub use filter::Filter;
-pub use gain::GainPan;
-pub use gate::Gate;
-pub use granular::{GranularCloud, GranularMode};
-pub use guitar_amp::GuitarAmp;
-pub use limiter::Limiter;
+pub use filter::{Filter, filter_response_db};
+pub use gain::{GainPan, stereo_matrix};
+pub use gate::{Gate, gate_curve_db};
+pub use granular::{GranularCloud, GranularMode, grain_pitches, grain_rate};
+pub use guitar_amp::{GuitarAmp, guitar_amp_curve, guitar_amp_response_db};
+pub use limiter::{Limiter, limiter_curve_db};
 pub use loudness::{LoudnessMeter, integrated_lufs, k_weighting, loudness_quantile};
 pub use pack::DspPack;
-pub use pitch_shift::PitchShifter;
-pub use reverb::Reverb;
-pub use ring_mod::RingModulator;
+pub use pitch_shift::{PitchShifter, pitch_shift_fade};
+pub use reverb::{Reverb, reverb_combs_ms, reverb_decay};
+pub use ring_mod::{RingModulator, ring_mod_cycle, ring_mod_sidebands};
 pub use smooth::{DcBlocker, SmoothedValue, one_pole_coefficient};
 pub use spectrogram::Spectrogram;
 pub use spectrum::{
     SILENCE_DB, SpectrumAnalyzer, bands_from_bins, bands_from_bins_interpolated, chroma_from_bins,
 };
+pub use telemetry::{TelemetryCurve, TelemetryResponse};
 pub use transient::TransientShaper;
 
 #[cfg(test)]

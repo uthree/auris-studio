@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::*, px, size,
 };
 
-use crate::{app::AurisApp, dock::Panel, titlebar};
+use crate::{app::AurisApp, dock::Panel, titlebar, ui::plugin_window::PluginSubject};
 
 /// A single presentation surface, with at most one native window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,12 +109,15 @@ fn open_surface(app: WeakEntity<AurisApp>, surface: Surface, cx: &mut App) {
         Surface::Panel(Panel::PianoRoll | Panel::Mixer) => size(px(1000.), px(540.)),
         Surface::Panel(_) => size(px(560.), px(640.)),
         Surface::Plugin => {
-            let physical = main.read(cx).plugin_window.is_some_and(|editor| {
-                matches!(editor.subject,
-                    crate::ui::plugin_window::PluginSubject::Instrument(track)
-                    if main.read(cx).session.has_instrument_motion(track))
-            });
-            if physical {
+            let app = main.read(cx);
+            // Room for the picture and the parameters side by side.
+            let pictured = app
+                .plugin_window
+                .is_some_and(|editor| match editor.subject {
+                    PluginSubject::Instrument(track) => app.session.has_instrument_motion(track),
+                    subject => app.effect_picture(subject).is_some(),
+                });
+            if pictured {
                 size(px(1080.), px(760.))
             } else {
                 size(px(500.), px(650.))

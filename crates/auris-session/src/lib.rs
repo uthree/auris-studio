@@ -136,11 +136,11 @@ pub use auris_core::motion::{
     MOTION_BODY, MOTION_MODES, MOTION_PARTIALS, MOTION_POINTS, MOTION_SCOPE, MOTION_VOICES,
     MotionFrame, MotionGeometry, MotionVoice,
 };
-/// What a resonating effect publishes for a window to draw.
+/// What an effect publishes for a window to draw.
 pub use auris_core::resonance::{
-    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS,
-    RESONANCE_RESPONSE, RESONANCE_STRINGS, RESONANCE_VALUES, ResonanceFrame, ResonanceKind,
-    ResonanceString, response_hz,
+    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_HISTORY_SECONDS, RESONANCE_LOW_HZ,
+    RESONANCE_MODES, RESONANCE_POINTS, RESONANCE_RESPONSE, RESONANCE_STRINGS, RESONANCE_VALUES,
+    ResonanceFrame, ResonanceKind, ResonanceString, history_seconds, response_hz,
 };
 /// A song's genre and usage, re-exported for the presentation crates that word their guidance.
 pub use auris_core::style;
@@ -388,6 +388,18 @@ pub mod prelude {
     pub use auris_core::{Tuning, TuningError, TuningPreset};
     /// Offline source analysis, prepared through [`Session::spectrogram_job`].
     pub use auris_dsp::Spectrogram;
+    /// What the other effects do at a setting, for a picture of one that nothing is running.
+    ///
+    /// On the equalizer's reasoning: each of these is the arithmetic the effect itself runs, so a
+    /// curve on screen and the sound under it cannot come to disagree. While an effect *is*
+    /// running it publishes the same curves in its [`ResonanceFrame`](crate::ResonanceFrame).
+    pub use auris_dsp::{
+        DistortionMode, GranularMode, TelemetryCurve, TelemetryResponse, chorus_cycle,
+        chorus_detune_cents, compressor_curve_db, delay_time_ms, distortion_curve, echo_taps,
+        filter_response_db, gate_curve_db, grain_pitches, grain_rate, guitar_amp_curve,
+        guitar_amp_response_db, limiter_curve_db, pitch_shift_fade, reverb_combs_ms, reverb_decay,
+        ring_mod_cycle, ring_mod_sidebands, stereo_matrix,
+    };
     /// The equalizer's band table, the settings a display reads out of one, and the curve those
     /// settings make.
     ///

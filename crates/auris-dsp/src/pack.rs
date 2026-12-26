@@ -55,6 +55,7 @@ mod tests {
     use super::*;
     use auris_core::AudioBuffer;
     use auris_core::plugin::{Effect, PluginKind, PrepareContext, ProcessContext};
+    use auris_core::resonance::{ResonanceFrame, ResonanceKind};
 
     const SR: f64 = 48_000.0;
     const FRAMES: usize = 2_048;
@@ -344,5 +345,174 @@ mod tests {
         chorus.prepare(&PrepareContext::new(SR, FRAMES, 2));
         assert!((1..4_800).contains(&chorus.tail_frames()));
         assert_eq!(chorus.latency_frames(), 0);
+    }
+
+    /// What each effect is pictured as. The equaliser is not in it: the window draws that one
+    /// over a spectrum of its own.
+    const PICTURED: [(&str, ResonanceKind); 14] = [
+        ("auris.fx.chorus", ResonanceKind::Modulation),
+        ("auris.fx.compressor", ResonanceKind::Dynamics),
+        ("auris.fx.delay", ResonanceKind::Echo),
+        ("auris.fx.distortion", ResonanceKind::Shaper),
+        ("auris.fx.filter", ResonanceKind::Filter),
+        ("auris.fx.gain", ResonanceKind::Stereo),
+        ("auris.fx.gate", ResonanceKind::Dynamics),
+        ("auris.fx.granular", ResonanceKind::Grains),
+        ("auris.fx.guitar_amp", ResonanceKind::Shaper),
+        ("auris.fx.limiter", ResonanceKind::Dynamics),
+        ("auris.fx.pitch_shift", ResonanceKind::Heads),
+        ("auris.fx.reverb", ResonanceKind::Space),
+        ("auris.fx.ring_mod", ResonanceKind::Carrier),
+        ("auris.fx.transient", ResonanceKind::Dynamics),
+    ];
+
+    /// Plays `blocks` blocks of two uneven tones through an effect and answers what came out.
+    fn play(effect: &mut dyn Effect, channels: usize, blocks: usize, frames: usize) -> Vec<f32> {
+        let mut heard = Vec::new();
+        for block in 0..blocks {
+            let mut buffer = AudioBuffer::new(channels, frames, SR);
+            for (channel, samples) in buffer.channels_mut().iter_mut().enumerate() {
+                for (n, sample) in samples.iter_mut().enumerate() {
+                    let t = (block * frames + n) as f32 / SR as f32;
+                    // Half a second on and half off, so that everything with a tail has one.
+                    let loud = if t.fract() < 0.5 { 0.7 } else { 0.0 };
+                    let hz = 220.0 + 110.0 * channel as f32;
+                    *sample = (std::f32::consts::TAU * hz * t).sin() * loud;
+                }
+            }
+            let start = (block * frames) as u64;
+            effect.process(
+                &mut buffer,
+                &ProcessContext::realtime(SR, frames, start, 120.0, true),
+            );
+            heard.extend(buffer.channels().iter().flatten());
+        }
+        heard
+    }
+
+    /// Whether everything a frame says is a number.
+    fn is_finite(frame: &ResonanceFrame) -> bool {
+        let strings = frame.strings.iter().flat_map(|string| {
+            string
+                .points
+                .iter()
+                .copied()
+                .chain([string.pitch, string.level])
+        });
+        [frame.input, frame.output]
+            .into_iter()
+            .chain(strings)
+            .chain(frame.response)
+            .chain(frame.curve.into_iter().flatten())
+            .chain(frame.trace.into_iter().flatten())
+            .chain(frame.values)
+            .all(f32::is_finite)
+    }
+
+    #[test]
+    fn every_effect_but_the_equaliser_says_what_it_is_doing_while_it_is_watched() {
+        for (id, mut effect) in every_effect() {
+            let kind = PICTURED.iter().find(|(pictured, _)| *pictured == id);
+            let monitor = effect.resonance_monitor();
+            assert_eq!(monitor.is_some(), kind.is_some(), "{id}");
+            let (Some(monitor), Some((_, kind))) = (monitor, kind) else {
+                assert_eq!(id, "auris.fx.eq");
+                continue;
+            };
+            effect.prepare(&PrepareContext::new(SR, 512, 2));
+            play(effect.as_mut(), 2, 20, 512);
+            assert_eq!(monitor.published(), 0, "{id} with nobody looking");
+            assert_eq!(monitor.read(), None, "{id}");
+
+            monitor.watch(true);
+            play(effect.as_mut(), 2, 20, 512);
+            let frame = monitor
+                .read()
+                .unwrap_or_else(|| panic!("{id} said nothing"));
+            assert_eq!(frame.kind, *kind, "{id}");
+            assert!(is_finite(&frame), "{id}");
+            assert!(frame.input > 0.69 && frame.input < 0.71, "{id}");
+            assert!(frame.output > 0.0, "{id}");
+            assert!(frame.curve_len > 0, "{id} drew nothing");
+            // About thirty times a second, and never once a block.
+            let published = monitor.published();
+            assert!((4..=8).contains(&published), "{id} published {published}");
+
+            monitor.watch(false);
+            play(effect.as_mut(), 2, 20, 512);
+            assert_eq!(monitor.published(), published, "{id} went on talking");
+        }
+    }
+
+    #[test]
+    fn watching_an_effect_changes_nothing_it_plays() {
+        for channels in [1, 2, 6] {
+            for wild in [false, true] {
+                for ((id, mut alone), (_, mut watched)) in
+                    every_effect().into_iter().zip(every_effect())
+                {
+                    for effect in [&mut alone, &mut watched] {
+                        if wild {
+                            let settings: Vec<_> = effect
+                                .parameters()
+                                .iter()
+                                .map(|d| (d.id, d.clamp(d.min + (d.max - d.min) * 0.7)))
+                                .collect();
+                            for (parameter, value) in settings {
+                                effect.set_param(parameter, value);
+                            }
+                        }
+                        effect.prepare(&PrepareContext::new(SR, 333, channels));
+                    }
+                    if let Some(monitor) = watched.resonance_monitor() {
+                        monitor.watch(true);
+                    }
+                    let expected = play(alone.as_mut(), channels, 100, 333);
+                    let heard = play(watched.as_mut(), channels, 100, 333);
+                    let differs = expected
+                        .iter()
+                        .zip(&heard)
+                        .position(|(a, b)| a.to_bits() != b.to_bits());
+                    assert_eq!(differs, None, "{id} on {channels} channels");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_watched_effect_survives_whatever_it_is_given() {
+        for (id, mut effect) in every_effect() {
+            let Some(monitor) = effect.resonance_monitor() else {
+                continue;
+            };
+            monitor.watch(true);
+            let give = |effect: &mut dyn Effect, channels: usize, frames: usize, sample: f32| {
+                let mut buffer = AudioBuffer::new(channels, frames, SR);
+                for channel in buffer.channels_mut() {
+                    channel.fill(sample);
+                }
+                effect.process(
+                    &mut buffer,
+                    &ProcessContext::realtime(SR, frames, 0, 120.0, true),
+                );
+                if let Some(frame) = monitor.read() {
+                    assert!(is_finite(&frame), "{id}: {channels}x{frames} of {sample}");
+                }
+            };
+            // Before it has been prepared, with nothing to do, and with more and fewer channels
+            // than it was prepared for.
+            give(effect.as_mut(), 2, 64, 0.5);
+            give(effect.as_mut(), 2, 0, 0.0);
+            effect.prepare(&PrepareContext::new(SR, 4_096, 2));
+            for channels in [1, 2, 6] {
+                for sample in [0.0, 0.5, 1.0e6, f32::INFINITY, f32::NAN, 0.0] {
+                    give(effect.as_mut(), channels, 1, sample);
+                    give(effect.as_mut(), channels, 4_096, sample);
+                }
+            }
+            effect.reset();
+            give(effect.as_mut(), 2, 4_096, 0.0);
+            assert!(monitor.published() > 0, "{id}");
+        }
     }
 }

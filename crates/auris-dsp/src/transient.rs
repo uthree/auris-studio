@@ -6,15 +6,25 @@
 //! is above the slow one a hit is starting, and the gap (in decibels) scales the attack gain;
 //! while a slow-release follower sits above the fast one the hit is ringing out, and that gap
 //! scales the sustain gain. Punchier drums, tighter booms, snappier footsteps — or the reverse.
+//!
+//! Watched, it publishes [`ResonanceKind::Dynamics`], with a second history where the others of
+//! that kind have a curve: what comes out does not depend on what goes in alone, so there is no
+//! curve to draw. The curve is a history of the fast and the slow follower and the trace one of
+//! the sustain follower and the gain. The values are those four now, in that order, and then the
+//! attack, sustain and output gains they are scaled by.
+
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{ParamDescriptor, ParamId, db_to_gain, gain_to_db};
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{ResonanceKind, ResonanceMonitor};
 
 use crate::bank::ParamBank;
 use crate::smooth::one_pole_coefficient;
+use crate::telemetry::{LOW_DB, Telemetry, level_db};
 
 const P_ATTACK_DB: u32 = 0;
 const P_SUSTAIN_DB: u32 = 1;
@@ -47,6 +57,7 @@ pub struct TransientShaper {
     slow: f32,
     sustain: f32,
     coefficients: [f32; 4],
+    telemetry: Telemetry,
 }
 
 impl Default for TransientShaper {
@@ -73,6 +84,10 @@ impl TransientShaper {
             slow: 0.0,
             sustain: 0.0,
             coefficients: [0.0; 4],
+            telemetry: Telemetry::with_history(
+                ResonanceKind::Dynamics,
+                [LOW_DB, LOW_DB, LOW_DB, 0.0],
+            ),
         };
         plugin.set_rate(48_000.0);
         plugin
@@ -118,19 +133,24 @@ impl Effect for TransientShaper {
 
     fn prepare(&mut self, ctx: &PrepareContext) {
         self.set_rate(ctx.sample_rate as f32);
+        self.telemetry.prepare(self.sample_rate);
         self.reset();
     }
 
     fn reset(&mut self) {
+        self.telemetry.reset();
         self.fast = 0.0;
         self.slow = 0.0;
         self.sustain = 0.0;
     }
 
     fn process(&mut self, buffer: &mut AudioBuffer, _ctx: &ProcessContext) {
+        let view = self.telemetry.open(buffer);
+        let watching = self.telemetry.watching();
         let attack_db = self.params.at(P_ATTACK_DB);
         let sustain_db = self.params.at(P_SUSTAIN_DB);
-        let output = db_to_gain(self.params.at(P_OUTPUT_DB));
+        let output_db = self.params.at(P_OUTPUT_DB);
+        let output = db_to_gain(output_db);
         let [fast_rise, fast_fall, slow_rise, sustain_fall] = self.coefficients;
         for frame in 0..buffer.frame_count() {
             let level = (0..buffer.channel_count())
@@ -143,11 +163,33 @@ impl Effect for TransientShaper {
             let fast_db = gain_to_db(self.fast).max(FLOOR_DB);
             let rising = share(fast_db - gain_to_db(self.slow).max(FLOOR_DB));
             let ringing = share(gain_to_db(self.sustain).max(FLOOR_DB) - fast_db);
-            let gain = db_to_gain(attack_db * rising + sustain_db * ringing) * output;
+            let shaped_db = attack_db * rising + sustain_db * ringing;
+            let gain = db_to_gain(shaped_db) * output;
             for channel in 0..buffer.channel_count() {
                 buffer.channel_mut(channel)[frame] *= gain;
             }
+            if watching {
+                self.telemetry.record([
+                    level_db(self.fast),
+                    level_db(self.slow),
+                    level_db(self.sustain),
+                    shaped_db,
+                ]);
+            }
         }
+
+        self.telemetry.close(buffer, view, |frame, history| {
+            frame.curve_len = history.write([0, 1], &mut frame.curve);
+            frame.trace_len = history.write([2, 3], &mut frame.trace);
+            let [fast, slow, sustain, shaped] = history.now();
+            frame.values[..7].copy_from_slice(&[
+                fast, slow, sustain, shaped, attack_db, sustain_db, output_db,
+            ]);
+        });
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 }
 
@@ -160,6 +202,7 @@ fn share(gap_db: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -222,5 +265,42 @@ mod tests {
         };
         let change = gain_to_db(rms(&buffer) / rms(&dry));
         assert!(change.abs() < 0.5, "a held 50 Hz tone moved by {change} dB");
+    }
+
+    #[test]
+    fn a_hit_is_seen_as_the_followers_parting() {
+        let frames = 96_000;
+        let mut shaper = TransientShaper::new();
+        shaper.set_param_by_key("attack_db", 12.0);
+        shaper.prepare(&PrepareContext::new(SR, frames, 1));
+        let monitor = watch(&shaper);
+        // One second of a quiet tone, and then a hit over it.
+        let mut buffer = AudioBuffer::new(1, frames, SR);
+        for (n, sample) in buffer.channel_mut(0).iter_mut().enumerate() {
+            let t = n as f32 / SR as f32;
+            let hit = if n >= 48_000 {
+                (-(t - 1.0) * 8.0).exp() * 0.5
+            } else {
+                0.0
+            };
+            *sample = (std::f32::consts::TAU * 200.0 * t).sin() * (0.01 + hit);
+        }
+        shaper.process(
+            &mut buffer,
+            &ProcessContext::realtime(SR, frames, 0, 120.0, true),
+        );
+
+        let frame = monitor.read().unwrap();
+        assert_eq!(frame.curve_len, frame.trace_len);
+        let rows = &frame.trace[..frame.trace_len];
+        // The quiet tone began from nothing, which was a hit of its own.
+        let hit = (8..rows.len()).find(|row| rows[*row][1] > 6.0).unwrap();
+        let when = auris_core::resonance::history_seconds(hit, rows.len());
+        assert!((when + 1.0).abs() < 0.05, "it was {when} s ago");
+        let [fast, slow] = frame.curve[hit];
+        assert!(fast > slow + 3.0, "fast {fast} dB, slow {slow} dB");
+        // Half a second earlier there was nothing to tell apart.
+        assert!(rows[hit - 16][1].abs() < 1.0);
+        assert_eq!(frame.values[4..7], [12.0, 0.0, 0.0]);
     }
 }
