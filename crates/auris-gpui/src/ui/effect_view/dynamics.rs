@@ -12,7 +12,7 @@ use auris_session::{RESONANCE_CURVE, ResonanceFrame};
 use gpui::{AnyElement, Hsla, prelude::*};
 
 use super::plot::{Axis, Graph, Place};
-use super::{Knobs, SILENT_DB, Scene, change, history, level, number, places};
+use super::{Knobs, SILENT_DB, Scene, change, history, level, number, places, steady};
 
 /// The quietest and the loudest level on a compressor's and a limiter's graphs, in dBFS.
 const LOUD: (f32, f32) = (-60.0, 6.0);
@@ -283,24 +283,33 @@ impl Scene<'_> {
                 .rule_across(threshold, limit, colors.text_muted),
             |graph, (door, line)| graph.line(line, color(door)),
         );
-        let door = Door::now(doing);
-        let tone = match door {
-            Door::Open => Tone::Success,
-            Door::Held => Tone::Accent,
-            Door::Moving => Tone::Warning,
-            Door::Closed => Tone::Neutral,
-        };
-        let name = if door == Door::Held {
-            format!("{} {} %", self.t(door.name()), number(100.0 * held, 0))
-        } else {
-            self.t(door.name()).to_owned()
+        let badge = |door: Door, held: f32| {
+            let tone = match door {
+                Door::Open => Tone::Success,
+                Door::Held => Tone::Accent,
+                Door::Moving => Tone::Warning,
+                Door::Closed => Tone::Neutral,
+            };
+            let name = self.t(door.name());
+            Badge::new(if door == Door::Held {
+                format!("{name} {} %", number(100.0 * held, 0))
+            } else {
+                name.to_owned()
+            })
+            .tone(tone)
         };
         let doors = [Door::Open, Door::Held, Door::Moving, Door::Closed];
+        // The same room for all of them, and for the longest wait there is.
+        let state = steady(
+            badge(Door::now(doing), held),
+            doors.map(|door| badge(door, 1.0)),
+        )
+        .debug_selector(|| "effect-gate-state".into());
         vec![
             self.figures([
                 self.figure(Key::EffectLevel, level(heard), "dB"),
                 self.gain_figure(gain),
-                Badge::new(name).tone(tone).into_any_element(),
+                state.into_any_element(),
             ]),
             self.beside([
                 self.panel(Key::EffectTransfer, &[], 14.0, transfer),

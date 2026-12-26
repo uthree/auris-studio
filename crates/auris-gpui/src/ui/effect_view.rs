@@ -18,8 +18,6 @@
 
 mod cabinet;
 mod dynamics;
-#[cfg(test)]
-mod look;
 mod plot;
 mod shape;
 mod stereo;
@@ -29,9 +27,10 @@ use std::borrow::Cow;
 
 use atelier::{Badge, Colors, Label, Stat, TextColor, TextSize, Tone};
 use auris_i18n::{Key, Language};
-use auris_session::{ResonanceFrame, ResonanceKind, history_seconds};
-use gpui::{AnyElement, Hsla, div, prelude::*, px, rems};
+use auris_session::{HarmonySpan, ResonanceFrame, ResonanceKind, history_seconds};
+use gpui::{AnyElement, Div, Hsla, div, prelude::*, px, rems};
 
+use super::resonance_view::{springs_at_rest, strings_at_rest};
 use crate::theme::Theme;
 use plot::{Axis, Graph, Place, hertz_text};
 
@@ -250,20 +249,17 @@ impl EffectPicture {
     ///
     /// A plain effect's curves follow from its parameters, and are here. What a resonator is
     /// doing follows from what it has heard, so its frame at rest is an empty one: a machine
-    /// that is switched off.
+    /// that is switched off. The strings and the springs are there all the same, tuned and laid
+    /// out as they are set, with nothing moving on them.
     pub(crate) fn at_rest(self, knobs: &Knobs) -> ResonanceFrame {
         let mut frame = ResonanceFrame {
             kind: self.kind(),
             ..ResonanceFrame::default()
         };
         match self {
-            Self::Strings
-            | Self::Body
-            | Self::Plate
-            | Self::Springs
-            | Self::Tape
-            | Self::Valve
-            | Self::Rotary => {}
+            Self::Strings => strings_at_rest(&mut frame, knobs),
+            Self::Springs => springs_at_rest(&mut frame, knobs),
+            Self::Body | Self::Plate | Self::Tape | Self::Valve | Self::Rotary => {}
             Self::Cabinet => cabinet::at_rest(&mut frame, knobs),
             Self::Compressor => dynamics::compressor_at_rest(&mut frame, knobs),
             Self::Limiter => dynamics::limiter_at_rest(&mut frame, knobs),
@@ -333,24 +329,51 @@ impl Activity {
         }
     }
 
-    /// The word for it, in the corner of the card.
+    /// The word for it, in the corner of the card. It takes the same room whichever it is, so
+    /// that the line beside it is never broken in another place.
     pub(crate) fn badge(self, language: Language) -> AnyElement {
-        let (selector, key, tone) = match self {
-            Self::Live => ("resonance-live", Key::PhysicalLive, Tone::Success),
-            Self::Waiting => ("resonance-waiting", Key::VisualizerWaiting, Tone::Neutral),
-            Self::Bypassed => ("resonance-bypassed", Key::PluginBypassed, Tone::Warning),
+        let selector = match self {
+            Self::Live => "resonance-live",
+            Self::Waiting => "resonance-waiting",
+            Self::Bypassed => "resonance-bypassed",
         };
-        let badge = Badge::new(key.get(language)).tone(tone);
-        div()
+        let shown = div()
             .debug_selector(|| selector.into())
             .flex_none()
-            .child(if self == Self::Live {
-                badge.dot()
-            } else {
-                badge
-            })
-            .into_any_element()
+            .child(self.word(language));
+        let words = [Self::Live, Self::Waiting, Self::Bypassed].map(|one| one.word(language));
+        steady(shown, words).items_end().into_any_element()
     }
+
+    fn word(self, language: Language) -> Badge {
+        let (key, tone) = match self {
+            Self::Live => (Key::PhysicalLive, Tone::Success),
+            Self::Waiting => (Key::VisualizerWaiting, Tone::Neutral),
+            Self::Bypassed => (Key::PluginBypassed, Tone::Warning),
+        };
+        let badge = Badge::new(key.get(language)).tone(tone);
+        if self == Self::Live {
+            badge.dot()
+        } else {
+            badge
+        }
+    }
+}
+
+/// `shown`, in a place as wide as the widest of everything that `could` be shown there: what
+/// changes many times a second must not push what is beside it about.
+fn steady(shown: impl IntoElement, could: impl IntoIterator<Item = Badge>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .items_start()
+        .child(shown)
+        .children(
+            could
+                .into_iter()
+                .map(|other| div().h_0().invisible().child(other)),
+        )
 }
 
 /// Where an effect's parameters are, and what else its curves depend on.
@@ -361,6 +384,8 @@ pub(crate) struct Knobs {
     pub(crate) bpm: f64,
     /// The rate the engine runs at, in hertz.
     pub(crate) sample_rate: f64,
+    /// The song's key and chord where it is now, for an effect that is tuned to them.
+    pub(crate) harmony: Option<HarmonySpan>,
 }
 
 impl Knobs {
@@ -607,6 +632,7 @@ mod tests {
                 .collect(),
             bpm: BPM,
             sample_rate: RATE,
+            harmony: None,
         }
     }
 
@@ -654,10 +680,8 @@ mod tests {
         for (id, picture) in EffectPicture::ALL {
             // The readings that are where the effect has got to, and not what it was told.
             let moving: &[usize] = match picture {
-                EffectPicture::Strings
-                | EffectPicture::Body
+                EffectPicture::Body
                 | EffectPicture::Plate
-                | EffectPicture::Springs
                 | EffectPicture::Tape
                 | EffectPicture::Valve
                 | EffectPicture::Rotary => continue,
@@ -675,6 +699,17 @@ mod tests {
                     assert!(
                         moving.contains(&index) || near(*ours, theirs),
                         "reading {index} of {id} is {theirs}, and drawn at rest as {ours}"
+                    );
+                }
+                let tuned = |frame: &ResonanceFrame| (frame.root, frame.classes);
+                assert_eq!(tuned(&ours), tuned(&theirs), "{id}");
+                assert_eq!(ours.string_count, theirs.string_count, "{id}");
+                for (ours, theirs) in ours.strings.iter().zip(theirs.strings) {
+                    assert!(
+                        (ours.pitch - theirs.pitch).abs() <= 1.0e-4 * theirs.pitch.abs(),
+                        "a string of {id} is at {}, and drawn at rest at {}",
+                        theirs.pitch,
+                        ours.pitch
                     );
                 }
                 // A curve is left out at rest when it is of what has been heard, and is

@@ -29,13 +29,13 @@ use atelier::plot::{LinePlot, Plot3d, Series, Shading};
 use atelier::viz::StringLane;
 use atelier::{
     Badge, Button, Card, ControlSize, Label, LevelMeter, SectionHeader, StatusDot, TextColor,
-    TextSize,
+    TextSize, Tone,
 };
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use auris_session::{
-    RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS, RESONANCE_RESPONSE,
-    RESONANCE_STRINGS, ResonanceFrame, response_hz,
+    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS,
+    RESONANCE_RESPONSE, RESONANCE_STRINGS, ResonanceFrame, response_hz,
 };
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
@@ -196,6 +196,32 @@ pub(crate) fn curve_points(points: &[[f32; 2]], len: usize) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// A bank of strings nothing is ringing: as many as there are, each on the note it is tuned to.
+pub(super) fn strings_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
+    let setting = ["tuning", "root", "scale"].map(|key| knobs.get(key));
+    (frame.root, frame.classes) = sympathetic_tuning(setting, knobs.harmony.as_ref());
+    let notes = sympathetic_notes(frame.classes, knobs.get("octave"));
+    frame.string_count = (knobs.get("strings").round() as usize).min(notes.len());
+    for (string, note) in frame.strings[..frame.string_count].iter_mut().zip(notes) {
+        string.pitch = note;
+    }
+}
+
+/// A tank of springs nothing is shaking.
+pub(super) fn springs_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
+    let [length, dispersion, drive] =
+        ["length", "dispersion", "drive_db"].map(|key| knobs.get(key));
+    let transits = spring_transits(length);
+    frame.string_count = transits.len();
+    for (spring, seconds) in frame.strings.iter_mut().zip(transits) {
+        spring.pitch = seconds;
+    }
+    frame.curve = spring_delay(length, dispersion, knobs.sample_rate);
+    frame.curve_len = RESONANCE_CURVE;
+    // The curve goes as far as the springs carry anything.
+    frame.values[..2].copy_from_slice(&[frame.curve[RESONANCE_CURVE - 1][0], drive]);
+}
+
 /// The smallest range holding every `y`, and at least `floor` either side of the middle.
 pub(crate) fn span_of(points: &[(f32, f32)], floor: f32) -> (f32, f32) {
     let (low, high) = points
@@ -303,7 +329,12 @@ impl AurisApp {
 
     /// Where the parameters of the effect in `slot` are, for a picture drawn while nothing runs
     /// it.
-    fn effect_knobs(&mut self, subject: PluginSubject, slot: EffectSlotId) -> Knobs {
+    fn effect_knobs(
+        &mut self,
+        subject: PluginSubject,
+        slot: EffectSlotId,
+        picture: EffectPicture,
+    ) -> Knobs {
         let descriptors = self.session.effect_descriptors(slot);
         let values = descriptors
             .iter()
@@ -317,6 +348,10 @@ impl AurisApp {
             values,
             bpm: self.project().tempo_map.bpm_at(self.session.playhead()),
             sample_rate: self.session.sample_rate(),
+            // Laid out afresh each time it is asked for, so only for what is tuned to it.
+            harmony: (picture == EffectPicture::Strings)
+                .then(|| self.session.harmony_at_playhead())
+                .flatten(),
         }
     }
 
@@ -328,7 +363,7 @@ impl AurisApp {
     ) -> Option<AnyElement> {
         self.poll_resonance_view();
         let (slot, picture, enabled) = self.effect_picture(subject)?;
-        let knobs = self.effect_knobs(subject, slot);
+        let knobs = self.effect_knobs(subject, slot, picture);
         let live = self
             .resonance_view
             .frame
@@ -618,11 +653,22 @@ impl AurisApp {
         let spacing = theme.atelier.spacing;
         let (id, title, hint) = picture.card();
         let note = match activity {
-            Activity::Live => None,
-            Activity::Waiting if picture.rings() => Some(Key::ResonanceWaiting),
-            Activity::Waiting => Some(Key::EffectWaiting),
-            Activity::Bypassed => Some(Key::EffectBypassedHint),
+            Activity::Bypassed => Key::EffectBypassedHint,
+            _ if picture.rings() => Key::ResonanceWaiting,
+            _ => Key::EffectWaiting,
         };
+        // One line whatever it says, and there while it has nothing to say: in a narrow window
+        // the parameters are under the card, and must not move whenever the music stops.
+        let note = div()
+            .w_full()
+            .min_w_0()
+            .when(activity == Activity::Live, |note| note.invisible())
+            .child(
+                Label::new(self.t(note))
+                    .size(TextSize::XSmall)
+                    .color(TextColor::Faint)
+                    .truncate(),
+            );
         Card::new()
             .id(id)
             .debug_selector(move || id.into())
@@ -647,7 +693,7 @@ impl AurisApp {
                     .children(inside)
                     .child(self.resonance_meters(picture, frame, theme)),
             )
-            .children(note.map(|note| self.resonance_caption(self.t(note), false)))
+            .child(note)
             .into_any_element()
     }
 
@@ -879,20 +925,33 @@ impl AurisApp {
             .series(Series::line(curve).color(tokens.colors.text_muted))
             .series(Series::markers(trace).color(tokens.colors.accent))
             .series(Series::markers(vec![(bias, rest)]).color(tokens.colors.text_faint));
+        // Every number as wide as it gets, so that what is after them stays where it is.
         let status = self
             .t(Key::ResonanceTubeStatus)
-            .replace("{bias}", &number(bias, 2))
-            .replace("{plate}", &number(rest, 0))
-            .replace("{cathode}", &number(frame.values[2], 2));
-        let mut line = div()
+            .replace("{bias}", &format!("{:>5}", number(bias, 2)))
+            .replace("{plate}", &format!("{:>3}", number(rest, 0)))
+            .replace("{cathode}", &format!("{:>4}", number(frame.values[2], 2)));
+        // The grid conducts for parts of a cycle, so this lights up and goes out in its place.
+        let conducting = frame.values[6] > 0.5;
+        let line = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(tokens.spacing.sm)
-            .child(Label::new(status).size(TextSize::Small).mono());
-        if frame.values[6] > 0.5 {
-            line = line.child(Badge::new(self.t(Key::ResonanceGridConducting)));
-        }
+            .child(Label::new(status).size(TextSize::Small).mono())
+            .child(
+                div()
+                    .debug_selector(|| "resonance-grid-conducting".into())
+                    .flex_none()
+                    .when(!conducting, |badge| badge.opacity(0.35))
+                    .child(
+                        Badge::new(self.t(Key::ResonanceGridConducting)).tone(if conducting {
+                            Tone::Accent
+                        } else {
+                            Tone::Neutral
+                        }),
+                    ),
+            );
         vec![
             line.into_any_element(),
             self.resonance_caption(self.t(Key::ResonanceTubeCurve), true),
@@ -972,8 +1031,9 @@ impl AurisApp {
 mod tests {
     use super::*;
     use crate::{auxiliary_window::Surface, harness};
+    use auris_i18n::Language;
     use auris_session::testkit::watched_effect;
-    use auris_session::{RESONANCE_CURVE, ResonanceKind, plugin_catalogue};
+    use auris_session::{ResonanceKind, plugin_catalogue};
     use gpui::{Entity, TestAppContext, VisualTestContext, size};
 
     /// Puts `effect` on the master bus and opens it with room for its picture beside its
@@ -1022,6 +1082,214 @@ mod tests {
             .filter(|(_, (narrower, wide))| narrower != wide)
             .map(|((activity, _), _)| activity)
             .collect()
+    }
+
+    /// A window too narrow for the parameters to be beside the picture: they are under it.
+    const STACKED: gpui::Size<gpui::Pixels> = size(px(700.), px(760.));
+
+    /// Where a thing that was drawn is.
+    fn place(cx: &mut VisualTestContext, name: &'static str) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(name)
+            .unwrap_or_else(|| panic!("nothing called `{name}` was drawn"))
+    }
+
+    /// Where `names` are with the parameters beside the picture, and with them under it.
+    fn places<const N: usize>(
+        app: &Entity<AurisApp>,
+        cx: &mut VisualTestContext,
+        names: [&'static str; N],
+    ) -> [[gpui::Bounds<gpui::Pixels>; N]; 2] {
+        [WIDE, STACKED].map(|window| {
+            harness::resize(app, cx, window);
+            names.map(|name| place(cx, name))
+        })
+    }
+
+    /// Takes in what was just published, and holds on to it: with nobody to publish another
+    /// frame it would be over in half a second, and measuring takes a slow machine longer.
+    fn take_in(app: &Entity<AurisApp>, cx: &mut VisualTestContext) {
+        app.update(cx, |app, _| {
+            app.poll_resonance_view();
+            assert!(app.resonance_view.frame.is_some());
+            app.resonance_view.heard = Some(Instant::now() + Duration::from_secs(600));
+        });
+        harness::paint(app, cx);
+    }
+
+    /// The music stops and starts and the switch is thrown with a hand on the parameters.
+    #[gpui::test]
+    fn an_effect_is_as_tall_live_as_waiting_or_bypassed(cx: &mut TestAppContext) {
+        const RATE: f64 = 48_000.0;
+        let tone: Vec<f32> = (0..RATE as usize / 4)
+            .map(|frame| 0.4 * (frame as f32 / RATE as f32 * 330.0 * std::f32::consts::TAU).sin())
+            .collect();
+        let tone = AudioBuffer::from_planar(vec![tone.clone(), tone], RATE).unwrap();
+        let (app, cx) = harness::open(cx);
+        for language in [Language::English, Language::Japanese] {
+            app.update(cx, |app, _| app.language = language);
+            // Those with rows, badges or a bar of their own, and one that has only graphs.
+            for effect in [
+                "auris.fx.sympathetic",
+                "auris.fx.spring",
+                "auris.fx.tube",
+                "auris.fx.gate",
+                "auris.fx.pitch_shift",
+                "auris.fx.body",
+            ] {
+                let (slot, mut utility) = open_effect(&app, cx, effect);
+                let cx = &mut utility;
+                let (card, ..) = EffectPicture::of(effect).unwrap().card();
+                let names = [card, "pw-physical-parameters"];
+                let waiting = places(&app, cx, names);
+
+                let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+                writer.publish(&watched_effect(effect, &[], &tone, 120.0).unwrap());
+                take_in(&app, cx);
+                assert_eq!(says(&app, cx), [Activity::Live], "{effect}");
+                assert_eq!(places(&app, cx, names), waiting, "{effect}, {language:?}");
+
+                harness::resize(&app, cx, WIDE);
+                harness::click("pw-fx-bypass", cx);
+                harness::paint(&app, cx);
+                assert_eq!(says(&app, cx), [Activity::Bypassed], "{effect}");
+                assert_eq!(places(&app, cx, names), waiting, "{effect}, {language:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_valve_whose_grid_conducts_now_and_then_moves_nothing(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        let (slot, mut utility) = open_effect(&app, cx, "auris.fx.tube");
+        let cx = &mut utility;
+        let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+        let names = ["resonance-grid-conducting", "resonance-tube-card"];
+        let mut found = Vec::new();
+        for (conducting, cathode, plate) in [(0., 1.5, 187.), (1., 0.97, 187.), (0., 2., 96.)] {
+            let mut values = [0.; 8];
+            values[..5].copy_from_slice(&[-1.5, plate, cathode, 0., 300.]);
+            values[6] = conducting;
+            writer.publish(&ResonanceFrame {
+                kind: ResonanceKind::Tube,
+                input: 0.5,
+                output: 0.5,
+                values,
+                ..ResonanceFrame::default()
+            });
+            take_in(&app, cx);
+            found.push(places(&app, cx, names));
+        }
+        assert_eq!(found[1], found[0]);
+        assert_eq!(found[2], found[0]);
+    }
+
+    #[gpui::test]
+    fn strings_and_springs_are_still_there_when_nothing_rings(cx: &mut TestAppContext) {
+        const RATE: f64 = 48_000.0;
+        let tone = AudioBuffer::from_planar(vec![vec![0.2; 12_000]; 2], RATE).unwrap();
+        let (app, cx) = harness::open(cx);
+        for (effect, rows, count) in [
+            ("auris.fx.sympathetic", "resonance-strings", 11),
+            ("auris.fx.spring", "resonance-springs", 3),
+        ] {
+            let (slot, mut utility) = open_effect(&app, cx, effect);
+            let cx = &mut utility;
+            let at_rest = app.update(cx, |app, _| {
+                let subject = PluginSubject::Insert { track: None, slot };
+                let picture = EffectPicture::of(effect).unwrap();
+                picture.at_rest(&app.effect_knobs(subject, slot, picture))
+            });
+            assert_eq!(at_rest.string_count, count, "{effect}");
+            let strings = &at_rest.strings[..count];
+            assert!(strings.iter().all(|string| string.level == 0.));
+            assert!(
+                strings
+                    .windows(2)
+                    .all(|pair| 0. < pair[0].pitch && pair[0].pitch < pair[1].pitch),
+                "{effect}"
+            );
+
+            // Waiting, ringing, and then switched off with the last of it still to be read.
+            let waiting = place(cx, rows);
+            assert!(waiting.size.height > px(16. * count as f32), "{effect}");
+            let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+            writer.publish(&watched_effect(effect, &[], &tone, 120.0).unwrap());
+            take_in(&app, cx);
+            assert_eq!(place(cx, rows), waiting, "{effect}");
+            harness::click("pw-fx-bypass", cx);
+            harness::paint(&app, cx);
+            app.read_with(cx, |app, _| assert!(app.resonance_view.frame.is_none()));
+            assert_eq!(place(cx, rows), waiting, "{effect}");
+        }
+    }
+
+    /// What an effect with nothing running it is drawn with is tuned to the song all the same.
+    #[gpui::test]
+    fn strings_at_rest_are_tuned_to_the_chord_at_the_playhead(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        let (slot, mut utility) = open_effect(&app, cx, "auris.fx.sympathetic");
+        app.update(&mut utility, |app, _| {
+            app.session
+                .stamp_named_progression("axis", Ticks::ZERO, 4)
+                .unwrap();
+            let subject = PluginSubject::Insert { track: None, slot };
+            let picture = EffectPicture::Strings;
+            let at_rest = picture.at_rest(&app.effect_knobs(subject, slot, picture));
+            let song = app.session.harmony_at_playhead().unwrap();
+            assert_eq!(Some(at_rest.root), song.chord_root.map(i32::from));
+            assert_eq!(at_rest.classes, song.chord_classes);
+            assert!(
+                at_rest.strings[..at_rest.string_count]
+                    .iter()
+                    .all(|string| {
+                        song.chord_classes & (1 << (string.pitch as i32).rem_euclid(12)) != 0
+                    })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn what_a_gate_and_a_crossfade_say_takes_the_same_room_whatever_it_is(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        // The state a gate publishes with how much of its hold is left, and how loud a head is.
+        let gate: &[[f32; 2]] = &[[0., 0.], [1., 0.], [2., 0.04], [2., 1.], [3., 0.]];
+        let heads: &[[f32; 2]] = &[[0.25, 0.], [0.25, 0.09], [0.25, 0.5], [0.25, 1.]];
+        for language in [Language::English, Language::Japanese] {
+            app.update(cx, |app, _| app.language = language);
+            for (effect, steady, readings) in [
+                ("auris.fx.gate", "effect-gate-state", gate),
+                ("auris.fx.pitch_shift", "effect-crossfade-bar", heads),
+            ] {
+                let (slot, mut utility) = open_effect(&app, cx, effect);
+                let cx = &mut utility;
+                let kind = EffectPicture::of(effect).unwrap().kind();
+                let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+                let mut first = None;
+                for reading in readings {
+                    let mut frame = ResonanceFrame {
+                        kind,
+                        input: 0.5,
+                        output: 0.5,
+                        ..ResonanceFrame::default()
+                    };
+                    if kind == ResonanceKind::Heads {
+                        frame.values[2] = 50.;
+                        frame.trace[..2].copy_from_slice(&[*reading, [0.75, 1. - reading[1]]]);
+                        frame.trace_len = 2;
+                    } else {
+                        frame.values[4..6].copy_from_slice(reading);
+                    }
+                    writer.publish(&frame);
+                    take_in(&app, cx);
+                    let found = places(&app, cx, [steady]);
+                    assert_eq!(
+                        found,
+                        *first.get_or_insert(found),
+                        "{effect} at {reading:?}, {language:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1127,7 +1395,7 @@ mod tests {
                     let mut writer =
                         app.update(&mut utility, |app, _| app.session.stand_in_for_effect(slot));
                     writer.publish(&watched_effect(effect, &[], &tone, 120.0).unwrap());
-                    harness::paint(&app, &mut utility);
+                    take_in(&app, &mut utility);
                 }
                 assert_eq!(says(&app, &mut utility), [expected], "{effect}");
                 let drawn = utility.debug_bounds(card);
@@ -1155,7 +1423,7 @@ mod tests {
                 output: 0.5,
                 ..ResonanceFrame::default()
             });
-            harness::paint(&app, cx);
+            take_in(&app, cx);
             assert_eq!(says(&app, cx), [Activity::Live], "{effect}");
 
             // Loud as the last thing it did was, it is not doing it any more.
