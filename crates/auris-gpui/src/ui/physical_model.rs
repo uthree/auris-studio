@@ -635,8 +635,7 @@ impl AurisApp {
                     }
                     cx.notify();
                 })),
-            )
-            .children((has_pedal && frame.pedal).then(|| Badge::new(self.t(Key::PhysicalPedal))));
+            );
         let motion_card = Card::new()
             .id("physical-model")
             .debug_selector(|| "physical-model".into())
@@ -669,7 +668,11 @@ impl AurisApp {
             )
             .child(
                 toolbar.when(super::physical_stage::body_plate(&id).is_some(), |bar| {
-                    bar.child(self.resonance_control(cx))
+                    bar.child(
+                        div()
+                            .debug_selector(|| "physical-toolbar-resonance".into())
+                            .child(self.resonance_control(cx)),
+                    )
                 }),
             );
         if piano || guitar {

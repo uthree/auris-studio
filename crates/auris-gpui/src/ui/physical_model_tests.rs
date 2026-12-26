@@ -1027,3 +1027,37 @@ fn the_integrated_soundboard_switches_to_decay(cx: &mut gpui::TestAppContext) {
     assert!(utility.debug_bounds("physical-resonance").is_none());
     assert!(utility.debug_bounds("physical-exciter").is_some());
 }
+
+#[gpui::test]
+fn sustain_pedal_keeps_toolbar_controls_stationary(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.piano");
+
+    let mut bounds = |pedal: bool| {
+        app.update(&mut utility, |app, cx| {
+            let mut frame = MotionFrame {
+                geometry: MotionGeometry::String,
+                active: 1,
+                pedal,
+                ..Default::default()
+            };
+            frame.voices[0].pitch = 60.;
+            frame.voices[0].level = 0.6;
+            frame.voices[0].held = true;
+            app.physical_view.accept_frame(frame);
+            app.physical_view.frozen = true;
+            cx.notify();
+        });
+        harness::paint(&app, &mut utility);
+        utility
+            .debug_bounds("physical-toolbar-resonance")
+            .expect("piano toolbar shows resonance control")
+    };
+
+    let without_pedal = bounds(false);
+    let with_pedal = bounds(true);
+    assert_eq!(
+        without_pedal.origin, with_pedal.origin,
+        "sustain pedal state must not shift toolbar controls to its right"
+    );
+}
