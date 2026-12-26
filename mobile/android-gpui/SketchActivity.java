@@ -1246,7 +1246,6 @@ public final class SketchActivity extends NativeActivity {
                     String label = CommandSuggestions.label(entry);
                     option.setText(label);
                     option.setContentDescription(label);
-                    option.setTooltipText(label);
                 }
             }
             Labels labels = new Labels();
@@ -1302,6 +1301,17 @@ public final class SketchActivity extends NativeActivity {
                     option.setBackground(pill);
                     tintComposerButton(option, colors[1], colors[3]);
                     minimumTouchTarget(option);
+                    // Android tooltips truncate long translations at large font scales.
+                    option.setOnLongClickListener(v -> {
+                        AlertDialog help = systemDialog(SketchActivity.this)
+                            .setMessage(v.getContentDescription())
+                            .setPositiveButton(android.R.string.ok, null)
+                            .create();
+                        // Keep the composer connected to its keyboard behind the help.
+                        help.getWindow().addFlags(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+                        help.show();
+                        return true;
+                    });
                     option.setOnClickListener(v -> {
                         input.setText(((String[])v.getTag())[0]);
                         input.setSelection(input.length());
