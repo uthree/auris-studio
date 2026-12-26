@@ -1034,35 +1034,12 @@ impl AurisApp {
     /// `search_instruments` treats its `name`. How a sound sounds is read off the map instead.
     fn timbre_results(&self, map: &TimbreMap) -> (Option<Vec<(usize, f64)>>, String) {
         if self.timbre_map.audio_query.is_some() && !self.timbre_map.audio_ranking.is_empty() {
-            let query = self.timbre_map.search.trim();
-            let envelope = self.timbre_map.envelope.targets();
-            let lowered = query.to_lowercase();
-            let names: Vec<&str> = lowered.split_whitespace().collect();
-            let mut results: Vec<(usize, f64)> = self
-                .timbre_map
-                .audio_ranking
-                .iter()
-                .copied()
-                .filter(|(i, _)| *i < map.sounds.len())
-                .filter(|(i, _)| {
-                    let name = map.sounds[*i].name.to_lowercase();
-                    names.iter().all(|word| name.contains(word))
-                })
-                .map(|(i, audio_dist)| {
-                    if envelope.is_empty() {
-                        (i, audio_dist)
-                    } else {
-                        let env_dist = map.envelopes()[i]
-                            .as_ref()
-                            .map_or(1.0, |e| envelope.distance(&e.summary));
-                        let d = audio_dist.powi(2);
-                        (i, 0.7 * env_dist + 0.3 * d / (1.0 + d))
-                    }
-                })
-                .collect();
-            if !envelope.is_empty() {
-                results.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-            }
+            let results = search::ranked_audio(
+                map,
+                &self.timbre_map.audio_ranking,
+                &self.timbre_map.search,
+                &self.timbre_map.envelope.targets(),
+            );
             return (Some(results), self.t(Key::TimbreSearchHint).to_owned());
         }
         (
@@ -1201,20 +1178,7 @@ impl AurisApp {
                         })),
                 );
             }
-            let notes_text = self
-                .t(Key::TimbreAudioNotes)
-                .replace("{count}", &query.note_count.to_string());
-            let summary = match query.pitch_range {
-                Some((low, high)) if low == high => {
-                    format!("{notes_text} · {}", envelope::pitch_name(low))
-                }
-                Some((low, high)) => format!(
-                    "{notes_text} · {}–{}",
-                    envelope::pitch_name(low),
-                    envelope::pitch_name(high)
-                ),
-                None => notes_text,
-            };
+            let summary = search::audio_summary(query, self.language);
             chips = chips.child(
                 Label::new(summary)
                     .size(TextSize::XSmall)

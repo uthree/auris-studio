@@ -14,6 +14,8 @@ use super::{
     timbre_track_colour::default_cluster_color,
 };
 
+#[path = "gpui_timbre_audio.rs"]
+mod audio;
 #[path = "../../auris-gpui/src/ui/timbre_envelope.rs"]
 mod envelope;
 #[path = "../../auris-gpui/src/ui/timbre_labels.rs"]
@@ -55,6 +57,7 @@ pub(super) struct TimbreFinder {
     selected: Option<usize>,
     similar_to: Option<usize>,
     query: String,
+    audio: audio::Reference,
     envelope: EnvelopeFilter,
     envelope_open: bool,
     page: usize,
@@ -75,6 +78,7 @@ impl TimbreFinder {
     pub(super) fn clear_selection(&mut self) {
         self.plot.zoomed = false;
         self.cancel_preview();
+        self.audio = Default::default();
         self.metadata.reset_names();
         self.metadata.editing_category = false;
         self.selected = None;
@@ -117,6 +121,7 @@ impl PianoRoll {
         self.timbre_colours.cancel();
         self.timbre_finder.plot.zoomed = false;
         self.timbre_finder.plot.orbit = None;
+        self.timbre_finder.audio.cancel();
         self.timbre_finder.metadata.cancel_naming();
         self.stop_timbre_preview();
     }
@@ -431,7 +436,12 @@ impl PianoRoll {
                 }),
             ));
         }
-        let mut list = div().flex().flex_col().gap(px(6.)).child(filter);
+        let mut list = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(filter)
+            .child(self.audio_search_controls(cx));
         if open {
             for stage in Stage::ALL {
                 let current = state.envelope.get(stage);
@@ -451,12 +461,21 @@ impl PianoRoll {
                 );
             }
         }
-        let ranked = search::ranked_sounds(
-            map,
-            &state.query,
-            &state.envelope.targets(),
-            state.similar_to,
-        );
+        let ranked = if let Some((_, ranking)) = &state.audio.result {
+            Some(search::ranked_audio(
+                map,
+                ranking,
+                &state.query,
+                &state.envelope.targets(),
+            ))
+        } else {
+            search::ranked_sounds(
+                map,
+                &state.query,
+                &state.envelope.targets(),
+                state.similar_to,
+            )
+        };
         let indices = ranked.map_or_else(
             || search::candidates(map, state.similar_to),
             |ranked| ranked.into_iter().map(|(i, _)| i).collect(),
@@ -575,6 +594,7 @@ impl PianoRoll {
                     .child(
                         button("timbre-similar", t(Key::TimbreFindSimilar)).on_click(cx.listener(
                             move |view, _, _, cx| {
+                                view.timbre_finder.audio = Default::default();
                                 view.timbre_finder.similar_to = Some(index);
                                 view.timbre_finder.pane = Pane::Sounds;
                                 view.timbre_finder.page = 0;

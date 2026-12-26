@@ -5,6 +5,58 @@ use auris_session::{EnvelopeTargets, TimbreMap, TimbreTargets};
 use super::envelope::{EnvelopeFilter, Stage};
 use auris_i18n::{Key, Language};
 
+/// Combine the reference recording with the same name and envelope filters on both platforms.
+pub(super) fn ranked_audio(
+    map: &TimbreMap,
+    ranking: &[(usize, f64)],
+    query: &str,
+    envelope: &EnvelopeTargets,
+) -> Vec<(usize, f64)> {
+    let lowered = query.to_lowercase();
+    let names: Vec<&str> = lowered.split_whitespace().collect();
+    let mut results: Vec<(usize, f64)> = ranking
+        .iter()
+        .copied()
+        .filter(|(i, _)| *i < map.sounds.len())
+        .filter(|(i, _)| {
+            let name = map.sounds[*i].name.to_lowercase();
+            names.iter().all(|word| name.contains(word))
+        })
+        .map(|(i, audio_dist)| {
+            if envelope.is_empty() {
+                (i, audio_dist)
+            } else {
+                let env_dist = map.envelopes()[i]
+                    .as_ref()
+                    .map_or(1.0, |e| envelope.distance(&e.summary));
+                let d = audio_dist.powi(2);
+                (i, 0.7 * env_dist + 0.3 * d / (1.0 + d))
+            }
+        })
+        .collect();
+    if !envelope.is_empty() {
+        results.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    }
+    results
+}
+
+pub(super) fn audio_summary(query: &auris_session::AudioTimbreQuery, language: Language) -> String {
+    let notes_text = Key::TimbreAudioNotes
+        .get(language)
+        .replace("{count}", &query.note_count.to_string());
+    match query.pitch_range {
+        Some((low, high)) if low == high => {
+            format!("{notes_text} · {}", super::envelope::pitch_name(low))
+        }
+        Some((low, high)) => format!(
+            "{notes_text} · {}–{}",
+            super::envelope::pitch_name(low),
+            super::envelope::pitch_name(high)
+        ),
+        None => notes_text,
+    }
+}
+
 /// A removable filter, independent of the text query and the selected sound.
 #[derive(Clone, Copy)]
 pub(super) enum Condition {
