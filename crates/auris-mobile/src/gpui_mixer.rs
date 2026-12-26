@@ -263,7 +263,7 @@ pub(super) fn track_faders(
                     descriptor,
                     value,
                     readout,
-                    px(40.),
+                    super::controls::SliderSize::Fixed(px(40.)),
                     cx,
                 ))
             }
@@ -322,8 +322,8 @@ pub(super) fn scaled_level_meter(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(title)
-                .child(label),
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(div().flex_shrink_0().child(label)),
         )
         .child(div().h(px(14. * scale)).child(channel_meter(
             reading,

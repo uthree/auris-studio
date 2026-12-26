@@ -20,7 +20,8 @@ use super::{
     PianoRoll, button,
     mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
     param_widget::{
-        self, ParamAction, ParamControl, SliderLook, control_for, slider_face, slider_fill_for,
+        self, ParamAction, ParamControl, SliderLook, control_for, slider_face_with_scale,
+        slider_fill_for,
     },
     picker_label::bounded_picker_label,
     pointer_input::{Pointer, pointer_input},
@@ -2376,7 +2377,15 @@ fn value_bar(
         ParamTarget::TrackPan(_) | ParamTarget::MasterPan => ("pan", 0),
         _ => ("slider", descriptor.id.index()),
     };
-    slider_bar(key, target, descriptor, value, readout, px(32.), cx)
+    slider_bar(
+        key,
+        target,
+        descriptor,
+        value,
+        readout,
+        SliderSize::Fixed(px(32.)),
+        cx,
+    )
 }
 
 pub(super) fn slider_look() -> SliderLook {
@@ -2390,26 +2399,36 @@ pub(super) fn slider_look() -> SliderLook {
     }
 }
 
+pub(super) enum SliderSize {
+    Fixed(Pixels),
+    Graph(f32),
+}
+
 pub(super) fn slider_bar(
     id: impl Into<ElementId>,
     target: ParamTarget,
     descriptor: ParamDescriptor,
     value: f32,
     readout: String,
-    height: Pixels,
+    size: SliderSize,
     cx: &Context<PianoRoll>,
 ) -> Stateful<Div> {
+    let (height, scale) = match size {
+        SliderSize::Fixed(height) => (height, None),
+        SliderSize::Graph(zoom) => (px(24. * zoom), Some(zoom)),
+    };
     let widget = div()
         .id(id)
         .relative()
         .flex()
         .w_full()
         .h(height)
-        .child(slider_face(
+        .child(slider_face_with_scale(
             descriptor.normalize(value),
             slider_fill_for(&descriptor),
             readout.into(),
             slider_look(),
+            scale,
         ));
     pointer_input(widget, cx, move |view, area, phase, position, cx| {
         if area.size.width <= px(0.) {
