@@ -454,36 +454,10 @@ impl Approval {
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::ReportStatus { status, .. } => ("reporting progress", approval_value(status)),
-            Command::SearchDrums {
-                name,
-                like,
-                library,
-                limit,
-                refresh,
-                ..
-            } => {
-                let lang = ui_language();
-                let mut parts = vec![Key::DrumMap.get(lang).to_owned()];
-                for value in [name, library].into_iter().flatten() {
-                    parts.push(approval_value(value));
-                }
-                if let Some(id) = like {
-                    parts.push(
-                        Key::DrumMapGroupLike
-                            .get(lang)
-                            .replace("{name}", &approval_value(id)),
-                    );
-                }
-                parts.push(format!(
-                    "{} ≤ {}",
-                    Key::DrumMapKits.get(lang),
-                    (*limit).clamp(1, 50)
-                ));
-                if *refresh {
-                    parts.push(Key::DrumMapRescan.get(lang).to_owned());
-                }
-                ("searching drum kits", parts.join(" · "))
-            }
+            Command::SearchDrums { .. } => (
+                "searching drum kits",
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
+            ),
             Command::SearchInstrumentsBatch { .. } => (
                 "searching instruments",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,

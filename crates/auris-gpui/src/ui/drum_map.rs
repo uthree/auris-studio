@@ -31,8 +31,8 @@ pub(crate) struct DrumMapState {
     similar_to: Option<usize>,
     /// Selected cluster filter.
     group: Option<usize>,
-    /// One choice per axis (brightness, weight, decay): 0 any, 1 low, 2 middle, 3 high.
-    targets: [usize; 3],
+    /// One choice per axis (brightness, weight, decay, noise): 0 any, 1 low, 2 middle, 3 high.
+    targets: super::drum_search::Choices,
     pub(crate) map: Option<Arc<DrumKitMap>>,
     pub(crate) control: Option<TimbreMapControl>,
     generation: u64,

@@ -1177,6 +1177,33 @@ pub(crate) fn edit_details(
             }
             Some(lines.join("\n"))
         }
+        "search_drums" => {
+            let mut parts = vec![t(Key::DrumMap).to_owned()];
+            for field in ["name", "source", "library"] {
+                if let Some(value) = command[field].as_str() {
+                    parts.push(vocal_excerpt(value));
+                }
+            }
+            if let Some(id) = command["like"].as_str() {
+                parts.push(t(Key::DrumMapGroupLike).replace("{name}", &vocal_excerpt(id)));
+            }
+            for (field, key) in [
+                ("brightness", Key::DrumAxisBrightness),
+                ("weight", Key::DrumAxisWeight),
+                ("decay", Key::DrumAxisDecay),
+                ("noise", Key::DrumAxisNoise),
+            ] {
+                if let Some(value) = command["targets"][field].as_f64() {
+                    parts.push(format!("{} {value}", t(key)));
+                }
+            }
+            let limit = command["limit"].as_u64().unwrap_or(10).clamp(1, 50);
+            parts.push(format!("{} ≤ {limit}", t(Key::DrumMapKits)));
+            if command["refresh"] == true {
+                parts.push(t(Key::DrumMapRescan).to_owned());
+            }
+            Some(parts.join(" · "))
+        }
         "search_instruments_batch" => {
             let requests = command["requests"].as_array()?;
             if !(1..=8).contains(&requests.len()) {
@@ -1999,6 +2026,27 @@ pub(crate) fn approval_description(id: u64, text: String) -> gpui::Stateful<Div>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn drum_search_card_shows_source_and_all_acoustic_targets() {
+        use auris_i18n::Language::Japanese;
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let cmd = json!({"action":"search_drums","source":"builtin","refresh":true,
+            "targets":{"brightness":0.1,"weight":0.2,"decay":0.3,"noise":0.4}});
+        let text = edit_details(&session, &cmd, Japanese).unwrap();
+        for part in [
+            "builtin",
+            "0.1",
+            "0.2",
+            "0.3",
+            "ノイズ感 0.4",
+            "≤ 10",
+            Key::DrumMapRescan.get(Japanese),
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
 
     #[test]
     fn lint_cards_distinguish_the_audio_pass_from_the_report_filter() {

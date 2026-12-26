@@ -15,7 +15,7 @@ pub(super) struct Finder {
     similar: Option<usize>,
     filters: bool,
     plot_open: bool,
-    targets: [usize; 3],
+    targets: search::Choices,
     group: Option<usize>,
     query: String,
     page: usize,
@@ -279,7 +279,7 @@ impl PianoRoll {
                             cx.listener(move |view, _, _, cx| {
                                 if let Some(s) = &mut view.timbre_finder.drums {
                                     s.similar = Some(index);
-                                    s.targets = [0; 3];
+                                    s.targets = Default::default();
                                     s.group = None;
                                     s.query.clear();
                                     s.page = 0;
@@ -346,7 +346,7 @@ impl PianoRoll {
                             if let Some(s) = &mut view.timbre_finder.drums {
                                 s.query.clear();
                                 s.similar = None;
-                                s.targets = [0; 3];
+                                s.targets = Default::default();
                                 s.group = None;
                                 s.page = 0;
                                 cx.notify();

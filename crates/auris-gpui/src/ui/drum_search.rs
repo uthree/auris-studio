@@ -27,7 +27,7 @@ pub(crate) fn target_hint(
     }
 }
 
-pub(crate) const AXES: [(usize, &str, Key, [Key; 4]); 3] = [
+pub(crate) const AXES: [(usize, &str, Key, [Key; 4]); 4] = [
     (
         0usize,
         "drum-axis-brightness",
@@ -61,7 +61,20 @@ pub(crate) const AXES: [(usize, &str, Key, [Key; 4]); 3] = [
             Key::DrumTargetLong,
         ],
     ),
+    (
+        3usize,
+        "drum-axis-noise",
+        Key::DrumAxisNoise,
+        [
+            Key::EnvelopeAny,
+            Key::DrumTargetTonal,
+            Key::VoiceTargetMiddle,
+            Key::DrumTargetNoisy,
+        ],
+    ),
 ];
+
+pub(crate) type Choices = [usize; AXES.len()];
 
 pub(crate) fn group_name(map: &DrumKitMap, group: usize, language: Language) -> String {
     let representative = map
@@ -85,12 +98,12 @@ fn target_value(choice: usize) -> Option<f64> {
     }
 }
 
-pub(crate) fn drum_targets(choices: [usize; 3]) -> DrumTargets {
+pub(crate) fn drum_targets(choices: Choices) -> DrumTargets {
     DrumTargets {
         brightness: target_value(choices[0]),
         weight: target_value(choices[1]),
         decay: target_value(choices[2]),
-        noise: None,
+        noise: target_value(choices[3]),
     }
 }
 
@@ -150,11 +163,12 @@ mod tests {
         assert_eq!(target_value(0), None);
         assert!(target_value(1).unwrap() < target_value(2).unwrap());
         assert!(target_value(2).unwrap() < target_value(3).unwrap());
-        let targets = drum_targets([3, 1, 2]);
+        let targets = drum_targets([3, 1, 2, 1]);
         assert_eq!(targets.brightness, target_value(3));
         assert_eq!(targets.weight, target_value(1));
         assert_eq!(targets.decay, target_value(2));
-        assert_eq!(targets.noise, None);
+        assert_eq!(targets.noise, target_value(1));
+        assert!(drum_targets(Choices::default()).is_empty());
     }
 
     #[test]
@@ -165,6 +179,13 @@ mod tests {
             .portable_drum_map_job()
             .run(&Default::default())
             .unwrap();
+        let noisy = rows(&map, &drum_targets([0, 0, 0, 3]), None, None);
+        assert_eq!(noisy.len(), map.points().len());
+        for &(i, distance) in &noisy {
+            let expected = (map.points()[i].character.noise - 0.85).abs();
+            assert!((distance.unwrap() - expected).abs() < 1e-9);
+        }
+        assert!(noisy.windows(2).all(|pair| pair[0].1 <= pair[1].1));
         let group = &map.cluster_summaries()[0];
         let anchor = group.representative;
         for language in [Language::English, Language::Japanese] {
