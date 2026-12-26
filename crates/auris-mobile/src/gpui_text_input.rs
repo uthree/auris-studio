@@ -207,6 +207,9 @@ fn composer_labels(
                 "action": action.get(lang),
                 "suggest": suggest.map_or("", |key| key.get(lang)),
                 "confirm": Key::MobileBriefConfirm.get(lang),
+                "cancelSuggestion": Key::MobileBriefCancel.get(lang),
+                "retrySuggestion": Key::MobileBriefRetry.get(lang),
+                "insertSuggestion": Key::MobileBriefInsert.get(lang),
                 "descriptions": commands.iter().map(|(_, key)| key.get(lang)).collect::<Vec<_>>(),
             }),
         );

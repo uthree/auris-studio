@@ -1321,6 +1321,12 @@ public final class SketchActivity extends NativeActivity {
                 class Brief implements android.text.TextWatcher {
                     long request;
                     String suffix;
+                    boolean retry;
+                    void refresh() {
+                        BriefAction action = BriefAction.forState(request, suffix, retry, labels.active::optString);
+                        assist.setContentDescription(action.description);
+                        assist.setText(action.caption);
+                    }
                     boolean atEnd() {
                         return input.getSelectionStart() == input.length()
                             && input.getSelectionEnd() == input.length()
@@ -1330,8 +1336,8 @@ public final class SketchActivity extends NativeActivity {
                         if (request != 0) requestBriefSuggestion(request, "");
                         request = 0;
                         suffix = null;
-                        assist.setContentDescription(null);
-                        assist.setText(labels.active.optString("suggest"));
+                        retry = false;
+                        refresh();
                     }
                     public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                     public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -1355,8 +1361,8 @@ public final class SketchActivity extends NativeActivity {
                             input.setSelection(input.length());
                         } else {
                             request = ++nextBriefRequest;
-                            assist.setContentDescription(getString(android.R.string.cancel));
-                            assist.setText("...  \u00d7");
+                            retry = false;
+                            refresh();
                             requestBriefSuggestion(request, input.getText().toString());
                         }
                     }
@@ -1365,19 +1371,13 @@ public final class SketchActivity extends NativeActivity {
                         request = 0;
                         if (!atEnd()) { reset(); return; }
                         suffix = value.isEmpty() ? null : value;
-                        assist.setContentDescription(null);
-                        assist.setText(suffix == null ? "\u21bb " + labels.active.optString("suggest") : "+ " + suffix);
+                        retry = suffix == null;
+                        refresh();
                         bar.update();
                     }
                 }
                 Brief brief = new Brief();
-                labels.updateAssist = () -> {
-                    if (brief.request != 0) {
-                        assist.setContentDescription(getString(android.R.string.cancel));
-                    } else if (brief.suffix == null) {
-                        assist.setText(labels.active.optString("suggest"));
-                    }
-                };
+                labels.updateAssist = brief::refresh;
                 briefResult = brief::result;
                 assist.setOnClickListener(v -> brief.tap());
                 input.addTextChangedListener(brief);
