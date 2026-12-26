@@ -129,7 +129,7 @@ pub(super) struct State {
     saved: Option<String>,
     saving: bool,
     opening: Option<Task<()>>,
-    copied: Option<(String, u64, CandidateField, Task<()>)>,
+    copied: Option<(String, u64, String, Task<()>)>,
     timing_help: Option<(String, u64)>,
     expanded_tools: std::collections::BTreeSet<(String, u64)>,
     archived: bool,
@@ -281,7 +281,7 @@ impl PianoRoll {
             match self
                 .agent
                 .workshop_store()
-                .and_then(|store| Workshop::start(store, Default::default()))
+                .and_then(|store| Workshop::start(store, self.agent.workshop_settings()))
             {
                 Ok(worker) => {
                     state.worker = Some(worker);
@@ -462,6 +462,61 @@ fn workshop_waveform(
 }
 
 impl PianoRoll {
+    fn workshop_copy_button(
+        &self,
+        thread: &str,
+        id: u64,
+        copy_id: String,
+        value: String,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let copied = self
+            .workshop
+            .copied
+            .as_ref()
+            .is_some_and(|(source, song, part, _)| {
+                source == thread && *song == id && *part == copy_id
+            });
+        let thread = thread.to_owned();
+        button(
+            crate::gpui::SharedString::from(format!("{copy_id}-{id}")),
+            "",
+        )
+        .size(px(44.))
+        .justify_center()
+        .child(
+            crate::gpui::svg()
+                .data(copy_icon(copied))
+                .size(px(20.))
+                .text_color(rgb(if copied {
+                    palette().success
+                } else {
+                    palette().text
+                })),
+        )
+        .flex_shrink_0()
+        .on_click(cx.listener(move |view, _, _, cx| {
+            match crate::gpui_android::copy_private_text(&value) {
+                Ok(()) => {
+                    let timer = cx.spawn(async move |view, cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(1600))
+                            .await;
+                        let _ = view.update(cx, |view, cx| {
+                            if let Some((_, _, _, task)) = view.workshop.copied.take() {
+                                task.detach();
+                            }
+                            cx.notify();
+                        });
+                    });
+                    view.workshop.copied = Some((thread.clone(), id, copy_id.clone(), timer));
+                }
+                Err(error) => view.workshop.error = Some(error),
+            }
+            cx.notify();
+        }))
+    }
+
     fn stop_workshop_audio(&mut self) {
         self.workshop.preparing = None;
         self.workshop.captured = None;
@@ -1698,60 +1753,22 @@ impl PianoRoll {
                 rgb(palette().muted).into(),
                 |field, row| {
                     let (copy_id, _, text) = field.content(candidate);
-                    let thread = doc.thread_id.clone();
-                    let copied = state
-                        .copied
-                        .as_ref()
-                        .is_some_and(|(source, song, part, _)| {
-                            source == &thread && *song == id && *part == field
-                        });
-                    let value = text.to_owned();
                     let content = div()
                         .flex_1()
                         .min_w_0()
                         .when(field == CandidateField::Concept, |d| {
                             d.text_sm().text_color(rgb(palette().muted))
                         })
-                        .child(value.clone());
-                    row.flex_shrink_0().child(content).child(
-                        button((copy_id, id as usize), "")
-                            .size(px(44.))
-                            .justify_center()
-                            .child(
-                                crate::gpui::svg()
-                                    .data(copy_icon(copied))
-                                    .size(px(20.))
-                                    .text_color(rgb(if copied {
-                                        palette().success
-                                    } else {
-                                        palette().text
-                                    })),
-                            )
-                            .flex_shrink_0()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                match crate::gpui_android::copy_private_text(&value) {
-                                    Ok(()) => {
-                                        let timer = cx.spawn(async move |view, cx| {
-                                            cx.background_executor()
-                                                .timer(Duration::from_millis(1600))
-                                                .await;
-                                            let _ = view.update(cx, |view, cx| {
-                                                if let Some((_, _, _, task)) =
-                                                    view.workshop.copied.take()
-                                                {
-                                                    task.detach();
-                                                }
-                                                cx.notify();
-                                            });
-                                        });
-                                        view.workshop.copied =
-                                            Some((thread.clone(), id, field, timer));
-                                    }
-                                    Err(error) => view.workshop.error = Some(error),
-                                }
-                                cx.notify();
-                            })),
-                    )
+                        .child(text.to_owned());
+                    row.flex_shrink_0()
+                        .child(content)
+                        .child(self.workshop_copy_button(
+                            &doc.thread_id,
+                            id,
+                            copy_id.to_owned(),
+                            text.to_owned(),
+                            cx,
+                        ))
                 },
             ));
             let running = s.progress.contains_key(&id);
@@ -1802,10 +1819,11 @@ impl PianoRoll {
                     });
             }
             if !candidate.tools.is_empty() {
-                use super::workshop_ui::{tool_counts, tool_details, tool_summary};
+                use super::workshop_ui::{tool_counts, tool_details};
+                use crate::workshop_tools::{failure_copy, failure_label, tool_summary};
                 let key = (doc.thread_id.clone(), id);
                 let opened = state.expanded_tools.contains(&key);
-                let (total, label) = tool_summary(candidate, t);
+                let (total, label) = tool_summary(candidate.tools.values(), t);
                 card = card.child(
                     super::disclosure_button(("song-tools-toggle", id as usize), label, opened)
                         .when(total.failed > 0, |d| d.text_color(rgb(palette().danger)))
@@ -1826,16 +1844,39 @@ impl PianoRoll {
                     card = card.child(
                         tool_details(
                             s,
-                            ui_language(),
                             candidate,
                             px(5.),
                             tool_counts(template, &total),
-                            |name, usage, elapsed| {
+                            |name, usage, elapsed, reason| {
                                 let time = super::workshop_ui::tool_elapsed(ui_language(), elapsed);
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .child(name.to_owned())
+                                    .min_w_0()
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .child(div().flex_1().min_w_0().child(name.to_owned()))
+                                            .children(
+                                                (usage.failed > 0)
+                                                    .then(|| {
+                                                        failure_copy(ui_language(), name, reason)
+                                                    })
+                                                    .flatten()
+                                                    .map(|value| {
+                                                        self.workshop_copy_button(
+                                                            &doc.thread_id,
+                                                            id,
+                                                            format!("song-copy-failure-{name}"),
+                                                            value,
+                                                            cx,
+                                                        )
+                                                    }),
+                                            ),
+                                    )
                                     .when_some(time, |row, label| {
                                         row.child(
                                             div().text_color(rgb(palette().muted)).child(label),
@@ -1846,6 +1887,12 @@ impl PianoRoll {
                                             .text_color(rgb(palette().muted))
                                             .child(tool_counts(template, usage)),
                                     )
+                                    .children((usage.failed > 0).then(|| {
+                                        div()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .child(failure_label(ui_language(), reason))
+                                    }))
                             },
                         )
                         .text_sm()

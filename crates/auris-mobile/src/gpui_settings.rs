@@ -1,0 +1,227 @@
+//! A project-independent settings entry shared by the chooser and editor.
+use super::{Panel, PianoRoll, button, palette, ui_language};
+use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
+use auris_i18n::Key;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Page {
+    General,
+    Agent,
+    Singing,
+}
+
+impl PianoRoll {
+    pub(crate) fn in_agent_settings(&self) -> bool {
+        self.settings_page == Some(Page::Agent)
+    }
+
+    pub(super) fn settings_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+        // SVG avoids missing gear glyphs on Android fonts.
+        let icon: &'static [u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2h4l.6 2.6 2.1.9 2.3-1.4 2.9 2.9-1.4 2.3.9 2.1L24 12v4l-2.6.6-.9 2.1 1.4 2.3-2.9 2.9-2.3-1.4-2.1.9L14 26h-4l-.6-2.6-2.1-.9L5 23.9 2.1 21l1.4-2.3-.9-2.1L0 16v-4l2.6-.6.9-2.1L2.1 7 5 4.1l2.3 1.4 2.1-.9Z" transform="translate(2 .33) scale(.8333)"/><circle cx="12" cy="12" r="3.5"/></svg>"#;
+        button("app-settings", "")
+            .size(px(44.))
+            .px_0()
+            .flex_none()
+            .justify_center()
+            .child(
+                crate::gpui::svg()
+                    .data(icon)
+                    .size(px(23.))
+                    .text_color(rgb(palette().text)),
+            )
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.settings_page = Some(Page::General);
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn leave_settings(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.settings_page = match page {
+            Page::General => None,
+            Page::Singing if self.singing_back() => Some(Page::Singing),
+            Page::Singing | Page::Agent => Some(Page::General),
+        };
+        cx.notify();
+    }
+
+    pub(super) fn render_settings(&self, page: Page, cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let header = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(px(12.))
+            .child(
+                button("settings-back", Key::WorkshopBack.get(lang))
+                    .min_h(px(44.))
+                    .flex_none()
+                    .on_click(cx.listener(move |view, _, _, cx| view.leave_settings(page, cx))),
+            )
+            .child(
+                div().flex_1().min_w_0().text_lg().child(
+                    match page {
+                        Page::General => Key::Settings,
+                        Page::Agent => Key::AgentPanel,
+                        Page::Singing => Key::TabSinging,
+                    }
+                    .get(lang),
+                ),
+            );
+        let frame = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(12.))
+            .child(header);
+        if page == Page::Agent {
+            return frame
+                .children(self.agent.status_text())
+                .child(self.agent_settings_rows(cx));
+        }
+        if page == Page::Singing {
+            return frame.child(
+                div()
+                    .id("settings-voices")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.singing_settings(cx)),
+            );
+        }
+        let current = crate::gpui_android::theme_choice();
+        let mut content = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .max_w(px(640.))
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(palette().muted))
+                    .child(Key::AppearanceHeading.get(lang)),
+            );
+        for (choice, key) in [
+            (0, Key::MobileThemeDark),
+            (1, Key::MobileThemeLight),
+            (2, Key::LanguageFollowSystem),
+        ] {
+            let colors = match choice {
+                0 => crate::glass_palette::GlassPalette::new(true),
+                1 => crate::glass_palette::GlassPalette::new(false),
+                _ => palette(),
+            };
+            content = content.child(
+                div()
+                    .id(("app-theme", choice as usize))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(12.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .min_h(px(48.))
+                    .bg(rgb(if current == choice {
+                        palette().selected
+                    } else {
+                        palette().surface
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_none()
+                            .size(px(32.))
+                            .rounded(px(8.))
+                            .bg(rgb(colors.background))
+                            .text_color(rgb(colors.text))
+                            .text_sm()
+                            .child("Aa"),
+                    )
+                    .child(div().flex_1().min_w_0().child(key.get(lang)))
+                    .when(current == choice, |row| row.child("✓"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if let Err(error) = crate::gpui_android::set_theme(choice) {
+                            view.message = Some(error.into());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        let link = |id: &'static str, key: Key| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(12.))
+                .bg(rgb(palette().surface))
+                .px(px(12.))
+                .py(px(8.))
+                .min_h(px(48.))
+                .child(div().flex_1().min_w_0().child(key.get(lang)))
+                .child("›")
+        };
+        content = content.child(div().h(px(1.)).my(px(8.)).bg(rgb(palette().border)));
+        if self.agent.can_switch_conversation() {
+            content = content.child(
+                link("settings-agent", Key::AgentPanel).on_click(cx.listener(|view, _, _, cx| {
+                    if view.agent.can_switch_conversation() {
+                        view.settings_page = Some(Page::Agent);
+                        cx.notify();
+                    }
+                })),
+            );
+        }
+        content = content.child(
+            link("settings-singing", Key::TabSinging).on_click(cx.listener(|v, _, _, cx| {
+                v.message = None;
+                v.refresh_connections();
+                v.settings_page = Some(Page::Singing);
+                cx.notify();
+            })),
+        );
+        if self.editor.is_ok() && !self.is_recording() && !self.workshop.open {
+            for (id, key, panel) in [
+                ("settings-audio", Key::TabAudio, Panel::Recording),
+                ("settings-midi", Key::TabMidi, Panel::Midi),
+            ] {
+                content =
+                    content.child(link(id, key).on_click(cx.listener(move |view, _, _, cx| {
+                        view.settings_page = None;
+                        if view.startup_open {
+                            view.resume_editor(cx);
+                        }
+                        if panel == Panel::Recording {
+                            view.show_recording(cx);
+                        } else {
+                            view.show_panel(panel, cx);
+                        }
+                    })));
+            }
+        }
+        content = content.child(link("settings-about", Key::CmdAbout).on_click(cx.listener(
+            |view, _, _, cx| {
+                view.settings_page = None;
+                view.show_about(cx);
+            },
+        )));
+        frame.child(
+            div()
+                .id("settings-list")
+                .flex()
+                .flex_col()
+                .items_center()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(content),
+        )
+    }
+}

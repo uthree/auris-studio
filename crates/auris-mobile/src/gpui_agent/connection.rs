@@ -64,6 +64,8 @@ pub(super) struct Connection {
     #[serde(default)]
     pub(super) auto_compact_percent: Option<u8>,
     #[serde(default)]
+    pub(super) ollama_settings: auris_session::settings::OllamaSettings,
+    #[serde(default)]
     pub(super) context_tokens: Option<u32>,
     #[serde(default)]
     pub(super) output_tokens: Option<u32>,
@@ -117,6 +119,7 @@ impl Default for Connection {
             max_tool_calls: None,
             max_tool_failures: None,
             auto_compact_percent: None,
+            ollama_settings: Default::default(),
             context_tokens: None,
             output_tokens: None,
             policy: Default::default(),
@@ -146,6 +149,11 @@ impl Connection {
             max_tool_calls: self.max_tool_calls,
             max_tool_failures: self.max_tool_failures,
             auto_compact_percent: self.auto_compact_percent,
+            ollama: if self.provider == Provider::Ollama {
+                self.ollama_settings.bounded()
+            } else {
+                Default::default()
+            },
             context_tokens: if self.provider == Provider::Ollama {
                 self.context_tokens
             } else {
@@ -591,6 +599,49 @@ mod tests {
         next.provider = Provider::Ollama;
         next.check_fast_mode_change(&saved);
         assert!(!next.fast_mode);
+    }
+
+    #[test]
+    fn ollama_controls_restore_legacy_defaults_and_only_reach_ollama() {
+        use crate::agent_limits::OllamaField;
+        let mut old = serde_json::to_value(Connection::default()).unwrap();
+        old.as_object_mut().unwrap().remove("ollama_settings");
+        let mut settings: Connection = serde_json::from_value(old).unwrap();
+        assert_eq!(settings.preferences().ollama, Default::default());
+        for (field, value) in OllamaField::ALL.into_iter().zip([-1, 10, 240, 2]) {
+            assert!(!field.id().is_empty());
+            assert!(!field.title().get(auris_i18n::Language::Japanese).is_empty());
+            let choices = field.choices(field.current(settings.ollama_settings), |key| {
+                key.get(auris_i18n::Language::Japanese).to_owned()
+            });
+            assert!(
+                choices
+                    .iter()
+                    .any(|(n, label)| *n == value && !label.is_empty())
+            );
+            field.apply(&mut settings.ollama_settings, value);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.json");
+        settings.persist(&path).unwrap();
+        let mut saved: Connection = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        for provider in [Provider::Relay, Provider::ChatGpt] {
+            saved.provider = provider;
+            assert_eq!(saved.preferences().ollama, Default::default());
+        }
+        saved.provider = Provider::Ollama;
+        let o = saved.preferences().ollama;
+        assert_eq!(
+            (
+                o.keep_alive,
+                o.idle_minutes,
+                o.candidate_minutes,
+                o.parallel
+            ),
+            (-1, 10, 240, 2)
+        );
+        saved.ollama_settings.parallel = 99;
+        assert_eq!(saved.preferences().ollama.parallel, 3);
     }
 
     #[test]

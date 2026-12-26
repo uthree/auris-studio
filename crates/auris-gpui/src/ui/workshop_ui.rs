@@ -348,49 +348,12 @@ pub(super) fn tool_counts(template: &str, usage: &auris_session::workshop::ToolU
         .replace("{interrupted}", &usage.interrupted.to_string())
 }
 
-pub(super) fn tool_summary<'a>(
-    candidate: &Candidate,
-    t: impl Fn(Key) -> &'a str,
-) -> (auris_session::workshop::ToolUsage, String) {
-    let mut total = auris_session::workshop::ToolUsage::default();
-    for usage in candidate.tools.values() {
-        total.total += usage.total;
-        total.succeeded += usage.succeeded;
-        total.failed += usage.failed;
-        total.interrupted += usage.interrupted;
-    }
-    let mut label = t(Key::AgentToolGroup).replace("{count}", &total.total.to_string());
-    for (count, key) in [
-        (total.running(), Key::AgentToolGroupRunning),
-        (total.failed, Key::AgentToolGroupFailed),
-    ] {
-        if count > 0 {
-            label.push_str(" · ");
-            label.push_str(&t(key).replace("{count}", &count.to_string()));
-        }
-    }
-
-    (total, label)
-}
-
-fn failure_label(language: auris_i18n::Language, reason: Option<&str>) -> String {
-    let detail = match reason.map(str::trim) {
-        None => Key::WorkshopCheckingFailure.get(language),
-        Some("") => Key::WorkshopMissingFailure.get(language),
-        Some(text) => {
-            auris_i18n::messages::agent_interruption(text).map_or(text, |key| key.get(language))
-        }
-    };
-    format!("{} · {detail}", Key::WorkshopLastFailure.get(language))
-}
-
 pub(super) fn tool_details<E: IntoElement>(
     snapshot: &Snapshot,
-    language: auris_i18n::Language,
     candidate: &Candidate,
     gap: gpui::Pixels,
     summary: impl IntoElement,
-    row: impl Fn(&str, &auris_session::workshop::ToolUsage, u64) -> E,
+    row: impl Fn(&str, &auris_session::workshop::ToolUsage, u64, Option<&str>) -> E,
 ) -> Div {
     let now = std::time::Instant::now();
     let live_timing = snapshot.live_timings.get(&candidate.id);
@@ -416,19 +379,7 @@ pub(super) fn tool_details<E: IntoElement>(
                 .get(&candidate.id)
                 .and_then(|tools| tools.get(name))
                 .map(AsRef::as_ref);
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .flex_shrink_0()
-                .gap(gap)
-                .child(row(name, usage, duration))
-                .children((usage.failed > 0).then(|| {
-                    div()
-                        .min_w_0()
-                        .text_sm()
-                        .child(failure_label(language, reason))
-                }))
+            row(name, usage, duration, reason)
         }))
 }
 
@@ -760,23 +711,6 @@ mod tests {
             "Song to draw from: Moon"
         );
     }
-    #[test]
-    fn failure_labels_distinguish_lookup_missing_and_localized_reasons() {
-        use auris_i18n::Language;
-        for lang in [Language::English, Language::Japanese] {
-            assert!(failure_label(lang, None).ends_with(Key::WorkshopCheckingFailure.get(lang)));
-            assert!(
-                failure_label(lang, Some("  ")).ends_with(Key::WorkshopMissingFailure.get(lang))
-            );
-            assert!(
-                failure_label(lang, Some("The agent disconnected"))
-                    .ends_with(Key::AgentWorkerDisconnected.get(lang))
-            );
-            let detail = "Invalid input\noperation.entry.key is required";
-            assert!(failure_label(lang, Some(detail)).ends_with(detail));
-        }
-    }
-
     #[test]
     fn workshop_follow_respects_reading_older_replies() {
         assert!(near_end(0., 0.));

@@ -255,3 +255,44 @@ loopback socket on the host. It needs no OpenAI account or Android device.
 ```powershell
 ./tools/mobile-probe/test-android-java.ps1
 ```
+
+## VOICEVOX in shared settings
+
+Open the gear on the project chooser or in the editor and choose Singing
+Synthesis. For an external Engine, enter a reachable URL (loopback refers to
+the Android device), check the connection, select singing styles and save.
+Tap a registered connection to edit it. Saving here does not change a track.
+Choose the registered voice on a singing track.
+
+For offline singing, prepare the [ARM64 CORE SDK](../tools/mobile-probe/voicevox-core.md).
+Pass `-VoicevoxCoreRoot <sdk>` to the GPUI build script or set
+`AURIS_VOICEVOX_CORE_ROOT` to the matching SDK directory in the build shell.
+The SDK supplies the two native libraries and notices. Without it only the
+external Engine path is usable for VOICEVOX.
+
+Under VOICEVOX CORE, download the official singing pack with the dictionary
+(about 154 MB on first use). The app fetches [s0.vvm 0.16.4](https://github.com/VOICEVOX/voicevox_vvm/releases/tag/0.16.4)
+and the [Open JTalk dictionary](https://github.com/r9y9/open_jtalk/releases/tag/v1.11.1)
+over HTTPS and checks the size and SHA-256 of both downloads before use.
+The editor and AI Workshop share the app's private Voices folder. Installing
+singing models registers their styles automatically. On startup, the app
+also registers previously installed models if the automatic entry is missing.
+Saving a separate connection is optional. Registration leaves existing track
+assignments and manual connections unchanged. Review the linked terms for
+each voice and include the required credits when using the audio.
+
+The Android workshop checks for a voice available to the agent before
+sending recognized vocal requests or resuming an unfinished singer without
+a voice. This checks the catalogue only. It does not test synthesis.
+
+To bring your own compatible models, download the dictionary separately
+or select an unpacked Open JTalk dictionary folder. Add up to 16 VVM files
+per selection. Alternatively, import a folder containing singing VVM files
+and an unpacked `open_jtalk_dic/` directory side by side. Include
+`character_info/<speaker UUID>/policy.md` when available. Only use trusted
+sources. Additions preserve the existing models and dictionary. Duplicate
+model filenames are rejected. Allow temporary space for a second copy of the library during validation. A combined set must load and support both
+singing roles before it becomes active. Removal works by file, so removing
+a pack affects all its singers across projects. Removing the last model
+also removes its dictionary. Saved takes and source files are unchanged.
+The APK and project exports do not carry these models.

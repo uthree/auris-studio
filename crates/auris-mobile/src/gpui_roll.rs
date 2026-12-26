@@ -56,6 +56,9 @@ use crate::{
 mod projects;
 
 #[cfg(target_os = "android")]
+#[path = "gpui_settings.rs"]
+mod settings;
+#[cfg(target_os = "android")]
 #[path = "gpui_startup.rs"]
 mod startup;
 
@@ -364,6 +367,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     project_browser: projects::ProjectBrowser,
     #[cfg(target_os = "android")]
+    settings_page: Option<settings::Page>,
+    #[cfg(target_os = "android")]
     pub(super) startup_open: bool,
     #[cfg(target_os = "android")]
     startup_from_editor: bool,
@@ -663,6 +668,7 @@ impl PianoRoll {
             GenerationTap::Failure(token) => self.workshop.take_failure_tap(token),
         };
         if workshop {
+            self.settings_page = None;
             if self.startup_open {
                 self.open_workshop(cx);
             } else if self.editor.is_ok() && self.agent.can_open_workshop() {
@@ -670,6 +676,7 @@ impl PianoRoll {
                 self.open_workshop(cx);
             }
         } else if !self.startup_open && self.editor.is_ok() && self.focus_notified_turn(tap) {
+            self.settings_page = None;
             self.show_panel(Panel::Agent, cx);
         }
     }
@@ -686,6 +693,7 @@ impl PianoRoll {
             return;
         }
         if self.focus_agent_approval() {
+            self.settings_page = None;
             self.show_panel(Panel::Agent, cx);
         }
     }
@@ -789,6 +797,8 @@ impl PianoRoll {
             retired_agent_images: Vec::new(),
             #[cfg(target_os = "android")]
             project_browser: projects::ProjectBrowser::default(),
+            #[cfg(target_os = "android")]
+            settings_page: None,
             #[cfg(target_os = "android")]
             startup_open: projects.is_some(),
             #[cfg(target_os = "android")]
@@ -1266,6 +1276,7 @@ impl Render for PianoRoll {
             return if let Some(progress) = self
                 .render_recovery_progress(cx)
                 .or_else(|| self.render_export_progress(cx))
+                .or_else(|| self.core_progress(cx))
             {
                 panel.items_center().justify_center().child(progress)
             } else {
@@ -1376,6 +1387,10 @@ impl Render for PianoRoll {
                 .truncate()
                 .child(message)
         }));
+        #[cfg(target_os = "android")]
+        if let Some(page) = self.settings_page {
+            return panel.child(self.render_settings(page, cx));
+        }
         #[cfg(target_os = "android")]
         if self.startup_open && self.workshop.open {
             return panel.child(self.render_workshop(layout, cx));
@@ -1574,7 +1589,9 @@ impl Render for PianoRoll {
         let projects = div()
             .flex()
             .when(!compact, |row| {
-                row.flex_wrap().children(self.editor_start_button(cx))
+                row.flex_wrap()
+                    .child(self.settings_button(cx))
+                    .children(self.editor_start_button(auris_i18n::Key::BackToStart, cx))
             })
             .items_center()
             .gap(px(8.))
@@ -1599,22 +1616,31 @@ impl Render for PianoRoll {
         let panel = if compact {
             let strip = div().flex().items_center().gap(px(10.));
             #[cfg(target_os = "android")]
-            let strip = strip.children(self.editor_start_button(cx));
+            let strip = strip.gap(px(4.)).children(
+                self.editor_start_button(auris_i18n::Key::MobileHome, cx)
+                    .map(|b| b.px(px(6.))),
+            );
             let strip = strip
                 .child(toolbar.flex_none())
                 .child(tabs.flex_nowrap().flex_none().pb(px(0.)));
             #[cfg(target_os = "android")]
             let strip = strip.child(projects.flex_none().w(px(300.)).pb(px(0.)));
+            let navigation = div().flex().items_center().flex_none().gap(px(4.));
+            #[cfg(target_os = "android")]
+            let navigation = navigation.child(self.settings_button(cx));
             panel
                 .child(
-                    div()
-                        .id("compact-navigation")
-                        .flex()
-                        .flex_none()
-                        .h(px(46.))
-                        .min_h(crate::gpui::rems(1.9))
-                        .overflow_x_scroll()
-                        .child(strip.flex_none()),
+                    navigation.child(
+                        div()
+                            .id("compact-navigation")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(46.))
+                            .min_h(crate::gpui::rems(1.9))
+                            .overflow_x_scroll()
+                            .child(strip.flex_none()),
+                    ),
                 )
                 .children(self.transport_open.then(|| {
                     div()

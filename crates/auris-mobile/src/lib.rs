@@ -59,6 +59,8 @@ mod workspace_files;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod workshop_files;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod workshop_tools;
 
 #[cfg(target_os = "android")]
 mod android;

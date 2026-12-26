@@ -2071,21 +2071,8 @@ impl PianoRoll {
                 );
                 super::roll_drum::empty_rows(message.get(lang), actions).flex_1()
             } else {
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .max_h(px(if custom.is_some() {
-                        60. * row_count as f32
-                    } else if drum && lane_zoom.0 {
-                        60. * row_count as f32
-                    } else if !drum && pitch_page != PitchPage::Full {
-                        360.
-                    } else {
-                        30. * row_count as f32
-                    }))
-                    .child(keyboard)
-                    .child(grid)
+                // Zoom changes the visible rows, never the height of the playing surface.
+                div().flex().flex_1().min_h_0().child(keyboard).child(grid)
             })
             .children(curve);
         // A submenu must not inherit the offset of the scrolled tool list.

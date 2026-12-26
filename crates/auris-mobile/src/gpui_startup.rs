@@ -31,13 +31,17 @@ fn entry(
 }
 
 impl PianoRoll {
-    pub(super) fn editor_start_button(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn editor_start_button(
+        &self,
+        label: Key,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
         (self.projects.is_some()
             && !self.is_recording()
             && !self.workshop.open
             && self.document_transfer.is_none())
         .then(|| {
-            button("editor-start", Key::BackToStart.get(ui_language()))
+            button("editor-start", label.get(ui_language()))
                 .flex_none()
                 .on_click(cx.listener(|view, _, _, cx| view.show_editor_start(cx)))
         })
@@ -125,7 +129,20 @@ impl PianoRoll {
                         .flex_none()
                         .gap(px(12.))
                         .p(px(8.))
-                        .child(div().text_xl().child(Key::ChooseProject.get(lang)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_base()
+                                        .child(Key::ChooseProject.get(lang)),
+                                )
+                                .child(self.settings_button(cx)),
+                        )
                         .child(div().text_sm().child(Key::ChooseStartHelp.get(lang)))
                         .child(
                             entry(

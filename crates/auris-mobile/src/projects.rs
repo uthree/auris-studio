@@ -17,6 +17,41 @@ pub(crate) fn all_voice_terms_checked(checks: &[bool], entries: usize) -> bool {
     entries != 0 && checks.len() == entries && checks.iter().all(|checked| *checked)
 }
 
+/// Optional files in either a folder or a ZIP export. None are included by default.
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[derive(Default)]
+pub(crate) struct CopyOptions {
+    pub(crate) workspace: bool,
+    pub(crate) connections: bool,
+    pub(crate) models: bool,
+}
+
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+impl CopyOptions {
+    pub(crate) fn write(
+        self,
+        job: auris_session::SaveJob,
+    ) -> Result<Option<auris_session::SaveReport>> {
+        // Exclude even a workspace that was empty when the review opened.
+        let job = if self.workspace {
+            job
+        } else {
+            job.without_workspace()
+        };
+        let job = if self.connections {
+            job
+        } else {
+            job.without_voice_connections()
+        };
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        Ok(if self.models {
+            job.write_copy(&cancelled)
+        } else {
+            job.write_copy_without_voice_banks(&cancelled)
+        }?)
+    }
+}
+
 const LEGACY: &str = "Sketch";
 const PROJECTS: &str = "Projects";
 const TRASH: &str = "DeletedProjects";
@@ -200,6 +235,10 @@ impl ProjectLibrary {
         self.options.japanese_dictionary = folder;
     }
 
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) fn core_directory(&self) -> PathBuf {
+        self.root.join("VoicevoxCore")
+    }
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn voices_directory(&self) -> PathBuf {
         self.root.join("Voices")
@@ -733,6 +772,41 @@ fn project_name(name: &str) -> Result<&str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reviewed_project_copy_only_includes_workspace_on_request() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        let mut editor = library.create("Song").unwrap();
+        let workspace = editor.session().workspace_folder();
+        let output = tempfile::tempdir().unwrap();
+        let snapshot = editor.prepare_project_copy(output.path()).unwrap();
+        assert!(!snapshot.has_workspace_entries());
+        fs::create_dir_all(&workspace).unwrap();
+        fs::write(workspace.join("notes.txt"), "private").unwrap();
+        let read_note = |saved: auris_session::SaveReport| {
+            saved
+                .document
+                .parent()
+                .unwrap()
+                .join(workspace.file_name().unwrap())
+                .join("notes.txt")
+        };
+        let omitted = CopyOptions::default().write(snapshot).unwrap().unwrap();
+        assert!(!read_note(omitted).exists());
+        let second = tempfile::tempdir().unwrap();
+        let snapshot = editor.prepare_project_copy(second.path()).unwrap();
+        assert!(snapshot.has_workspace_entries());
+        let included = CopyOptions {
+            workspace: true,
+            ..Default::default()
+        }
+        .write(snapshot)
+        .unwrap()
+        .unwrap();
+        assert_eq!(fs::read_to_string(read_note(included)).unwrap(), "private");
+        assert!(workspace.join("notes.txt").is_file());
+    }
+
     #[test]
     fn voice_terms_require_every_entry_in_the_copy() {
         use super::all_voice_terms_checked as ready;

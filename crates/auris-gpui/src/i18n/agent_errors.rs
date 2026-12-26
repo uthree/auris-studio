@@ -4,6 +4,9 @@ use auris_i18n::{Key, Language, messages};
 // Older conversations may include a parser diagnostic after the prefix.
 fn plan_error(error: &str) -> Option<Key> {
     Some(match error {
+        "No automatic singing voice is available for this workshop" => {
+            Key::WorkshopVoiceUnavailable
+        }
         "Empty director response" => Key::WorkshopPlanEmpty,
         "Incomplete director response" => Key::WorkshopPlanIncomplete,
         "Invalid director fields" => Key::WorkshopPlanFields,

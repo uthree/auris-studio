@@ -952,7 +952,7 @@ pub(super) enum BackTarget {
 }
 
 impl AgentPanel {
-    fn status_text(&self) -> Option<String> {
+    pub(crate) fn status_text(&self) -> Option<String> {
         self.status
             .as_deref()
             .map(|text| crate::agent_errors::agent_error_text(text, ui_language(), false))
@@ -1171,7 +1171,7 @@ impl AgentPanel {
             && self.history.active.is_some()
     }
 
-    fn can_switch_conversation(&self) -> bool {
+    pub(crate) fn can_switch_conversation(&self) -> bool {
         !self.busy && self.can_manage_queue()
     }
 
@@ -1493,7 +1493,8 @@ impl AgentPanel {
             || self.settings.system_prompt != settings.system_prompt
             || self.settings.max_tool_calls != settings.max_tool_calls
             || self.settings.max_tool_failures != settings.max_tool_failures
-            || self.settings.auto_compact_percent != settings.auto_compact_percent;
+            || self.settings.auto_compact_percent != settings.auto_compact_percent
+            || self.settings.ollama_settings != settings.ollama_settings;
         let effort_changed = self.settings.provider == settings.provider
             && self.settings.profile().server == settings.profile().server
             && self.settings.profile().model == settings.profile().model
@@ -1565,6 +1566,13 @@ impl AgentPanel {
             .collect::<Vec<_>>();
         prompts.reverse();
         bounded(&prompts.join("\n\nUser request:\n"), 6000)
+    }
+
+    pub(super) fn workshop_settings(&self) -> auris_session::Settings {
+        auris_session::Settings {
+            voice_paths: self.voice_shelf.iter().cloned().collect(),
+            ..Default::default()
+        }
     }
 
     pub(super) fn workshop_store(&self) -> Result<auris_session::workshop::Store, String> {
@@ -3043,6 +3051,330 @@ impl PianoRoll {
             .map(|picker| self.model_picker(picker, cx).into_any_element())
     }
 
+    fn agent_mode_buttons(&self, cx: &Context<Self>) -> crate::gpui::Div {
+        let settings = &self.agent.settings;
+
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .children(
+                agent_approval::MODES
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, mode)| {
+                        button(
+                            ("agent-mode-option", index),
+                            agent_approval::mode_key(mode).get(ui_language()),
+                        )
+                        .min_h(px(44.))
+                        .when(mode == settings.policy.mode, |b| {
+                            b.bg(rgb(palette().selected))
+                        })
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if !view.agent.busy && view.agent.can_manage_queue() {
+                                let mut settings = view.agent.settings.clone();
+                                settings.policy.mode = mode;
+                                view.agent.status = view.agent.save_connection(settings).err();
+                                view.agent.choosing_mode = false;
+                                cx.notify();
+                            }
+                        }))
+                    }),
+            )
+    }
+
+    pub(crate) fn agent_settings_rows(
+        &self,
+        cx: &Context<Self>,
+    ) -> crate::gpui::Stateful<crate::gpui::Div> {
+        let settings = &self.agent.settings;
+        let mut rows = div()
+            .id("agent-rules")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(6.))
+            .child(
+                div()
+                    .text_sm()
+                    .child(Key::MobileAgentToolMode.get(ui_language())),
+            )
+            .child(self.agent_mode_buttons(cx))
+            .child(
+                div()
+                    .text_sm()
+                    .child(Key::MobileAgentRulesHelp.get(ui_language())),
+            );
+        if settings.provider == Provider::Ollama {
+            use crate::agent_limits::{CONTEXT, OUTPUT, select_context, select_output};
+            for (field, current, choices) in [
+                (
+                    Key::AgentContextTokens,
+                    settings.context_tokens.unwrap_or(32768),
+                    CONTEXT.as_slice(),
+                ),
+                (
+                    Key::AgentOutputTokens,
+                    settings.output_tokens.unwrap_or(4096),
+                    OUTPUT.as_slice(),
+                ),
+            ] {
+                let context = field == Key::AgentContextTokens;
+                let id = if context {
+                    "agent-context-limit"
+                } else {
+                    "agent-output-limit"
+                };
+                rows = rows
+                    .child(div().text_sm().child(field.get(ui_language())))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .flex_shrink_0()
+                            .gap(px(4.))
+                            .children(choices.iter().copied().enumerate().map(|(index, value)| {
+                                button((id, index), format!("{}K", value / 1024))
+                                    .min_h(px(44.))
+                                    .when(value == current, |button| {
+                                        button.bg(rgb(palette().selected))
+                                    })
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if !view.agent.can_switch_conversation()
+                                            || view.agent.settings.provider != Provider::Ollama
+                                        {
+                                            return;
+                                        }
+                                        let mut next = view.agent.settings.clone();
+                                        (next.context_tokens, next.output_tokens) = if context {
+                                            select_context(value, next.output_tokens)
+                                        } else {
+                                            select_output(value, next.context_tokens)
+                                        };
+                                        view.agent.status = view.agent.save_connection(next).err();
+                                        cx.notify();
+                                    }))
+                            })),
+                    );
+            }
+            rows = rows.child(
+                div()
+                    .text_sm()
+                    .child(Key::AgentOutputTokensHelp.get(ui_language())),
+            );
+            for field in crate::agent_limits::OllamaField::ALL {
+                let current = field.current(settings.ollama_settings);
+                let choices = field.choices(current, |key| key.get(ui_language()).to_owned());
+                rows = rows
+                    .child(div().text_sm().child(field.title().get(ui_language())))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .flex_shrink_0()
+                            .gap(px(4.))
+                            .children(choices.into_iter().enumerate().map(
+                                |(index, (value, label))| {
+                                    button((field.id(), index), label)
+                                        .min_h(px(44.))
+                                        .when(current == value, |b| b.bg(rgb(palette().selected)))
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if !view.agent.can_switch_conversation()
+                                                || view.agent.settings.provider != Provider::Ollama
+                                            {
+                                                return;
+                                            }
+                                            let mut next = view.agent.settings.clone();
+                                            field.apply(&mut next.ollama_settings, value);
+                                            view.agent.status =
+                                                view.agent.save_connection(next).err();
+                                            cx.notify();
+                                        }))
+                                },
+                            )),
+                    );
+            }
+        }
+        rows = rows
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(
+                        button(
+                            "agent-system-prompt",
+                            Key::AgentSystemPrompt.get(ui_language()),
+                        )
+                        .min_h(px(44.))
+                        .on_click(
+                            cx.listener(|view, _, _, cx| view.agent_input(Input::SystemPrompt, cx)),
+                        ),
+                    )
+                    .when(!settings.system_prompt.is_empty(), |row| {
+                        row.child(
+                            button(
+                                "agent-system-prompt-reset",
+                                Key::AgentPromptReset.get(ui_language()),
+                            )
+                            .min_h(px(44.))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if view.agent.can_switch_conversation() {
+                                    let mut settings = view.agent.settings.clone();
+                                    settings.system_prompt.clear();
+                                    view.agent.status = view.agent.save_connection(settings).err();
+                                    cx.notify();
+                                }
+                            })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .flex_shrink_0()
+                    .child(Key::AgentSystemPromptHelp.get(ui_language())),
+            );
+        let prefs = settings.preferences();
+        for (field, help, id, current) in [
+            (
+                Key::AgentToolCallLimit,
+                Key::AgentToolCallLimitHelp,
+                "agent-tool-call-limit",
+                prefs.tool_call_limit(),
+            ),
+            (
+                Key::AgentToolFailureLimit,
+                Key::AgentToolFailureLimitHelp,
+                "agent-tool-failure-limit",
+                prefs.tool_failure_limit(),
+            ),
+        ] {
+            let expanded = self.agent.expanded_tool_limit == Some(field);
+            rows = rows.child(
+                crate::gpui_roll::disclosure_button(
+                    id,
+                    format!("{} · {current}", field.get(ui_language())),
+                    expanded,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.agent.expanded_tool_limit = (!expanded).then_some(field);
+                    cx.notify();
+                })),
+            );
+            if expanded {
+                let calls = field == Key::AgentToolCallLimit;
+                let values = if calls {
+                    crate::agent_limits::tool_calls(current)
+                } else {
+                    crate::agent_limits::tool_failures().collect()
+                };
+                rows = rows
+                    .child(
+                        div()
+                            .text_sm()
+                            .flex_shrink_0()
+                            .child(help.get(ui_language())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .flex_shrink_0()
+                            .gap(px(4.))
+                            .children(values.into_iter().map(|value| {
+                                button((id, value), value.to_string())
+                                    .min_h(px(44.))
+                                    .min_w(px(44.))
+                                    .when(current == value, |row| row.bg(rgb(palette().selected)))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if !view.agent.can_switch_conversation() {
+                                            return;
+                                        }
+                                        let mut next = view.agent.settings.clone();
+                                        if calls {
+                                            next.max_tool_calls = Some(value as u32);
+                                        } else {
+                                            next.max_tool_failures = Some(value as u8);
+                                        }
+                                        view.agent.status = view.agent.save_connection(next).err();
+                                        if view.agent.status.is_none() {
+                                            view.agent.expanded_tool_limit = None;
+                                        }
+                                        cx.notify();
+                                    }))
+                            })),
+                    );
+            }
+        }
+        let configured = self.agent.configured_rules_only;
+        let (toggle, rules) = agent_approval::rule_list(
+            &settings.policy,
+            agent_modes::visible_rule,
+            Some(agent_modes::AUDIO_EXPORT),
+            configured,
+        );
+        rows = rows.child(
+            button("agent-rule-filter", toggle.get(ui_language()))
+                .flex_shrink_0()
+                .min_h(px(44.))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.agent.configured_rules_only = !configured;
+                    cx.notify();
+                })),
+        );
+        if rules.is_empty() {
+            rows = rows.child(Key::AgentRulesEmpty.get(ui_language()));
+        }
+        for (index, rule) in rules {
+            let operation = rule.operation;
+            let next = rule.next;
+            let color = if rule.deny {
+                palette().danger_soft()
+            } else if rule.allow {
+                palette().selected
+            } else {
+                palette().surface
+            };
+            rows = rows.child(
+                agent_approval::rule_row(
+                    operation
+                        .strip_prefix("edit_project.")
+                        .filter(|s| *s != "*")
+                        .unwrap_or(operation),
+                )
+                .flex_shrink_0()
+                .text_sm()
+                .child(
+                    button(("agent-rule", index), rule.state.get(ui_language()))
+                        .bg(rgb(color))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if !view.agent.busy
+                                && view.agent.can_manage_queue()
+                                && (view.agent.showing_rules || view.in_agent_settings())
+                            {
+                                let mut settings = view.agent.settings.clone();
+                                view.agent.status = settings
+                                    .policy
+                                    .set_rule(operation, next)
+                                    .and_then(|_| view.agent.save_connection(settings))
+                                    .err();
+                                cx.notify();
+                            }
+                        })),
+                ),
+            );
+        }
+
+        rows
+    }
+
     pub(super) fn render_agent(
         &self,
         layout: crate::gpui_roll::ConversationLayout,
@@ -3116,301 +3448,8 @@ impl PianoRoll {
                         })),
                 );
         }
-        let mode_buttons = || {
-            div()
-                .flex()
-                .flex_wrap()
-                .flex_shrink_0()
-                .gap(px(6.))
-                .children(
-                    agent_approval::MODES
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, mode)| {
-                            button(
-                                ("agent-mode-option", index),
-                                agent_approval::mode_key(mode).get(ui_language()),
-                            )
-                            .min_h(px(44.))
-                            .when(mode == settings.policy.mode, |b| {
-                                b.bg(rgb(palette().selected))
-                            })
-                            .on_click(cx.listener(
-                                move |view, _, _, cx| {
-                                    if !view.agent.busy && view.agent.can_manage_queue() {
-                                        let mut settings = view.agent.settings.clone();
-                                        settings.policy.mode = mode;
-                                        view.agent.status =
-                                            view.agent.save_connection(settings).err();
-                                        view.agent.choosing_mode = false;
-                                        cx.notify();
-                                    }
-                                },
-                            ))
-                        }),
-                )
-        };
         if self.agent.showing_rules && !self.agent.busy {
-            let mut rows = div()
-                .id("agent-rules")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_sm()
-                        .child(Key::MobileAgentToolMode.get(ui_language())),
-                )
-                .child(mode_buttons())
-                .child(
-                    div()
-                        .text_sm()
-                        .child(Key::MobileAgentRulesHelp.get(ui_language())),
-                );
-            if settings.provider == Provider::Ollama {
-                use crate::agent_limits::{CONTEXT, OUTPUT, select_context, select_output};
-                for (field, current, choices) in [
-                    (
-                        Key::AgentContextTokens,
-                        settings.context_tokens.unwrap_or(32768),
-                        CONTEXT.as_slice(),
-                    ),
-                    (
-                        Key::AgentOutputTokens,
-                        settings.output_tokens.unwrap_or(4096),
-                        OUTPUT.as_slice(),
-                    ),
-                ] {
-                    let context = field == Key::AgentContextTokens;
-                    let id = if context {
-                        "agent-context-limit"
-                    } else {
-                        "agent-output-limit"
-                    };
-                    rows = rows
-                        .child(div().text_sm().child(field.get(ui_language())))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .flex_shrink_0()
-                                .gap(px(4.))
-                                .children(choices.iter().copied().enumerate().map(
-                                    |(index, value)| {
-                                        button((id, index), format!("{}K", value / 1024))
-                                            .min_h(px(44.))
-                                            .when(value == current, |button| {
-                                                button.bg(rgb(palette().selected))
-                                            })
-                                            .on_click(cx.listener(move |view, _, _, cx| {
-                                                if !view.agent.can_switch_conversation()
-                                                    || view.agent.settings.provider
-                                                        != Provider::Ollama
-                                                {
-                                                    return;
-                                                }
-                                                let mut next = view.agent.settings.clone();
-                                                (next.context_tokens, next.output_tokens) =
-                                                    if context {
-                                                        select_context(value, next.output_tokens)
-                                                    } else {
-                                                        select_output(value, next.context_tokens)
-                                                    };
-                                                view.agent.status =
-                                                    view.agent.save_connection(next).err();
-                                                cx.notify();
-                                            }))
-                                    },
-                                )),
-                        );
-                }
-                rows = rows.child(
-                    div()
-                        .text_sm()
-                        .child(Key::AgentOutputTokensHelp.get(ui_language())),
-                );
-            }
-            rows = rows
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .flex_shrink_0()
-                        .gap(px(6.))
-                        .child(
-                            button(
-                                "agent-system-prompt",
-                                Key::AgentSystemPrompt.get(ui_language()),
-                            )
-                            .min_h(px(44.))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.agent_input(Input::SystemPrompt, cx)
-                            })),
-                        )
-                        .when(!settings.system_prompt.is_empty(), |row| {
-                            row.child(
-                                button(
-                                    "agent-system-prompt-reset",
-                                    Key::AgentPromptReset.get(ui_language()),
-                                )
-                                .min_h(px(44.))
-                                .on_click(cx.listener(
-                                    |view, _, _, cx| {
-                                        if view.agent.can_switch_conversation() {
-                                            let mut settings = view.agent.settings.clone();
-                                            settings.system_prompt.clear();
-                                            view.agent.status =
-                                                view.agent.save_connection(settings).err();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .flex_shrink_0()
-                        .child(Key::AgentSystemPromptHelp.get(ui_language())),
-                );
-            let prefs = settings.preferences();
-            for (field, help, id, current) in [
-                (
-                    Key::AgentToolCallLimit,
-                    Key::AgentToolCallLimitHelp,
-                    "agent-tool-call-limit",
-                    prefs.tool_call_limit(),
-                ),
-                (
-                    Key::AgentToolFailureLimit,
-                    Key::AgentToolFailureLimitHelp,
-                    "agent-tool-failure-limit",
-                    prefs.tool_failure_limit(),
-                ),
-            ] {
-                let expanded = self.agent.expanded_tool_limit == Some(field);
-                rows = rows.child(
-                    crate::gpui_roll::disclosure_button(
-                        id,
-                        format!("{} · {current}", field.get(ui_language())),
-                        expanded,
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.agent.expanded_tool_limit = (!expanded).then_some(field);
-                        cx.notify();
-                    })),
-                );
-                if expanded {
-                    let calls = field == Key::AgentToolCallLimit;
-                    let values = if calls {
-                        crate::agent_limits::tool_calls(current)
-                    } else {
-                        crate::agent_limits::tool_failures().collect()
-                    };
-                    rows = rows
-                        .child(
-                            div()
-                                .text_sm()
-                                .flex_shrink_0()
-                                .child(help.get(ui_language())),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .flex_shrink_0()
-                                .gap(px(4.))
-                                .children(values.into_iter().map(|value| {
-                                    button((id, value), value.to_string())
-                                        .min_h(px(44.))
-                                        .min_w(px(44.))
-                                        .when(current == value, |row| {
-                                            row.bg(rgb(palette().selected))
-                                        })
-                                        .on_click(cx.listener(move |view, _, _, cx| {
-                                            if !view.agent.can_switch_conversation() {
-                                                return;
-                                            }
-                                            let mut next = view.agent.settings.clone();
-                                            if calls {
-                                                next.max_tool_calls = Some(value as u32);
-                                            } else {
-                                                next.max_tool_failures = Some(value as u8);
-                                            }
-                                            view.agent.status =
-                                                view.agent.save_connection(next).err();
-                                            if view.agent.status.is_none() {
-                                                view.agent.expanded_tool_limit = None;
-                                            }
-                                            cx.notify();
-                                        }))
-                                })),
-                        );
-                }
-            }
-            let configured = self.agent.configured_rules_only;
-            let (toggle, rules) = agent_approval::rule_list(
-                &settings.policy,
-                agent_modes::visible_rule,
-                Some(agent_modes::AUDIO_EXPORT),
-                configured,
-            );
-            rows = rows.child(
-                button("agent-rule-filter", toggle.get(ui_language()))
-                    .flex_shrink_0()
-                    .min_h(px(44.))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.agent.configured_rules_only = !configured;
-                        cx.notify();
-                    })),
-            );
-            if rules.is_empty() {
-                rows = rows.child(Key::AgentRulesEmpty.get(ui_language()));
-            }
-            for (index, rule) in rules {
-                let operation = rule.operation;
-                let next = rule.next;
-                let color = if rule.deny {
-                    palette().danger_soft()
-                } else if rule.allow {
-                    palette().selected
-                } else {
-                    palette().surface
-                };
-                rows = rows.child(
-                    agent_approval::rule_row(
-                        operation
-                            .strip_prefix("edit_project.")
-                            .filter(|s| *s != "*")
-                            .unwrap_or(operation),
-                    )
-                    .flex_shrink_0()
-                    .text_sm()
-                    .child(
-                        button(("agent-rule", index), rule.state.get(ui_language()))
-                            .bg(rgb(color))
-                            .min_h(px(44.))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if !view.agent.busy
-                                    && view.agent.can_manage_queue()
-                                    && view.agent.showing_rules
-                                {
-                                    let mut settings = view.agent.settings.clone();
-                                    view.agent.status = settings
-                                        .policy
-                                        .set_rule(operation, next)
-                                        .and_then(|_| view.agent.save_connection(settings))
-                                        .err();
-                                    cx.notify();
-                                }
-                            })),
-                    ),
-                );
-            }
+            let rows = self.agent_settings_rows(cx);
             let (label, next) =
                 agent_approval::compact_threshold(settings.auto_compact_percent, ui_language());
             return frame
@@ -3666,7 +3705,9 @@ impl PianoRoll {
                     },
                 )
             }))
-            .children((self.agent.choosing_mode && !self.agent.busy).then(|| mode_buttons()))
+            .children(
+                (self.agent.choosing_mode && !self.agent.busy).then(|| self.agent_mode_buttons(cx)),
+            )
             .children(self.agent.choosing_provider.then(|| {
                 div().flex().flex_wrap().gap(px(6.)).children(
                     [Provider::Ollama, Provider::ChatGpt, Provider::Relay]

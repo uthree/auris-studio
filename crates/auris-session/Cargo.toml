@@ -40,6 +40,7 @@ schemars = "1"
 serde_yaml_ng.workspace = true
 sha2.workspace = true
 hex.workspace = true
+flate2 = "1"
 html5ever = "0.27"
 same-file = "1"
 tempfile.workspace = true

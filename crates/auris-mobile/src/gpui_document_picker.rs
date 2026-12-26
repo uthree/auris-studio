@@ -86,6 +86,18 @@ pub(super) fn pick_import(
     )
 }
 
+pub(super) fn pick_models(directory: &Path) -> Result<mpsc::Receiver<PickResult>, String> {
+    request(
+        directory,
+        Selection::Import {
+            extensions: &["vvm"],
+            limit: 1024 * 1024 * 1024,
+            max_files: 16,
+            large_files: None,
+        },
+    )
+}
+
 pub(super) fn pick_samples(
     directory: &Path,
     extensions: &[&str],

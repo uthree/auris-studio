@@ -1,5 +1,6 @@
 //! ChatGPT plan inference over the public Responses API.
 
+mod diagnostics;
 use super::*;
 use rig::completion::PromptError;
 use rig_core::driver::Model;
@@ -146,10 +147,29 @@ impl http::HttpClientExt for PlanTransport {
             req.headers_mut()
                 .insert(reqwest::header::CONNECTION, "close".parse().unwrap());
         }
+        // Keep each concurrent request's counters with that request, never on the wire.
+        let shape = req.extensions_mut().remove::<diagnostics::Shape>();
+        #[cfg(test)]
+        assert!(shape.is_some(), "Rig dropped local diagnostic counters");
         let response = self
             .0
             .send_streaming(req)
             .await
+            .inspect_err(|error| {
+                if let Some(status) = error.non_success_status()
+                    && matches!(status.as_u16(), 400 | 422)
+                {
+                    if let Some(shape) = &shape {
+                        shape.report(status.as_u16());
+                    }
+                    if let Some(text) = error.non_success_body()
+                        && text.len() <= 65536
+                        && let Ok(body) = serde_json::from_str::<Value>(text)
+                    {
+                        diagnostics::report(&body);
+                    }
+                }
+            })
             .map_err(classify_transport)?;
         let mut response = response.map(|body| {
             Box::pin(body.map(|item| item.map_err(classify_transport))) as http::BoxedStream
@@ -268,6 +288,8 @@ impl Wire for PlanResponses {
         let mut body = serde_json::from_slice(bytes)?;
         shape_request(&mut body)?;
         *bytes = serde_json::to_vec(&body)?;
+        let shape = diagnostics::Shape::new(&body, bytes.len());
+        encoded.request.extensions_mut().insert(shape);
         Ok(encoded)
     }
 
@@ -356,6 +378,11 @@ impl<'id> Decoder<'id, Completion> for PlanDecoder {
         // Rig also supports gateway-style unary bodies and incomplete responses. For
         // ChatGPT, only a real completed event can commit a turn or dispatch its tools.
         match &event {
+            ResponsesEvent::Frame { kind, frame, .. }
+                if matches!(kind.as_str(), "response.failed" | "error") =>
+            {
+                diagnostics::report(frame);
+            }
             ResponsesEvent::Whole(_) => return Err(ProviderError::Truncated),
             ResponsesEvent::Frame { kind, .. } if kind == "response.incomplete" => {
                 return Err(ProviderError::Response(INCOMPLETE.into()));

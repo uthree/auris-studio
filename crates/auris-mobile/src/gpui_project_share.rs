@@ -12,9 +12,36 @@ use auris_i18n::Key;
 
 use super::audio_export_ui::CreditDraft;
 
+pub(super) enum ProjectDestination {
+    Folder,
+    SaveZip,
+    ShareZip,
+}
+
+/// Both destinations write the exact snapshot whose terms the user reviewed.
+pub(super) struct ReviewedCopy {
+    job: auris_session::SaveJob,
+    options: crate::projects::CopyOptions,
+}
+
+impl ReviewedCopy {
+    pub(super) fn write(self) -> std::result::Result<(std::path::PathBuf, usize), String> {
+        let saved = self
+            .options
+            .write(self.job)
+            .map_err(|error| error.to_string())?
+            .ok_or(Key::MobileProjectExportCancelled.get(ui_language()))?;
+        let folder = saved
+            .document
+            .parent()
+            .ok_or(Key::MobileNoProjectFolder.get(ui_language()))?;
+        Ok((folder.to_owned(), saved.uncollected.len()))
+    }
+}
+
 pub(super) struct ArchiveReview {
     credits: Option<CreditDraft>,
-    share: bool,
+    destination: ProjectDestination,
     name: String,
     copy_dir: tempfile::TempDir,
     job: auris_session::SaveJob,
@@ -162,7 +189,11 @@ impl PianoRoll {
         Ok(())
     }
 
-    pub(super) fn export_project_archive(&mut self, share: bool, cx: &mut Context<Self>) {
+    pub(super) fn review_project_copy(
+        &mut self,
+        destination: ProjectDestination,
+        cx: &mut Context<Self>,
+    ) {
         self.report_project_operation(cx, |view, cx| {
             let editor = view
                 .editor
@@ -175,7 +206,7 @@ impl PianoRoll {
             view.audio_export.credit_status = None;
             let review = ArchiveReview {
                 credits,
-                share,
+                destination,
                 name,
                 copy_dir,
                 checked_terms: vec![false; job.voice_bank_entries().len()],
@@ -310,8 +341,16 @@ impl PianoRoll {
         if banks.is_empty() {
             return div().flex().flex_col().flex_1().min_h_0().child(
                 body.child(
-                    action("zip-continue", Key::MobileZipContinue)
-                        .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
+                    action(
+                        "zip-continue",
+                        match review.destination {
+                            ProjectDestination::Folder => Key::MobileExportFolder,
+                            ProjectDestination::SaveZip | ProjectDestination::ShareZip => {
+                                Key::MobileZipContinue
+                            }
+                        },
+                    )
+                    .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
                 ),
             );
         }
@@ -447,7 +486,7 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) -> Result<()> {
         let ArchiveReview {
-            share,
+            destination,
             name,
             copy_dir,
             job,
@@ -455,42 +494,29 @@ impl PianoRoll {
             include_workspace,
             ..
         } = review;
-        // Apply the exclusion even if the workspace was empty at review time.
-        let job = if include_workspace {
-            job
-        } else {
-            job.without_workspace()
-        };
-        let job = if connections {
-            job
-        } else {
-            job.without_voice_connections()
-        };
-        self.start_file_export(
-            name,
-            ZIP,
-            share,
-            move |output| {
-                let _copy_dir = copy_dir;
-                let cancelled = AtomicBool::new(false);
-                let saved = if include {
-                    job.write_copy(&cancelled)
-                } else {
-                    job.write_copy_without_voice_banks(&cancelled)
-                }
-                .map_err(|error| error.to_string())?
-                .ok_or(
-                    auris_i18n::Key::MobileProjectExportCancelled
-                        .get(crate::gpui_roll::ui_language()),
-                )?;
-                let folder = saved.document.parent().ok_or(
-                    auris_i18n::Key::MobileNoProjectFolder.get(crate::gpui_roll::ui_language()),
-                )?;
-                gpui_file_exchange::pack(folder, output)?;
-                Ok(FileReport::Archive(saved.uncollected.len()))
+        let copy = ReviewedCopy {
+            job,
+            options: crate::projects::CopyOptions {
+                workspace: include_workspace,
+                connections,
+                models: include,
             },
-            cx,
-        )
+        };
+        match destination {
+            ProjectDestination::Folder => self.start_folder_transfer(copy_dir, Some(copy), cx),
+            ProjectDestination::SaveZip | ProjectDestination::ShareZip => self.start_file_export(
+                name,
+                ZIP,
+                matches!(destination, ProjectDestination::ShareZip),
+                move |output| {
+                    let _copy_dir = copy_dir;
+                    let (folder, missing) = copy.write()?;
+                    gpui_file_exchange::pack(&folder, output)?;
+                    Ok(FileReport::Archive(missing))
+                },
+                cx,
+            ),
+        }
     }
 
     pub(super) fn export_singer_frames(

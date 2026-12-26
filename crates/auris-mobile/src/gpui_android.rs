@@ -392,6 +392,16 @@ fn android_main(app: android_activity::AndroidApp) {
             Ok(projects) => (projects.startup(), Some(projects)),
             Err(error) => (Err(error), None),
         };
+        if let Some(library) = &projects {
+            let shelf = library.voices_directory();
+            cx.background_executor()
+                .spawn(async move {
+                    if let Err(e) = auris_session::voice_setup::sync_core_library(&shelf, false) {
+                        log::warn!("VOICEVOX CORE library migration failed: {e}");
+                    }
+                })
+                .detach();
+        }
         cx.open_window(WindowOptions::default(), |window, cx| {
             cx.new(|cx| PianoRoll::new(editor, projects, app.clone(), window, cx))
         })
@@ -435,6 +445,27 @@ fn bundled_vst3_files(directory: &std::path::Path) -> Result<Vec<PathBuf>> {
 }
 
 // Android can publish configuration before GPUI opens a window.
+// 0 = Glass Dark, 1 = Glass Light, 2 = follow the device.
+static THEME: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+pub(crate) fn theme_choice() -> i32 {
+    THEME.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn set_theme(choice: i32) -> std::result::Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            jni_str!("setAurisTheme"),
+            jni_sig!("(I)V"),
+            &[::jni::objects::JValue::Int(choice)],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
+}
+
 static DARK_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 pub(crate) fn palette() -> crate::glass_palette::GlassPalette {
@@ -477,6 +508,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextConfigura
     size: f32,
     tag: JString<'local>,
     dark: ::jni::sys::jboolean,
+    theme: i32,
 ) {
     // Java publishes the Activity locale before NativeActivity starts GPUI and on resume.
     let language_changed = env
@@ -488,7 +520,8 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_updateTextConfigura
         && size > 0.
         && BODY_SIZE.swap(size.to_bits(), std::sync::atomic::Ordering::Relaxed) != size.to_bits();
     let appearance_changed = DARK_MODE.swap(dark, std::sync::atomic::Ordering::Relaxed) != dark;
-    if size_changed || language_changed || appearance_changed {
+    let choice_changed = THEME.swap(theme, std::sync::atomic::Ordering::Relaxed) != theme;
+    if size_changed || language_changed || appearance_changed || choice_changed {
         let _ = TEXT_CHANGES.0.try_send(());
     }
 }
