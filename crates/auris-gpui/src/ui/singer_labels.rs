@@ -24,6 +24,15 @@ pub(crate) fn catalog_failure(url: &str, language: auris_i18n::Language, detail:
     }
 }
 
+pub(crate) fn speaker_title(language: auris_i18n::Language, track: &str) -> String {
+    let label = Key::SingerSpeakerLabel.get(language);
+    if track.is_empty() {
+        label.to_owned()
+    } else {
+        format!("{label} · {track}")
+    }
+}
+
 pub(crate) fn dictionary_label(
     custom: Option<String>,
     shipped: bool,
@@ -208,6 +217,14 @@ pub(crate) fn take_voice_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speaker_title_targets_the_track_and_omits_empty_names() {
+        use auris_i18n::Language::Japanese;
+        let label = Key::SingerSpeakerLabel.get(Japanese);
+        assert_eq!(speaker_title(Japanese, ""), label);
+        assert_eq!(speaker_title(Japanese, "歌 2"), format!("{label} · 歌 2"));
+    }
 
     #[test]
     fn catalog_recovery_distinguishes_imports_from_engine_connections() {

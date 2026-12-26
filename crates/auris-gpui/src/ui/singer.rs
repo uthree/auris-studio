@@ -224,8 +224,7 @@ impl AurisApp {
             .track(track)
             .map(|track| track.name.clone())
             .unwrap_or_default();
-        let mut menu =
-            ContextMenu::new(at, format!("{} · {title}", self.t(Key::SingerSpeakerLabel)));
+        let mut menu = ContextMenu::new(at, labels::speaker_title(self.language(), &title));
         match self.session.singer_speakers(track) {
             Ok(speakers) => {
                 let selected = self

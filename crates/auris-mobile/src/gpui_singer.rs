@@ -447,7 +447,15 @@ impl SingerPanel {
             Menu::Diff(form) if form.track == track => Some(form.render(cx)),
             Menu::Leap(form) if form.track == track => Some(form.render(cx)),
             Menu::Voicevox(form) if form.track == Some(track) => Some(form.render(cx)),
-            Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
+            Menu::VoicevoxStyles(styles) if styles.track == track => Some(
+                styles.render(
+                    editor
+                        .project()
+                        .track(track)
+                        .map_or("", |t| t.name.as_str()),
+                    cx,
+                ),
+            ),
             Menu::Portrait(source, connection)
                 if session
                     .singer_portrait_source(track)
@@ -596,7 +604,7 @@ impl SingerPanel {
                 .children((info.backend == BackendKind::Voicevox).then(|| {
                     button(
                         "voicevox-refresh-singers",
-                        Key::VoicevoxRefreshSingers.get(ui_language()),
+                        Key::VoiceSetupLoadSingers.get(ui_language()),
                     )
                     .on_click(
                         cx.listener(move |view, _, _, cx| view.load_voicevox_styles(track, cx)),

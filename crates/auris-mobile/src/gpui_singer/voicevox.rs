@@ -343,14 +343,18 @@ impl Styles {
             .map_or(Surface::Styles, |style| Surface::Policy(style.id))
     }
 
-    pub(super) fn render(&self, cx: &Context<PianoRoll>) -> Div {
+    pub(super) fn render(&self, track_name: &str, cx: &Context<PianoRoll>) -> Div {
         let track = self.track;
         let pane = div()
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(Key::VoiceSetupSingers.get(ui_language()))
-            .child(self.connection.url.clone())
+            .child(singer_labels::speaker_title(ui_language(), track_name))
+            .child(if singer_labels::local_catalog(&self.connection.url) {
+                "VOICEVOX CORE".to_owned()
+            } else {
+                self.connection.url.clone()
+            })
             .child(close(cx));
         let Some(choices) = &self.choices else {
             return pane
