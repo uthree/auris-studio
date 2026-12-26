@@ -303,7 +303,6 @@ pub struct PhraseSpec {
     pub seed: Option<u64>,
     /// Optional starting controls: density, range, rhythm, groove, intensity, dynamics, syncopation, fill, voices, strum (same fields as generate_phrase settings).
     #[serde(default)]
-    #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub settings: recipes::PhraseSettings,
 }
 
@@ -1208,13 +1207,10 @@ pub enum Command {
         sections: Vec<HarmonySectionSpec>,
     },
 
-    /// Generate 1..64 MIDI phrases atomically: {track, part, start_bar, bars, seed?, settings?}.
+    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Ideal for drafting section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums (generated bass follows the drums' groove on the same bars), and omit placeholder clips in setup_tracks on tracks filled here.
     GeneratePhrases {
         /// Phrase specs, 1..64.
-        #[schemars(
-            with = "Vec<serde_json::Map<String, serde_json::Value>>",
-            length(min = 1, max = 64)
-        )]
+        #[schemars(length(min = 1, max = 64))]
         phrases: Vec<PhraseSpec>,
     },
 

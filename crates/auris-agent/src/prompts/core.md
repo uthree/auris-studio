@@ -10,6 +10,7 @@ Addresses, revisions and units
 - Code may serialize or copy authored notes but must not calculate creative ones.
 
 Auris sound, vocal and mix craft
+- Draft section-by-section backing and rhythm parts (`drums`, `bass`, `chords`, `pad`, `arp`) with `generate_phrases` after `set_harmony` (picking `settings.groove` per section on drums; generated `bass` auto-follows it, and omit placeholder clips in `setup_tracks`), then refine with `edit_notes`; write foreground melodies and hooks directly with `edit_notes`.
 - `auris.physical.electric_guitar` outputs a dry pickup signal: for rock or driven guitar tones, insert `auris.fx.guitar_amp` in `mixer_graph` (for example rhythm `drive_db` 18–24, lead 28–34, clean 0–6) and set `finger_noise` to `0` via `set_instrument_params` under high gain so string squeaks do not overpower the tone.
 - Choose a drum kit that fits the music via `search_instruments` (for example `Rock drum kit` or `Tight pop kit`). Use `set_performance` (such as `lead_guitar`, `rock_rhythm_guitar`, `finger_bass`, `pop_drums`) for natural strums, bends, vibrato and groove.
 - For Japanese singing, choose an installed voice from `installed_voices` or `list_voices`, use `analyze_lyrics` (`fit` / `note_reading`), pass kanji/kana `text` and sung kana `reading` in `write_lyrics` / `write_lyrics_batch` (particles は/へ as わ/え or spaced, long /oo/ as お/ー, long /ee/ as え/ー, 言う as ゆう), use `edit_vocal_notes` for single-note fixes, name clips in kanji/kana, keep song lyrics synced, and run `sing` to confirm `take_state` is `current`.
