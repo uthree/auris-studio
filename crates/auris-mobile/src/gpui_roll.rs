@@ -1440,7 +1440,7 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.event_list_visible() && width < px(900.) {
             return panel
-                .child(self.render_event_list(width, true, cx))
+                .child(self.render_event_list(width, window, true, cx))
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
@@ -1693,10 +1693,14 @@ impl Render for PianoRoll {
         }
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.event_list_visible() {
+            let table_width = px(ruler_labels::event_pane_width(
+                width.into(),
+                window.rem_size().into(),
+            ));
             let table = self
-                .render_event_list(px(370.), false, cx)
+                .render_event_list(table_width, window, false, cx)
                 .flex_none()
-                .w(px(370.));
+                .w(table_width);
             return panel
                 .child(
                     div().relative().flex_1().min_h_0().child(
@@ -1707,7 +1711,7 @@ impl Render for PianoRoll {
                             .gap(px(8.))
                             .child(self.render_grid(
                                 window.rem_size(),
-                                width - px(378.),
+                                width - table_width - px(8.),
                                 compact,
                                 None,
                                 cx,
