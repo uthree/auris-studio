@@ -184,13 +184,7 @@ struct Work {
 #[derive(Default)]
 pub(super) struct SingerPanel {
     dictionary_open: bool,
-    catalogs: std::collections::HashMap<
-        TrackId,
-        (
-            Arc<auris_session::VoicevoxConnection>,
-            auris_session::VoicevoxCatalog,
-        ),
-    >,
+    catalogs: crate::voice_catalog::Catalogs,
     portraits: artwork::ArtworkCache<4>,
     icons: artwork::ArtworkCache<256>,
     auto: crate::auto_sing::AutoSing,
@@ -564,7 +558,7 @@ impl SingerPanel {
         let badge = self.take_state(editor, track);
         let speaker = self
             .catalogs
-            .get(&track)
+            .get(&info.path)
             .and_then(|(connection, catalog)| {
                 singer_labels::live_speaker(&info, connection, catalog)
             })
@@ -757,6 +751,7 @@ impl SingerPanel {
                     let title = voice.name.clone();
                     let speaker = voice.style.as_ref().map(|s| s.choice.name.clone());
                     let selected = singer_labels::voice_selected(voice, current);
+                    let choice = voice.clone();
                     div()
                         .flex()
                         .flex_wrap()
@@ -781,11 +776,7 @@ impl SingerPanel {
                                 .when(selected, |row| row.bg(gpui::rgb(palette().selected)))
                                 .min_h(px(44.))
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.run_singer_action(
-                                        track,
-                                        Action::Choose(path.clone(), speaker.clone()),
-                                        cx,
-                                    );
+                                    view.choose_library_voice(track, &choice, cx);
                                 })),
                         )
                         .when(
@@ -1192,10 +1183,39 @@ impl PianoRoll {
             .collect();
         if let Ok(library) = self.project_library() {
             let installed = installed_voices_in(&[library.voices_directory()]);
-            // Only saved styles here. Live discovery stays behind the Engine action.
-            rows.extend(auris_session::library::voice_shelf(&installed, |_| None));
+            rows.extend(crate::voice_catalog::rows(
+                editor.session(),
+                &self.singer.catalogs,
+                &installed,
+            ));
         }
         rows
+    }
+
+    fn choose_library_voice(
+        &mut self,
+        track: TrackId,
+        voice: &auris_session::ShelfVoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(editor) = &mut self.editor else { return };
+        if editor.track() != track || self.singer.busy() {
+            return;
+        }
+        let speaker = match crate::voice_catalog::select(
+            editor.singer_session(),
+            &self.singer.catalogs,
+            voice,
+        ) {
+            Ok(None) if voice.style.is_some() => {
+                self.singer.menu = Menu::Voices(self.voice_choices());
+                self.report_singer_error(Key::VoicevoxConnectionChanged.get(ui_language()), cx);
+                return;
+            }
+            Ok(speaker) => speaker,
+            Err(error) => return self.report_singer_error(error, cx),
+        };
+        self.run_singer_action(track, Action::Choose(voice.path.clone(), speaker), cx);
     }
 
     fn show_singer_speakers(&mut self, track: TrackId, cx: &mut Context<Self>) {
@@ -1680,6 +1700,7 @@ impl PianoRoll {
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.document_transfer = None;
+                view.singer.catalogs.clear();
                 if let Err(error) = result {
                     view.report_singer_error(error, cx);
                 }

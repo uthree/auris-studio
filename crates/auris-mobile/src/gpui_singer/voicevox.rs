@@ -424,7 +424,7 @@ impl Styles {
                                         );
                                         if let Some(updated) = updated
                                             && let Some((known, _)) =
-                                                view.singer.catalogs.get_mut(&track)
+                                                view.singer.catalogs.get_mut(&snapshot.path)
                                             && Arc::ptr_eq(known, &snapshot)
                                         {
                                             *known = Arc::new(updated);
@@ -792,7 +792,7 @@ impl PianoRoll {
         };
         let identity = Arc::new(());
         let url = connection.url.clone();
-        self.singer.catalogs.remove(&track);
+        // Keep the last successful shelf if the Engine is temporarily offline.
         self.singer.menu = Menu::VoicevoxStyles(Box::new(Styles {
             track,
             connection: Arc::new(connection),
@@ -827,9 +827,10 @@ impl PianoRoll {
                                 Some((choice, style.clone()))
                             })
                             .collect()));
-                        view.singer
-                            .catalogs
-                            .insert(track, (Arc::clone(&styles.connection), catalog));
+                        view.singer.catalogs.insert(
+                            styles.connection.path.clone(),
+                            (Arc::clone(&styles.connection), catalog),
+                        );
                         cx.notify();
                     }
                     Err(error) => {
