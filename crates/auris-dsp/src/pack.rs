@@ -16,6 +16,7 @@ use crate::limiter::Limiter;
 use crate::pitch_shift::PitchShifter;
 use crate::reverb::Reverb;
 use crate::ring_mod::RingModulator;
+use crate::trance_gate::TranceGate;
 use crate::transient::TransientShaper;
 
 /// Installs the built-in effects into a [`PluginRegistry`].
@@ -47,6 +48,7 @@ impl PluginPack for DspPack {
         registry.register_effect(|| Box::new(TransientShaper::new()));
         registry.register_effect(|| Box::new(Gate::new()));
         registry.register_effect(|| Box::new(GranularCloud::new()));
+        registry.register_effect(|| Box::new(TranceGate::new()));
     }
 }
 
@@ -59,7 +61,7 @@ mod tests {
     const SR: f64 = 48_000.0;
     const FRAMES: usize = 2_048;
 
-    const EXPECTED_IDS: [&str; 15] = [
+    const EXPECTED_IDS: [&str; 16] = [
         "auris.fx.chorus",
         "auris.fx.compressor",
         "auris.fx.delay",
@@ -74,6 +76,7 @@ mod tests {
         "auris.fx.pitch_shift",
         "auris.fx.reverb",
         "auris.fx.ring_mod",
+        "auris.fx.trance_gate",
         "auris.fx.transient",
     ];
 

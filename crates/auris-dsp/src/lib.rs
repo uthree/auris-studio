@@ -81,6 +81,7 @@ pub mod spectrogram;
 pub mod spectrum;
 pub mod stretch;
 pub mod timbre;
+pub mod trance_gate;
 pub mod transient;
 pub mod true_peak;
 
@@ -113,6 +114,7 @@ pub use spectrogram::Spectrogram;
 pub use spectrum::{
     SILENCE_DB, SpectrumAnalyzer, bands_from_bins, bands_from_bins_interpolated, chroma_from_bins,
 };
+pub use trance_gate::{GatePattern, TranceGate};
 pub use transient::TransientShaper;
 
 #[cfg(test)]
