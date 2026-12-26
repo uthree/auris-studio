@@ -14,6 +14,15 @@ final class CommandSuggestions {
         this.entries = entries;
     }
 
+    static String label(String[] entry) {
+        String command = entry[0].trim();
+        return entry[1].isEmpty() ? command : command + "\n" + entry[1];
+    }
+
+    static int lines(int height, int padding, int lineHeight) {
+        return Math.max(1, (height - padding) / Math.max(1, lineHeight));
+    }
+
     void reset(String draft) {
         prefix = draft;
         cursor = draft.startsWith("/") ? 0 : entries.size();

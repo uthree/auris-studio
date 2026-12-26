@@ -5,6 +5,15 @@ import java.util.List;
 
 public final class CommandSuggestionsCheck {
     public static void main(String[] args) {
+        String[] entryLabel = {"/deny ", "拒否するツールを指定"};
+        if (!CommandSuggestions.label(entryLabel).equals("/deny\n拒否するツールを指定")
+                || !entryLabel[0].equals("/deny ")) throw new AssertionError("Keep the argument separator");
+        entryLabel[1] = "Choose a tool to deny";
+        if (!CommandSuggestions.label(entryLabel).equals("/deny\nChoose a tool to deny"))
+            throw new AssertionError("Refresh the accessible label");
+        if (CommandSuggestions.lines(56, 12, 24) != 1 || CommandSuggestions.lines(60, 12, 24) != 2
+                || CommandSuggestions.lines(10, 12, 24) != 1 || CommandSuggestions.lines(108, 12, 24) != 4)
+            throw new AssertionError("Adapt to IME height and font scale");
         List<String[]> entries = new ArrayList<>();
         entries.add(new String[]{"/deny ", "deny"});
         for (int i = 0; i < 51; i++) {

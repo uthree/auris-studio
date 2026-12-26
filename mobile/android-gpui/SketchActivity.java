@@ -1243,7 +1243,10 @@ public final class SketchActivity extends NativeActivity {
                 }
 
                 void label(TextView option, String[] entry) {
-                    option.setText(entry[0].trim() + "\n" + entry[1]);
+                    String label = CommandSuggestions.label(entry);
+                    option.setText(label);
+                    option.setContentDescription(label);
+                    option.setTooltipText(label);
                 }
             }
             Labels labels = new Labels();
@@ -1272,7 +1275,19 @@ public final class SketchActivity extends NativeActivity {
                     if (index < options.getChildCount()) {
                         return (android.widget.TextView)options.getChildAt(index);
                     }
-                    Button option = new Button(input.getContext(), null, android.R.attr.borderlessButtonStyle);
+                    Button option = new Button(input.getContext(), null, android.R.attr.borderlessButtonStyle) {
+                        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                            // The keyboard may leave room for just the command. Restore the
+                            // description when the viewport grows, including after rotation.
+                            int lines = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                                ? Integer.MAX_VALUE
+                                : CommandSuggestions.lines(MeasureSpec.getSize(heightSpec),
+                                    getCompoundPaddingTop() + getCompoundPaddingBottom(), getLineHeight());
+                            if (getMaxLines() != lines) setMaxLines(lines);
+                            super.onMeasure(widthSpec, heightSpec);
+                        }
+                    };
+                    option.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     option.setAllCaps(false);
                     option.setSingleLine(false);
                     option.setFocusable(true);
