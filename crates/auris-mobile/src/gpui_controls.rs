@@ -421,10 +421,19 @@ impl PianoRoll {
         let content = div().flex_1().min_h_0().flex().flex_col().gap(px(6.));
         #[cfg(target_os = "android")]
         if self.panel == Panel::TimbreMap {
+            let content = content.child(self.library_tabs(cx));
+            if let Some(finder) = self.render_voice_finder(cx) {
+                return content.child(finder).into_any_element();
+            }
             return content
-                .id(("timbre-finder-scroll", self.timbre_finder.pane_index()))
-                .overflow_y_scroll()
-                .child(self.render_timbre_finder(_window, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .id(("timbre-finder-scroll", self.timbre_finder.pane_index()))
+                        .overflow_y_scroll()
+                        .child(self.render_timbre_finder(_window, cx)),
+                )
                 .into_any_element();
         }
         #[cfg(target_os = "android")]

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::app::AurisApp;
+use crate::ui::map_tabs::MapTab;
 use atelier::plot::{Plot3d, PlotPoint};
 use atelier::{
     Button, Card, ControlSize, EmptyState, IconName, Label, ListItem, ProgressBar, SectionHeader,
@@ -1048,7 +1049,7 @@ impl AurisApp {
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(self.render_sound_map_tabs(1, cx))
+                        .child(self.render_sound_map_tabs(MapTab::Voices, cx))
                         .child(
                             div()
                                 .flex()

@@ -33,7 +33,7 @@ mod diff;
 #[path = "../../auris-gpui/src/ui/diffsinger_form.rs"]
 mod diffsinger_form;
 #[path = "gpui_singer/finder.rs"]
-mod finder;
+pub(super) mod finder;
 #[path = "gpui_singer/leap.rs"]
 mod leap;
 #[cfg(target_os = "android")]
