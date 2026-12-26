@@ -323,6 +323,7 @@ pub const OPERATIONS: &[&str] = &[
     "script_tools",
     "cli_file_change",
     "cli_file_read",
+    "external_mcp",
 ];
 
 impl Operation {
@@ -396,7 +397,7 @@ impl Operation {
         } else if !tool.contains('.') && OPERATIONS.contains(&tool) {
             Ok(Self {
                 name: tool.into(),
-                mutating: matches!(tool, "cli_command" | "cli_file_change")
+                mutating: matches!(tool, "cli_command" | "cli_file_change" | "external_mcp")
                     || (tool == "script_tools"
                         && matches!(args["operation"]["kind"].as_str(), Some("register" | "run")))
                     || (tool == "production_record" && args["operation"]["kind"] != "read"),
@@ -405,7 +406,11 @@ impl Operation {
                 // else — another project, a home directory's keys — asks like a network call.
                 confirm: matches!(
                     tool,
-                    "search_internet" | "read_web_page" | "cli_command" | "cli_file_change"
+                    "search_internet"
+                        | "read_web_page"
+                        | "cli_command"
+                        | "cli_file_change"
+                        | "external_mcp"
                 ) || (tool == "cli_file_read" && args["within_project"] != true),
             })
         } else {
@@ -600,6 +605,7 @@ mod tests {
         "cli_command",
         "cli_file_change",
         "cli_file_read",
+        "external_mcp",
         "discover_tools",
         "script_tools",
         "edit_project.accompaniment",
