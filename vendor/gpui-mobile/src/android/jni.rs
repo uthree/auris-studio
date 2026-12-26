@@ -788,6 +788,7 @@ pub fn run_event_loop(app: &AndroidApp) {
                         }
 
                         // Trigger GPUI resize so layout adapts to new dimensions.
+                        existing.update_density(scale_factor);
                         existing.handle_resize();
 
                         refresh_safe_area(app, &existing);
@@ -830,6 +831,15 @@ pub fn run_event_loop(app: &AndroidApp) {
         if CONFIG_CHANGED_PENDING.replace(false) {
             log::debug!("deferred: ConfigChanged");
             if let Some(platform) = platform() {
+                if let Some(native_window) = app.native_window() {
+                    platform.update_primary_display(&native_window, &app.asset_manager());
+                    if let (Some(win), Some(display)) =
+                        (platform.primary_window(), platform.primary_display())
+                    {
+                        win.update_density(display.scale_factor());
+                        refresh_safe_area(app, &win);
+                    }
+                }
                 platform.notify_keyboard_layout_change();
                 let is_dark = query_night_mode_via_jni();
                 if let Some(win) = platform.primary_window() {
