@@ -217,14 +217,8 @@ fn configure_environment(command: &mut Command) {
     for (name, _) in std::env::vars_os() {
         let upper = name.to_string_lossy().to_ascii_uppercase();
         if upper.starts_with("ANTIGRAVITY_")
-            || matches!(
-                upper.as_str(),
-                "AGY_CLI_INTERACTIVE_HEADLESS"
-                    | "AGY_CLI_NONINTERACTIVE_HEADLESS"
-                    | "AGY_ACP_FORCE_FILE_STORAGE"
-                    | "GEMINI_HOME"
-                    | "CLAUDECODE"
-            )
+            || upper.starts_with("AGY_")
+            || matches!(upper.as_str(), "GEMINI_HOME" | "CLAUDECODE")
             || upper.starts_with("CLAUDE_AGENT_SDK_")
             || upper.starts_with("CODEX_") && upper != "CODEX_HOME"
         {
@@ -240,14 +234,6 @@ struct Invocation {
     agent: String,
     inherit_mcp: bool,
     inherit_skills: bool,
-}
-
-fn yaml_list(items: &[String]) -> String {
-    if items.is_empty() {
-        return "[]".into();
-    }
-    let quoted: Vec<_> = items.iter().map(|item| json!(item).to_string()).collect();
-    format!("[{}]", quoted.join(", "))
 }
 
 fn instructions(
@@ -306,11 +292,24 @@ impl Invocation {
         let agents = directory.path().join(".agents/agents");
         std::fs::create_dir_all(&agents).map_err(|error| error.to_string())?;
         let prompt = instructions(prefs, review, &profile.mcp_servers, &profile.skills);
-        let mcp_yaml = yaml_list(&profile.mcp_servers);
-        let skills_yaml = yaml_list(&profile.skills);
-        std::fs::write(agents.join(format!("{agent}.md")), format!(
-            "---\nname: {agent}\ndescription: Auris structured conversation transport\nmainAgent: true\nsubagent: false\ntools: [finish]\nmcpServers: {mcp_yaml}\nskills: {skills_yaml}\nplugins: []\n---\n{prompt}\n"
-        )).map_err(|error| error.to_string())?;
+        // Omitting `mcpServers` / `skills` lets Antigravity use everything placed in the
+        // isolated `--gemini_dir` (which already contains only the filtered host items).
+        // Writing `[]` explicitly disables them when inheritance is off.
+        let mut frontmatter = format!(
+            "---\nname: {agent}\ndescription: Auris structured conversation transport\nmainAgent: true\nsubagent: false\ntools: [finish]\n"
+        );
+        if profile.mcp_servers.is_empty() {
+            frontmatter.push_str("mcpServers: []\n");
+        }
+        if profile.skills.is_empty() {
+            frontmatter.push_str("skills: []\n");
+        }
+        frontmatter.push_str("plugins: []\n---\n");
+        std::fs::write(
+            agents.join(format!("{agent}.md")),
+            format!("{frontmatter}{prompt}\n"),
+        )
+        .map_err(|error| error.to_string())?;
         let schema = if review {
             json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false})
         } else {
@@ -1391,13 +1390,25 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires signed-in Antigravity CLI and performs inference"]
     async fn installed_antigravity_inherits_host_mcp_and_skills() {
-        let prefs = AgentPreferences {
+        let mut prefs = AgentPreferences {
             backend: "antigravity".into(),
-            model: "gemini-3.8-flash-low".into(),
             inherit_cli_mcp: true,
             inherit_cli_skills: true,
             ..Default::default()
         };
+        let listing: Value = serde_json::from_str(&list_models(&prefs).await.unwrap()).unwrap();
+        let model = listing["models"]
+            .as_array()
+            .and_then(|models| {
+                models
+                    .iter()
+                    .filter_map(|m| m["name"].as_str())
+                    .find(|name| name.contains("low"))
+                    .or_else(|| models.first().and_then(|m| m["name"].as_str()))
+            })
+            .expect("expected at least one Antigravity model")
+            .to_owned();
+        prefs.model = model;
         let invocation = Invocation::new(&prefs, false).unwrap();
         let agent = std::fs::read_to_string(
             invocation
