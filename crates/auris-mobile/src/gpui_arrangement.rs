@@ -1844,7 +1844,7 @@ impl PianoRoll {
                                 editor,
                                 (range.start, range.end),
                                 key_width,
-                                state.listen_chords,
+                                (state.listen_chords, self.audio.sounding_chord()),
                                 !harmony.keys.is_constant(),
                                 cx,
                             )
@@ -2116,7 +2116,7 @@ impl PianoRoll {
                             editor,
                             (range.start, range.end),
                             key_width,
-                            state.listen_chords,
+                            (state.listen_chords, self.audio.sounding_chord()),
                             true,
                             cx,
                         )

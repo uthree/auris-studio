@@ -11,6 +11,9 @@ mod agent_modes;
 mod agent_selection;
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+#[path = "../../auris-gpui/src/chord_style.rs"]
+mod chord_style;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[path = "../src/editor.rs"]
 #[allow(dead_code)]
 mod editor;

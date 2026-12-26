@@ -267,7 +267,7 @@ pub(super) fn harmony_lanes(
     editor: &Editor,
     (from, to): (Ticks, Ticks),
     key_width: Pixels,
-    listen: bool,
+    (listen, sounding): (bool, Option<Ticks>),
     show_keys: bool,
     cx: &Context<PianoRoll>,
 ) -> Div {
@@ -312,13 +312,19 @@ pub(super) fn harmony_lanes(
                 .into_iter()
                 .enumerate()
                 .map(|(index, event)| {
+                    let fill = palette().chord_fill(
+                        event.numeral.degree,
+                        sounding.is_some_and(|tick| tick >= event.start && tick < event.end()),
+                    );
                     let at = harmony.chords.change_at(event.start).unwrap_or(event.start);
                     lane_block(
                         fraction(event.start),
                         fraction(event.end()),
                         event.name(),
-                        palette().selected,
+                        fill,
                     )
+                    .rounded(px(3.))
+                    .text_color(rgb(super::canvas_ink(rgb(fill).into())))
                     .id(("harmony-chord-block", index))
                     .when(!listen, |block| {
                         block.on_click(cx.listener(move |view, _, _, cx| {
@@ -332,7 +338,9 @@ pub(super) fn harmony_lanes(
         pointer_input(chord_lane, cx, move |view, area, phase, pos, cx| {
             match phase {
                 Pointer::Start => {
-                    view.release_audition();
+                    if view.release_audition() {
+                        cx.notify();
+                    }
                     view.arrangement.chord_sweep = true;
                 }
                 Pointer::Move if view.arrangement.chord_sweep => {}
@@ -343,13 +351,17 @@ pub(super) fn harmony_lanes(
                 }
                 Pointer::Cancel if view.arrangement.chord_sweep => {
                     view.arrangement.chord_sweep = false;
-                    view.release_audition();
+                    if view.release_audition() {
+                        cx.notify();
+                    }
                     return;
                 }
                 _ => return,
             }
             if !area.contains(&pos) {
-                view.release_audition();
+                if view.release_audition() {
+                    cx.notify();
+                }
                 return;
             }
             let fraction = (pos.x - area.origin.x) / area.size.width.max(px(1.));
