@@ -1,15 +1,23 @@
 //! `auris.fx.distortion` — four waveshapers behind one drive control.
+//!
+//! Watched, it publishes [`ResonanceKind::Shaper`]: the curve is [`distortion_curve`] and the
+//! trace samples of the last block, each beside what became of it. The values are the drive in
+//! decibels, the mode, the bit depth, the output in decibels and the mix, the ones that glide
+//! where they have got to.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
-use auris_core::param::{ParamDescriptor, ParamId, db_to_gain};
+use auris_core::param::{ParamDescriptor, ParamId, db_to_gain, gain_to_db};
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor};
 
 use crate::bank::ParamBank;
 use crate::smooth::SmoothedValue;
+use crate::telemetry::{Telemetry, TelemetryCurve, curve, scatter};
 
 const PARAM_SMOOTHING_SECONDS: f32 = 0.020;
 
@@ -80,6 +88,35 @@ fn fold(input: f32) -> f32 {
     4.0 * (phase - (phase + 0.5).floor()).abs() - 1.0
 }
 
+/// What becomes of every sample from -1 to 1, as `[in, out]`, with the parameters as the effect
+/// has them.
+pub fn distortion_curve(
+    mode: f32,
+    drive_db: f32,
+    bits: f32,
+    output_db: f32,
+    mix: f32,
+) -> TelemetryCurve {
+    let (mode, levels) = (DistortionMode::from_value(mode), levels(bits));
+    let (drive, output) = (db_to_gain(drive_db), db_to_gain(output_db));
+    curve(|along| {
+        let sample = 2.0 * along - 1.0;
+        [sample, distort(sample, mode, levels, [drive, output, mix])]
+    })
+}
+
+/// Steps the bitcrusher has on each side of zero: a signed n-bit sample has 2^(n-1).
+fn levels(bits: f32) -> f32 {
+    (1u32 << (bits.round().clamp(1.0, 16.0) as u32 - 1)) as f32
+}
+
+/// One sample through the whole of the effect.
+#[inline]
+fn distort(sample: f32, mode: DistortionMode, levels: f32, [drive, output, mix]: [f32; 3]) -> f32 {
+    let wet = mode.shape(sample * drive, levels) * output;
+    sample * (1.0 - mix) + wet * mix
+}
+
 /// Drive, waveshape, output trim and dry/wet mix.
 pub struct Distortion {
     params: ParamBank,
@@ -87,6 +124,7 @@ pub struct Distortion {
     drive: SmoothedValue,
     output: SmoothedValue,
     mix: SmoothedValue,
+    telemetry: Telemetry,
 }
 
 impl Default for Distortion {
@@ -119,6 +157,7 @@ impl Distortion {
             drive: SmoothedValue::new(1.0, PARAM_SMOOTHING_SECONDS, sample_rate),
             output: SmoothedValue::new(1.0, PARAM_SMOOTHING_SECONDS, sample_rate),
             mix: SmoothedValue::new(1.0, PARAM_SMOOTHING_SECONDS, sample_rate),
+            telemetry: Telemetry::new(ResonanceKind::Shaper),
         };
         plugin.snap_to_params();
         plugin
@@ -167,10 +206,12 @@ impl Effect for Distortion {
         self.output
             .set_time(PARAM_SMOOTHING_SECONDS, self.sample_rate);
         self.mix.set_time(PARAM_SMOOTHING_SECONDS, self.sample_rate);
+        self.telemetry.prepare(self.sample_rate);
         self.snap_to_params();
     }
 
     fn reset(&mut self) {
+        self.telemetry.reset();
         self.snap_to_params();
     }
 
@@ -179,6 +220,10 @@ impl Effect for Distortion {
         if frames == 0 {
             return;
         }
+        let mut view = self.telemetry.open(buffer);
+        if let Some(frame) = &mut view {
+            frame.trace_len = scatter(buffer, 0, &mut frame.trace);
+        }
 
         self.drive
             .set_target(db_to_gain(self.params.at(P_DRIVE_DB)));
@@ -186,8 +231,7 @@ impl Effect for Distortion {
             .set_target(db_to_gain(self.params.at(P_OUTPUT_DB)));
         self.mix.set_target(self.params.at(P_MIX));
         let mode = self.mode();
-        // A signed n-bit sample has 2^(n-1) steps per side of zero.
-        let levels = (1u32 << (self.params.at(P_BITS).round().clamp(1.0, 16.0) as u32 - 1)) as f32;
+        let levels = levels(self.params.at(P_BITS));
 
         let drive_at_block_start = self.drive;
         let output_at_block_start = self.output;
@@ -197,20 +241,35 @@ impl Effect for Distortion {
             let mut output = output_at_block_start;
             let mut mix = mix_at_block_start;
             for sample in channel[..frames].iter_mut() {
-                let wet = mode.shape(*sample * drive.next_value(), levels) * output.next_value();
-                let wet_amount = mix.next_value();
-                *sample = *sample * (1.0 - wet_amount) + wet * wet_amount;
+                let now = [drive.next_value(), output.next_value(), mix.next_value()];
+                *sample = distort(*sample, mode, levels, now);
             }
             self.drive = drive;
             self.output = output;
             self.mix = mix;
         }
+
+        let (mode, bits) = (self.params.at(P_MODE), self.params.at(P_BITS));
+        let [drive_db, output_db] =
+            [self.drive, self.output].map(|gain| gain_to_db(gain.current()));
+        let mix = self.mix.current();
+        self.telemetry.close(buffer, view, |frame, _| {
+            frame.curve = distortion_curve(mode, drive_db, bits, output_db, mix);
+            frame.curve_len = RESONANCE_CURVE;
+            scatter(buffer, 1, &mut frame.trace);
+            frame.values[..5].copy_from_slice(&[drive_db, mode, bits, output_db, mix]);
+        });
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -367,6 +426,39 @@ mod tests {
             let mut buffer = AudioBuffer::stereo(256, SR);
             plugin.process(&mut buffer, &context(256));
             assert_eq!(buffer.peak(), 0.0, "mode {mode} broke silence");
+        }
+    }
+
+    #[test]
+    fn the_curve_and_the_points_on_it_are_what_the_effect_does() {
+        for mode in 0..MODE_CHOICES.len() {
+            let mut plugin = Distortion::new();
+            let settings = [mode as f32, 18.0, 3.0, -4.0, 0.7];
+            for (key, value) in ["mode", "drive_db", "bits", "output_db", "mix"]
+                .into_iter()
+                .zip(settings)
+            {
+                plugin.set_param_by_key(key, value);
+            }
+            plugin.prepare(&PrepareContext::new(SR, RESONANCE_CURVE, 2));
+            let monitor = watch(&plugin);
+            let [mode, drive_db, bits, output_db, mix] = settings;
+            let curve = distortion_curve(mode, drive_db, bits, output_db, mix);
+            let samples: Vec<f32> = curve.iter().map(|[sample, _]| *sample).collect();
+            let mut buffer = AudioBuffer::from_planar(vec![samples; 2], SR).unwrap();
+            plugin.process(&mut buffer, &context(RESONANCE_CURVE));
+
+            let frame = monitor.read().unwrap();
+            assert_eq!(frame.trace_len, RESONANCE_CURVE);
+            for (index, [sample, expected]) in curve.into_iter().enumerate() {
+                let heard = buffer.channel(0)[index];
+                assert!(
+                    (heard - expected).abs() < 1.0e-6,
+                    "mode {mode}: {sample} became {heard}"
+                );
+                assert_eq!(frame.trace[index], [sample, heard], "mode {mode}");
+            }
+            assert_eq!(frame.values[..3], [drive_db, mode, bits]);
         }
     }
 }

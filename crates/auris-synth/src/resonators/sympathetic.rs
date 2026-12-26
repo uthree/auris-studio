@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use auris_core::param::{ParamUnit, ParamValueCurve, pan_gains};
 use auris_core::resonance::{
-    RESONANCE_POINTS, RESONANCE_STRINGS, ResonanceCapture, ResonanceFrame, ResonanceKind,
-    ResonanceMonitor, SharedHarmony,
+    HarmonySpan, RESONANCE_POINTS, RESONANCE_STRINGS, ResonanceCapture, ResonanceFrame,
+    ResonanceKind, ResonanceMonitor, SharedHarmony,
 };
 use auris_core::{
     AudioBuffer, Effect, ParamDescriptor, ParamId, Parameterized, PluginCategory, PluginDescriptor,
@@ -247,26 +247,11 @@ impl SympatheticStrings {
 
     /// The pitch classes and root the strings should be tuned to at `frame`.
     fn harmony_at(&self, frame: u64) -> (i32, u16) {
-        let fixed = || {
-            let root = self.params.at(ROOT).round() as i32;
-            let scale = (self.params.at(SCALE).round() as usize).min(SCALE_MASKS.len() - 1);
-            (root, rotate(SCALE_MASKS[scale], root))
-        };
-        let tuning = Tuning::of(self.params.at(TUNING));
-        let Some(span) = self
+        let song = self
             .harmony
             .as_deref()
-            .filter(|_| tuning != Tuning::Fixed)
-            .and_then(|timeline| timeline.at(frame))
-        else {
-            return fixed();
-        };
-        match (tuning, span.chord_root) {
-            (Tuning::SongChords, Some(root)) if span.chord_classes != 0 => {
-                (i32::from(root), span.chord_classes)
-            }
-            _ => (i32::from(span.key_root), span.key_classes),
-        }
+            .and_then(|timeline| timeline.at(frame));
+        sympathetic_tuning([TUNING, ROOT, SCALE].map(|id| self.params.at(id)), song)
     }
 
     /// Configures string `index` at `pitch`, keeping where its phasors are.
@@ -359,9 +344,7 @@ impl SympatheticStrings {
             count: self.count(),
         };
         let (root, classes) = self.harmony_at(frame);
-        let octave = self.params.at(OCTAVE).round() as i32;
-        let mut notes = [0.0_f32; RESONANCE_STRINGS];
-        tune(classes, 12 * (octave + 1), &mut notes[..voicing.count]);
+        let notes = sympathetic_notes(classes, self.params.at(OCTAVE));
         let wanted = assign(&self.pitch[..voicing.count], &notes[..voicing.count]);
         let revoiced = self.voicing != Some(voicing);
         let first = self.voicing.is_none();
@@ -441,6 +424,36 @@ impl SympatheticStrings {
         }
         self.capture.publish(&frame);
     }
+}
+
+/// The root and the pitch classes a [`SympatheticStrings`] is tuned to, from where its `tuning`,
+/// `root` and `scale` parameters are and the harmony of the song where it is now.
+///
+/// The arithmetic the effect itself runs, for a picture of one that nothing is running.
+pub fn sympathetic_tuning(
+    [tuning, root, scale]: [f32; 3],
+    song: Option<&HarmonySpan>,
+) -> (i32, u16) {
+    let tuning = Tuning::of(tuning);
+    let Some(span) = song.filter(|_| tuning != Tuning::Fixed) else {
+        let root = root.round() as i32;
+        let scale = (scale.round() as usize).min(SCALE_MASKS.len() - 1);
+        return (root, rotate(SCALE_MASKS[scale], root));
+    };
+    match (tuning, span.chord_root) {
+        (Tuning::SongChords, Some(root)) if span.chord_classes != 0 => {
+            (i32::from(root), span.chord_classes)
+        }
+        _ => (i32::from(span.key_root), span.key_classes),
+    }
+}
+
+/// The MIDI note of every string there can be in a [`SympatheticStrings`] tuned to `classes`,
+/// upwards from the start of its lowest `octave`. One with fewer strings has the first of them.
+pub fn sympathetic_notes(classes: u16, octave: f32) -> [f32; RESONANCE_STRINGS] {
+    let mut notes = [0.0; RESONANCE_STRINGS];
+    tune(classes, 12 * (octave.round() as i32 + 1), &mut notes);
+    notes
 }
 
 /// `mask` turned so that bit 0 lands on pitch class `root`.

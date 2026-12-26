@@ -25,8 +25,17 @@
 //! The spawn clock and the random generator advance per frame and per grain, never per block, and
 //! both restart from the same place in `prepare` and `reset`. A render is therefore the same
 //! whatever block size it is cut into, and the same every time it is made.
+//!
+//! # Watched
+//!
+//! It publishes [`ResonanceKind::Grains`]. A grain's loudness is negative when it is being played
+//! backwards, and its pan runs from -1 on the left to 1. The response is not in decibels but how
+//! loud the recording is, from the newest of it to the oldest it keeps. The values are the length
+//! of a grain in seconds, how many start in a second, how many seconds the recording is, the mode,
+//! how many grains are sounding, the spray in seconds, the pitch in semitones, and the shimmer.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{ParamDescriptor, ParamId, ParamUnit, ParamValueCurve};
@@ -34,10 +43,12 @@ use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
     TailContext,
 };
+use auris_core::resonance::{ResonanceKind, ResonanceMonitor};
 
 use crate::bank::ParamBank;
 use crate::biquad::{Biquad, BiquadCoefficients};
 use crate::smooth::SmoothedValue;
+use crate::telemetry::{Telemetry, outline};
 use crate::{MILLISECONDS_PER_SECOND, settled};
 
 const P_MODE: u32 = 0;
@@ -215,6 +226,37 @@ impl GranularMode {
             _ => feedback,
         }
     }
+}
+
+/// The pitches a cloud's grains are played at, each as `[semitones, share of the grains]`, with
+/// the parameters as the effect has them: its own pitch, and then the shimmer's intervals over it.
+pub fn grain_pitches(mode: f32, pitch: f32, shimmer: f32) -> [[f32; 2]; 4] {
+    let mode = GranularMode::from_value(mode);
+    let harmonic = mode.harmonic_probability(shimmer);
+    let mut below = 0.0;
+    let mut pitches = [[pitch, 1.0 - harmonic]; 4];
+    for (place, (upto, interval)) in pitches[1..].iter_mut().zip(mode.intervals()) {
+        *place = [
+            (pitch + interval).min(MAX_SEMITONES),
+            harmonic * (upto - below),
+        ];
+        below = upto;
+    }
+    pitches
+}
+
+/// How many grains are started in a second, with the parameters as the effect has them: as many
+/// as the density says when nothing else does, and otherwise one to a division of the beat, or
+/// one straight after the other.
+pub fn grain_rate(mode: f32, grain_ms: f32, density: f32, sync: f32, bpm: f64) -> f32 {
+    let period = match sync_beats(sync.round() as usize) {
+        Some(beats) => beats * 60.0 / bpm,
+        None if GranularMode::from_value(mode) == GranularMode::MicroGlitch => {
+            f64::from(grain_ms / MILLISECONDS_PER_SECOND)
+        }
+        None => f64::from(density).recip(),
+    };
+    period.max(MIN_PERIOD_SECONDS).recip() as f32
 }
 
 /// How a grain moves through the recording.
@@ -416,6 +458,33 @@ impl Grain {
     fn release(&mut self) {
         self.length = self.length.min(self.age + self.edge);
     }
+
+    /// Frames behind the write head it is reading.
+    #[inline]
+    fn delay(&self) -> f64 {
+        self.start_delay + self.step * f64::from(self.age)
+    }
+
+    /// How fast it is being read, and whether backwards: [`Motion::delay_step`] the other way
+    /// round. No grain is read forwards slowly enough for the two to be confused.
+    fn motion(&self) -> Motion {
+        let reverse = self.step > 1.0;
+        Motion {
+            ratio: if reverse {
+                self.step - 1.0
+            } else {
+                1.0 - self.step
+            },
+            reverse,
+        }
+    }
+
+    /// Where it is between the sides, from -1 to 1.
+    fn pan(&self) -> f32 {
+        // The balance is the square root of one less the pan and of one more.
+        let [left, right] = self.balance.map(|side| side * side);
+        0.5 * (right - left)
+    }
 }
 
 /// The random numbers behind one trigger.
@@ -502,6 +571,7 @@ pub struct GranularCloud {
     /// clock was last aligned to: when either is wrong, the clock is put back on the grid.
     expected_playhead: Option<u64>,
     aligned_beats: Option<f64>,
+    telemetry: Telemetry,
 }
 
 impl Default for GranularCloud {
@@ -568,6 +638,7 @@ impl GranularCloud {
             bpm: 120.0,
             expected_playhead: None,
             aligned_beats: None,
+            telemetry: Telemetry::new(ResonanceKind::Grains),
         };
         plugin.rewind();
         plugin
@@ -590,6 +661,7 @@ impl GranularCloud {
         self.repeats_left = 0;
         self.expected_playhead = None;
         self.aligned_beats = None;
+        self.telemetry.reset();
         self.mix.snap_to(self.params.at(P_MIX));
         self.feedback.snap_to(self.loop_gain());
         self.air.snap_to(self.air_amount());
@@ -811,7 +883,7 @@ impl GranularCloud {
         let mut index = 0;
         while index < self.active {
             let grain = &mut self.grains[index];
-            let delay = grain.start_delay + grain.step * f64::from(grain.age);
+            let delay = grain.delay();
             debug_assert!(
                 (MIN_READ_DELAY..=longest).contains(&delay),
                 "a grain left the recording, {delay} frames back"
@@ -914,6 +986,7 @@ impl Effect for GranularCloud {
         for smoother in [&mut self.mix, &mut self.feedback, &mut self.air] {
             smoother.set_time(SMOOTHING_SECONDS, self.sample_rate as f32);
         }
+        self.telemetry.prepare(self.sample_rate as f32);
         self.rewind();
     }
 
@@ -930,6 +1003,7 @@ impl Effect for GranularCloud {
         if frames == 0 || channels == 0 {
             return;
         }
+        let view = self.telemetry.open(buffer);
         if ctx.bpm.is_finite() && ctx.bpm > 0.0 {
             self.bpm = ctx.bpm;
         }
@@ -980,6 +1054,46 @@ impl Effect for GranularCloud {
             }
             self.captured += 1;
         }
+
+        let rate = self.sample_rate;
+        self.telemetry.close(buffer, view, |frame, _| {
+            let sounding = &self.grains[..self.active];
+            for ((grain, place), heard) in
+                sounding.iter().zip(&mut frame.curve).zip(&mut frame.trace)
+            {
+                let Motion { ratio, reverse } = grain.motion();
+                let loudness = grain.window() * grain.level;
+                *place = [(grain.delay() / rate) as f32, 12.0 * ratio.log2() as f32];
+                *heard = [if reverse { -loudness } else { loudness }, grain.pan()];
+            }
+            frame.curve_len = sounding.len();
+            frame.trace_len = sounding.len();
+            // The louder of the first two sides, wherever along the recording it is.
+            let sides = &self.channels[..channels.min(2)];
+            let head = self.captured as usize;
+            outline(self.capacity as usize, &mut frame.response, |ago| {
+                sides.iter().fold(0.0, |loudest, side| {
+                    let ring = &side.rings[0];
+                    ring[head.wrapping_sub(ago + 1) & (ring.len() - 1)]
+                        .abs()
+                        .max(loudest)
+                })
+            });
+            frame.values = [
+                (settings.grain / rate) as f32,
+                (rate / settings.period) as f32,
+                (self.capacity / rate) as f32,
+                self.params.at(P_MODE),
+                sounding.len() as f32,
+                (settings.spray / rate) as f32,
+                settings.pitch,
+                self.params.at(P_SHIMMER),
+            ];
+        });
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 
     fn tail_frames(&self) -> usize {
@@ -1000,6 +1114,7 @@ impl Effect for GranularCloud {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -1642,5 +1757,117 @@ mod tests {
 
         let long = stock(2.0, &[("sync", 1.0), ("feedback", 0.85), ("spray", 600.0)]);
         assert_eq!(long.tail_frames(), 6 * SR as usize);
+    }
+
+    #[test]
+    fn the_grains_it_shows_are_the_ones_sounding() {
+        for (reverse, pitch) in [(0.0, 12.0), (1.0, 7.0), (0.0, -12.0), (1.0, 0.0)] {
+            let mut plugin = plain(
+                0.0,
+                &[
+                    ("pitch", pitch),
+                    ("reverse", reverse),
+                    ("grain_ms", 100.0),
+                    ("density", 40.0),
+                    ("spray", 300.0),
+                    ("width", 0.5),
+                ],
+            );
+            let monitor = watch(&plugin);
+            run(&mut plugin, &noise(48_000));
+            let frame = monitor.read().unwrap();
+            // A tenth of a second each and forty a second: four at once, and one for the jitter.
+            assert!((3..=5).contains(&frame.curve_len), "{}", frame.curve_len);
+            assert_eq!(frame.trace_len, frame.curve_len);
+            assert_eq!(frame.values[4], frame.curve_len as f32);
+            for [behind, semitones] in &frame.curve[..frame.curve_len] {
+                assert!(
+                    (semitones - pitch).abs() < 1.0e-3,
+                    "{semitones} is not {pitch}"
+                );
+                assert!(
+                    *behind > 0.0 && *behind < 0.3 + 0.1 * 3.0 + 0.01,
+                    "{behind} s"
+                );
+            }
+            for [loudness, pan] in &frame.trace[..frame.trace_len] {
+                assert!(loudness.abs() <= 1.0 && pan.abs() <= 0.5 + 1.0e-6);
+                assert!(*loudness == 0.0 || (*loudness < 0.0) == (reverse == 1.0));
+            }
+            let [grain, density, recording, ..] = frame.values;
+            assert!((grain - 0.1).abs() < 1.0e-6 && (density - 40.0).abs() < 1.0e-3);
+            assert_eq!(recording, CAPTURE_SECONDS as f32);
+        }
+    }
+
+    #[test]
+    fn the_rate_given_is_the_one_grains_are_started_at() {
+        for mode in 0..MODE_CHOICES.len() {
+            for sync in 0..SYNC_CHOICES.len() {
+                for bpm in [40.0, 120.0, 300.0] {
+                    let (mode, sync) = (mode as f32, sync as f32);
+                    let plugin = stock(
+                        mode,
+                        &[("grain_ms", 40.0), ("density", 30.0), ("sync", sync)],
+                    );
+                    let played = SR / plugin.settings_at_bpm(bpm).period;
+                    let given = f64::from(grain_rate(mode, 40.0, 30.0, sync, bpm));
+                    assert!(
+                        (given - played).abs() < 1.0e-4 * played,
+                        "mode {mode}, sync {sync} at {bpm}: {given}, not {played}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_pitches_listed_are_the_ones_grains_are_played_at() {
+        for mode in 0..MODE_CHOICES.len() {
+            let mode = mode as f32;
+            let mut plugin = stock(mode, &[("pitch", 5.0), ("shimmer", 0.6)]);
+            let settings = plugin.settings_at_bpm(120.0);
+            let listed = grain_pitches(mode, 5.0, 0.6);
+            let shares: f32 = listed.iter().map(|[_, share]| share).sum();
+            assert!((shares - 1.0).abs() < 1.0e-6);
+
+            let mut played = [0.0; 4];
+            const GRAINS: usize = 20_000;
+            for _ in 0..GRAINS {
+                plugin.active = 0;
+                let dice = plugin.rng.roll();
+                plugin.trigger(&settings, &dice);
+                let semitones = 12.0 * plugin.grains[0].motion().ratio.log2() as f32;
+                let place = listed
+                    .iter()
+                    .position(|[listed, _]| (listed - semitones).abs() < 1.0e-3)
+                    .unwrap_or_else(|| panic!("{semitones} is not on the list"));
+                played[place] += 1.0 / GRAINS as f32;
+            }
+            for ([semitones, share], played) in listed.into_iter().zip(played) {
+                assert!(
+                    (share - played).abs() < 0.015,
+                    "mode {mode}: {played} of the grains at {semitones}, not {share}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_recording_is_outlined_from_its_newest_end() {
+        let mut plugin = plain(0.0, &[]);
+        let monitor = watch(&plugin);
+        let mut input = noise(24_000);
+        input.extend([0.0; 24_000]);
+        // In one block, for the frame to be of its end.
+        run_in_blocks(&mut plugin, &input, input.len(), 120.0);
+        let frame = monitor.read().unwrap();
+        // Two and a half seconds over the points: half a second of nothing, half of noise.
+        let half_a_second = frame.response.len() / 5;
+        let (quiet, rest) = frame.response.split_at(half_a_second);
+        let (loud, older) = rest.split_at(half_a_second);
+        assert!(quiet.iter().all(|level| *level == 0.0));
+        assert!(loud[1..].iter().all(|level| *level > 0.3));
+        assert!(older[2..].iter().all(|level| *level == 0.0));
     }
 }

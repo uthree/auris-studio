@@ -261,13 +261,16 @@ impl Strike {
             }
             Bar::Glockenspiel => {
                 let damp_clang = 1.0 - 0.45 * self.box_share;
+                // The recorded bars are struck over the middle, on the second bend's node. The
+                // two above it carry the attack of the long bars, and are what the touch
+                // changes: they gain 16 and 24 dB on the fundamental between pp and ff.
                 struck
                     * damp_clang
                     * match mode {
-                        1 => 0.25,
-                        2 => 1.8 + 2.8 * rolloff(610.0),
-                        3 => 1.0,
-                        _ => 0.55,
+                        1 => 0.06,
+                        2 => (1.8 + 5.4 * rolloff(610.0)) * v,
+                        3 => (1.0 + 6.0 * rolloff(800.0)) * v * v,
+                        _ => 0.55 * v,
                     }
             }
             Bar::Tine => {

@@ -38,7 +38,7 @@ use auris_dsp::{Biquad, BiquadCoefficients, DcBlocker};
 use super::body::seeded;
 use super::keywork::{Fingers, Mechanism};
 use super::reeds::admittance;
-use super::sax::{aperture, reed_flow, threshold};
+use super::sax::{STEADY, aperture, reed_flow, threshold};
 use super::waveguide::{Decimator, Ear, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
 use super::{Declick, Engine, Mute, Note, Performance, Quality, TICK, harmonics, hertz};
 use crate::ParamBank;
@@ -624,8 +624,10 @@ struct Wind {
     embouchure: f32,
     lay: f32,
     noise: f32,
-    /// Pole of the low-pass the breath's roughness is drawn through.
+    /// Pole of the low-pass the breath's roughness is drawn through, and of the one that takes
+    /// its slow part back out.
     rough: f32,
+    slow: f32,
     /// What a trip keeps, and the poles of the holes' two stages and of the wall's one.
     keeps: f32,
     pole: f32,
@@ -661,6 +663,8 @@ struct Pipe {
     across: f32,
     mouth: f32,
     hiss: f32,
+    /// The slow part of it, which the player steadies.
+    sway: f32,
     noise: Noise,
     wind: Wind,
     /// Flow through the reed summed over the internal samples since it was last taken.
@@ -691,6 +695,7 @@ impl Pipe {
         self.across = 0.0;
         self.mouth = 0.0;
         self.hiss = 0.0;
+        self.sway = 0.0;
         self.blown = 0.0;
     }
 
@@ -755,6 +760,7 @@ impl Pipe {
             lay,
             noise: ask.noise * ROUGH * (1.4 - 0.4 * hard) / rough_kept,
             rough,
+            slow: lowpass_pole(STEADY * hz, internal),
             keeps: bore.keeps,
             pole,
             wall,
@@ -850,7 +856,8 @@ impl Pipe {
         self.mouth += (wind.mouth - self.mouth) * wind.ramp;
         // Air through a narrow slit is turbulent: the breath in the tone.
         self.hiss += (1.0 - wind.rough) * (self.noise.next() - self.hiss);
-        let gap = wind.embouchure * (1.0 + wind.noise * self.hiss).max(0.0);
+        self.sway += (1.0 - wind.slow) * (self.hiss - self.sway);
+        let gap = wind.embouchure * (1.0 + wind.noise * (self.hiss - self.sway)).max(0.0);
         if wind.conical {
             // The bore and the missing apex meet at the reed, and the air it lets in divides
             // between them: the pressure there is what both send back and half the flow.

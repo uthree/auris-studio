@@ -1,4 +1,4 @@
-//! Touch interaction and GPUI painting for the singer voice map.
+//! Touch interaction and GPUI painting shared by the voice and drum maps.
 
 use crate::gpui_roll::palette;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use crate::gpui_roll::{
 };
 
 /// The pointer state shared by the plot's start, move and end events.
-pub(super) struct Orbit {
+pub(in crate::gpui_roll) struct Orbit {
     start: Point<Pixels>,
     last: Point<Pixels>,
     moving: bool,
@@ -40,21 +40,44 @@ pub(super) fn render(
             ]
         })
         .collect();
-    let (positions, extent) = plot::plot_data(&coordinates);
+    render_points(
+        &coordinates,
+        map.clusters(),
+        selected,
+        highlights,
+        camera,
+        false,
+        cx,
+    )
+}
+
+pub(in crate::gpui_roll) fn render_points(
+    coordinates: &[[f64; 3]],
+    clusters: &[usize],
+    selected: Option<usize>,
+    highlights: Vec<usize>,
+    camera: TimbreView,
+    drums: bool,
+    cx: &Context<PianoRoll>,
+) -> impl IntoElement + use<> {
+    let (positions, extent) = plot::plot_data(coordinates);
     let positions = Arc::new(positions);
     let painted = positions.clone();
     let painted_camera = camera;
-    let colors: Vec<_> = map
-        .clusters()
+    let colors: Vec<_> = clusters
         .iter()
         .map(|&cluster| rgb(default_cluster_color(cluster).0))
         .collect();
 
     let surface = div()
-        .id("voice-map-orbit")
+        .id(if drums {
+            "drum-map-orbit"
+        } else {
+            "voice-map-orbit"
+        })
         .relative()
         .w_full()
-        .h(px(260.))
+        .h_full()
         .bg(rgb(palette().background))
         .child(
             canvas(
@@ -106,17 +129,23 @@ pub(super) fn render(
         );
 
     pointer_input(surface, cx, move |view, bounds, phase, position, cx| {
-        let Some(finder) = view.finder() else { return };
+        let (gesture, current) = if drums {
+            let state = &mut view.timbre_finder.drums;
+            (&mut state.orbit, state.camera)
+        } else {
+            let Some(finder) = view.finder() else { return };
+            (&mut finder.map_orbit, finder.camera)
+        };
         match phase {
             Pointer::Start => {
-                finder.map_orbit = Some(Orbit {
+                *gesture = Some(Orbit {
                     start: position,
                     last: position,
                     moving: false,
                 });
             }
             Pointer::Move => {
-                let Some(orbit) = &mut finder.map_orbit else {
+                let Some(orbit) = gesture else {
                     return;
                 };
                 let offset = position - orbit.start;
@@ -126,22 +155,31 @@ pub(super) fn render(
                 orbit.moving = true;
                 let delta = position - orbit.last;
                 orbit.last = position;
-                let mut camera = finder.camera;
+                let mut camera = current;
                 camera.turn(f32::from(delta.x) * 0.5, f32::from(delta.y) * -0.5);
-                view.map_camera(camera, cx);
+                if drums {
+                    view.timbre_finder.drums.camera = camera;
+                    cx.notify();
+                } else {
+                    view.map_camera(camera, cx);
+                }
             }
             Pointer::End => {
-                let Some(orbit) = finder.map_orbit.take() else {
+                let Some(orbit) = gesture.take() else {
                     return;
                 };
                 if !orbit.moving
                     && bounds.contains(&position)
                     && let Some(index) = pick(camera, extent, bounds, position, &positions)
                 {
-                    view.select_mapped_voice(index, cx);
+                    if drums {
+                        view.select_kit(index, cx);
+                    } else {
+                        view.select_mapped_voice(index, cx);
+                    }
                 }
             }
-            Pointer::Cancel => finder.map_orbit = None,
+            Pointer::Cancel => *gesture = None,
         }
     })
 }

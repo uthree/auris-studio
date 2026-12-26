@@ -15,6 +15,7 @@ use crate::rng::{Key as RngKey, Rng};
 use crate::spec::PartSpec;
 use crate::theory::pitch::OCTAVE;
 
+use super::drums::accent_level;
 use super::voicing::voiced_closed;
 use super::writer::{density, part_grid, phrase_shape, velocity};
 use super::{Draft, ScoreSettings};
@@ -49,6 +50,20 @@ impl ArpShape {
         ArpShape::Broken,
         ArpShape::Alberti,
     ];
+
+    /// The shape a part asked for by name, whatever its case and with or without the hyphen in
+    /// `up-down`, or `None` for a name that is not one of the six.
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "up" => ArpShape::Up,
+            "down" => ArpShape::Down,
+            "up-down" | "updown" => ArpShape::UpDown,
+            "down-up" | "downup" => ArpShape::DownUp,
+            "broken" => ArpShape::Broken,
+            "alberti" => ArpShape::Alberti,
+            _ => return None,
+        })
+    }
 
     /// The indices of a voicing of `count` notes, lowest first, in the order this shape plays
     /// them; the figure is this list round and round.
@@ -182,7 +197,14 @@ pub(super) fn arp(
             RngKey::Word(&section.name),
         ],
     );
-    let shape = pick_shape(&mut rng, settings.style);
+    // Drawn whether or not a name overrides it, so that naming a shape changes the order of the
+    // notes and not the octaves or the inversion the same stream goes on to choose.
+    let drawn = pick_shape(&mut rng, settings.style);
+    let shape = part
+        .figure
+        .as_deref()
+        .and_then(ArpShape::parse)
+        .unwrap_or(drawn);
     // How many octaves the figure covers. The sustained palettes have the room for two.
     let wide = match settings.style {
         Some(PerformanceStyle::Ambient | PerformanceStyle::Orchestral) => 0.75,
@@ -217,7 +239,7 @@ pub(super) fn arp(
         }
         let order = shape.order(voicing.len());
         let figure = |strike: usize| voicing[order[strike % order.len()]];
-        let draft = |at: auris_core::time::Ticks, pitch: i32, length| Draft {
+        let draft = |at: auris_core::time::Ticks, pitch: i32, length, accent: f32| Draft {
             section: index,
             pitch: pitch.clamp(0, 127) as u8,
             velocity: (velocity(
@@ -225,23 +247,26 @@ pub(super) fn arp(
                 section.intensity,
                 settings.dynamics,
             ) * 0.8
+                * accent
                 * phrase_shape(grid, section, at, settings.dynamics))
             .clamp(0.05, 1.0),
             start: section.start + at,
             length,
         };
         // A rhythm the user wrote is played as written: the figure strikes on those steps and
-        // only those, in the same order it always runs.
+        // only those, in the same order it always runs, as hard as each step is written. Counted
+        // from the section's start, so a rhythm longer than a bar is heard to its end.
         if let Some(pattern) = part.rhythm.as_ref() {
             let per_bar = grid.steps_per_bar().max(1);
             let from = grid.step_of(event.start);
             let mut strike = 0usize;
             for offset in 0..grid.step_of(event.length) {
-                if pattern.at((from + offset) % per_bar).is_none() {
+                let Some(accent) = pattern.at_in_section(from + offset, per_bar) else {
                     continue;
-                }
+                };
                 let at = event.start + grid.tick_of(offset);
-                notes.push(draft(at, figure(strike), grid.step_ticks()));
+                let accent = accent_level(accent, settings.dynamics);
+                notes.push(draft(at, figure(strike), grid.step_ticks(), accent));
                 strike += 1;
             }
             // A rhythm somebody wrote is played as written, repeats and all.
@@ -285,6 +310,7 @@ pub(super) fn arp(
                 event.start + here,
                 figure(position),
                 (next - here).max(auris_core::time::Ticks(1)),
+                1.0,
             ));
         }
         carried_on = (0..order.len())
@@ -297,7 +323,7 @@ pub(super) fn arp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Song, part};
+    use crate::fixture::{Song, bar_steps, part};
     use crate::spec::Role;
 
     #[test]
@@ -364,6 +390,50 @@ mod tests {
             seed,
             ..Song::with_parts([PartSpec::of_role("arp", Role::Arp)])
         }
+    }
+
+    #[test]
+    fn a_written_rhythm_is_heard_past_its_first_bar_with_its_accents() {
+        let write = |rhythm: &str, dynamics: f32| {
+            let mut song = arpeggio("@axis", 3);
+            song.settings.dynamics = dynamics;
+            song.parts[0].rhythm = crate::rhythm::Pattern::parse(rhythm);
+            song.draft()
+        };
+        let plain = "x...x...x...x... | ..x...x.........";
+        let spelled = "X...x...o...x... | ..x...X.........";
+        let (frame, parts) = write(spelled, 1.0);
+        let accented = part(&parts, "arp");
+        for bar in 0..8 {
+            let expected: &[usize] = if bar % 2 == 0 {
+                &[0, 4, 8, 12]
+            } else {
+                &[2, 6]
+            };
+            assert_eq!(bar_steps(&frame, accented, bar), expected, "bar {bar}");
+        }
+        let (_, parts) = write(plain, 1.0);
+        let even = part(&parts, "arp");
+        assert_eq!(accented.notes.len(), even.notes.len());
+        let accents = [1, 0, -1, 0, 0, 1].into_iter().cycle();
+        for ((note, plain), accent) in accented.notes.iter().zip(&even.notes).zip(accents) {
+            assert_eq!((note.start, note.pitch), (plain.start, plain.pitch));
+            match accent {
+                1 => assert!(note.velocity > plain.velocity),
+                0 => assert_eq!(note.velocity, plain.velocity),
+                _ => assert!(note.velocity < plain.velocity * 0.7),
+            }
+        }
+        // The dial closes the difference like every other.
+        let levels = |rhythm| -> Vec<f32> {
+            let (_, parts) = write(rhythm, 0.0);
+            part(&parts, "arp")
+                .notes
+                .iter()
+                .map(|n| n.velocity)
+                .collect()
+        };
+        assert_eq!(levels(spelled), levels(plain));
     }
 
     #[test]
@@ -479,6 +549,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_named_shape_is_the_one_every_take_runs() {
+        for (name, shape) in [
+            ("up", ArpShape::Up),
+            ("Down", ArpShape::Down),
+            ("up-down", ArpShape::UpDown),
+            ("UpDown", ArpShape::UpDown),
+            ("down-up", ArpShape::DownUp),
+            ("downup", ArpShape::DownUp),
+            ("broken", ArpShape::Broken),
+            ("ALBERTI", ArpShape::Alberti),
+        ] {
+            for seed in 0..8u64 {
+                let mut song = arpeggio("@axis", seed);
+                // Every step of the bar, so the first chord runs through the whole of its figure.
+                song.parts[0].density = Some(1.0);
+                song.parts[0].figure = Some(name.into());
+                let (frame, parts) = song.draft();
+                let bar = frame.grid.bar_ticks();
+                let played: Vec<u8> = part(&parts, "arp")
+                    .notes
+                    .iter()
+                    .filter(|note| note.start < bar)
+                    .map(|note| note.pitch)
+                    .collect();
+                assert_eq!(played.len(), 16);
+                let mut voicing = played.clone();
+                voicing.sort_unstable();
+                voicing.dedup();
+                let order = shape.order(voicing.len());
+                // The last note may move on to keep the bar line from repeating it.
+                for (strike, pitch) in played[..15].iter().enumerate() {
+                    assert_eq!(
+                        *pitch,
+                        voicing[order[strike % order.len()]],
+                        "{name}, seed {seed}, note {strike} of {played:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_shape_leaves_the_take_alone() {
+        let write = |figure: Option<&str>| {
+            let mut song = arpeggio("@axis", 5);
+            song.parts[0].figure = figure.map(str::to_string);
+            crate::fixture::notes_of(part(&song.draft().1, "arp"))
+        };
+        assert_eq!(write(Some("charleston")), write(None));
     }
 
     #[test]

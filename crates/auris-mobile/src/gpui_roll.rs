@@ -1858,7 +1858,7 @@ impl Render for PianoRoll {
                     ),
                 )
                 .children(self.message.clone().map(panel_message))
-                .children(self.render_parameter_choice(cx));
+                .children(self.render_parameter_choice(window, cx));
         }
         if self.panel != Panel::Roll {
             let message = self.message.clone();
@@ -1871,7 +1871,7 @@ impl Render for PianoRoll {
             let panel = panel.children(message.map(panel_message));
             return panel
                 .child(self.controls(window, cx))
-                .children(self.render_parameter_choice(cx));
+                .children(self.render_parameter_choice(window, cx));
         }
         panel
             .child(self.render_grid(window.rem_size(), width, compact, None, cx))

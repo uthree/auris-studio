@@ -21,8 +21,10 @@
 //! range and not off its end. A note is caught firmly and eased to the pressure it is played
 //! at, because a string that is already moving properly goes on doing so under a bow too
 //! light to have started it. And each player listens: one whose string is slipping more than
-//! once a period leans into it until it stops, and one whose note the bow has pulled flat —
-//! which a firm bow does, more the higher the note — moves the finger until it is in tune.
+//! once a period leans into it until it stops, draws nearer the bridge if leaning does not stop
+//! it, and lets the weight off again once a note that was only being started has settled; and
+//! one whose note the bow has pulled flat — which a firm bow does, more the higher the note —
+//! moves the finger until it is in tune.
 //!
 //! A bow is only so long. Each player's hair is drawn past the string as fast as the bow moves,
 //! and where it ends the bow is turned round: the weight comes off as it slows, and the string
@@ -153,6 +155,35 @@ const FINEST: f32 = 9.0;
 /// the least time that takes, in seconds.
 const LISTEN_PERIODS: f32 = 5.0;
 const LISTEN_SECONDS: f32 = 0.025;
+/// The shortest slide that counts as a slip, as a share of the time a kink takes to reach the
+/// bridge and return. A string sounding its octave slides twice a period for about half as
+/// long each time as it does on the note: a cello's F♯2 was measured at 0.35 and 0.5 of that
+/// time, and at four tenths the shorter of the two went unheard and the octave with it. The
+/// hair catching for a sample or two in the middle of a slide is far shorter than this.
+pub(super) const SLIP: f32 = 0.25;
+/// Slides a period, however close together, past which a slide is coming in two pieces; and
+/// the listenings running it has to before a player takes it for the string slipping twice.
+///
+/// A slide breaks up for a moment while a note is being started, and that is nothing. One
+/// that goes on breaking up is a motion of its own, the string sliding again a trip or two to
+/// the bridge after it was caught: a morin khuur's F♯4 and a bass's F3 were found holding it
+/// for as long as the note lasted, two or three decibels down. Under any bow the Bow Pressure
+/// control asks for it was heard in one note in a hundred, and almost only while the note was
+/// starting.
+pub(super) const SPLIT: f32 = 1.6;
+pub(super) const SPLIT_LISTENINGS: u8 = 3;
+/// How hard a player is leaning, as a multiple of the weight asked for, before they also draw
+/// nearer the bridge; how much nearer each time the string is heard still slipping twice; and
+/// the nearest that ever takes them, as shares of where the bow was.
+///
+/// High on a short string the bow is a fifth of the way along it, and there a string can go on
+/// sounding its octave under the heaviest bow there is: an erhu's D6 did, for the whole note.
+/// A fifteenth nearer the bridge it cannot, and the same stroke came right within two
+/// listenings. Three leanings come first, which is what a note that was only slow to start
+/// takes.
+pub(super) const NEARER_FROM: f32 = 1.9;
+pub(super) const NEARER: f32 = 0.93;
+pub(super) const NEAREST_DRAWN: f32 = 0.5;
 /// How much of the pitch error heard in one listening the finger takes out; the most it moves
 /// at once, and ever, as shares of the string's length; and the error past which what was
 /// heard is taken for a string not yet settled rather than a note out of tune.
@@ -205,8 +236,13 @@ const TWIST_BELOW: f32 = 2.0;
 /// The note at and below which a string rolls by all of [`TWIST`], and the one from which it
 /// no longer does. Higher notes came right within a dozen or two periods without it, and
 /// rolling them brightened their upper middle past what the voicing allows.
+///
+/// Stopped at middle C, it left the notes just above that as the ones a hard stroke could not
+/// start: a violin's D4 at *fortissimo* slipped twice a period for a tenth of a second and was
+/// six tenths in coming right, where it now takes sixty milliseconds. Rolling as far as this A
+/// brightens those notes by half a decibel between one and five kilohertz.
 const TWIST_FULL_HZ: f32 = 131.0;
-const TWIST_NONE_HZ: f32 = 262.0;
+const TWIST_NONE_HZ: f32 = 440.0;
 
 /// Where a plucking finger is along an open string, from the bridge: over the end of the
 /// fingerboard.
@@ -236,8 +272,13 @@ const METRES: f32 = 0.6;
 const TURN: f32 = 0.012;
 const TURN_PERIODS: f32 = 3.0;
 const TURN_LONG: f32 = 6.0;
-/// Seconds from the start of a turn in which the string is being taken up again, and what is
-/// left of the extra weight that took, each time the string is heard to be moving as it should.
+/// Seconds from the start of a note or of a turn in which the string is being taken up, and
+/// what is left of the extra weight that took, each time the string is heard to be moving as
+/// it should.
+///
+/// A note's own start counts, since a player who has leaned into a slow start would otherwise
+/// go on leaning for as long as the note lasted: a violin's D4 at *fortissimo* was held at
+/// twice its weight, and sounded nearly twice as bright as the same note a shade softer.
 const TAKING_UP: f32 = 0.6;
 const LET_OFF: f32 = 0.9;
 /// How much harder a player leans as the bow comes round, at and above [`TAKEN_UP_HZ`] over
@@ -355,6 +396,47 @@ const OPEN_STRINGS: [[f32; 4]; 4] = [
     [41.2, 55.0, 73.42, 98.0],
 ];
 
+/// How many times higher than a note's pitch alone would have it the bridge's loss sets in on
+/// each of those strings.
+///
+/// A violin's top string is plain steel and keeps its top; the ones under it are wound, the
+/// more heavily the lower, and lose theirs. With one loss for all four the E string was seven
+/// decibels under a recorded violin's between five and ten kilohertz and the G and D strings
+/// six over it; with these the E is two or three under and they are four over. The other
+/// instruments' strings are as they were, for want of recordings to set them by.
+const STRING_CORNER: [[f32; 4]; 4] = [[0.75, 0.85, 1.2, 1.55], [1.0; 4], [1.0; 4], [1.0; 4]];
+/// Semitones either side of an open string over which the string below it turns into it.
+const CROSSING: f32 = 2.0;
+
+/// How many times higher the bridge's loss sets in for a note at `hz` than its pitch alone
+/// would have it, for the string it is stopped on.
+///
+/// A note is taken on the highest string that reaches it, so the string changes at each open
+/// one; what is heard of that is spread over [`CROSSING`] semitones either side, as a player
+/// crossing strings matches the one they are leaving. It allocates nothing and is asked once
+/// a control tick.
+fn string_corner(body: usize, hz: f32) -> f32 {
+    let body = body.min(3);
+    let (strings, factors) = (OPEN_STRINGS[body], STRING_CORNER[body]);
+    let mut octaves = factors[0].log2();
+    for string in 1..4 {
+        let above = 12.0 * (hz / strings[string]).log2();
+        let across = ((above + CROSSING) / (2.0 * CROSSING)).clamp(0.0, 1.0);
+        let across = across * across * (3.0 - 2.0 * across);
+        octaves += across * (factors[string] / factors[string - 1]).log2();
+    }
+    let factor = 2.0_f32.powf(octaves);
+    if factor > 1.0 {
+        // Upper positions already open the loop corner via `register`; taper the plain-string
+        // boost above C6 so extreme treble notes keep their bow-turn stability at 44.1 kHz.
+        let keep = ((1_500.0 - hz) / 400.0).clamp(0.0, 1.0);
+        let keep = keep * keep * (3.0 - 2.0 * keep);
+        1.0 + (factor - 1.0) * keep
+    } else {
+        factor
+    }
+}
+
 /// How much further along the sounding string a bow is than along the open one.
 ///
 /// The bow stays where it is while a finger shortens the string, so the same bow is a larger
@@ -397,6 +479,34 @@ const FURTHEST_BOW: f32 = 0.25;
 /// How far a player goes toward evening out a note the body favours or refuses, as the power
 /// of how much it does: they bow such a note more gently, or more firmly, by ear.
 const EVENING: f32 = 0.7;
+
+/// How fast a stroke at `velocity` is drawn, as a multiple of what the Bow speed control asks
+/// for.
+pub(super) fn stroke_speed(velocity: f32) -> f32 {
+    0.18 + 0.87 * velocity.powf(1.65)
+}
+
+/// The fastest any stroke is drawn, on that scale: a full-velocity one, of a note nobody has to
+/// even out.
+pub(super) const FASTEST_STROKE: f32 = 1.05;
+
+/// Shares what evens a note out between the bow and what is heard of the string.
+///
+/// `stroke` is the speed the note's velocity asks for and `evening` what a player multiplies it
+/// by to even the note out against its neighbours. Returned are the speed the bow is drawn at,
+/// never past [`FASTEST_STROKE`], and the gain that makes up the rest after the string.
+///
+/// The bridge moves in proportion to the bow's speed, so a gain there is heard as the faster
+/// bow would have been, and the notes stay as even as they were. What it spares the string is
+/// the speed itself. A note its body refuses used to be bowed half as fast again whatever its
+/// velocity, and rosin grips a fast string more abruptly than a slow one: past the fastest
+/// stroke the notes a player was leaning hardest on to even out were the ones that would not
+/// start.
+pub(super) fn evened_stroke(stroke: f32, evening: f32) -> (f32, f32) {
+    let asked = stroke * evening;
+    let drawn = asked.min(FASTEST_STROKE);
+    (drawn, asked / drawn.max(1.0e-6))
+}
 
 pub(super) fn descriptors() -> Vec<ParamDescriptor> {
     vec![
@@ -515,14 +625,20 @@ struct Player {
     rubbed: f32,
     caught: bool,
     slipped: bool,
-    /// How much harder than asked this player has found the string needs.
+    /// How much harder than asked this player has found the string needs, and how much nearer
+    /// the bridge than asked they have found it has to be bowed, as a share of where that was.
     press: f32,
+    nearer: f32,
     /// How far the finger has moved to bring the note into tune, as a share of the string.
     trim: f32,
     /// What the player has heard since last making up their mind: internal samples listened
     /// to; times the string let go, and when it first and last did; and the periods the note
-    /// was meant to have, summed over the control ticks counted beside them.
+    /// was meant to have, summed over the control ticks counted beside them. And every slide
+    /// long enough to be a slip, however soon after the last, with the listenings running in
+    /// which there were two of those a period.
     watched: u32,
+    pieces: u32,
+    split: u8,
     slips: u32,
     first: u32,
     last: u32,
@@ -628,6 +744,8 @@ impl Player {
         self.caught = false;
         self.slipped = false;
         self.press = 1.0;
+        self.nearer = 1.0;
+        self.split = 0;
         self.trim = 0.0;
         self.forget();
         self.run = 0;
@@ -689,7 +807,6 @@ impl Player {
     /// `turn` is how long that takes, and `lean` how much harder the player then leans.
     fn draw(&mut self, seconds: f32, hair: f32, turn: f32, lean: f32) {
         self.turning = (self.turning - seconds).max(0.0);
-        self.taking_up = (self.taking_up - seconds).max(0.0);
         self.along = (self.along + self.speed * METRES * seconds).clamp(0.0, hair);
         let left = if self.stroke > 0.0 {
             hair - self.along
@@ -704,6 +821,7 @@ impl Player {
             // from here on is, and a string that has been lost is leaned into at once.
             self.press *= lean;
             self.forget();
+            self.split = 0;
             self.patience = 0;
         }
     }
@@ -711,6 +829,7 @@ impl Player {
     /// Starts listening afresh.
     fn forget(&mut self) {
         self.watched = 0;
+        self.pieces = 0;
         self.slips = 0;
         self.first = 0;
         self.last = 0;
@@ -765,7 +884,8 @@ impl Player {
         // bridge and return. The hair catching for a sample or two in the middle of one does
         // not make it two, and neither does a slide that comes in pieces, as it does under
         // a heavy bow low on the instrument: what makes two is a second one well into the
-        // period, which is the string sounding its octave.
+        // period, which is the string sounding its octave. The pieces are counted beside the
+        // slips all the same, for the slide that goes on coming in two.
         self.watched += 1;
         self.since = self.since.saturating_add(1);
         if self.stuck {
@@ -776,6 +896,9 @@ impl Player {
         } else {
             self.gap = 0;
             self.run += 1;
+            if self.run == self.real {
+                self.pieces += 1;
+            }
             if self.run == self.real && self.since > self.apart {
                 if self.slips == 0 {
                     self.first = self.watched;
@@ -896,6 +1019,10 @@ struct Voice {
     /// what it is multiplied by now, on its way there.
     evened: f32,
     evening: f32,
+    /// The part of that the bow cannot draw, made up after the string: the gain it is on its
+    /// way to, and the gain it is at.
+    lift: f32,
+    lifted: f32,
     position: f32,
     body: usize,
     sounding: bool,
@@ -937,6 +1064,8 @@ impl Default for Voice {
             velocity: 0.0,
             evened: 1.0,
             evening: 1.0,
+            lift: 1.0,
+            lifted: 1.0,
             position: 0.1,
             body: 0,
             sounding: false,
@@ -1142,6 +1271,7 @@ impl Bowed {
         let corner = 5_100.0
             * 0.5_f32.powf(settings.damping)
             * register
+            * string_corner(voice.body, fundamental)
             * vel_bright
             * (1.0 + 0.30 * ponticello)
             * attack_bright;
@@ -1186,15 +1316,17 @@ impl Bowed {
             let impulse = 1.0 + 0.08 * agility * body_bite * transient;
             (floor + (1.0 - floor) * smooth) * impulse
         };
-        // The bow comes round to what evens the note out over a few hundredths of a second.
+        // The bow comes round to what evens the note out over a few hundredths of a second, as
+        // far as a bow goes; the rest is made up after the string. A plucked note was evened
+        // by how far the finger pulled it.
         voice.evening += 0.2 * (voice.evened - voice.evening);
-        let vel_speed = 0.18 + 0.87 * voice.velocity.powf(1.65);
+        let (stroke, lift) = evened_stroke(stroke_speed(voice.velocity), voice.evening);
+        voice.lift = if plucked { 1.0 } else { lift };
+        if start {
+            voice.lifted = voice.lift;
+        }
         let speed = if voice.held && !plucked {
-            (0.05 + 0.55 * settings.speed)
-                * vel_speed
-                * attack_shape
-                * expression.sqrt()
-                * voice.evening
+            (0.05 + 0.55 * settings.speed) * stroke * attack_shape * expression.sqrt()
         } else {
             0.0
         };
@@ -1264,7 +1396,7 @@ impl Bowed {
             turn: 1.0 - (-1.0 / (turn * internal)).exp(),
             rough: 0.065 * bite,
             rough_pole: lowpass_pole(ROSIN_HZ[body_index], internal),
-            roll: if plucked {
+            roll: if plucked || tremolo {
                 0.0
             } else {
                 TWIST
@@ -1323,6 +1455,10 @@ impl Bowed {
             if tremolo {
                 player.turning = (player.turning - tick).max(0.0);
             }
+            // A string is taken up for so long and no longer, whether or not the bow turns.
+            if !start {
+                player.taking_up = (player.taking_up - tick).max(0.0);
+            }
             // The bow's speed sways through the stroke, and the hand's weight goes with it; the less
             // so the harder a player is pushing toward the bridge, where the string holds least.
             if !plucked && !tremolo && !start {
@@ -1373,7 +1509,9 @@ impl Bowed {
             } else {
                 // Set down on a whole sample, as the string has always been bowed at, and moved
                 // from there by the arm and to the desk's own place as the stroke gets under way.
-                let set = aimed.round();
+                // A player who has had to draw nearer the bridge to hold the note stays there,
+                // and goes no nearer than the string holds one.
+                let set = (aimed * player.nearer).max(nearest.min(aimed)).round();
                 let away = player.desk - 1.0 + player.wander + player.tremble;
                 let drawn = set * (1.0 + under_way * free * away);
                 // Nearer the bridge than the string holds its note, a heavy bow crushes it: a
@@ -1393,7 +1531,7 @@ impl Bowed {
             } else {
                 player.bridge_step = (bridge - player.bridge_delay) / steps;
             }
-            player.real = ((0.4 * bridge) as u32).max(2);
+            player.real = ((SLIP * bridge) as u32).max(2);
             player.chatter = (0.16 * bridge) as u32;
             player.meant += internal / hz;
             player.expect = internal / hz;
@@ -1404,6 +1542,20 @@ impl Bowed {
             if held && player.watched as f32 >= listened {
                 let meant = player.meant / player.ticks as f32;
                 let slips = player.slips as f32 * meant / player.watched as f32;
+                // A slide that has come in two pieces for this long is the string slipping
+                // twice, however close together the two are.
+                let pieces = player.pieces as f32 * meant / player.watched as f32;
+                player.split =
+                    if !plucked && !tremolo && bridge >= 12.0 && slips <= 1.4 && pieces > SPLIT {
+                        player.split.saturating_add(1)
+                    } else {
+                        0
+                    };
+                let slips = if player.split >= SPLIT_LISTENINGS {
+                    pieces
+                } else {
+                    slips
+                };
                 if plucked {
                     // Nothing to judge: nobody is bowing.
                 } else if player.patience > 0 {
@@ -1422,15 +1574,22 @@ impl Bowed {
                     }
                 } else if slips > 1.4 {
                     // Slipping more than once a period: a firmer bow, a little at a time,
-                    // kept once it is found, and given a moment to take.
-                    player.press = (player.press * 1.25).min((HEAVIEST / share).max(1.0));
+                    // kept once it is found, and given a moment to take. A string that goes
+                    // on doing it under a bow already that firm, or as firm as a bow gets, is
+                    // being bowed too far from the bridge to hold its note, and the player
+                    // draws nearer.
+                    let most = (HEAVIEST / share).max(1.0);
+                    if player.taking_up <= 0.0 && player.press >= NEARER_FROM.min(most) {
+                        player.nearer = (player.nearer * NEARER).max(NEAREST_DRAWN);
+                    }
+                    player.press = (player.press * 1.25).min(most);
                     player.patience = 1;
                     if player.taking_up <= 0.0 {
                         player.settled = player.press;
                     }
                 } else if slips > 0.7 && player.slips >= 4 {
-                    // Moving as it should: whatever it took to take the string up after a
-                    // turn is let off again.
+                    // Moving as it should: whatever it took to take the string up, as the
+                    // note began or after a turn, is let off again.
                     player.press = (player.press * LET_OFF).max(player.settled);
                     // The time from one letting-go to the next is the
                     // period being played, and the finger takes out part of how far that is
@@ -1709,6 +1868,9 @@ impl Engine for Bowed {
         for (number, player) in voice.players.iter_mut().enumerate().take(count) {
             let seat = number as u32 * 8;
             player.clear();
+            // A string is taken up as a note begins as it is after a turn, and what that
+            // takes is not what the note takes.
+            player.taking_up = TAKING_UP;
             player
                 .noise
                 .seed(note.seed ^ (0x51ED_270B_u32.wrapping_mul(number as u32 + 1)));
@@ -1953,8 +2115,10 @@ impl Engine for Bowed {
                 } else {
                     (subs[0][0], subs[0][1])
                 };
+                // What the bow could not be drawn fast enough to give comes round as the pan does.
+                voice.lifted += (voice.lift - voice.lifted) * self.pan_step;
                 // A bow pushes one way for as long as it is drawn; a bridge passes none of it.
-                let gate = voice.mute.next() * scale;
+                let gate = voice.mute.next() * scale * voice.lifted;
                 let centre = voice.spreads[0].next(voice.blockers[0].next(centre)) * gate;
                 let seated = voice.spreads[1].next(voice.blockers[1].next(seated)) * gate;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;

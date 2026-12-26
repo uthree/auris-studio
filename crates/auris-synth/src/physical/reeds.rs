@@ -82,8 +82,7 @@ struct Cane {
     over_law: f32,
     /// How far open a double reed's lips leave it at the softest breath, against the loudest.
     pinch: f32,
-    /// How loud the tongue's release rings a cone at its note, against the pressure the note
-    /// sounds at.
+    /// How high the wave the tongue's release rings a cone with stands, against the breath.
     seed: f32,
     /// What a round trip of the bore keeps at its lowest notes, and what more the walls take
     /// of one at 150 Hz, which goes as the root of the period.
@@ -118,7 +117,7 @@ impl Cane {
                 wall: 0.995,
                 loss: 0.0,
                 air_hz: 1_352.0,
-                seed: 0.21,
+                seed: 0.4,
                 level: 0.323,
                 register_hz: 600.0,
                 litres: 1.6,
@@ -136,7 +135,7 @@ impl Cane {
                 wall: 0.995,
                 loss: 0.0,
                 air_hz: 2_863.0,
-                seed: 0.25,
+                seed: 0.8,
                 level: 0.316,
                 register_hz: 450.0,
                 litres: 1.8,
@@ -152,8 +151,8 @@ impl Cane {
                 wall: 0.995,
                 loss: 0.0,
                 air_hz: 3_800.0,
-                seed: 0.3,
-                level: 0.435,
+                seed: 0.36,
+                level: 0.5,
                 register_hz: 180.0,
                 litres: 2.6,
             },
@@ -165,7 +164,7 @@ impl Cane {
                 over: 0.32,
                 over_law: 2.0,
                 pinch: 0.15,
-                seed: SEED,
+                seed: 0.0,
                 wall: 0.975,
                 loss: 0.02,
                 air_hz: 7_000.0,
@@ -208,11 +207,18 @@ const TIP_REFLECTION: f32 = 0.998;
 /// they move the note by, in cents.
 const TRIM_GAIN: f32 = 0.35;
 const TRIM_LIMIT: f32 = 150.0;
-/// How loud the tongue's release rings a cone at its note, against the pressure the note
-/// sounds at. A cone's low notes have their harmonics more strongly resonant than their
-/// fundamentals, and a reed left to find its own way squeals on one of them; a player's
-/// tongue starts the reed at the note fingered.
-const SEED: f32 = 0.3;
+/// How many harmonics of the settled wave the tongue's release rings a cone with. A cone's low
+/// notes have their harmonics more strongly resonant than their fundamentals, and a reed left to
+/// find its own way squeals on one of them; a player's tongue starts the reed at the note
+/// fingered. Rung with the fundamental alone, a bassoon's bottom octave — whose fundamental is
+/// twenty decibels under its formant — spent up to half a second growing the rest, where the
+/// recorded one speaks inside 40 ms. The low notes of a cone can settle into more than one wave,
+/// and one rung harder than this lands in a rounder one than the recordings': the bassoon's seed
+/// is as high as it goes with the settled spectrum still the recorded one's.
+const SEED_HARMONICS: usize = 8;
+/// How much sooner than the breath reaches its height the reed of a cone, rung with nearly its
+/// whole wave, comes away from the tongue.
+const ONSET: f32 = 0.35;
 /// How wide the ear's resonator is, as a share of the note: a double reed's low notes have
 /// their second and third harmonics well over the fundamental, and a wide one counts them.
 const EAR_WIDTH: f32 = 0.12;
@@ -403,6 +409,8 @@ struct Wind {
     conical: bool,
     /// Output gain for this note's register.
     gain: f32,
+    /// How fast, a host sample, the reed comes away from the tongue.
+    onset: f32,
     /// The mouth pressure the note first sounds at.
     threshold: f32,
     /// How hard the player blows, against the hardest.
@@ -427,6 +435,8 @@ struct Voice {
     out: [f32; 2],
     /// Output gain as it is now, on its way to the note's.
     gain: f32,
+    /// How far the reed has come away from the tongue.
+    onset: f32,
     /// Signed square root of the pressure across the reed at the last sample, in units of
     /// the pressure that shuts it: where the next sample's solution is looked for.
     across: f32,
@@ -481,6 +491,7 @@ impl Default for Voice {
             low: [0.0; 2],
             out: [0.0; 2],
             gain: 0.0,
+            onset: 1.0,
             across: 0.0,
             mouth: 0.0,
             air: 0.0,
@@ -566,6 +577,7 @@ impl Voice {
         self.low = [0.0; 2];
         self.out = [0.0; 2];
         self.across = 0.0;
+        self.onset = 1.0;
         self.mouth = 0.0;
         self.air = 0.0;
         self.hiss = 0.0;
@@ -578,11 +590,23 @@ impl Voice {
     fn tongue(&mut self, seed: f32) {
         self.mouth = TONGUED * self.wind.threshold;
         if self.wind.conical {
-            let seed = seed * self.wind.mouth;
-            let period = self.delay + self.tip_delay;
+            self.onset = 0.0;
+            // Where the pressure at the reed is Helmholtz's, high for the long trip and low for
+            // the short, the wave in the bore is the ramp that makes it so: falling evenly
+            // through the period and jumping back once, as a bowed string's does.
+            let period = (self.delay + self.tip_delay).max(4.0);
+            let height = seed * self.wind.mouth;
             let samples = (period.ceil() as usize + 4).min(self.bore.reach() as usize);
             for n in 0..samples {
-                self.bore.write(seed * (TAU * n as f32 / period).sin());
+                let (sine, cosine) = (TAU * n as f32 / period).sin_cos();
+                // The sines of the harmonics, each from the two below it.
+                let (mut below, mut this, mut ramp) = (0.0_f32, sine, 0.0_f32);
+                for harmonic in 1..=SEED_HARMONICS {
+                    let taper = 1.0 - harmonic as f32 / (SEED_HARMONICS + 1) as f32;
+                    ramp += taper * this / harmonic as f32;
+                    (below, this) = (this, 2.0 * cosine * this - below);
+                }
+                self.bore.write(height * ramp);
             }
         }
     }
@@ -861,6 +885,7 @@ impl Reeds {
                 * cane.level
                 * opening
                 * (cane.register_hz / fundamental).powf(0.35).clamp(0.5, 2.5),
+            onset: 1.0 - (-1.0 / ((ONSET * attack).max(0.001) * rate)).exp(),
             threshold,
             effort: EASIEST + (1.0 - EASIEST) * (2.0 * breath).min(1.0),
         };
@@ -1091,7 +1116,12 @@ impl Engine for Reeds {
                 let [body, colour] = &mut voice.radiation;
                 let heard = colour.process_sample(body.process_sample(heard));
                 voice.gain += (voice.wind.gain - voice.gain) * self.pan_step;
-                let heard = voice.blocker.next(heard) * voice.mute.next() * DRIVE * voice.gain;
+                voice.onset += (1.0 - voice.onset) * voice.wind.onset;
+                let heard = voice.blocker.next(heard)
+                    * voice.mute.next()
+                    * DRIVE
+                    * voice.gain
+                    * voice.onset;
                 voice.pan_now += (target - voice.pan_now) * self.pan_step;
                 voice.level = voice.level.max(heard.abs());
                 *to_mid += heard;

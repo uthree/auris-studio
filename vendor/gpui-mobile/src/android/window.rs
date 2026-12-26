@@ -582,6 +582,23 @@ impl AndroidWindow {
         Ok(())
     }
 
+    /// A density change can leave the surface's physical dimensions untouched.
+    /// Relayout in logical pixels and use the new scale for subsequent input.
+    pub(crate) fn update_density(&self, scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        {
+            let mut state = self.state.lock();
+            if state.scale_factor == scale {
+                return;
+            }
+            log::info!("AndroidWindow density: {} → {}", state.scale_factor, scale);
+            state.scale_factor = scale;
+        }
+        self.notify_resize();
+    }
+
     /// Fire GPUI's resize callback with the dimensions currently stored for this
     /// window, whether or not they differ from what GPUI last saw.
     fn notify_resize(&self) {
@@ -2059,6 +2076,22 @@ mod tests {
         assert!((w.scale_factor() - 3.0).abs() < f32::EPSILON);
         assert!(!w.has_surface());
         assert!(!w.is_active());
+    }
+
+    #[test]
+    fn density_change_reflows_the_same_surface_once() {
+        let w = AndroidWindow::headless(1200, 800, 2.0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        w.on_resize(move |size, scale| {
+            tx.send((size.width.0, size.height.0, scale)).unwrap();
+        });
+        w.update_density(2.5);
+        w.update_density(2.5);
+        w.update_density(0.0);
+        assert_eq!(rx.try_recv().unwrap(), (1200, 800, 2.5));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(w.logical_size().width.0, 480.0);
+        assert_eq!(w.logical_size().height.0, 320.0);
     }
 
     #[test]

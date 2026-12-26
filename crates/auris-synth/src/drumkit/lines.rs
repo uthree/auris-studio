@@ -185,6 +185,20 @@ impl Lines {
         }
     }
 
+    /// Adds a loss that takes each band's lines down 30 dB in its `t30` seconds, whatever they
+    /// lose by themselves: a hand closing on the plate. Steps neither phase nor amplitude.
+    pub(super) fn grip(&mut self, t30: &[f32; BANDS], rate: f32) {
+        let mut start = 0;
+        for (&end, seconds) in self.ends.iter().zip(t30) {
+            let shrink = (-1.5 * std::f32::consts::LN_10 / (seconds.max(1e-3) * rate)).exp();
+            for line in start..end {
+                self.cosine[line] *= shrink;
+                self.sine[line] *= shrink;
+            }
+            start = end;
+        }
+    }
+
     /// Whether `band` has lines; one that has none leaves its whole share to the noise.
     pub(super) fn carries(&self, band: usize) -> bool {
         let start = if band == 0 { 0 } else { self.ends[band - 1] };

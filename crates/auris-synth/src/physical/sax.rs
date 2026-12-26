@@ -217,6 +217,11 @@ const WALL: f32 = 0.99;
 /// the note by, in cents.
 const TRIM_GAIN: f32 = 0.35;
 const TRIM_LIMIT: f32 = 150.0;
+/// Where the breath's roughness begins, in multiples of the note. Air through a slit half a
+/// millimetre high is rough at kilohertz, not at the pitch of the note: left whole, the part of
+/// it around the note played the reed itself, and a soft high note, which has little of its own
+/// to hold it steady, came and went by ten decibels.
+pub(super) const STEADY: f32 = 3.0;
 /// How wide the ear's resonator is, as a share of the note.
 const EAR_WIDTH: f32 = 0.12;
 /// How much of the settled wave the tongue's release rings the bore with, in how many of its
@@ -335,8 +340,10 @@ struct Wind {
     /// How gradually the reed rolls shut along its facing.
     lay: f32,
     noise: f32,
-    /// Pole of the low-pass the breath's roughness is drawn through.
+    /// Pole of the low-pass the breath's roughness is drawn through, and of the one that takes
+    /// its slow part back out.
     rough: f32,
+    slow: f32,
     /// Pole of each of the two stages in which the holes stop sending the wave back.
     pole: f32,
     /// Pole of the low-pass on what is radiated.
@@ -381,6 +388,8 @@ struct Voice {
     mouth: f32,
     air: [f32; 2],
     hiss: f32,
+    /// The slow part of it, which the player steadies.
+    sway: f32,
     /// Where the growling throat is in its beat.
     throat: f32,
     oversampling: usize,
@@ -437,6 +446,7 @@ impl Default for Voice {
             mouth: 0.0,
             air: [0.0; 2],
             hiss: 0.0,
+            sway: 0.0,
             throat: 0.0,
             oversampling: 1,
             decimators: std::array::from_fn(|_| Decimator::default()),
@@ -550,6 +560,7 @@ impl Voice {
         self.mouth = 0.0;
         self.air = [0.0; 2];
         self.hiss = 0.0;
+        self.sway = 0.0;
         self.throat = 0.0;
         self.drift = 0.0;
         for stage in &mut self.decimators {
@@ -621,7 +632,8 @@ impl Voice {
         }
         // Air through a narrow slit is turbulent: the breath in the tone.
         self.hiss += (1.0 - wind.rough) * (self.noise.next() - self.hiss);
-        let gap = wind.embouchure * (1.0 + wind.noise * self.hiss).max(0.0);
+        self.sway += (1.0 - wind.slow) * (self.hiss - self.sway);
+        let gap = wind.embouchure * (1.0 + wind.noise * (self.hiss - self.sway)).max(0.0);
         // The horn and the missing apex meet at the reed, and the air it lets in divides between
         // them: the pressure there is what both send back and half the flow.
         let tip = -TIP_REFLECTION * self.tip.read(self.tip_delay);
@@ -846,6 +858,7 @@ impl Saxophones {
             lay,
             noise: settings.noise * ROUGH * airy / rough_kept,
             rough,
+            slow: lowpass_pole(STEADY * fundamental, internal),
             pole,
             air: lowpass_pole(air_hz.max(1.5 * fundamental), internal),
             growl_step: GROWL_HZ

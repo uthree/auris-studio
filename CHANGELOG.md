@@ -7,6 +7,83 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.31.0 — 2026-12-27
+
+**Complete 128-program General MIDI physical and hybrid instruments, realtime visualization GUIs
+for every built-in effect and physical instrument, tempo-synced TranceGate and Granular Cloud
+effects, stronger rule-based phrase generation, unified 3-D sound/drum/voice maps, desktop
+completion notifications, and deeper Android editor parity.** Auris Studio now covers all 128
+General MIDI bank 0 programs with sample-free built-in sounds calibrated to -23.0 LUFS; every
+built-in effect and physical instrument ships with allocation-free realtime telemetry and a
+dedicated visualization GUI; the rule-based composer gains typed multi-phrase schemas, foreground
+avoidance and five new grooves; sound, drum kit and singer maps unify in a tabbed window with
+improved acoustic clustering and automatic VOICEVOX Engine singer discovery; and desktop and
+Android share more track, map, localization and agent workflows.
+
+### Physical instruments, acoustic realism, and General MIDI coverage
+
+* **All 128 General MIDI programs covered with built-in sounds**: adds six calibrated physical and
+  hybrid instrument families — Physical Electric Piano (tine, reed, clavinet), Physical Saxophone
+  (alto, tenor, soprano, baritone), Physical Organ (tonewheel B3, flue pipe, accordion, harmonica,
+  cathedral reed tutti, 60s transistor combo, 90s house organ), Wavetable + 4-Op FM hybrid synth,
+  Physical Percussion (PhISEM shakers/jingles, cajon, conga, claves, triangle, chimes, gran cassa),
+  and Physical Folk Strings (koto, shamisen with sawari ridge, ukulele) — alongside Artcore/Botanica
+  instruments, foley kit, orchestral/environmental sounds, and `Notes Only` mode for Physical Folk
+  Reed (`#446`, `#447`).
+* **Acoustic realism refinements**: adds plucked-string bridge preload thump, piano midrange
+  aftersound with scatter beat cap, per-string bowed loop loss and fortissimo stability, hand cymbal
+  choke (`cymbal_choke`) for crashes and rides in Physical Drums, tapered double-reed tonguing,
+  refined handbell and glockenspiel modes, restrike damping, brass mutes, rubbed bowl, Choir
+  short-tract causal interpolation, and recalibrated preset levels (`#446`, `#461`).
+
+### New audio effects and complete visualization GUIs
+
+* **TranceGate, GuitarCabinet, and Granular Cloud**: adds tempo-synced 16-step `TranceGate`
+  (`auris.fx.trance_gate`) with eight built-in patterns, swing, gate duty, depth, and click-free
+  ramps; physical speaker enclosure `GuitarCabinet` (`auris.fx.cabinet`) with cone excursion
+  compression and continuous mic placement; and `GranularCloud` (`auris.fx.granular`) (`#446`,
+  `#449`).
+* **Realtime telemetry and visualization GUIs for every effect and physical instrument**: adds
+  allocation-free `ResonanceMonitor` telemetry and dedicated plot/interactive views across all
+  built-in DSP effects (including `TranceGate`), resonators, and physical instruments, with layout,
+  octave-range, focus, and hit-testing fixes (`#461`).
+
+### Rule-based composition and phrase generation
+
+* **Richer phrase generation and five new grooves**: exposes typed `generate_phrases` schemas and
+  role-based `edit_notes` vs `generate_phrases` guidance, inherits genre `PerformanceStyle` and
+  default grooves, adds `foreground_clips` register-aware avoidance, fixes compound meters and
+  high-density / power-chord / `break_beats` behavior, adds five new grooves (`boom-bap`,
+  `jazz-swing`, `city-pop-16`, `two-beat`, `offbeat-house`) with Japanese descriptions, and bumps
+  `Project::FORMAT_VERSION` 44 → 45 with recipe figure/foreground persistence (`#459`).
+
+### Unified sound, drum, and voice maps and VOICEVOX
+
+* **3-D drum kit map, `search_drums`, and unified tabbed map window**: adds a 3-D acoustic drum kit
+  map, the `search_drums` agent tool, and unified sound/drum/voice map tabs with centered scan
+  progress (`#440`).
+* **Improved acoustic clustering and VOICEVOX discovery**: refines timbre, drum, and singer map
+  clustering with silhouette-guided Ward cuts, spectral evolution/texture weighting, CLAP preset
+  recovery, and resumable per-speaker VOICEVOX scanning, while exposing all VOICEVOX Engine singers
+  automatically on connection and load (`#441`, `#448`).
+
+### Desktop workflows, agent tooling, and bug fixes
+
+* **Background task notifications and CLI agent improvements**: adds native desktop notifications
+  when background tasks complete, lets CLI agent backends opt in to host MCP servers and skills
+  (including Windows Antigravity junctions), restores director model and composer CLI per Workshop
+  conversation, detects npm-installed Codex on Windows, simplifies the external agent handoff
+  prompt, and fixes a `tiny-skia` assertion on narrow video export bars (`#443`, `#444`, `#445`,
+  `#451`, `#452`, `#456`).
+
+### Android editor parity and workflows
+
+* **Shared maps, VOICEVOX management, and desktop-aligned headers**: brings shared sound/drum/voice
+  map controls and live split-screen resizing to Android, shares settings and VOICEVOX models with
+  AI Workshop, aligns compact track headers, solo dimming, and mute/solo selection with desktop,
+  updates composer/dialog translations in place on language changes, paginates slash suggestions,
+  and hardens localized workspace exports (`#450`, `#453`, `#454`).
+
 ## 0.30.0 — 2026-12-22
 
 **SSOT parameter tooltips and piano-roll dynamics, a live MCP status bar indicator, Japanese lyric
