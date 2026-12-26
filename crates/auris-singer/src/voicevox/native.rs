@@ -82,6 +82,15 @@ fn check(code: Code) -> Result<()> {
     if code == 0 {
         Ok(())
     } else {
+        // SAFETY: the code came from this loaded CORE. The C API returns a
+        // borrowed, NUL-terminated UTF-8 description that lives with the library.
+        if let Some(lib) = LIB.get() {
+            let message = unsafe { api!(lib,"error_result_to_message",(Code)->Text)(code) };
+            if !message.is_null() {
+                let reason = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+                return Err(error(format!("{reason} ({code})")));
+            }
+        }
         Err(error(format!("result {code}")))
     }
 }
@@ -190,6 +199,25 @@ pub fn install_voicevox_core_models(
     replace: bool,
     validate: impl FnOnce(&Value) -> std::result::Result<(), String>,
 ) -> Result<()> {
+    update_models(folder, replace, false, None, validate)
+}
+
+/// Add staged models or remove one file without disturbing the other installed resources.
+pub fn amend_voicevox_core_models(
+    folder: &Path,
+    remove: Option<&str>,
+    validate: impl FnOnce(&Value) -> std::result::Result<(), String>,
+) -> Result<()> {
+    update_models(folder, voicevox_core_installed(), true, remove, validate)
+}
+
+fn update_models(
+    folder: &Path,
+    replace: bool,
+    retain: bool,
+    remove: Option<&str>,
+    validate: impl FnOnce(&Value) -> std::result::Result<(), String>,
+) -> Result<()> {
     let root = ROOT.get().ok_or_else(|| error("no model directory"))?;
     let _exclusive = RENDER
         .try_write()
@@ -197,6 +225,9 @@ pub fn install_voicevox_core_models(
     let mut slot = CORE.lock().map_err(error)?;
     if root.try_exists().map_err(error)? != replace {
         return Err(error("model library changed, reopen the voice menu"));
+    }
+    if retain && replace {
+        crate::model_merge::retain_files(root, folder, remove).map_err(error)?;
     }
     let core = Core::load(folder)?;
     validate(&core.metas).map_err(error)?;

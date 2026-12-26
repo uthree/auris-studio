@@ -36,6 +36,9 @@ mod diffsinger_form;
 mod finder;
 #[path = "gpui_singer/leap.rs"]
 mod leap;
+#[cfg(target_os = "android")]
+#[path = "gpui_singer/models.rs"]
+mod models;
 #[path = "gpui_singer/voicevox.rs"]
 mod voicevox;
 
@@ -118,7 +121,7 @@ impl PianoRoll {
                     Surface::Leap
                 }
             }
-            Menu::Voicevox(form) if form.track == track => form.surface(),
+            Menu::Voicevox(form) if form.track == Some(track) => form.surface(),
             Menu::VoicevoxStyles(styles) if styles.track == track => styles.surface(),
             _ => return None,
         };
@@ -193,6 +196,10 @@ pub(super) struct SingerPanel {
     auto: crate::auto_sing::AutoSing,
     failures: std::collections::HashMap<TrackId, super::singer_schedule::SingerFailure>,
     timer: Option<(TrackId, u64, crate::gpui::Task<()>)>,
+    #[cfg(target_os = "android")]
+    library: models::Library,
+    connections: Vec<auris_session::VoicevoxSetup>,
+    settings_form: Option<Box<voicevox::Setup>>,
     menu: Menu,
     work: Option<Arc<Work>>,
     badges: std::cell::RefCell<TakeBadges>,
@@ -439,7 +446,7 @@ impl SingerPanel {
             }
             Menu::Diff(form) if form.track == track => Some(form.render(cx)),
             Menu::Leap(form) if form.track == track => Some(form.render(cx)),
-            Menu::Voicevox(form) if form.track == track => Some(form.render(cx)),
+            Menu::Voicevox(form) if form.track == Some(track) => Some(form.render(cx)),
             Menu::VoicevoxStyles(styles) if styles.track == track => Some(styles.render(cx)),
             Menu::Portrait(source, connection)
                 if session
@@ -1648,13 +1655,21 @@ impl PianoRoll {
         {
             return;
         }
+        let Ok(lib) = self.project_library() else {
+            return;
+        };
+        let shelf = lib.voices_directory();
         self.singer.menu = Menu::Hidden;
         self.document_transfer = Some(Key::SingerCoreRemoving);
         cx.notify();
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let result = executor
-                .spawn(async { auris_session::voice_setup::remove_voicevox_core_models() })
+                .spawn(async move {
+                    auris_session::voice_setup::remove_voicevox_core_models()
+                        .map_err(|e| e.to_string())?;
+                    auris_session::voice_setup::sync_core_library(&shelf, true)
+                })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 view.document_transfer = None;
@@ -1740,6 +1755,7 @@ impl PianoRoll {
                                         let folder=picked_voice_folder(staging.path())?;
                                         if replace_core || folder.join("open_jtalk_dic").is_dir() {
                                             auris_session::voice_setup::install_voicevox_core_models(&folder,replace_core)?;
+                                            auris_session::voice_setup::sync_core_library(&shelf,true)?;
                                             return Ok(Some(ImportedVoice::Core));
                                         }
                                     }
@@ -2092,4 +2108,103 @@ fn picked_voice_folder(staging: &Path) -> std::result::Result<PathBuf, String> {
         .ok_or(auris_i18n::Key::MobileEmptyVoiceFolder.get(crate::gpui_roll::ui_language()))?
         .map_err(|error| error.to_string())?;
     Ok(folder.path())
+}
+
+impl PianoRoll {
+    pub(super) fn refresh_connections(&mut self) {
+        #[cfg(target_os = "android")]
+        self.refresh_models();
+        use auris_session::library::{VoiceSourceKind, voice_source_kind};
+        self.singer.connections = self
+            .project_library()
+            .map(|library| {
+                installed_voices_in(&[library.voices_directory()])
+                    .into_iter()
+                    .filter(|(_, path)| voice_source_kind(path) == Some(VoiceSourceKind::Voicevox))
+                    .filter(|(_, path)| {
+                        #[cfg(target_os = "android")]
+                        {
+                            path.file_name()
+                                .is_none_or(|n| n != auris_session::voice_setup::CORE_CONNECTION)
+                        }
+                        #[cfg(not(target_os = "android"))]
+                        {
+                            let _ = path;
+                            true
+                        }
+                    })
+                    .filter_map(|(_, path)| {
+                        auris_session::voice_setup::read_voicevox_setup(&path).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    pub(super) fn singing_back(&mut self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.singer.library.deleting.take().is_some() {
+            return true;
+        }
+        if self.document_transfer.is_some() {
+            return true;
+        }
+        self.message = None;
+        if let Some(form) = self.singer.settings_form.as_mut() {
+            if form.dismiss(form.surface()).is_some() {
+                self.singer.settings_form = None;
+            }
+            return true;
+        }
+        false
+    }
+    pub(super) fn singing_settings(&self, cx: &Context<Self>) -> Div {
+        let lang = ui_language();
+        let content = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w_full()
+            .max_w(px(640.))
+            .gap(px(12.))
+            .children(self.message.clone().map(super::panel_message));
+        if let Some(key) = self.document_transfer {
+            return content.child(key.get(lang));
+        }
+        if let Some(form) = &self.singer.settings_form {
+            return content.child(form.render(cx));
+        }
+        if self.singer.work.is_some() {
+            return content.child(Key::MobileVoiceBusy.get(lang));
+        }
+        let content =
+            content
+                .child(Key::VoicevoxConnectionHeading.get(lang))
+                .child(Key::VoicevoxConnectionNote.get(lang))
+                .when(self.singer.connections.is_empty(), |p| {
+                    p.child(Key::VoicevoxConnectionsNone.get(lang))
+                })
+                .children(
+                    self.singer
+                        .connections
+                        .iter()
+                        .cloned()
+                        .enumerate()
+                        .map(|(i, draft)| {
+                            button(("settings-connection", i), draft.name.clone())
+                                .min_h(px(44.))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.edit_connection(draft.clone(), cx)
+                                }))
+                        }),
+                )
+                .child(
+                    button("settings-engine", Key::VoiceSetupVoicevox.get(lang))
+                        .min_h(px(44.))
+                        .on_click(cx.listener(|v, _, _, cx| v.settings_setup(false, cx))),
+                );
+        #[cfg(target_os = "android")]
+        let content = self.model_controls(content, cx);
+        content
+    }
 }

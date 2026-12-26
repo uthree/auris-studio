@@ -16,6 +16,15 @@ use super::super::voice_policy::Policy;
 use super::{Action, Menu, PianoRoll, button};
 
 fn read_policy(view: &mut PianoRoll, style: VoicevoxStyle, cx: &mut Context<PianoRoll>) {
+    if let Some(form) = &view.singer.settings_form {
+        return Policy::request(
+            form.draft.url.clone(),
+            style,
+            |v| Some(&mut v.singer.settings_form.as_mut()?.policy),
+            view,
+            cx,
+        );
+    }
     let url = match &view.singer.menu {
         Menu::Voicevox(form) => form.draft.url.clone(),
         Menu::VoicevoxStyles(styles) => styles.connection.url.clone(),
@@ -103,7 +112,7 @@ use super::Surface;
 
 pub(super) struct Setup {
     parent: Menu,
-    pub(super) track: TrackId,
+    pub(super) track: Option<TrackId>,
     identity: Arc<()>,
     draft: Draft,
     policy: Policy,
@@ -164,13 +173,19 @@ impl Setup {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .child(Key::VoiceSetupVoicevox.get(ui_language()))
-            .child(close(cx));
+            .child(if self.draft.url == "voicevox://local" {
+                "VOICEVOX CORE"
+            } else {
+                Key::VoiceSetupVoicevox.get(ui_language())
+            })
+            .when(track.is_some(), |pane| pane.child(close(cx)));
         if let Some(label) = self.pending {
             return pane.child(label.get(ui_language()));
         }
         let pane = pane
-            .child(Key::VoicevoxRemoteSetupHelp.get(ui_language()))
+            .when(self.draft.url != "voicevox://local", |pane| {
+                pane.child(Key::VoicevoxRemoteSetupHelp.get(ui_language()))
+            })
             .child(field("voicevox-name", Field::Name))
             .child(field("voicevox-url", Field::Url))
             .child(
@@ -250,7 +265,7 @@ impl Setup {
                 )
             }))
         } else {
-            pane.child(Key::VoiceSetupChooseSingers.get(ui_language()))
+            pane
         };
         let pane = pane
             .child(
@@ -465,22 +480,28 @@ impl PianoRoll {
             .ok()
             .and_then(|editor| editor.session().singer_voicevox_connection(track).ok());
         let selection_set = previous.is_some();
-        let draft = previous
-            .map(|connection| VoicevoxSetup {
-                name: connection.name,
-                url: connection.url,
-                sample_rate: connection.sample_rate,
-                frame_rate: connection.frame_rate,
-                style_name: connection.speaker,
-                query_style_id: connection.query_style_id,
-                decode_style_id: connection.decode_style_id,
-            })
-            .unwrap_or_default();
+        let draft = previous.map(VoicevoxSetup::from).unwrap_or_default();
         let parent = match std::mem::take(&mut self.singer.menu) {
             menu @ (Menu::Voices(_) | Menu::CoreModels(_, false)) => menu,
             _ => Menu::Hidden,
         };
-        self.singer.menu = Menu::Voicevox(Box::new(Setup {
+        self.singer.menu = Menu::Voicevox(Box::new(Self::make_setup(
+            Some(track),
+            parent,
+            draft,
+            selection_set,
+        )));
+        self.message = None;
+        cx.notify();
+    }
+
+    fn make_setup(
+        track: Option<TrackId>,
+        parent: Menu,
+        draft: VoicevoxSetup,
+        selection_set: bool,
+    ) -> Setup {
+        Setup {
             parent,
             track,
             identity: Arc::new(()),
@@ -491,7 +512,30 @@ impl PianoRoll {
             advanced: false,
             selection_set,
             pending: None,
-        }));
+        }
+    }
+
+    pub(super) fn edit_connection(&mut self, draft: VoicevoxSetup, cx: &mut Context<Self>) {
+        self.message = None;
+        self.singer.settings_form =
+            Some(Box::new(Self::make_setup(None, Menu::Hidden, draft, true)));
+        cx.notify();
+    }
+
+    pub(super) fn settings_setup(&mut self, local: bool, cx: &mut Context<Self>) {
+        if self.singer.work.is_some() || self.document_transfer.is_some() {
+            return;
+        }
+        let mut draft = VoicevoxSetup::default();
+        if local {
+            draft.name = "VOICEVOX CORE".into();
+            draft.url = "voicevox://local".into();
+        }
+        self.singer.settings_form =
+            Some(Box::new(Self::make_setup(None, Menu::Hidden, draft, false)));
+        if local {
+            self.check_voicevox(None, cx);
+        }
         self.message = None;
         cx.notify();
     }
@@ -502,25 +546,34 @@ impl PianoRoll {
             return;
         }
         self.open_voicevox_setup(track, cx);
-        if let Some(form) = self.voicevox_setup(track) {
+        if let Some(form) = self.voicevox_setup(Some(track)) {
             form.selection_set = false;
             form.draft = VoicevoxSetup {
+                name: "VOICEVOX CORE".into(),
                 url: "voicevox://local".into(),
                 ..Default::default()
             }
             .into();
-            self.check_voicevox(track, cx);
+            self.check_voicevox(Some(track), cx);
         }
     }
 
-    fn voicevox_setup(&mut self, track: TrackId) -> Option<&mut Setup> {
+    fn voicevox_setup(&mut self, track: Option<TrackId>) -> Option<&mut Setup> {
+        if track.is_none() {
+            return self.singer.settings_form.as_deref_mut();
+        }
         match &mut self.singer.menu {
             Menu::Voicevox(form) if form.track == track => Some(form),
             _ => None,
         }
     }
 
-    fn edit_voicevox_field(&mut self, track: TrackId, field: Field, cx: &mut Context<Self>) {
+    fn edit_voicevox_field(
+        &mut self,
+        track: Option<TrackId>,
+        field: Field,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = self.voicevox_setup(track) else {
             return;
         };
@@ -567,7 +620,7 @@ impl PianoRoll {
         );
     }
 
-    fn check_voicevox(&mut self, track: TrackId, cx: &mut Context<Self>) {
+    fn check_voicevox(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
         let Some(form) = self.voicevox_setup(track) else {
             return;
         };
@@ -629,7 +682,7 @@ impl PianoRoll {
         .detach();
     }
 
-    fn save_voicevox(&mut self, track: TrackId, cx: &mut Context<Self>) {
+    fn save_voicevox(&mut self, track: Option<TrackId>, cx: &mut Context<Self>) {
         let Some(form) = self.voicevox_setup(track) else {
             return;
         };
@@ -654,7 +707,11 @@ impl PianoRoll {
         let shelf = match self.project_library() {
             Ok(projects) => projects.voices_directory(),
             Err(_) => {
-                self.singer.menu = Menu::Hidden;
+                if track.is_none() {
+                    self.singer.settings_form = None;
+                } else {
+                    self.singer.menu = Menu::Hidden;
+                }
                 self.report_singer_error(crate::gpui_roll::open_project_first(), cx);
                 return;
             }
@@ -675,8 +732,14 @@ impl PianoRoll {
                     return;
                 };
                 form.pending = None;
-                match saved {
-                    Ok(path)
+                match (saved, track) {
+                    (Ok(_), None) => {
+                        view.singer.settings_form = None;
+                        view.refresh_connections();
+                        view.message = Some(Key::MobileVoiceSaved.get(ui_language()).into());
+                        cx.notify();
+                    }
+                    (Ok(path), Some(track))
                         if view
                             .editor
                             .as_ref()
@@ -684,11 +747,11 @@ impl PianoRoll {
                     {
                         view.run_singer_action(track, Action::Choose(path, Some(speaker)), cx)
                     }
-                    Ok(_) => {
+                    (Ok(_), Some(_)) => {
                         view.singer.menu = Menu::Hidden;
                         cx.notify();
                     }
-                    Err(error) => view.report_singer_error(error, cx),
+                    (Err(error), _) => view.report_singer_error(error, cx),
                 }
             });
         })

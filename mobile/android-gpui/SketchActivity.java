@@ -53,7 +53,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private static native void previewSearch(String value);
-    private static native void updateTextConfiguration(float logicalPixels, String languageTag, boolean dark);
+    private static native void updateTextConfiguration(float logicalPixels, String languageTag, boolean dark, int theme);
     private static native void composerHeight(int heightDp);
     private static native void finishTextInput(boolean accepted, String value);
     private static native void finishDocumentPick(String location, String name, String error);
@@ -214,7 +214,7 @@ public final class SketchActivity extends NativeActivity {
         refreshComposerColors(dark);
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
-            getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark);
+            getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
     }
 
     @Override
@@ -996,9 +996,25 @@ public final class SketchActivity extends NativeActivity {
         AgentCredentials.write(this, endpoint, credential);
     }
 
+    // Keep the default independent of the device until the user opts into system colours.
+    private static int themeChoice(Context context) {
+        int choice = context.getSharedPreferences("appearance", MODE_PRIVATE).getInt("theme", 0);
+        return choice == 1 || choice == 2 ? choice : 0;
+    }
+
+    public void setAurisTheme(int choice) {
+        if (choice < 0 || choice > 2) return;
+        getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("theme", choice).apply();
+        runOnUiThread(this::publishTextConfiguration);
+    }
+
     private static boolean isDarkMode(Context context) {
-        return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                != Configuration.UI_MODE_NIGHT_NO;
+        switch (themeChoice(context)) {
+            case 1: return false;
+            case 2: return (context.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                    != Configuration.UI_MODE_NIGHT_NO;
+            default: return true;
+        }
     }
 
     // The Activity handles uiMode without restarting. Resolve the theme for each

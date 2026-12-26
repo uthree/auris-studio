@@ -132,8 +132,9 @@ if ($Gpui) {
     Invoke-Checked "$toolchain/bin/llvm-strip.exe" @($stripMode, $workerFile)
     $nativeNames += $workerName
 }
-if ($Abi -eq 'arm64-v8a') {
-    $sharedCpp = 'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so'
+if ($Abi -eq 'arm64-v8a' -or $VoicevoxCoreRoot) {
+    $triple = if ($Abi -eq 'arm64-v8a') { 'aarch64-linux-android' } else { 'x86_64-linux-android' }
+    $sharedCpp = "sysroot/usr/lib/$triple/libc++_shared.so"
     Copy-Item -LiteralPath (Join-Path $toolchain $sharedCpp) -Destination $lib
     $nativeNames += 'libc++_shared.so'
 }

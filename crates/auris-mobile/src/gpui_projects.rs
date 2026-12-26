@@ -1,9 +1,7 @@
+use super::project_share::ProjectDestination;
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
-use std::{
-    path::{Path, PathBuf},
-    sync::atomic::AtomicBool,
-};
+use std::path::{Path, PathBuf};
 
 use auris_i18n::Key;
 
@@ -79,7 +77,7 @@ impl PianoRoll {
         Ok(text)
     }
 
-    fn show_about(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn show_about(&mut self, cx: &mut Context<Self>) {
         let index = self
             .notice_asset("auris-notices.json")
             .and_then(|s| Ok(serde_json::from_str::<Vec<String>>(&s)?));
@@ -395,16 +393,20 @@ impl PianoRoll {
                                 "project-import",
                                 auris_i18n::Key::MobileImportFolder.get(ui_language()),
                             )
-                            .on_click(
-                                cx.listener(|view, _, _, cx| view.transfer_folder(false, cx)),
-                            ),
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.report_project_operation(cx, |view, cx| {
+                                    view.start_folder_transfer(tempfile::tempdir()?, None, cx)
+                                })
+                            })),
                         )
                         .children(open.map(|_| {
                             button(
                                 "project-export",
                                 auris_i18n::Key::MobileExportFolder.get(ui_language()),
                             )
-                            .on_click(cx.listener(|view, _, _, cx| view.transfer_folder(true, cx)))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.review_project_copy(ProjectDestination::Folder, cx)
+                            }))
                         }))
                         .child(
                             button(
@@ -474,14 +476,24 @@ impl PianoRoll {
                                         auris_i18n::Key::MobileExportZip.get(ui_language()),
                                     )
                                     .on_click(cx.listener(
-                                        |view, _, _, cx| view.export_project_archive(false, cx),
+                                        |view, _, _, cx| {
+                                            view.review_project_copy(
+                                                ProjectDestination::SaveZip,
+                                                cx,
+                                            )
+                                        },
                                     )),
                                     button(
                                         "share-project",
                                         auris_i18n::Key::MobileShareProject.get(ui_language()),
                                     )
                                     .on_click(cx.listener(
-                                        |view, _, _, cx| view.export_project_archive(true, cx),
+                                        |view, _, _, cx| {
+                                            view.review_project_copy(
+                                                ProjectDestination::ShareZip,
+                                                cx,
+                                            )
+                                        },
                                     )),
                                     button("export-audio", Key::CmdExportWav.get(ui_language()))
                                         .on_click(cx.listener(|view, _, _, cx| {
@@ -893,7 +905,7 @@ impl PianoRoll {
             || entry.is_open(editor)
             || self.project_browser.confirm_input.as_deref() != Some(entry.id())
         {
-            return Err("Cannot attach a reference right now".into());
+            return Err(Key::MobileReferenceUnavailable.get(ui_language()).into());
         }
         let document = editor.session().agent_document();
         self.project_browser.confirm_input = None;
@@ -905,7 +917,7 @@ impl PianoRoll {
                 view.document_transfer = None;
                 view.report_project_operation(cx, |view, _| {
                     if view.agent.busy {
-                        return Err("An agent request is running".into());
+                        return Err(Key::MobileAgentRequestRunning.get(ui_language()).into());
                     }
                     let editor = view
                         .editor
@@ -1027,7 +1039,8 @@ impl PianoRoll {
                 self.close_projects(cx);
                 if missing != 0 {
                     self.message = Some(
-                        format!("Saved with {missing} assets that could not be copied").into(),
+                        auris_i18n::messages::saved_uncollected(ui_language(), name, missing)
+                            .into(),
                     );
                 }
             }
@@ -1061,48 +1074,23 @@ impl PianoRoll {
         })
     }
 
-    fn transfer_folder(&mut self, export: bool, cx: &mut Context<Self>) {
-        self.report_project_operation(cx, |view, cx| view.start_folder_transfer(export, cx));
-    }
-
-    fn start_folder_transfer(&mut self, export: bool, cx: &mut Context<Self>) -> Result<()> {
-        let staging = tempfile::tempdir()?;
+    pub(super) fn start_folder_transfer(
+        &mut self,
+        staging: tempfile::TempDir,
+        copy: Option<super::project_share::ReviewedCopy>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let export = copy.is_some();
         let import_folder = staging.path().join("Incoming");
-        let job = if export {
-            let editor = self
-                .editor
-                .as_mut()
-                .map_err(|_| crate::gpui_roll::open_project_first())?;
-            Some(editor.prepare_project_copy(staging.path())?)
-        } else {
+        if !export {
             std::fs::create_dir(&import_folder)?;
-            None
-        };
+        }
         self.document_transfer = Some(Key::MobileTransferringProject);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
             let completed = async {
-                let (folder, missing) = if let Some(job) = job {
-                    executor
-                        .spawn(async move {
-                            let report = job
-                                .write_copy(&AtomicBool::new(false))
-                                .map_err(|error| error.to_string())?
-                                .ok_or(
-                                    auris_i18n::Key::MobileProjectExportCancelled
-                                        .get(crate::gpui_roll::ui_language()),
-                                )?;
-                            let folder = report
-                                .document
-                                .parent()
-                                .ok_or(
-                                    auris_i18n::Key::MobileNoProjectFolder
-                                        .get(crate::gpui_roll::ui_language()),
-                                )?
-                                .to_owned();
-                            Ok::<_, String>((folder, report.uncollected.len()))
-                        })
-                        .await?
+                let (folder, missing) = if let Some(copy) = copy {
+                    executor.spawn(async move { copy.write() }).await?
                 } else {
                     (import_folder, 0)
                 };
@@ -1136,9 +1124,9 @@ impl PianoRoll {
     ) -> Result<()> {
         if export {
             self.message = Some(if missing == 0 {
-                "Project folder exported".into()
+                Key::MobileFolderExported.get(ui_language()).into()
             } else {
-                format!("Exported with {missing} assets that could not be copied").into()
+                auris_i18n::messages::mobile_export_missing(ui_language(), missing).into()
             });
         } else {
             self.message = self.open_project_folder(&folder, cx)?.map(Into::into);
@@ -1164,9 +1152,7 @@ impl PianoRoll {
         self.suspend_audio()?;
         if let Ok(editor) = &mut self.editor {
             if editor.needs_save_as() {
-                return Err(
-                    "Save or discard the recovered project before switching projects".into(),
-                );
+                return Err(Key::MobileResolveRecovery.get(ui_language()).into());
             }
             editor.save()?;
         }
@@ -1247,7 +1233,7 @@ impl PianoRoll {
         self.project_browser.selected = None;
         self.project_browser.confirm_delete = false;
         if open {
-            self.replace_project(Err("No project is open".into()));
+            self.replace_project(Err(Key::MobileProjectClosed.get(ui_language()).into()));
             self.project_library()?.set_active("")?;
         }
         Ok(())
@@ -1256,14 +1242,14 @@ impl PianoRoll {
 
 fn copy_name(document: &Path) -> String {
     document.file_stem().map_or_else(
-        || "Copy".to_owned(),
-        |name| format!("{} Copy", name.to_string_lossy()),
+        || Key::MenuCopy.get(ui_language()).to_owned(),
+        |name| auris_i18n::messages::copy_of(ui_language(), &name.to_string_lossy()),
     )
 }
 
 fn proposed_name(document: &Path) -> String {
     document.file_stem().map_or_else(
-        || "Recovered Project".to_owned(),
+        || Key::RecoveryUntitled.get(ui_language()).to_owned(),
         |name| name.to_string_lossy().into_owned(),
     )
 }

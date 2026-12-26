@@ -1226,101 +1226,28 @@ impl SettingsWindow {
                     .into_any_element(),
             );
             rows.push(note(self.t(Key::AgentOutputTokensHelp), &theme));
-            let ollama = self.agent.prefs.ollama.bounded();
-            let mut choices = vec![-1, 0, 5, 10, 20, 30, 60, 120, ollama.keep_alive];
-            choices.sort_unstable();
-            choices.dedup();
-            let choices = choices
-                .into_iter()
-                .map(|n| {
-                    (
-                        n,
-                        match n {
-                            -1 => self.t(Key::AgentOllamaAlways).to_string(),
-                            0 => self.t(Key::AgentOllamaUnload).to_string(),
-                            _ => n.to_string(),
-                        },
-                        String::new(),
-                    )
-                })
-                .collect();
-            rows.push(
-                FormField::new(self.t(Key::AgentOllamaKeepAlive))
-                    .child(self.dropdown(
-                        "agent-ollama-keep-alive",
-                        choices,
-                        &ollama.keep_alive,
-                        |this, value, cx| {
-                            this.agent.prefs.ollama.keep_alive = value;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
-            let mut choices = vec![1, 5, 10, 20, 30, 60, 120, ollama.idle_minutes];
-            choices.sort_unstable();
-            choices.dedup();
-            let choices = choices
-                .into_iter()
-                .map(|n| (n, n.to_string(), String::new()))
-                .collect();
-            rows.push(
-                FormField::new(self.t(Key::AgentOllamaIdle))
-                    .child(self.dropdown(
-                        "agent-ollama-idle-minutes",
-                        choices,
-                        &ollama.idle_minutes,
-                        |this, value, cx| {
-                            this.agent.prefs.ollama.idle_minutes = value;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
-            let mut choices = vec![15, 30, 60, 120, 240, 480, ollama.candidate_minutes];
-            choices.sort_unstable();
-            choices.dedup();
-            let choices = choices
-                .into_iter()
-                .map(|n| (n, n.to_string(), String::new()))
-                .collect();
-            rows.push(
-                FormField::new(self.t(Key::AgentOllamaCandidate))
-                    .child(self.dropdown(
-                        "agent-ollama-candidate-minutes",
-                        choices,
-                        &ollama.candidate_minutes,
-                        |this, value, cx| {
-                            this.agent.prefs.ollama.candidate_minutes = value;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
-            let mut choices = vec![1, 2, 3, ollama.parallel];
-            choices.sort_unstable();
-            choices.dedup();
-            let choices = choices
-                .into_iter()
-                .map(|n| (n, n.to_string(), String::new()))
-                .collect();
-            rows.push(
-                FormField::new(self.t(Key::AgentOllamaParallel))
-                    .child(self.dropdown(
-                        "agent-ollama-parallel",
-                        choices,
-                        &ollama.parallel,
-                        |this, value, cx| {
-                            this.agent.prefs.ollama.parallel = value;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .into_any_element(),
-            );
+            for field in crate::ui::agent_limits::OllamaField::ALL {
+                let current = field.current(self.agent.prefs.ollama);
+                let choices = field
+                    .choices(current, |key| self.t(key).to_string())
+                    .into_iter()
+                    .map(|(n, label)| (n, label, String::new()))
+                    .collect();
+                rows.push(
+                    FormField::new(self.t(field.title()))
+                        .child(self.dropdown(
+                            field.id(),
+                            choices,
+                            &current,
+                            move |this, value, cx| {
+                                field.apply(&mut this.agent.prefs.ollama, value);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .into_any_element(),
+                );
+            }
         }
         let limit = self.agent.prefs.tool_call_limit();
         let limits = crate::ui::agent_limits::tool_calls(limit);

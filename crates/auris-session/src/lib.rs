@@ -113,6 +113,8 @@ pub use video::{
 };
 mod probe_groups;
 pub mod speaker_book;
+#[cfg(any(test, target_os = "android"))]
+pub mod voice_download;
 pub mod voice_ranges;
 pub mod voice_setup;
 pub mod voice_timbres;

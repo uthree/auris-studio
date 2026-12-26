@@ -1,5 +1,84 @@
 //! Agent tool and Ollama request limits shared by desktop settings and Android agent chat.
 
+use auris_i18n::Key;
+use auris_session::settings::OllamaSettings;
+
+/// Shared field definitions for desktop dropdowns and Android touch controls.
+#[derive(Clone, Copy)]
+pub(crate) enum OllamaField {
+    KeepAlive,
+    Idle,
+    Candidate,
+    Parallel,
+}
+
+impl OllamaField {
+    pub(crate) const ALL: [Self; 4] =
+        [Self::KeepAlive, Self::Idle, Self::Candidate, Self::Parallel];
+
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::KeepAlive => "agent-ollama-keep-alive",
+            Self::Idle => "agent-ollama-idle-minutes",
+            Self::Candidate => "agent-ollama-candidate-minutes",
+            Self::Parallel => "agent-ollama-parallel",
+        }
+    }
+
+    pub(crate) fn title(self) -> Key {
+        match self {
+            Self::KeepAlive => Key::AgentOllamaKeepAlive,
+            Self::Idle => Key::AgentOllamaIdle,
+            Self::Candidate => Key::AgentOllamaCandidate,
+            Self::Parallel => Key::AgentOllamaParallel,
+        }
+    }
+
+    pub(crate) fn current(self, settings: OllamaSettings) -> i32 {
+        let settings = settings.bounded();
+        match self {
+            Self::KeepAlive => settings.keep_alive,
+            Self::Idle => settings.idle_minutes as i32,
+            Self::Candidate => settings.candidate_minutes as i32,
+            Self::Parallel => settings.parallel as i32,
+        }
+    }
+
+    pub(crate) fn choices(self, current: i32, text: impl Fn(Key) -> String) -> Vec<(i32, String)> {
+        let mut values = match self {
+            Self::KeepAlive => vec![-1, 0, 5, 10, 20, 30, 60, 120],
+            Self::Idle => vec![1, 5, 10, 20, 30, 60, 120],
+            Self::Candidate => vec![15, 30, 60, 120, 240, 480],
+            Self::Parallel => vec![1, 2, 3],
+        };
+        if let Err(index) = values.binary_search(&current) {
+            values.insert(index, current);
+        }
+        values
+            .into_iter()
+            .map(|n| {
+                (
+                    n,
+                    match n {
+                        -1 => text(Key::AgentOllamaAlways),
+                        0 => text(Key::AgentOllamaUnload),
+                        _ => n.to_string(),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(crate) fn apply(self, settings: &mut OllamaSettings, value: i32) {
+        match self {
+            Self::KeepAlive => settings.keep_alive = value,
+            Self::Idle => settings.idle_minutes = value as u32,
+            Self::Candidate => settings.candidate_minutes = value as u32,
+            Self::Parallel => settings.parallel = value as u32,
+        }
+    }
+}
+
 /// Page size of the visible transcript, independent of the model context limit.
 pub(crate) const CHAT_CAPACITY: usize = 500;
 

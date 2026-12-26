@@ -171,12 +171,20 @@ impl VoicevoxCatalog {
     /// disappeared, prefer a query style belonging to the selected singer, then the first query
     /// style the Engine advertises. Existing connection entries keep their names and positions.
     pub fn speaker_choices(&self, connection: &VoicevoxConnection) -> Vec<VoicevoxSpeakerChoice> {
+        self.choices_for(connection.query_style_id, &connection.styles)
+    }
+
+    fn choices_for(
+        &self,
+        query_style_id: u32,
+        existing: &[VoicevoxSpeakerChoice],
+    ) -> Vec<VoicevoxSpeakerChoice> {
         let mut choices = Vec::new();
         for decode in &self.decode {
             let query = self
                 .query
                 .iter()
-                .find(|style| style.id == connection.query_style_id)
+                .find(|style| style.id == query_style_id)
                 .or_else(|| {
                     self.query
                         .iter()
@@ -187,7 +195,7 @@ impl VoicevoxCatalog {
             let label = decode.label();
             let mut name = label.clone();
             let mut suffix = 0;
-            while connection.styles.iter().chain(&choices).any(|style| {
+            while existing.iter().chain(&choices).any(|style| {
                 style.name == name
                     && (style.query_style_id != query.id || style.decode_style_id != decode.id)
             }) {
@@ -629,6 +637,25 @@ fn validate_voicevox_styles(styles: &[VoicevoxSpeakerChoice]) -> Result<(), Voic
         ));
     }
     Ok(())
+}
+
+impl From<VoicevoxConnection> for VoicevoxSetup {
+    fn from(connection: VoicevoxConnection) -> Self {
+        Self {
+            name: connection.name,
+            url: connection.url,
+            sample_rate: connection.sample_rate,
+            frame_rate: connection.frame_rate,
+            style_name: connection.speaker,
+            query_style_id: connection.query_style_id,
+            decode_style_id: connection.decode_style_id,
+        }
+    }
+}
+
+/// Reopen the first saved style for editing without a track or a network request.
+pub fn read_voicevox_setup(path: &Path) -> Result<VoicevoxSetup, VoiceSetupError> {
+    read_voicevox_connection(path, None, auris_core::TrackId(0)).map(Into::into)
 }
 
 pub(crate) fn read_voicevox_connection(
@@ -1357,11 +1384,27 @@ pub use auris_singer::{
     remove_voicevox_core_models, set_voicevox_core_directory, voicevox_core_installed,
 };
 
+#[cfg(any(target_os = "android", test))]
+mod core_library;
+#[cfg(target_os = "android")]
+pub use core_library::{CORE_CONNECTION, sync_core_library};
+
 /// Install an app-private copy of a user-selected CORE model and dictionary folder.
 /// Run on a worker, as validation loads the dictionary and all models.
 #[cfg(target_os = "android")]
 pub fn install_voicevox_core_models(folder: &std::path::Path, replace: bool) -> Result<(), String> {
     auris_singer::install_voicevox_core_models(folder, replace, |metas| {
+        VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes())
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Validate the merged model set before atomically exchanging the private folders.
+#[cfg(target_os = "android")]
+pub fn amend_voicevox_core_models(folder: &Path, remove: Option<&str>) -> Result<(), String> {
+    auris_singer::amend_voicevox_core_models(folder, remove, |metas| {
         VoicevoxCatalog::from_core_metas("0.16.4", metas.to_string().as_bytes())
             .map(|_| ())
             .map_err(|e| e.to_string())
@@ -1961,6 +2004,18 @@ mod tests {
         assert_eq!(value["styles"][0]["query_style_id"], 6000);
         assert_eq!(value["styles"][0]["decode_style_id"], 3009);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn settings_reopen_external_engine_without_a_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let setup = VoicevoxSetup {
+            name: "Studio".into(),
+            url: "http://192.168.1.9:50021".into(),
+            ..Default::default()
+        };
+        let path = write_voicevox_connection_in(&setup, folder.path()).unwrap();
+        assert_eq!(read_voicevox_setup(&path).unwrap(), setup);
     }
 
     #[test]

@@ -2,7 +2,7 @@ param(
     [Parameter(Mandatory)][ValidateSet('arm64-v8a', 'x86_64')][string] $Abi,
     [switch] $Release,
     [string] $BundletoolJar,
-    [string] $VoicevoxCoreRoot,
+    [string] $VoicevoxCoreRoot = $env:AURIS_VOICEVOX_CORE_ROOT,
     [string] $DictionaryRoot
 )
 
@@ -55,7 +55,7 @@ try {
     try {
         $expected = @('classes.dex', "lib/$Abi/libauris_mobile.so", "lib/$Abi/libauris_drum_probe.so",
             'resources.arsc', 'assets/auris-notices.json', 'assets/ogg-vorbis.txt')
-        if ($Abi -eq 'arm64-v8a') { $expected += "lib/$Abi/libc++_shared.so" }
+        if ($Abi -eq 'arm64-v8a' -or $VoicevoxCoreRoot) { $expected += "lib/$Abi/libc++_shared.so" }
         if ($DictionaryRoot) {
             $expected += 'assets/naist-jdic_License.md'
             foreach ($file in Get-Content -LiteralPath 'mobile/android-gpui/dictionary-files.txt') {

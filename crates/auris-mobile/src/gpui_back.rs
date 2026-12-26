@@ -25,6 +25,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_commitBack(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Settings(super::settings::Page),
     Singer(super::singer::BackTarget),
     Agent(crate::gpui_agent::BackTarget),
     TrackInput,
@@ -141,6 +142,9 @@ impl PianoRoll {
         if self.clip_processor.is_some() {
             return Some(Action::Processor);
         }
+        if let Some(page) = self.settings_page {
+            return Some(Action::Settings(page));
+        }
         if let Some(about) = &self.project_browser.about {
             return Some(if about.document.is_some() {
                 Action::License
@@ -219,6 +223,7 @@ impl PianoRoll {
 
     fn dismiss(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         match action {
+            Action::Settings(page) => self.leave_settings(page, cx),
             Action::Take => return self.stop_reference_take(true, cx),
             Action::Issue => return self.leave_issue(cx),
             Action::Crash => {

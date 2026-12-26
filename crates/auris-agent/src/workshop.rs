@@ -23,6 +23,7 @@ mod preview;
 #[cfg(test)]
 mod scenario_tests;
 mod timing;
+mod voice_preflight;
 pub use timing::LiveTiming;
 
 /// An immutable audition of an unfinished candidate, separate from adoptable music.
@@ -1590,6 +1591,15 @@ impl Owner {
             self.snapshot.document.draft = text.clone();
             self.snapshot.document.draft_attachments = attachments.clone();
         }
+        if cfg!(target_os = "android") && voice_preflight::requested(&text) {
+            let result = Session::new(SessionOptions::headless())
+                .map_err(|e| e.to_string())
+                .and_then(|mut session| voice_preflight::check(&mut session, &self.settings));
+            if let Err(error) = result {
+                self.failed_composition(error);
+                return;
+            }
+        }
         self.route = route;
         if self.external_composers {
             self.snapshot.document.director_model = Some(ModelChoice {
@@ -3050,6 +3060,22 @@ fn compose_guided(
             ));
         }
     }
+    let missing_singers = if cfg!(target_os = "android") && checkpoint_exists {
+        voice_preflight::missing_track_voice(&session)
+    } else {
+        Vec::new()
+    };
+    if cfg!(target_os = "android")
+        && (!missing_singers.is_empty()
+            || (voice_preflight::requested(&candidate.direction.instructions)
+                && !session
+                    .project()
+                    .tracks
+                    .iter()
+                    .any(|t| t.kind.as_singer().is_some_and(|s| s.voice.is_some()))))
+    {
+        voice_preflight::check(&mut session, &settings).map_err(AttemptError::permanent)?;
+    }
     // Only the rig OpenAI-compatible backend and audio-capable Codex models can deliver audio
     // input to the model. Codex probes `inputModalities` at startup and withholds `listen`
     // itself for non-audio models; for every other backend, deny and withhold `listen` here.
@@ -3232,6 +3258,9 @@ fn compose_guided(
     wait_for_worker_ready(&worker, cancel, &mut deadline, &mut log)?;
     let hearing = worker.hearing();
     let mut opening = base_assignment.clone();
+    if !missing_singers.is_empty() {
+        opening["vocal_recovery"] = json!({"tracks_without_voice":missing_singers,"instruction":"Keep the existing notes and lyrics. Use list_voices and set_singer_voice on these tracks, run sing, then verify inspect_singer take_state current before finishing. Do not just rename or mute the track."});
+    }
     if let Some(record) = carried_record.take() {
         worker.seed_production_record(record)?;
     }
@@ -3239,7 +3268,7 @@ fn compose_guided(
         if let Ok(inspect_doc) = live_inspect_snapshot(&mut session) {
             opening["current_project"] = inspect_doc;
         }
-        if let Ok(voices) = live_voices_snapshot(&mut session, &settings)
+        if let Ok(voices) = live_voices_page(&mut session, &settings, 0)
             && voices["voices"]
                 .as_array()
                 .is_some_and(|list| !list.is_empty())
@@ -3834,14 +3863,15 @@ fn live_inspect_snapshot(session: &mut Session) -> Result<serde_json::Value, Att
     serde_json::from_str(&text).map_err(|e| AttemptError::permanent(e.to_string()))
 }
 
-/// Live `list_voices` JSON (first page with cached measured ranges) for seeding a composer.
-fn live_voices_snapshot(
+/// Live `list_voices` JSON (one page with cached measured ranges) for seeding a composer.
+fn live_voices_page(
     session: &mut Session,
     settings: &Settings,
+    offset: usize,
 ) -> Result<serde_json::Value, String> {
     let job = session.begin_agent_vocal(
         auris_session::live_agent::Command::ListVoices {
-            offset: 0,
+            offset,
             speaker_offset: 0,
         },
         settings.clone(),
