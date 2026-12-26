@@ -352,6 +352,7 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Granular Cloud", "グラニュラークラウド"),
     ("Transient Shaper", "トランジェントシェイパー"),
     ("Gate", "ゲート"),
+    ("Trance Gate", "トランスゲート"),
     ("Reverb", "リバーブ"),
     ("SoundFont", "サウンドフォント"),
     ("Sampler", "サンプラー"),
@@ -481,6 +482,10 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Silences the signal below a threshold, with hold, release and a floor",
         "スレッショルドを下回った音を消す。ホールド、リリース、下限を設定できる",
+    ),
+    (
+        "Chops audio rhythmically to the song tempo using step patterns",
+        "曲のテンポに合わせてステップパターンで音をリズミカルに刻む",
     ),
     (
         "Multiplies the signal by a sine carrier, for metallic and robotic tones",
@@ -974,11 +979,13 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Tom Decay", "タムの長さ"),
     ("Room", "部屋の響き"),
     ("Pulse Width", "パルス幅"),
+    ("Pattern", "パターン"),
     ("Rate", "レート"),
     ("Ratio", "レシオ"),
     ("Release", "リリース"),
     ("Room Size", "ルームサイズ"),
     ("Steps", "ステップ数"),
+    ("Swing", "スウィング"),
     ("Sustain", "サステイン"),
     ("Sync", "同期"),
     ("Tone", "トーン"),
@@ -1419,6 +1426,12 @@ const CHOICES: &[(&str, &str)] = &[
     ("Struck", "打奏"),
     ("Rubbed", "擦奏"),
     ("Straight", "ストレート"),
+    ("Offbeat", "裏拍"),
+    ("Tresillo", "トレシージョ"),
+    ("Gallop", "ギャロップ"),
+    ("Syncopated", "シンコペーション"),
+    ("Stutter", "スタッター"),
+    ("Pulse", "パルス"),
     ("Cup", "カップ"),
     ("Harmon", "ハーモン"),
     ("Cast bell", "鋳造ベル"),
@@ -1739,6 +1752,34 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "スラーで音程が変わる際の左指の押弦ノイズの音量です。",
     ),
     // Built-in effects (auris-dsp and auris-synth/resonators)
+    (
+        "Built-in 16-step rhythmic pattern that controls which steps open the gate.",
+        "ゲートを開くステップを決める内蔵の16ステップ・リズムパターンです。",
+    ),
+    (
+        "Note value of each step in the pattern, locked to the song tempo.",
+        "曲のテンポに同期する、パターン内1ステップあたりの音価です。",
+    ),
+    (
+        "Portion of each active step that stays open; lower values sound more staccato, 100% ties consecutive steps.",
+        "有効なステップでゲートが開いたままになる割合です。小さいほどスタッカートになり、100%で連続するステップがつながります。",
+    ),
+    (
+        "Fade-in time in milliseconds when a step opens, preventing clicks or creating swells.",
+        "ステップが開くときのフェードイン時間（ミリ秒）です。クリック音を防いだり、立ち上がりを滑らかにしたりします。",
+    ),
+    (
+        "Fade-out time in milliseconds when a step closes.",
+        "ステップが閉じるときのフェードアウト時間（ミリ秒）です。",
+    ),
+    (
+        "Delays every second step for a shuffled groove; 0% is straight.",
+        "2ステップごとに裏側のステップを遅らせてシャッフル感を出します（0%でストレート）。",
+    ),
+    (
+        "How deeply closed steps attenuate the signal; 100% mutes completely, lower values create rhythmic tremolo.",
+        "閉じたステップで音をどれだけ減衰させるかです。100%で完全に無音になり、下げるとリズミカルなトレモロになります。",
+    ),
     (
         "Speed of the chorus modulation LFO in cycles per second (Hz).",
         "コーラスの揺れを生み出す LFO の速さ（1秒あたりの回数・Hz）です。",
