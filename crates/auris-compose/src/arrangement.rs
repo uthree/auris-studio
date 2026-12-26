@@ -1,8 +1,9 @@
 //! Score-level cooperation between a foreground line and its accompaniment.
 //!
 //! This offline pass edits ordinary notes before they enter the document. The rhythm section
-//! keeps its clock; chord and arpeggio parts leave space during busy foreground phrases and
-//! can answer in an existing breath. Authored rhythm patterns bypass this pass.
+//! keeps its clock; chord and arpeggio parts leave space during busy foreground phrases, stay
+//! under the line wherever the two sound together, and can answer in an existing breath.
+//! Authored rhythm patterns bypass this pass.
 
 use std::ops::Range;
 
@@ -69,6 +70,63 @@ struct Kept {
     crowded: bool,
 }
 
+/// The nearest a voice may sit under a foreground note it sounds with: a minor third. Anything
+/// closer, or at the note or above it, is in the line's way.
+const CLEARANCE: i32 = 3;
+
+/// The lowest a voice is moved to get out of the line's way: C3, under which the chords share a
+/// register with the bass.
+const LOWEST_MOVED: i32 = 48;
+
+/// What a voice that cannot be moved out of the line's way is played at instead.
+const YIELD: f32 = 0.75;
+
+/// Keeps every note of `notes` under the foreground it sounds with.
+///
+/// Thinning is about time, and it answers a busy line. A held one leaves the chords their whole
+/// rhythm, and used to be covered by them: a voice at its pitch or a second away is heard as part
+/// of the tune, and one above it is heard as the tune. Such a voice is put down by octaves, which
+/// keeps the chord the same chord, and where there is nowhere to put it, is played softer.
+///
+/// `notes` are sorted by start and pitch. A voice is never moved onto a pitch its own attack
+/// already strikes or that is still sounding, nor, in an arpeggio, onto the note either side of
+/// it, which would be a stutter in the figure.
+fn stay_under(notes: &mut [Note], foreground: &[Note], arpeggio: bool) {
+    for attack in attacks_of(notes, !arpeggio) {
+        for index in attack.clone() {
+            let (start, end) = (notes[index].start, notes[index].end());
+            let lowest_above = foreground
+                .iter()
+                .filter(|line| line.start < end && line.end() > start)
+                .map(|line| i32::from(line.pitch))
+                .min();
+            let Some(line) = lowest_above else { continue };
+            let clear = |pitch: i32| pitch + CLEARANCE <= line;
+            let pitch = i32::from(notes[index].pitch);
+            if clear(pitch) {
+                continue;
+            }
+            let free = |pitch: i32| {
+                !notes.iter().enumerate().any(|(other, note)| {
+                    let beside = attack.contains(&other)
+                        || (arpeggio && other.abs_diff(index) == 1)
+                        || (note.start < end && note.end() > start);
+                    other != index && beside && i32::from(note.pitch) == pitch
+                })
+            };
+            let moved = (1..)
+                .map(|octaves| pitch - octaves * 12)
+                .take_while(|pitch| *pitch >= LOWEST_MOVED)
+                .find(|pitch| clear(*pitch))
+                .filter(|pitch| free(*pitch));
+            match moved {
+                Some(pitch) => notes[index].pitch = pitch as u8,
+                None => notes[index].velocity *= YIELD,
+            }
+        }
+    }
+}
+
 /// Shapes one generated accompaniment clip around a foreground line in clip-relative ticks.
 ///
 /// The foreground is never edited. Sustained ambient textures keep their attacks, and bass
@@ -78,6 +136,9 @@ struct Kept {
 /// if it is invalid at the onset. It also protects harmonic changes during thinning, including
 /// a change struck up to half a beat early. A strummed chord is kept, dropped or answered with
 /// as a whole, and a thinned arpeggio holds each note it keeps into the next.
+///
+/// However few notes the foreground has, a voice that sounds with one of them at its pitch, above
+/// it or within a second of it moves down by octaves, or is played softer where it cannot.
 pub fn accompany_foreground(
     notes: &mut Vec<Note>,
     foreground: &[Note],
@@ -114,9 +175,10 @@ pub fn accompany_foreground(
     let attacks = attacks_of(&original, !arpeggio);
     let onset_of = |attack: &Range<usize>| original[attack.start].start;
     let fits = |at: Ticks, pitch: u8| answer_length(at, pitch, Ticks(1)) > Ticks::ZERO;
-    // A change of chord may be struck early, by half a felt beat or, between close changes, by
-    // less. The old chord is still the harmony at that onset, so the new one is looked for ahead.
-    let half_beat = meter.beat_ticks().raw() / 2;
+    // A change of chord may be struck early, by half a felt beat, by a third of a compound one
+    // or, between close changes, by less. The old chord is still the harmony at that onset, so
+    // the new one is looked for ahead.
+    let half_beat = meter.beat_ticks().raw() / if meter.is_compound() { 3 } else { 2 };
     let anticipates = |onset: Ticks, pitches: &[u8], previous: &[u8]| {
         [half_beat / 2, half_beat].into_iter().any(|ahead| {
             let at = onset + Ticks(ahead);
@@ -281,6 +343,8 @@ pub fn accompany_foreground(
         }
         notes.extend(answer);
     }
+    notes.sort_by_key(|n| (n.start, n.pitch));
+    stay_under(notes, foreground, arpeggio);
     notes.sort_by_key(|n| (n.start, n.pitch));
 }
 
@@ -550,6 +614,121 @@ mod tests {
         assert!(struck(&pushed, 2880).is_empty(), "nothing was thinned");
         // The outgoing chord struck in the same place anticipates nothing.
         assert!(struck(&comp(&[60, 64, 67]), 3360).is_empty());
+    }
+
+    /// `notes` accompanying `foreground` in 4/4 over one chord, with no breath to answer in.
+    fn accompanied(notes: &[Note], foreground: &[Note], role: Role) -> Vec<Note> {
+        let mut notes = notes.to_vec();
+        accompany_foreground(
+            &mut notes,
+            foreground,
+            TimeSignature::default(),
+            role,
+            None,
+            &[],
+            |_, _, length| length,
+        );
+        notes
+    }
+
+    #[test]
+    fn a_chord_stays_under_a_held_foreground_note() {
+        // One attack in the bar: nothing here is busy, and the rhythm is left alone.
+        let comp: Vec<_> = (0..4)
+            .flat_map(|beat| strum(&[60, 64, 67], beat * 960, 0, 960))
+            .collect();
+        for (held, expected) in [
+            // Clear of the chord by a third or more.
+            (72, [60, 64, 67]),
+            (70, [60, 64, 67]),
+            // A second over its top voice, a unison with it, and under it.
+            (69, [55, 60, 64]),
+            (67, [55, 60, 64]),
+            (65, [52, 55, 60]),
+            // Under the whole of it.
+            (60, [48, 52, 55]),
+        ] {
+            let line = [Note::new(held, Ticks::ZERO, Ticks(3840))];
+            let notes = accompanied(&comp, &line, Role::Chords);
+            let whole: Vec<_> = (0..4)
+                .flat_map(|beat| expected.map(|pitch| (beat * 960, pitch)))
+                .collect();
+            assert_eq!(placed(&notes), whole, "under {held}");
+            assert!(notes.iter().all(|n| n.velocity == comp[0].velocity));
+        }
+    }
+
+    #[test]
+    fn a_voice_moves_only_while_the_foreground_sounds() {
+        let comp: Vec<_> = (0..2)
+            .flat_map(|half| strum(&[60, 64, 67], half * 1920, 0, 1920))
+            .collect();
+        // Held to the middle of the bar, where the second chord is struck.
+        let line = [Note::new(67, Ticks::ZERO, Ticks(1920))];
+        assert_eq!(
+            placed(&accompanied(&comp, &line, Role::Chords)),
+            [
+                (0, 55),
+                (0, 60),
+                (0, 64),
+                (1920, 60),
+                (1920, 64),
+                (1920, 67)
+            ]
+        );
+        // And a chord struck before the line enters is in its way from then on.
+        let late = [Note::new(67, Ticks(2880), Ticks(960))];
+        assert_eq!(
+            placed(&accompanied(&comp, &late, Role::Chords)),
+            [
+                (0, 60),
+                (0, 64),
+                (0, 67),
+                (1920, 55),
+                (1920, 60),
+                (1920, 64)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_voice_with_nowhere_to_go_is_played_softer() {
+        let softened = |chord: &[u8], held: u8| -> Vec<(u8, bool)> {
+            let comp = strum(chord, 0, 0, 3840);
+            let line = [Note::new(held, Ticks::ZERO, Ticks(3840))];
+            accompanied(&comp, &line, Role::Chords)
+                .iter()
+                .map(|note| (note.pitch, note.velocity < comp[0].velocity))
+                .collect()
+        };
+        // The octave below is already struck.
+        assert_eq!(
+            softened(&[60, 64, 72], 72),
+            [(60, false), (64, false), (72, true)]
+        );
+        // The octave below is where the bass is.
+        assert_eq!(softened(&[52, 55], 55), [(52, false), (55, true)]);
+        // Below C3 altogether, under a line that is lower still.
+        assert_eq!(softened(&[50], 48), [(50, true)]);
+    }
+
+    #[test]
+    fn an_arpeggio_stays_under_a_held_foreground_note_without_stuttering() {
+        let run = |pitches: &[u8]| -> Vec<Note> {
+            (0i64..)
+                .zip(pitches)
+                .map(|(i, pitch)| Note::new(*pitch, Ticks(i * 480), Ticks(480)))
+                .collect()
+        };
+        let line = [Note::new(72, Ticks::ZERO, Ticks(3840))];
+        let pitches = |notes: &[Note]| notes.iter().map(|n| n.pitch).collect::<Vec<_>>();
+        let turned = accompanied(&run(&[60, 64, 67, 71, 67, 64]), &line, Role::Arp);
+        assert_eq!(pitches(&turned), [60, 64, 67, 59, 67, 64]);
+        // Down an octave the top note would be the one that follows it.
+        let climbing = run(&[60, 64, 67, 72, 60, 64, 67, 72]);
+        let kept = accompanied(&climbing, &line, Role::Arp);
+        assert_eq!(pitches(&kept)[..4], [60, 64, 67, 72]);
+        assert!(kept[3].velocity < climbing[3].velocity);
     }
 
     #[test]

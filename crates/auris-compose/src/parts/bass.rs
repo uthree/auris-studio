@@ -85,6 +85,21 @@ enum BassFigure {
     Pulse,
 }
 
+impl BassFigure {
+    /// The figure called `name` in any case, or `None` for a name the bass has no line for.
+    fn named(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "root" => Some(Self::Root),
+            "fifth" => Some(Self::Fifth),
+            "octave" => Some(Self::Octave),
+            "approach" => Some(Self::Approach),
+            "walk" => Some(Self::Walk),
+            "pulse" => Some(Self::Pulse),
+            _ => None,
+        }
+    }
+}
+
 /// A section keeps its bass vocabulary while the chord changes underneath it. Density sets how
 /// active the line is; style changes the relative likelihood of coherent ways to play it.
 fn pick_figure(rng: &mut Rng, busy: f32, style: Option<PerformanceStyle>) -> BassFigure {
@@ -260,6 +275,8 @@ fn offbeat(grid: Grid, step: usize) -> bool {
     let beat = grid.steps_per_beat().max(1);
     let thirds = grid.signature.is_compound() || !beat.is_multiple_of(2);
     let at = if thirds && beat.is_multiple_of(3) {
+        // Not `Grid::sub_beat_steps`, which divides by the meter: a triplet grid in simple time
+        // has thirds too.
         beat - beat / 3
     } else {
         beat / 2
@@ -288,7 +305,7 @@ const PICKUP_EVERY: usize = 2;
 enum Turn {
     /// The figure as it is.
     Plain,
-    /// The figure, and a pickup on the last half-beat.
+    /// The figure, and a pickup on the last offbeat: see [`Grid::sub_beat_steps`].
     Add,
     /// The figure without its last hit, so the one before it rings on.
     Drop,
@@ -411,7 +428,11 @@ pub(super) fn bass(
     // under one stretch of chords the keyboard held its figure and the bass changed players.
     let busy = density(settings, part, section);
     let mut choose = bar_stream(frame, part, section, "figure", 0);
-    let section_figure = pick_figure(&mut choose, busy, settings.style);
+    // Drawn whether or not somebody named one, so naming the figure a take already plays leaves
+    // the rest of the take alone.
+    let drawn_figure = pick_figure(&mut choose, busy, settings.style);
+    let named_figure = part.figure.as_deref().and_then(BassFigure::named);
+    let section_figure = named_figure.unwrap_or(drawn_figure);
     // Whether this player lets go before a syncopated hit or holds into it: a property of the
     // take, like the figure. See `lift_before`.
     let lifting = choose.chance(LIFTS);
@@ -464,9 +485,10 @@ pub(super) fn bass(
             fifth
         };
         // Only the closing bar of a phrase may turn the established line into an approach,
-        // and each closing bar asks for itself.
+        // and each closing bar asks for itself. A figure somebody named is not a suggestion.
         let mut figure = section_figure;
-        if section.closes_phrase(bar)
+        if named_figure.is_none()
+            && section.closes_phrase(bar)
             && matches!(figure, BassFigure::Root | BassFigure::Fifth)
             && bar_stream(frame, part, section, "turn", bar).chance(0.35)
         {
@@ -537,7 +559,7 @@ pub(super) fn bass(
                                     | PerformanceStyle::Chiptune
                             )
                         ) {
-                        (grid.steps_per_beat() / 2).max(1)
+                        grid.sub_beat_steps()
                     } else {
                         grid.steps_per_beat().max(1)
                     };
@@ -570,7 +592,10 @@ pub(super) fn bass(
         // picked up the same way every second bar wrote a bar and a half of different rhythms
         // in sixteen, where the corpus lines write five; the end of a phrase is where a bass
         // player says something else.
-        let half = (grid.steps_per_beat() / 2).max(1);
+        //
+        // The last third of a dotted beat rather than its half: a pickup a dotted eighth before
+        // the line is a duplet against the eighths of a 6/8 bar.
+        let half = grid.sub_beat_steps();
         let closing = section.closes_phrase(bar);
         // The push: the next chord's root, half a beat before its line and held over it. The
         // comp strikes the same change at the same moment — see `band_pushes` — and a bass
@@ -638,14 +663,14 @@ pub(super) fn bass(
         // figure does under every chord, and the pickup in its own bar.
         let approaching = figure == BassFigure::Approach || picking_up;
 
-        // Where the next chord's root is, for a line that steps into it.
-        let target = section.events.get(position_in_section + 1).map(|next| {
-            fold_into(
-                next.chord.bass_class().midi(part.octave),
-                root_low,
-                root_high,
-            )
-        });
+        // Where the next chord's root is, for a line that steps into it. The section's last
+        // chord leads into whatever the section does.
+        let target = section
+            .events
+            .get(position_in_section + 1)
+            .map(|next| next.chord)
+            .or(section.next_chord)
+            .map(|next| fold_into(next.bass_class().midi(part.octave), root_low, root_high));
 
         // The whole walk at once, because a walking bass is a line rather than a series of
         // answers: each beat is chosen by where the last one was and where the next chord is,
@@ -807,6 +832,115 @@ mod tests {
         };
         song.settings.style = style;
         song
+    }
+
+    #[test]
+    fn a_bass_in_six_eight_stays_on_the_eighths_of_the_bar() {
+        // Half of a dotted beat is a dotted eighth, so the pulse, the pickup and the run into a
+        // new phrase were duplets against the three eighths the kit was counting.
+        use crate::fixture::bar_steps;
+        let mut pulsing = line(0, None);
+        pulsing.meter = auris_core::TimeSignature::new(6, 8);
+        pulsing.settings.groove = "six-eight".into();
+        pulsing.settings.mood.syncopation = 0.0;
+        pulsing.parts[0].subdivision = auris_core::Subdivision::Sixteenth;
+        pulsing.parts[0].density = Some(0.5);
+        pulsing.parts[0].figure = Some("pulse".into());
+        let (frame, parts) = pulsing.draft();
+        assert_eq!(
+            bar_steps(&frame, part(&parts, "bass"), 0),
+            vec![0, 2, 4, 6, 8, 10]
+        );
+
+        let mut picked_up = 0;
+        for figure in ["root", "fifth", "octave", "approach", "walk", "pulse"] {
+            for syncopation in [0.0, 1.0] {
+                for seed in 0..16u64 {
+                    let mut song = pulsing.clone();
+                    song.seed = seed;
+                    song.settings.mood.syncopation = syncopation;
+                    song.parts[0].figure = Some(figure.into());
+                    let (frame, parts) = song.draft();
+                    let bass = part(&parts, "bass");
+                    for bar in 0..16 {
+                        let steps = bar_steps(&frame, bass, bar);
+                        assert!(
+                            steps.iter().all(|step| step.is_multiple_of(2)),
+                            "{figure}, seed {seed}: bar {bar} plays {steps:?}"
+                        );
+                        picked_up += usize::from(figure == "fifth" && steps.contains(&10));
+                    }
+                }
+            }
+        }
+        assert!(picked_up > 0, "no take picked up on the last eighth");
+    }
+
+    #[test]
+    fn a_named_figure_is_played_whatever_the_seed_would_have_drawn() {
+        use crate::fixture::{bar_steps, notes_of};
+        assert_eq!(BassFigure::named(" WALK "), Some(BassFigure::Walk));
+        assert_eq!(BassFigure::named("Pulse"), Some(BassFigure::Pulse));
+        assert_eq!(BassFigure::named("slap"), None);
+
+        for seed in 0..16u64 {
+            let draw = |figure: Option<&str>| {
+                let mut song = line(seed, None);
+                song.settings.mood.syncopation = 0.0;
+                song.parts[0].density = Some(0.5);
+                song.parts[0].figure = figure.map(str::to_string);
+                song.draft()
+            };
+            for (figure, stated) in [
+                ("root", vec![0]),
+                ("octave", vec![0, 4, 6, 8, 10, 12]),
+                ("walk", vec![0, 4, 8, 12]),
+                ("pulse", vec![0, 2, 4, 6, 8, 10, 12, 14]),
+            ] {
+                let (frame, parts) = draw(Some(figure));
+                assert_eq!(
+                    bar_steps(&frame, part(&parts, "bass"), 0),
+                    stated,
+                    "{figure}, seed {seed}"
+                );
+            }
+            // A held root stays one through the bars that close a phrase, where a drawn one
+            // may turn into an approach.
+            let (frame, parts) = draw(Some("root"));
+            for bar in 0..16 {
+                assert_eq!(bar_steps(&frame, part(&parts, "bass"), bar), vec![0]);
+            }
+            // A name nobody knows is no name, and the take is the one the seed drew.
+            let (_, plain) = draw(None);
+            let (_, unknown) = draw(Some("slap"));
+            assert_eq!(
+                notes_of(part(&plain, "bass")),
+                notes_of(part(&unknown, "bass")),
+                "seed {seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_chord_of_a_section_approaches_the_chord_after_it() {
+        // The axis ends on F. With nothing said about what follows, the line ends on its fifth;
+        // told that G does, it ends a scale step under G.
+        use crate::theory::chord::Quality;
+        let mut song = line(0, None);
+        song.bars = 4;
+        song.settings.mood.syncopation = 0.0;
+        // A rhythm with a hit after the first in every bar, so there is one to approach on.
+        song.parts[0].rhythm = crate::rhythm::Pattern::parse("x...x...x...x...");
+        song.parts[0].figure = Some("approach".into());
+        let mut frame = song.frame();
+        let last = |frame: &Frame| {
+            let parts = crate::parts::write_parts(&song.settings, &song.parts, frame);
+            PitchClass::new(i32::from(parts[0].notes.last().expect("notes").pitch))
+        };
+        assert_eq!(last(&frame), PitchClass::parse("C").unwrap());
+        frame.sections[0].next_chord =
+            Some(Chord::new(PitchClass::parse("G").unwrap(), Quality::Major));
+        assert_eq!(last(&frame), PitchClass::parse("F").unwrap());
     }
 
     #[test]

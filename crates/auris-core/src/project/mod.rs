@@ -338,6 +338,9 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 45 adds the clips a generated part makes room for and the figure it plays
+    /// ([`ClipRecipe::foreground_clips`], [`ClipRecipe::figure`]), and new built-in groove
+    /// names; an older build would drop both dials and play an unknown groove as another one.
     /// Version 44 adds clip-local score dynamic markings ([`DynamicMark`]) and the
     /// [`NoteTransform::Dynamics`] performance stage (plus [`Interpretation::register`] pitch
     /// tilt); an older build would ignore the markings and play the clip flat.
@@ -366,7 +369,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 44;
+    pub const FORMAT_VERSION: u32 = 45;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";

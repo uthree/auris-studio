@@ -3,6 +3,30 @@
 use crate::{Edit, Session, prelude::*};
 use serde::{Deserialize, Serialize};
 
+/// The figures a part can be asked to play by name, or none for a part that reads no figure.
+fn figures(preset: ClipPreset) -> &'static [&'static str] {
+    match preset {
+        ClipPreset::Bass => &["root", "fifth", "octave", "approach", "walk", "pulse"],
+        ClipPreset::Chords => &["held", "beats", "offbeats", "charleston", "cross", "rolled"],
+        ClipPreset::Arp => &["up", "down", "up-down", "down-up", "broken", "alberti"],
+        _ => &[],
+    }
+}
+
+/// The figure name that hands the choice back to the writer.
+const AUTOMATIC_FIGURE: &str = "auto";
+
+fn figure_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut names = vec![serde_json::Value::from(AUTOMATIC_FIGURE)];
+    for preset in ClipPreset::ALL {
+        names.extend(figures(preset).iter().copied().map(serde_json::Value::from));
+    }
+    names.push(serde_json::Value::Null);
+    serde_json::json!({"type": ["string", "null"], "enum": names})
+        .try_into()
+        .expect("figure schema is an object")
+}
+
 /// Partial score-writing controls. Swing and held length are performance, not writing: they
 /// are `set_performance`'s `swing_percent` and `gate`.
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -58,6 +82,15 @@ pub struct RecipePatch {
     /// Drum and bass parts: true varies the rhythm as the part varies its own figures; false
     /// plays it exactly.
     pub vary_rhythm: Option<bool>,
+    /// The figure played throughout; auto lets the writer choose. bass: root, fifth, octave,
+    /// approach, walk, pulse. chords: held, beats, offbeats, charleston, cross, rolled. arp: up,
+    /// down, up-down, down-up, broken, alberti.
+    #[serde(default)]
+    #[schemars(schema_with = "figure_schema")]
+    pub figure: Option<String>,
+    /// The writer's idiom.
+    #[schemars(with = "Option<String>", extend("enum" = ["chiptune","pop-band","city-pop","rock","jazz-trio","orchestral","synthwave","ambient",null]))]
+    pub style: Option<PerformanceStyle>,
     /// Explicit take seed; omitted preserves the current seed.
     pub seed: Option<u64>,
 }
@@ -133,6 +166,15 @@ pub struct PhraseSettings {
     /// pickups and pushes into the next chord, fills at phrase ends, density thinning or
     /// filling it); false plays it exactly, the same every bar, for a riff that must not move.
     pub vary_rhythm: Option<bool>,
+    /// Bass, chords and arp only: the figure played throughout; omitted or auto, the writer
+    /// chooses. bass: root, fifth, octave, approach, walk, pulse. chords: held, beats, offbeats,
+    /// charleston, cross, rolled. arp: up, down, up-down, down-up, broken, alberti.
+    #[serde(default)]
+    #[schemars(schema_with = "figure_schema")]
+    pub figure: Option<String>,
+    /// The writer's idiom; omitted, it follows the project's genre.
+    #[schemars(with = "Option<String>", extend("enum" = ["chiptune","pop-band","city-pop","rock","jazz-trio","orchestral","synthwave","ambient",null]))]
+    pub style: Option<PerformanceStyle>,
     /// Chords and arp only: optional foreground clip IDs (1..16, e.g. hand-authored melody or
     /// vocal clips) to make room around. Omitted, singer and generated lead tracks in range are
     /// avoided automatically.
@@ -195,6 +237,12 @@ impl PhraseSettings {
                 matches!(preset, ClipPreset::Chords | ClipPreset::Arp),
                 "chords and arp",
             ),
+            (
+                "figure",
+                self.figure.is_some(),
+                !figures(preset).is_empty(),
+                "bass, chords and arp",
+            ),
         ] {
             if supplied && !read {
                 notes.push(format!(
@@ -210,6 +258,7 @@ impl PhraseSettings {
                     "motif" => kept.motif = None,
                     "subdivision" => kept.subdivision = None,
                     "foreground_clips" => kept.foreground_clips = None,
+                    "figure" => kept.figure = None,
                     _ => kept.vary_rhythm = None,
                 }
             }
@@ -249,6 +298,8 @@ impl PhraseSettings {
             motif: kept.motif,
             subdivision: kept.subdivision,
             low_root: kept.low_root,
+            figure: kept.figure,
+            style: kept.style,
             ..RecipePatch::default()
         }
         .apply(recipe)?;
@@ -413,6 +464,28 @@ impl RecipePatch {
         if let Some(value) = self.vary_rhythm {
             recipe.vary_rhythm = value;
         }
+        if let Some(value) = &self.figure {
+            let known = figures(recipe.preset);
+            recipe.figure = if value == AUTOMATIC_FIGURE {
+                None
+            } else if known.is_empty() {
+                return Err(format!(
+                    "figure is for bass, chords and arp, and {} does not read it",
+                    recipe.preset.name()
+                ));
+            } else if known.contains(&value.as_str()) {
+                Some(value.clone())
+            } else {
+                return Err(format!(
+                    "figure for {} must be auto or one of: {}",
+                    recipe.preset.name(),
+                    known.join(", ")
+                ));
+            };
+        }
+        if let Some(value) = self.style {
+            recipe.style = Some(value);
+        }
         if let Some(seed) = self.seed {
             *recipe = recipe.with_seed(seed);
         }
@@ -421,7 +494,7 @@ impl RecipePatch {
 }
 
 pub(crate) fn summary(recipe: &ClipRecipe) -> serde_json::Value {
-    serde_json::json!({"part":recipe.preset.name(),"seed":recipe.seed,"density":recipe.density,"intensity":recipe.intensity,"dynamics":recipe.dynamics,"syncopation":recipe.syncopation,"fill":recipe.fill,"octave":recipe.octave,"low_root":recipe.low_root,"strum":recipe.strum,"centre":recipe.chord_centre(),"voices":recipe.voices,"groove":recipe.groove,"subdivision":recipe.subdivision,"motif":recipe.motif,"rhythm":recipe.rhythm,"vary_rhythm":recipe.vary_rhythm,"drum_voices":recipe.drum_voices.iter().map(|voice|serde_json::json!({"name":voice.name,"has_recipe":voice.recipe.is_some()})).collect::<Vec<_>>()})
+    serde_json::json!({"part":recipe.preset.name(),"seed":recipe.seed,"density":recipe.density,"intensity":recipe.intensity,"dynamics":recipe.dynamics,"syncopation":recipe.syncopation,"fill":recipe.fill,"octave":recipe.octave,"low_root":recipe.low_root,"strum":recipe.strum,"centre":recipe.chord_centre(),"voices":recipe.voices,"groove":recipe.groove,"subdivision":recipe.subdivision,"motif":recipe.motif,"rhythm":recipe.rhythm,"vary_rhythm":recipe.vary_rhythm,"style":recipe.style,"figure":recipe.figure,"foreground_clips":recipe.foreground_clips,"drum_voices":recipe.drum_voices.iter().map(|voice|serde_json::json!({"name":voice.name,"has_recipe":voice.recipe.is_some()})).collect::<Vec<_>>()})
 }
 
 impl Session {

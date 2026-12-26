@@ -51,6 +51,20 @@ impl ArpShape {
         ArpShape::Alberti,
     ];
 
+    /// The shape a part asked for by name, whatever its case and with or without the hyphen in
+    /// `up-down`, or `None` for a name that is not one of the six.
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "up" => ArpShape::Up,
+            "down" => ArpShape::Down,
+            "up-down" | "updown" => ArpShape::UpDown,
+            "down-up" | "downup" => ArpShape::DownUp,
+            "broken" => ArpShape::Broken,
+            "alberti" => ArpShape::Alberti,
+            _ => return None,
+        })
+    }
+
     /// The indices of a voicing of `count` notes, lowest first, in the order this shape plays
     /// them; the figure is this list round and round.
     fn order(self, count: usize) -> Vec<usize> {
@@ -183,7 +197,14 @@ pub(super) fn arp(
             RngKey::Word(&section.name),
         ],
     );
-    let shape = pick_shape(&mut rng, settings.style);
+    // Drawn whether or not a name overrides it, so that naming a shape changes the order of the
+    // notes and not the octaves or the inversion the same stream goes on to choose.
+    let drawn = pick_shape(&mut rng, settings.style);
+    let shape = part
+        .figure
+        .as_deref()
+        .and_then(ArpShape::parse)
+        .unwrap_or(drawn);
     // How many octaves the figure covers. The sustained palettes have the room for two.
     let wide = match settings.style {
         Some(PerformanceStyle::Ambient | PerformanceStyle::Orchestral) => 0.75,
@@ -528,6 +549,58 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_named_shape_is_the_one_every_take_runs() {
+        for (name, shape) in [
+            ("up", ArpShape::Up),
+            ("Down", ArpShape::Down),
+            ("up-down", ArpShape::UpDown),
+            ("UpDown", ArpShape::UpDown),
+            ("down-up", ArpShape::DownUp),
+            ("downup", ArpShape::DownUp),
+            ("broken", ArpShape::Broken),
+            ("ALBERTI", ArpShape::Alberti),
+        ] {
+            for seed in 0..8u64 {
+                let mut song = arpeggio("@axis", seed);
+                // Every step of the bar, so the first chord runs through the whole of its figure.
+                song.parts[0].density = Some(1.0);
+                song.parts[0].figure = Some(name.into());
+                let (frame, parts) = song.draft();
+                let bar = frame.grid.bar_ticks();
+                let played: Vec<u8> = part(&parts, "arp")
+                    .notes
+                    .iter()
+                    .filter(|note| note.start < bar)
+                    .map(|note| note.pitch)
+                    .collect();
+                assert_eq!(played.len(), 16);
+                let mut voicing = played.clone();
+                voicing.sort_unstable();
+                voicing.dedup();
+                let order = shape.order(voicing.len());
+                // The last note may move on to keep the bar line from repeating it.
+                for (strike, pitch) in played[..15].iter().enumerate() {
+                    assert_eq!(
+                        *pitch,
+                        voicing[order[strike % order.len()]],
+                        "{name}, seed {seed}, note {strike} of {played:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_no_shape_leaves_the_take_alone() {
+        let write = |figure: Option<&str>| {
+            let mut song = arpeggio("@axis", 5);
+            song.parts[0].figure = figure.map(str::to_string);
+            crate::fixture::notes_of(part(&song.draft().1, "arp"))
+        };
+        assert_eq!(write(Some("charleston")), write(None));
     }
 
     #[test]

@@ -301,7 +301,7 @@ pub struct PhraseSpec {
     /// Optional deterministic take seed.
     #[serde(default)]
     pub seed: Option<u64>,
-    /// Optional starting controls: density, range, rhythm, motif, subdivision, groove, intensity, dynamics, syncopation, fill, voices, strum, low_root (same fields as generate_phrase settings).
+    /// Optional starting controls: density, range, rhythm, motif, subdivision, groove, intensity, dynamics, syncopation, fill, voices, strum, low_root, figure, style (same fields as generate_phrase settings).
     #[serde(default)]
     pub settings: recipes::PhraseSettings,
 }
@@ -554,7 +554,7 @@ pub enum Command {
         /// Required for writes; copied from the latest read.
         expected_revision: Option<String>,
     },
-    /// Inspect, partially edit or explicitly regenerate 1..16 generated clips. Writes preserve other clips and mix state; hand-edited generated notes require explicit replacement permission. Recipe controls change stored notes; performance controls are separate. Subdivision is a grid, not note duration: eighth, sixteenth, eighth-triplet or sixteenth-triplet. Rhythm must use repeating grid steps: x hit, X accent, o ghost, dot/tilde/hyphen rest (example x...x...); empty clears it. Adjust note count with density, not subdivision. Held length and swing are not written: set them with set_performance gate and swing_percent. For a piano-style chord comp, low_root adds the root under the voicing and strum staggers onsets upward by a note value (32 or 64). For chords and pad, centre sets the MIDI note the voicings average to (finer than octave) and voices sets notes per chord (2..6, 0 = the chord's own).
+    /// Inspect, partially edit or explicitly regenerate 1..16 generated clips. Writes preserve other clips and mix state; hand-edited generated notes require explicit replacement permission. Recipe controls change stored notes; performance controls are separate. Subdivision is a grid, not note duration: eighth, sixteenth, eighth-triplet or sixteenth-triplet. Rhythm must use repeating grid steps: x hit, X accent, o ghost, dot/tilde/hyphen rest (example x...x...); empty clears it. Adjust note count with density, not subdivision. Held length and swing are not written: set them with set_performance gate and swing_percent. For a piano-style chord comp, low_root adds the root under the voicing and strum staggers onsets upward by a note value (32 or 64). For chords and pad, centre sets the MIDI note the voicings average to (finer than octave) and voices sets notes per chord (2..6, 0 = the chord's own). figure names what a bass, chords or arp part plays throughout, and style its idiom.
     EditRecipe {
         /// Unique stable generated clip IDs.
         #[schemars(length(min = 1, max = 16))]
@@ -1168,8 +1168,10 @@ pub enum Command {
         #[serde(default)]
         seed: Option<u64>,
         /// Optional starting controls: density, pitch range, a grid rhythm and its subdivision,
-        /// a lead's motif, groove, intensity, dynamics, syncopation, fill, voices, strum and
-        /// low_root. The phrase is written straight; swing it with set_performance swing_percent.
+        /// a lead's motif, groove, intensity, dynamics, syncopation, fill, voices, strum,
+        /// low_root, figure and style. The notes are written straight; a swung groove such as
+        /// shuffle, or one in the drums under the phrase, sets the clip's swing. Change it with
+        /// set_performance swing_percent.
         #[serde(default)]
         settings: recipes::PhraseSettings,
     },
@@ -3441,6 +3443,112 @@ mod tests {
     }
 
     #[test]
+    fn a_figure_and_a_style_reach_the_recipe_and_can_be_patched() {
+        let mut session = session();
+        session.set_style(auris_core::style::Style {
+            genre: Some(auris_core::style::Genre::DanceElectronic),
+            usage: Some(auris_core::style::Usage::Song),
+        });
+        session
+            .agent_edit_harmony(1, 4, Some("A minor"), Some("| i | VI |"), false, None)
+            .unwrap();
+        let drums = session.add_default_drum_track("Drums").unwrap();
+        let part = session.add_default_instrument_track("Part").unwrap();
+        let generate =
+            |session: &mut Session, track: TrackId, part: &str, settings: serde_json::Value| {
+                let command = serde_json::json!({"action": "generate_phrase", "track": track.0,
+                    "part": part, "start_bar": 1, "bars": 4, "seed": 3, "settings": settings});
+                let text = session.agent_command(serde_json::from_value(command).unwrap())?;
+                let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+                Ok::<_, String>((ClipId(reply["clip"].as_u64().unwrap()), reply))
+            };
+
+        for (name, figure) in [
+            ("bass", "walk"),
+            ("chords", "charleston"),
+            ("arp", "alberti"),
+        ] {
+            let (clip, reply) = generate(
+                &mut session,
+                part,
+                name,
+                serde_json::json!({"figure": figure, "style": "jazz-trio"}),
+            )
+            .unwrap();
+            assert!(reply.get("notes_on_settings").is_none(), "{reply}");
+            let recipe = session.clip_recipe(clip).unwrap();
+            assert_eq!(recipe.figure.as_deref(), Some(figure));
+            // The style asked for wins over the one the genre would have given.
+            assert_eq!(recipe.style, Some(PerformanceStyle::JazzTrio));
+            session.undo();
+        }
+
+        // A part that plays no figure says so; a figure belonging to another part is refused.
+        let (clip, reply) = generate(
+            &mut session,
+            drums,
+            "drums",
+            serde_json::json!({"figure": "walk"}),
+        )
+        .unwrap();
+        assert!(
+            reply["notes_on_settings"]
+                .to_string()
+                .contains("figure ignored"),
+            "{reply}"
+        );
+        assert_eq!(session.clip_recipe(clip).unwrap().figure, None);
+        let before = session.project().clone();
+        assert!(
+            generate(
+                &mut session,
+                part,
+                "bass",
+                serde_json::json!({"figure": "alberti"})
+            )
+            .is_err()
+        );
+        assert_eq!(session.project(), &before);
+
+        let (clip, _) = generate(
+            &mut session,
+            part,
+            "bass",
+            serde_json::json!({"figure": "walk"}),
+        )
+        .unwrap();
+        let patch = |session: &mut Session, settings: serde_json::Value| {
+            let operation = serde_json::json!({"kind": "patch", "settings": settings});
+            session
+                .agent_edit_recipe(
+                    vec![clip.0],
+                    None,
+                    serde_json::from_value(operation).unwrap(),
+                )
+                .map(|text| serde_json::from_str::<serde_json::Value>(&text).unwrap())
+        };
+        let reply = patch(
+            &mut session,
+            serde_json::json!({"figure": "pulse", "style": "rock"}),
+        )
+        .unwrap();
+        let summary = &reply["clips"][0]["recipe"];
+        assert_eq!(summary["figure"], "pulse");
+        assert_eq!(summary["style"], "rock");
+        assert_eq!(summary["foreground_clips"], serde_json::json!([]));
+        let recipe = session.clip_recipe(clip).unwrap();
+        assert_eq!(recipe.figure.as_deref(), Some("pulse"));
+        assert_eq!(recipe.style, Some(PerformanceStyle::Rock));
+        assert!(patch(&mut session, serde_json::json!({"figure": "held"})).is_err());
+        // An unrelated patch keeps the figure, and auto gives the choice back.
+        patch(&mut session, serde_json::json!({"density": 0.4})).unwrap();
+        let recipe = session.clip_recipe(clip).unwrap();
+        assert_eq!(recipe.figure.as_deref(), Some("pulse"));
+        patch(&mut session, serde_json::json!({"figure": "auto"})).unwrap();
+        assert_eq!(session.clip_recipe(clip).unwrap().figure, None);
+    }
+
+    #[test]
     fn generate_phrase_foreground_clips_thins_chords_around_authored_lead() {
         let mut session = session();
         session
@@ -3507,6 +3615,16 @@ mod tests {
         assert!(
             adapted["notes"].as_u64().unwrap() < plain["notes"].as_u64().unwrap(),
             "expected foreground avoidance to thin chords: adapted={adapted}, plain={plain}"
+        );
+        let adapted_clip = ClipId(adapted["clip"].as_u64().unwrap());
+        assert_eq!(
+            session.clip_recipe(adapted_clip).unwrap().foreground_clips,
+            [lead_clip.0]
+        );
+        assert_eq!(
+            session.regenerate_clip(adapted_clip).unwrap() as u64,
+            adapted["notes"].as_u64().unwrap(),
+            "writing the chords again forgot the melody they were given"
         );
 
         let drums = session.add_default_drum_track("Drums").unwrap();

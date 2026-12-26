@@ -86,6 +86,12 @@ pub struct PartSpec {
     ///
     /// Read by the chords and the pad; see [`ClipRecipe::voices`](auris_core::ClipRecipe::voices).
     pub voices: u8,
+    /// The figure this part plays, by name, or `None` to let the seed draw one.
+    ///
+    /// Each role's writer has names of its own, and one it does not know is read as `None`; see
+    /// [`ClipRecipe::figure`](auris_core::ClipRecipe::figure). The bass knows `root`, `fifth`,
+    /// `octave`, `approach`, `walk` and `pulse`, in any case.
+    pub figure: Option<String>,
 }
 
 impl PartSpec {
@@ -108,6 +114,7 @@ impl PartSpec {
             strum: 0,
             centre: None,
             voices: 0,
+            figure: None,
         }
     }
 

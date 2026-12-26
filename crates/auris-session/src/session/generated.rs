@@ -303,7 +303,8 @@ impl Session {
                     .map_or(0, |best| best.octave);
             }
         }
-        let (notes, foreground_status) = match foreground.filter(|ids| !ids.is_empty()) {
+        let foreground = foreground.filter(|ids| !ids.is_empty());
+        let (notes, foreground_status) = match foreground {
             Some(ids) => {
                 let reference = super::accompaniment::foreground_notes(
                     &self.project,
@@ -325,6 +326,10 @@ impl Session {
             }
             None => (self.phrase(start, length, &recipe)?, None),
         };
+        if let Some(ids) = foreground {
+            // Kept with the take, so that writing it again makes room for the same melody.
+            recipe.foreground_clips = existing_clips(&self.project, ids, None);
+        }
         recipe.text_digest = auris_core::notes_digest(&notes);
 
         let mut candidate = MidiClip::new(ClipId(0), recipe.preset.name(), start, length);
@@ -346,7 +351,13 @@ impl Session {
         } else {
             // The feel the preset starts with — the lean and the wander a recipe used to bake
             // into the notes arrive as the performance stack instead, where the panel edits them.
-            candidate.set_transforms(auris_compose::clip_performance(recipe.preset, recipe.seed));
+            candidate.set_transforms(starting_performance(
+                &self.project,
+                start,
+                length,
+                &recipe,
+                None,
+            ));
             candidate.recipe = Some(recipe);
         }
         candidate.looped_note_instances()?;
@@ -646,9 +657,12 @@ impl Session {
         {
             midi.transforms.clone()
         } else {
-            auris_core::slots_from_transforms(auris_compose::clip_performance(
-                recipe.preset,
-                recipe.seed,
+            auris_core::slots_from_transforms(starting_performance(
+                &self.project,
+                start,
+                length,
+                &recipe,
+                Some(clip),
             ))
         };
         if let Some(previous) = &midi.recipe {
@@ -707,6 +721,10 @@ impl Session {
 }
 
 /// The same writer and backing adjustment for live edits and detached agent jobs.
+///
+/// A chord or arpeggio recipe that names its foreground makes room for those clips and no
+/// others; one that names none has its foreground found for it. Named clips that are gone
+/// leave the part as it was written rather than sending it to look for a different melody.
 pub(super) fn project_phrase(
     project: &auris_core::Project,
     start: Ticks,
@@ -715,8 +733,93 @@ pub(super) fn project_phrase(
     excluded: Option<ClipId>,
 ) -> Result<Vec<Note>, SessionError> {
     let mut notes = unarranged_project_phrase(project, start, length, recipe)?;
-    super::lyrics::arrange_generated_backing(project, start, length, recipe, excluded, &mut notes);
+    let makes_room = matches!(
+        recipe.preset,
+        auris_core::ClipPreset::Chords | auris_core::ClipPreset::Arp
+    );
+    if makes_room && !recipe.foreground_clips.is_empty() {
+        let ids = existing_clips(project, &recipe.foreground_clips, excluded);
+        let reference =
+            super::accompaniment::foreground_notes(project, &ids, start, start + length)
+                .map_err(SessionError::InvalidNotes)?;
+        super::lyrics::arrange_backing_around_notes(
+            project, start, length, recipe, &reference, &mut notes,
+        );
+    } else {
+        super::lyrics::arrange_generated_backing(
+            project, start, length, recipe, excluded, &mut notes,
+        );
+    }
     Ok(notes)
+}
+
+/// The note clips among `ids` that are still in the project, leaving out `excluded`.
+fn existing_clips(
+    project: &auris_core::Project,
+    ids: &[u64],
+    excluded: Option<ClipId>,
+) -> Vec<u64> {
+    ids.iter()
+        .copied()
+        .filter(|id| Some(ClipId(*id)) != excluded && project.midi_clip(ClipId(*id)).is_some())
+        .collect()
+}
+
+/// The performance stack a clip starts with: its preset's own feel, swung with the band.
+///
+/// The text is written straight, so a groove that swings has to say so here or a shuffle plays
+/// as an even eight-beat. The swing goes first, because it moves only what still sits on the
+/// grid and the feel after it does not.
+fn starting_performance(
+    project: &auris_core::Project,
+    start: Ticks,
+    length: Ticks,
+    recipe: &ClipRecipe,
+    excluded: Option<ClipId>,
+) -> Vec<auris_core::NoteTransform> {
+    let mut stack = auris_compose::clip_performance(recipe.preset, recipe.seed);
+    if let Some(swing) = band_swing(project, start, length, recipe, excluded) {
+        stack.retain(|stage| !matches!(stage, auris_core::NoteTransform::Swing { .. }));
+        stack.insert(0, swing);
+    }
+    stack
+}
+
+/// The swing a new clip plays with: its own groove's, or else that of the kit it is played over.
+///
+/// Only a drum or bass recipe's groove is its own; every other part carries a name nothing
+/// reads. Compound time and triplet figures are left alone, as the composer's own swing leaves
+/// them: both already sit where a swing would push a straight offbeat.
+fn band_swing(
+    project: &auris_core::Project,
+    start: Ticks,
+    length: Ticks,
+    recipe: &ClipRecipe,
+    excluded: Option<ClipId>,
+) -> Option<auris_core::NoteTransform> {
+    use auris_compose::rhythm::{SwingFeel, groove};
+
+    let drums = recipe.preset.is_drums();
+    if project.signatures.signature_at(start).is_compound()
+        || (!drums && recipe.subdivision.is_triplet())
+    {
+        return None;
+    }
+    let own =
+        (drums || recipe.preset == auris_core::ClipPreset::Bass).then(|| recipe.groove.clone());
+    let under = drum_groove_excluding(project, start, start + length, excluded);
+    let swung = [own, under]
+        .into_iter()
+        .flatten()
+        .filter_map(|name| groove(&name))
+        .find(|groove| groove.swing > 50)?;
+    Some(auris_core::NoteTransform::Swing {
+        percent: swung.swing,
+        subdivision: match swung.swing_feel() {
+            SwingFeel::Eighth => auris_core::Subdivision::Eighth,
+            SwingFeel::Sixteenth => auris_core::Subdivision::Sixteenth,
+        },
+    })
 }
 
 /// Writes the recipe before choosing its foreground; callers apply one arrangement pass.
@@ -811,6 +914,9 @@ fn update_kit_dials(previous: &ClipRecipe, next: &mut ClipRecipe) {
         let Some(writer) = &mut voice.recipe else {
             continue;
         };
+        if previous.style != next.style {
+            writer.style = next.style;
+        }
         if previous.density != next.density {
             writer.density = next.density;
         }
@@ -858,12 +964,23 @@ pub(crate) fn drum_groove_under(
     start: Ticks,
     end: Ticks,
 ) -> Option<String> {
+    drum_groove_excluding(project, start, end, None)
+}
+
+/// [`drum_groove_under`] without the clip being replaced, whose old groove no longer plays.
+fn drum_groove_excluding(
+    project: &auris_core::Project,
+    start: Ticks,
+    end: Ticks,
+    excluded: Option<ClipId>,
+) -> Option<String> {
     let mut best: Option<(i64, &str)> = None;
     for clip in project
         .tracks
         .iter()
         .filter_map(|track| track.kind.note_clips())
         .flatten()
+        .filter(|clip| Some(clip.id) != excluded)
     {
         let Some(recipe) = clip
             .recipe
@@ -2393,6 +2510,135 @@ mod tests {
         session.forget_history();
         assert_eq!(session.freeze_track(track).unwrap(), 0);
         assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn a_backing_part_keeps_making_room_for_the_melody_it_was_given() {
+        let mut session = session();
+        session
+            .agent_command(
+                serde_json::from_value(serde_json::json!({
+                    "action": "edit_harmony", "start_bar": 1, "bars": 4,
+                    "key": "C major", "chords": "| I | vi | IV | V |"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        // Authored by hand, so nothing but its id says that it is the melody.
+        let lead_track = session.add_default_instrument_track("Lead").unwrap();
+        let lead = session
+            .add_midi_clip(lead_track, "Lead", Ticks::ZERO, BAR * 4)
+            .unwrap();
+        let eighth = Ticks(Ticks::QUARTER.raw() / 2);
+        for step in 0..32 {
+            session
+                .add_note(
+                    lead,
+                    Note::new(72 + (step % 5) as u8, eighth * step, eighth),
+                )
+                .unwrap();
+        }
+        let spare_track = session.add_default_instrument_track("Spare").unwrap();
+        let spare = session
+            .add_midi_clip(spare_track, "Spare", Ticks::ZERO, BAR)
+            .unwrap();
+
+        let backing = session.add_default_instrument_track("Chords").unwrap();
+        let mut recipe = ClipRecipe::new(ClipPreset::Chords, 11);
+        recipe.density = 0.65;
+        let plain =
+            unarranged_project_phrase(session.project(), Ticks::ZERO, BAR * 4, &recipe).unwrap();
+        let foreground = [lead.0, spare.0];
+        let (clip, status) = session
+            .generate_clip_with_foreground(
+                backing,
+                Ticks::ZERO,
+                BAR * 4,
+                recipe,
+                None,
+                false,
+                Some(&foreground),
+            )
+            .unwrap();
+        assert_eq!(status, Some("evaluated"));
+        let stored = session.clip_recipe(clip).unwrap();
+        assert_eq!(stored.foreground_clips, foreground);
+        let adapted = session.midi_clip(clip).unwrap().notes.clone();
+        assert_ne!(adapted, plain, "the melody changed nothing");
+
+        session.regenerate_clip(clip).unwrap();
+        assert_eq!(session.midi_clip(clip).unwrap().notes, adapted);
+
+        // One of the two gone, the other is still heard; with both gone the part is written
+        // as though nobody were playing over it, and neither is an error.
+        session.remove_clip(spare).unwrap();
+        session.regenerate_clip(clip).unwrap();
+        assert_eq!(session.midi_clip(clip).unwrap().notes, adapted);
+        session.remove_clip(lead).unwrap();
+        session.regenerate_clip(clip).unwrap();
+        assert_eq!(session.midi_clip(clip).unwrap().notes, plain);
+    }
+
+    #[test]
+    fn a_swung_groove_swings_the_kit_and_whatever_is_generated_over_it() {
+        let swing_of = |session: &Session, clip| {
+            let stages = session.clip_transforms(clip).unwrap();
+            let found = stages
+                .iter()
+                .position(|stage| matches!(stage, NoteTransform::Swing { .. }));
+            // On the grid or not at all: a stage before it would already have moved the notes.
+            assert!(found.is_none_or(|index| index == 0), "{stages:?}");
+            found.map(|index| stages[index].clone())
+        };
+        let (mut session, track) = with_a_progression();
+        let kit = session.add_default_drum_track("Kit").unwrap();
+        let mut drums = ClipRecipe::new(ClipPreset::Drums, 1);
+        drums.groove = "shuffle".into();
+        let shuffled = session
+            .generate_clip(kit, Ticks::ZERO, BAR * 4, drums.clone())
+            .unwrap();
+        let expected = NoteTransform::Swing {
+            percent: auris_compose::rhythm::groove("shuffle").unwrap().swing,
+            subdivision: auris_core::Subdivision::Eighth,
+        };
+        assert_eq!(swing_of(&session, shuffled), Some(expected.clone()));
+
+        for preset in [ClipPreset::Bass, ClipPreset::Lead, ClipPreset::Chords] {
+            let clip = session
+                .generate_clip(track, Ticks::ZERO, BAR * 4, ClipRecipe::new(preset, 1))
+                .unwrap();
+            assert_eq!(
+                swing_of(&session, clip),
+                Some(expected.clone()),
+                "{preset:?}"
+            );
+        }
+        // Triplets already sit where the swing would push them.
+        let mut triplets = ClipRecipe::new(ClipPreset::Arp, 1);
+        triplets.subdivision = auris_core::Subdivision::EighthTriplet;
+        let clip = session
+            .generate_clip(track, Ticks::ZERO, BAR * 4, triplets)
+            .unwrap();
+        assert_eq!(swing_of(&session, clip), None);
+
+        // A swing turned off by hand stays off when the clip is written again.
+        session.set_clip_transforms(shuffled, Vec::new()).unwrap();
+        session.reroll_clip(shuffled).unwrap();
+        assert_eq!(swing_of(&session, shuffled), None);
+
+        // Where the kit plays straight, so does everybody.
+        drums.groove = "eight-beat".into();
+        let straight = session.generate_clip(kit, BAR * 4, BAR * 4, drums).unwrap();
+        assert_eq!(swing_of(&session, straight), None);
+        let lead = session
+            .generate_clip(
+                track,
+                BAR * 4,
+                BAR * 4,
+                ClipRecipe::new(ClipPreset::Lead, 1),
+            )
+            .unwrap();
+        assert_eq!(swing_of(&session, lead), None);
     }
 
     #[test]

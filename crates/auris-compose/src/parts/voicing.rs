@@ -163,6 +163,28 @@ const MUDDY_BELOW: i32 = 48;
 /// asked for.
 const MUD: i32 = 8;
 
+/// What a semitone between two neighbouring upper voices costs a chord with a ninth, an eleventh
+/// or a thirteenth in it.
+///
+/// Such a chord has a semitone in it somewhere, the ninth against a minor third or the seventh
+/// against the root, and stacked closed it is as likely as not to be struck as one. Inverted or
+/// opened, the same two notes are a seventh or a ninth apart and the tension is heard as colour.
+/// Four semitones of motion: enough to choose the inversion that opens it, and not enough to
+/// throw the hand out of its register when none nearby does.
+const CLUSTER: i32 = 16;
+
+/// The semitones between neighbouring voices of `candidate`, above the register where
+/// [`voicing_cost`] already prices every close interval.
+fn upper_clusters(candidate: &[i32]) -> i32 {
+    candidate
+        .windows(2)
+        .filter(|pair| pair[0] >= CLOSE_FROM && pair[1] - pair[0] == 1)
+        .count() as i32
+}
+
+/// The note from which two voices may sit closer than a fourth at no cost: G3.
+const CLOSE_FROM: i32 = 55;
+
 /// What a voicing costs: how far its middle sits from `centre`, how far its voices travel from
 /// `previous`, and how badly it is spaced. Low seconds are expensive; upper seconds and open
 /// voicings remain available. The previous upper voice gets its own continuity cost instead of
@@ -182,7 +204,7 @@ fn voicing_cost(candidate: &[i32], previous: &[i32], centre: i32, spacing: Spaci
     }
     for pair in candidate.windows(2) {
         let gap = pair[1] - pair[0];
-        if pair[0] < 55 {
+        if pair[0] < CLOSE_FROM {
             cost += (5 - gap).max(0) * 8;
         }
         if pair[0] < MUDDY_BELOW && gap < 5 && spacing != Spacing::Broken {
@@ -226,14 +248,22 @@ pub(super) fn voiced(
         _ => Spacing::Compact,
     };
     let tones = chord_tones(chord, voices);
+    // Intervals past the octave are the tensions; a plain seventh chord keeps the spacings it
+    // had, a major seventh's root struck against its seventh among them.
+    let tense = chord
+        .quality
+        .intervals()
+        .iter()
+        .any(|interval| *interval > OCTAVE);
     chosen(
         &tones,
         voicings(&tones, range),
-        previous,
         range,
-        centre,
-        spacing,
-        rng,
+        rng.filter(|_| previous.is_empty()),
+        |candidate| {
+            let clusters = if tense { upper_clusters(candidate) } else { 0 };
+            voicing_cost(candidate, previous, centre, spacing) + clusters * CLUSTER
+        },
     )
 }
 
@@ -262,32 +292,24 @@ pub(super) fn voiced_closed(
     chosen(
         &tones,
         closed,
-        previous,
         range,
-        centre,
-        Spacing::Broken,
-        rng,
+        rng.filter(|_| previous.is_empty()),
+        |candidate| voicing_cost(candidate, previous, centre, Spacing::Broken),
     )
 }
 
-/// The cheapest of `candidates`, or for a part's first chord one of the nearly cheapest.
+/// The cheapest of `candidates` by `cost`, or one of the nearly cheapest when an `rng` is given,
+/// which is for a part's first chord.
 fn chosen(
     tones: &[PitchClass],
     candidates: Vec<Vec<i32>>,
-    previous: &[i32],
     (low, high): (i32, i32),
-    centre: i32,
-    spacing: Spacing,
     rng: Option<&mut Rng>,
+    cost: impl Fn(&[i32]) -> i32,
 ) -> Vec<i32> {
     let mut candidates: Vec<(i32, Vec<i32>)> = candidates
         .into_iter()
-        .map(|candidate| {
-            (
-                voicing_cost(&candidate, previous, centre, spacing),
-                candidate,
-            )
-        })
+        .map(|candidate| (cost(&candidate), candidate))
         .collect();
     candidates.sort();
     let Some(best) = candidates.first().map(|(cost, _)| *cost) else {
@@ -300,14 +322,14 @@ fn chosen(
         return pitches;
     };
     let pick = match rng {
-        Some(rng) if previous.is_empty() => {
+        Some(rng) => {
             let near = candidates
                 .iter()
                 .take_while(|(cost, _)| *cost <= best + FIRST_CHORD_SLACK)
                 .count();
             rng.below(near)
         }
-        _ => 0,
+        None => 0,
     };
     candidates.swap_remove(pick).1
 }
@@ -420,6 +442,38 @@ mod tests {
             pitches.last().unwrap() - pitches.first().unwrap() >= OCTAVE,
             "no room was opened: {pitches:?}"
         );
+    }
+
+    #[test]
+    fn a_tension_chord_opens_the_semitone_in_its_upper_voices() {
+        let clustered = |pitches: &[i32]| upper_clusters(pitches) > 0;
+        // Each of these was struck closed, with the semitone in the middle of the hand.
+        for name in ["Dmaj9", "Fmaj9", "Fm9", "Amaj13", "Cmaj11", "Bm11"] {
+            let chord = Chord::parse(name).unwrap();
+            let pitches = voiced(chord, &[], (41, 79), 60, 0, None, None);
+            assert_eq!(pitches.len(), chord.quality.intervals().len(), "{name}");
+            assert!(!clustered(&pitches), "{name}: {pitches:?}");
+            let mean = pitches.iter().sum::<i32>() as f32 / pitches.len() as f32;
+            assert!(
+                (mean - 60.0).abs() <= 3.0,
+                "{name} left its register: {mean}"
+            );
+        }
+        // Led from chord to chord, ninths and thirteenths stay open too.
+        let mut previous = Vec::new();
+        for name in ["Dm9", "G13", "Cmaj9", "Fmaj9", "Em9", "Am9", "D9", "Gmaj13"] {
+            let next = voiced(
+                Chord::parse(name).unwrap(),
+                &previous,
+                (46, 84),
+                65,
+                0,
+                None,
+                None,
+            );
+            assert!(!clustered(&next), "{name}: {next:?} from {previous:?}");
+            previous = next;
+        }
     }
 
     #[test]

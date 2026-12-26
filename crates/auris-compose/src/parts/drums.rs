@@ -299,16 +299,17 @@ fn crashing(intensity: f32) -> f32 {
 /// keeps time on it, which is `Groove::open_hat`.
 const OPENS: f32 = 0.25;
 
-/// The stroke a hat opens: the half-beat after the last beat but one, or after the last.
+/// The stroke a hat opens: the last offbeat of the last beat but one, or of the last. That is
+/// the half-beat of a simple beat and the last eighth of a compound one.
 ///
 /// Where the corpus opens a single stroke of a closed pattern it is the offbeat of three twice
 /// as often as the offbeat of four, and hardly anywhere else. `None` in a bar too short to
-/// have the beat, or on a grid with no half-beat.
+/// have the beat, or on a grid with nothing between its beats.
 fn open_step(grid: crate::rhythm::Grid, late: bool) -> Option<usize> {
     let per_beat = grid.steps_per_beat();
     let beats = grid.steps_per_bar() / per_beat.max(1);
     let back = if late { 1 } else { 2 };
-    (per_beat >= 2 && beats >= back).then(|| (beats - back) * per_beat + per_beat / 2)
+    (per_beat >= 2 && beats >= back).then(|| (beats - back + 1) * per_beat - grid.sub_beat_steps())
 }
 
 /// How often a fill leaves the snare for the tom.
@@ -492,7 +493,7 @@ enum FillShape {
     /// Three against the window's four, the way `CompFigure::Cross` puts them: a fill that
     /// breathes instead of rattling.
     Tresillo,
-    /// Every half-beat: a heavier, slower fill, the run's big brother.
+    /// Every offbeat and beat: a heavier, slower fill, the run's big brother.
     Eighths,
     /// Nothing, then everything: the window's first half stays with the groove and its second
     /// is struck solid.
@@ -502,10 +503,12 @@ enum FillShape {
 /// The steps a fill strikes, before the groove's own hits are taken back out.
 ///
 /// A free function of the window so each shape is a fact that can be checked: `from..steps` is
-/// the window the dial bought, `per_beat` the bar's own beat. Every shape scales with the
+/// the window the dial bought, `sub_beat` the grid's own
+/// [`sub_beat_steps`](crate::rhythm::Grid::sub_beat_steps). Every shape scales with the
 /// window, which is what keeps a longer dial a longer fill whichever shape was drawn.
-fn fill_steps(shape: FillShape, from: usize, steps: usize, per_beat: usize) -> Vec<usize> {
+fn fill_steps(shape: FillShape, from: usize, steps: usize, sub_beat: usize) -> Vec<usize> {
     let window = steps.saturating_sub(from);
+    let sub_beat = sub_beat.max(1);
     match shape {
         FillShape::Run => (from..steps).collect(),
         FillShape::Tresillo => {
@@ -516,9 +519,11 @@ fn fill_steps(shape: FillShape, from: usize, steps: usize, per_beat: usize) -> V
                 .collect()
         }
         FillShape::Eighths => (from..steps)
-            .filter(|step| (step - from).is_multiple_of((per_beat / 2).max(1)))
+            .filter(|step| (step - from).is_multiple_of(sub_beat))
             .collect(),
-        FillShape::Burst => (from + window / 2..steps).collect(),
+        // From the offbeat at or before the middle: half of a dotted beat is not a place in
+        // the bar to come in on.
+        FillShape::Burst => (from + window / 2 / sub_beat * sub_beat..steps).collect(),
     }
 }
 
@@ -530,6 +535,12 @@ fn fill_steps(shape: FillShape, from: usize, steps: usize, per_beat: usize) -> V
 /// [`LONG_SECTION_BARS`] or more. The section's intensity still leans on it, so a quiet section
 /// fills shorter than a loud one at the same setting — the dial says how much of a fill this
 /// piece wants, not how much this one bar gets.
+///
+/// Those beats are out of the four a bar usually has. A bar with fewer is filled by the same
+/// share of itself: two beats of 6/8 are the whole bar, so counting them out put a turn that
+/// should take half a bar over all of it, and the way out filled every bar at the default dial.
+/// A turn takes no more than half of the bar, to the nearest beat up, and the way out no more
+/// than the bar.
 ///
 /// The way out used to be the same two beats at most, one at the default, and measured against
 /// the kit tracks of a pop and rock score corpus that was a third of a fill bar in sixteen
@@ -547,14 +558,15 @@ fn fill_from(
     }
     let turn = turn(section, bar)?;
     let wanted = settings.fill.clamp(0.0, 1.0) * (0.6 + 0.4 * section.intensity);
+    let steps = grid.steps_per_bar();
+    let in_bar = (steps / grid.steps_per_beat()).max(1);
     let beats = match turn {
-        Turn::Section if section.bars >= LONG_SECTION_BARS => (wanted * 4.0).round() as usize,
-        Turn::Section | Turn::Phrase => (wanted * 2.0).round() as usize,
+        Turn::Section if section.bars >= LONG_SECTION_BARS => {
+            ((wanted * in_bar.clamp(2, 4) as f32).round() as usize).min(in_bar)
+        }
+        Turn::Section | Turn::Phrase => ((wanted * 2.0).round() as usize).min(in_bar.div_ceil(2)),
     };
-    (beats > 0).then(|| {
-        grid.steps_per_bar()
-            .saturating_sub(beats * grid.steps_per_beat())
-    })
+    (beats > 0).then(|| steps.saturating_sub(beats * grid.steps_per_beat()))
 }
 
 /// Whether a building snare strikes `step` of `bar`: on the beats through the first half of
@@ -568,7 +580,7 @@ fn roll_step(grid: crate::rhythm::Grid, bars: usize, bar: usize, step: usize) ->
     let every = if left <= (bars / 4).max(1) {
         1
     } else if left <= (bars / 2).max(2) {
-        (per_beat / 2).max(1)
+        grid.sub_beat_steps()
     } else {
         per_beat
     };
@@ -613,7 +625,7 @@ fn fill(
 
     let grid = part_grid(frame, part);
     let steps = grid.steps_per_bar();
-    let per_beat = grid.steps_per_beat();
+    let sub_beat = grid.sub_beat_steps();
     let Some(from) = fill_from(settings, section, grid, bar) else {
         return;
     };
@@ -627,12 +639,12 @@ fn fill(
         FillShape::Burst,
     ];
     let mut choose = bar_stream(frame, part, section, "fill", bar);
-    // In a window of a beat, three against the window's four and every half-beat are the same
+    // In a window of a beat, three against the window's four and every offbeat are the same
     // two strokes, so that fill was on the table twice: nearly half of all one-beat fills,
     // where the run that fills the beat was a third. Where two shapes are one, one is drawn.
     let mut weights = [1.4, 1.0, 0.9, 0.8];
-    if fill_steps(FillShape::Tresillo, from, steps, per_beat)
-        == fill_steps(FillShape::Eighths, from, steps, per_beat)
+    if fill_steps(FillShape::Tresillo, from, steps, sub_beat)
+        == fill_steps(FillShape::Eighths, from, steps, sub_beat)
     {
         weights[1] = 0.0;
     }
@@ -647,7 +659,7 @@ fn fill(
     let level = struck(1, section.intensity, settings.dynamics)
         * phrase_shape(grid, section, bar_start, settings.dynamics);
 
-    for step in fill_steps(shape, from, steps, per_beat) {
+    for step in fill_steps(shape, from, steps, sub_beat) {
         if played.get(step).copied().unwrap_or(false) {
             continue;
         }
@@ -1047,20 +1059,20 @@ mod tests {
     fn every_fill_shape_scales_with_its_window_and_stays_inside_it() {
         // A two-beat window of a sixteen-step bar, which is what the dial at 1.0 buys.
         assert_eq!(
-            fill_steps(FillShape::Run, 8, 16, 4),
+            fill_steps(FillShape::Run, 8, 16, 2),
             vec![8, 9, 10, 11, 12, 13, 14, 15]
         );
         assert_eq!(
-            fill_steps(FillShape::Eighths, 8, 16, 4),
+            fill_steps(FillShape::Eighths, 8, 16, 2),
             vec![8, 10, 12, 14]
         );
         assert_eq!(
-            fill_steps(FillShape::Burst, 8, 16, 4),
+            fill_steps(FillShape::Burst, 8, 16, 2),
             vec![12, 13, 14, 15],
             "nothing, then everything"
         );
         assert_eq!(
-            fill_steps(FillShape::Tresillo, 8, 16, 4),
+            fill_steps(FillShape::Tresillo, 8, 16, 2),
             vec![8, 11, 14],
             "three against the window's four"
         );
@@ -1074,13 +1086,140 @@ mod tests {
             FillShape::Eighths,
             FillShape::Burst,
         ] {
-            let long = fill_steps(shape, 8, 16, 4);
-            let short = fill_steps(shape, 12, 16, 4);
+            let long = fill_steps(shape, 8, 16, 2);
+            let short = fill_steps(shape, 12, 16, 2);
             assert!(short.len() < long.len(), "{shape:?} did not scale");
             assert!(!short.is_empty(), "{shape:?} vanished at one beat");
             assert!(
                 short.iter().all(|step| (12..16).contains(step)),
                 "{shape:?} reached outside its window"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fill_takes_its_share_of_a_bar_of_any_length() {
+        use auris_core::TimeSignature;
+        // How many steps the fill of `bar` runs, with the dial at the top and a loud section.
+        let window = |numerator, denominator, bars: usize, bar: usize, dial: f32| {
+            let mut song = kit("basic-rock", 0.5, 1.0, 0, bars);
+            song.meter = TimeSignature::new(numerator, denominator);
+            song.settings.fill = dial;
+            let frame = song.frame();
+            super::fill_from(&song.settings, &frame.sections[0], frame.grid, bar)
+                .map(|from| frame.grid.steps_per_bar() - from)
+        };
+        // Four four is what it was: two beats at a turn, the whole bar on the way out.
+        assert_eq!(window(4, 4, 4, 3, 1.0), Some(8));
+        assert_eq!(window(4, 4, 16, 7, 1.0), Some(8));
+        assert_eq!(window(4, 4, 16, 15, 1.0), Some(16));
+        // 6/8 has two beats, so a turn is one of them and the way out both.
+        assert_eq!(window(6, 8, 4, 3, 1.0), Some(6));
+        assert_eq!(window(6, 8, 16, 15, 1.0), Some(12));
+        assert_eq!(window(6, 8, 16, 15, 0.5), Some(6));
+        // 3/4 takes two of its three beats at most at a turn, and never more than the bar.
+        assert_eq!(window(3, 4, 4, 3, 1.0), Some(8));
+        assert_eq!(window(3, 4, 16, 15, 1.0), Some(12));
+        for (numerator, denominator) in [(6, 8), (3, 4), (12, 8), (2, 4), (5, 4), (7, 8)] {
+            assert_eq!(window(numerator, denominator, 16, 15, 0.0), None);
+            assert!(
+                window(numerator, denominator, 16, 15, 0.5).is_some(),
+                "{numerator}/{denominator} lost its fill at the default dial"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fill_in_six_eight_starts_and_steps_on_the_eighths_of_the_bar() {
+        // The last dotted beat of a twelve-step bar. A burst from half way through it would
+        // come in on a dotted eighth, and eighths struck by half-beats would be duplets.
+        assert_eq!(fill_steps(FillShape::Eighths, 6, 12, 2), vec![6, 8, 10]);
+        assert_eq!(fill_steps(FillShape::Burst, 6, 12, 2), vec![8, 9, 10, 11]);
+        assert_eq!(fill_steps(FillShape::Tresillo, 6, 12, 2), vec![6, 8, 10]);
+
+        for seed in 0..16u64 {
+            let mut song = kit("six-eight", 0.5, 1.0, seed, 4);
+            song.meter = auris_core::TimeSignature::new(6, 8);
+            song.settings.fill = 1.0;
+            let (frame, parts) = song.draft();
+            let snare = part(&parts, "snare");
+            let groove = bar_steps(&frame, snare, 0);
+            let filled: Vec<usize> = bar_steps(&frame, snare, 3)
+                .into_iter()
+                .filter(|step| !groove.contains(step))
+                .collect();
+            assert!(!filled.is_empty(), "seed {seed}: nothing filled");
+            assert!(
+                filled[0] >= 6,
+                "seed {seed}: the fill took the first beat too: {filled:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hat_opens_on_the_last_eighth_of_a_dotted_beat() {
+        use super::open_step;
+        use crate::rhythm::Grid;
+        use auris_core::TimeSignature;
+        let four_four = Grid::default();
+        assert_eq!(open_step(four_four, false), Some(10));
+        assert_eq!(open_step(four_four, true), Some(14));
+        let six_eight = Grid::new(TimeSignature::new(6, 8), 4);
+        assert_eq!(open_step(six_eight, false), Some(4));
+        assert_eq!(open_step(six_eight, true), Some(10));
+    }
+
+    #[test]
+    fn a_build_in_six_eight_rolls_eighths_before_its_sixteenths() {
+        let mut song = kit("build", 0.5, 0.8, 3, 8);
+        song.meter = auris_core::TimeSignature::new(6, 8);
+        let (frame, parts) = song.draft();
+        let snare = part(&parts, "snare");
+        assert_eq!(bar_steps(&frame, snare, 0), vec![0, 6]);
+        assert_eq!(bar_steps(&frame, snare, 4), vec![0, 2, 4, 6, 8, 10]);
+        assert_eq!(bar_steps(&frame, snare, 7).len(), 12);
+    }
+
+    #[test]
+    fn the_genre_grooves_reach_the_kit_whole() {
+        // The first bar of a loud section, which carries no answer and no fill: every stroke
+        // the groove spells in full, and nothing it does not spell.
+        for name in [
+            "boom-bap",
+            "jazz-swing",
+            "city-pop-16",
+            "two-beat",
+            "offbeat-house",
+        ] {
+            let mut song = kit(name, 0.5, 1.0, 5, 4);
+            for voice in &mut song.parts {
+                voice.open_hat = (voice.role == Role::Hat).then_some(46);
+            }
+            let groove = crate::rhythm::groove(name).expect("listed");
+            let (frame, parts) = song.draft();
+            for (part_name, voice) in [
+                ("kick", DrumVoice::Kick),
+                ("snare", DrumVoice::Snare),
+                ("hat", DrumVoice::ClosedHat),
+            ] {
+                let pattern = groove.pattern(voice);
+                let struck = bar_steps(&frame, part(&parts, part_name), 0);
+                for step in 0..16 {
+                    match pattern.at(step) {
+                        None => assert!(!struck.contains(&step), "{name}: {part_name} {step}"),
+                        Some(Accent::Ghost) => {}
+                        Some(_) => assert!(struck.contains(&step), "{name}: {part_name} {step}"),
+                    }
+                }
+            }
+            let expected = if groove.open_hat { 46 } else { 42 };
+            assert!(
+                part(&parts, "hat")
+                    .notes
+                    .iter()
+                    .filter(|note| note.start < frame.grid.bar_ticks())
+                    .all(|note| note.pitch == expected),
+                "{name}"
             );
         }
     }

@@ -11,6 +11,7 @@ use crate::rhythm::{Grid, Pattern};
 use crate::rng::{Key as RngKey, Rng};
 use crate::spec::Mood;
 use crate::theory::chart::HarmonicEvent;
+use crate::theory::chord::Chord;
 use crate::theory::key::Key;
 
 /// One playing of one section.
@@ -36,6 +37,12 @@ pub struct SectionPlan {
     pub events: Vec<HarmonicEvent>,
     /// One structural pitch per chord, for the melody to hang on.
     pub skeleton: Vec<i32>,
+    /// The chord sounding where the section ends, which is the one it leads into.
+    ///
+    /// [`Self::events`] stops at the section's edge, so a line that steps into the next chord
+    /// has nowhere to step on the last one without this. `None` where nothing follows, or where
+    /// nobody has said what does.
+    pub next_chord: Option<Chord>,
 }
 
 impl SectionPlan {

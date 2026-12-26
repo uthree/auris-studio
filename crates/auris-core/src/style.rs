@@ -103,12 +103,14 @@ impl Genre {
     /// Default drum/bass groove matching this genre when no groove is specified explicitly.
     pub fn default_groove(self) -> &'static str {
         match self {
-            Self::JPop | Self::AnimeVocaloid | Self::Chiptune => "eight-beat",
+            Self::JPop | Self::Chiptune => "eight-beat",
+            Self::AnimeVocaloid => "two-beat",
             Self::Rock | Self::FolkAcoustic => "basic-rock",
-            Self::CityPop | Self::RnbNeoSoul => "sixteen-beat",
-            Self::HipHopLofi => "breakbeat",
+            Self::CityPop => "city-pop-16",
+            Self::RnbNeoSoul => "sixteen-beat",
+            Self::HipHopLofi => "boom-bap",
             Self::DanceElectronic => "house",
-            Self::Jazz => "shuffle",
+            Self::Jazz => "jazz-swing",
             Self::Orchestral | Self::Ambient => "sparse",
             Self::Latin => "bossa-nova",
         }

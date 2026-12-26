@@ -11,6 +11,7 @@ use auris_core::time::Ticks;
 
 use crate::PerformanceStyle;
 use crate::frame::{Frame, SectionPlan};
+use crate::rhythm::{Accent, Grid};
 use crate::rng::{Key as RngKey, Rng};
 use crate::spec::{PartSpec, Role};
 use crate::theory::chord::Chord;
@@ -50,6 +51,101 @@ pub(super) enum CompFigure {
     /// a rhythm. This is the fast one — with the gate most of the way down it is the release-cut
     /// piano dance music is built on.
     Rolled,
+}
+
+impl CompFigure {
+    /// The figure a part asked for by name, whatever its case, or `None` for a name that is not
+    /// one of the six.
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().as_str() {
+            "held" => CompFigure::Held,
+            "beats" => CompFigure::Beats,
+            "offbeats" => CompFigure::Offbeats,
+            "charleston" => CompFigure::Charleston,
+            "cross" => CompFigure::Cross,
+            "rolled" => CompFigure::Rolled,
+            _ => return None,
+        })
+    }
+
+    /// The steps of one bar this figure strikes, ascending. `rolled` is the section's own rolled
+    /// rhythm.
+    ///
+    /// Half a beat is the meter's own division of it: the second eighth of a dotted quarter in
+    /// 6/8, not the dotted eighth that halving it would give.
+    fn steps(self, grid: Grid, rolled: &[(usize, Accent)]) -> Vec<usize> {
+        let per_bar = grid.steps_per_bar().max(1);
+        let beat = grid.steps_per_beat().max(1);
+        let half = grid.sub_beat_steps().max(1);
+        // Three hits to the bar's eight, which is the tresillo on an eighth grid and the
+        // 3-3-2 of every dance record on a sixteenth one. Rounded up so a grid of twelve
+        // gets five rather than the four that would just be the beats again.
+        let cross = crate::rhythm::euclid((per_bar * 3).div_ceil(8).max(2), per_bar, 0);
+        (0..per_bar)
+            .filter(|at| match self {
+                CompFigure::Held => false,
+                CompFigure::Beats => at.is_multiple_of(beat),
+                CompFigure::Offbeats => at % beat == half,
+                CompFigure::Charleston => *at == 0 || *at == beat + half,
+                CompFigure::Cross => cross.at(*at).is_some(),
+                CompFigure::Rolled => rolled.iter().any(|(step, _)| step == at),
+            })
+            .collect()
+    }
+}
+
+/// How busy a part has to be before a figure drawn for it is struck whole. Below this its
+/// weaker strikes go first. See [`thinned`].
+const WHOLE_FROM: f32 = 0.5;
+
+/// Where [`density`] bottoms out, which is where nothing but the first strike of a bar is left.
+const SPAREST: f32 = 0.05;
+
+/// The setting of the dial from which a figure asked for by name is struck whole.
+///
+/// The neutral mood's own density, and read off the dial rather than off how busy the part comes
+/// out: somebody who names the beats is owed four of them in a quiet section too, and loses some
+/// only by turning the dial down as well.
+const NAMED_WHOLE_FROM: f32 = 0.4;
+
+/// `steps` of one bar with only `share` of the strikes after the first left in it.
+///
+/// Choosing sparser figures more often was all a low dial did, so a comp asked for next to
+/// nothing still struck three chords a bar on most seeds. Now the figure itself thins: the
+/// downbeat always stays, then the strongest steps, and between two equally strong the one
+/// farthest from what is already struck, so offbeats thin to a spread of offbeats and not to a
+/// cluster of them. Each share keeps everything a smaller one kept, which is what makes the dial
+/// only ever add. Rounded up, so a figure is down to its downbeat only at the very bottom.
+fn thinned(grid: Grid, steps: Vec<usize>, share: f32) -> Vec<usize> {
+    if share >= 1.0 {
+        return steps;
+    }
+    let per_bar = grid.steps_per_bar().max(1);
+    let mut waiting: Vec<usize> = steps.into_iter().filter(|step| *step != 0).collect();
+    // The sliver taken off keeps a product that is a whole number from rounding up past it.
+    let extra = (waiting.len() as f32 * share.max(0.0) - 1e-4)
+        .ceil()
+        .max(0.0) as usize;
+    let mut kept = vec![0];
+    for _ in 0..extra {
+        let room = |step: usize| {
+            kept.iter()
+                .map(|other| {
+                    let gap = step.abs_diff(*other);
+                    gap.min(per_bar - gap)
+                })
+                .min()
+                .unwrap_or(0)
+        };
+        let next = (0..waiting.len()).max_by_key(|index| {
+            let step = waiting[*index];
+            (grid.weight(step), room(step), std::cmp::Reverse(step))
+        });
+        let Some(next) = next else { break };
+        kept.push(waiting.remove(next));
+    }
+    kept.sort_unstable();
+    kept
 }
 
 /// How many takes of a comp let a chord go before the next strike; the rest hold every chord
@@ -117,14 +213,17 @@ fn pick_figure(rng: &mut Rng, busy: f32, style: Option<PerformanceStyle>) -> Com
 }
 
 /// How many notes a chord sounds when the part leaves it to the chord: its own tones, and one
-/// more at the busy end of the density dial, read as it was set.
+/// more when it is `doubled`.
+///
+/// The upper quarter of the density dial, read as it was set, says how many of the chords are.
+/// All of them used to be from 0.75 up and none below it, so one notch thickened the whole part.
 ///
 /// Density is all a pad's one held chord lets the dial reach, and a tone doubled on top is what
 /// "more" means to a chord that is not struck more often. Never fewer than the chord has: a
 /// thinner chord is asked for with the note count, not drifted into by a dial set for the rhythm.
-fn auto_voices(chord: Chord, dial: f32) -> usize {
+fn auto_voices(chord: Chord, doubled: bool) -> usize {
     let own = chord.quality.intervals().len();
-    if dial >= 0.75 { (own + 1).min(6) } else { own }
+    if doubled { (own + 1).min(6) } else { own }
 }
 
 /// The lowest a chord part's own bass note goes: the bottom string of a bass guitar.
@@ -197,15 +296,25 @@ pub(super) fn comp(
     // The dial as it was set, before the role and the section's intensity scale it: a pad's
     // share of that is never more than four tenths, and the note count answers the slider.
     let dial = part.density.unwrap_or_else(|| settings.mood.density());
-    // The upper quarter of the dial fills the subdivision, independently of loudness.
-    // At full density even a quiet section must reach every step. Authored rests and pads
-    // retain their own timing contract.
-    let drive = if pad || written {
-        0.0
+    // The upper quarter of the dial, which thickens the chords and fills the bar.
+    let upper = crate::arrangement::chord_subdivision_fill(dial);
+    let mut thicken = bar_stream(frame, part, section, "comp-doubling", 0);
+    let mut doubled = false;
+    // It fills the subdivision independently of loudness: at full density even a quiet section
+    // must reach every step. Authored rests and pads retain their own timing contract.
+    let drive = if pad || written { 0.0 } else { upper };
+    // A figure somebody asked for by name. A written rhythm outranks it, and a pad has no
+    // figure to choose: it holds.
+    let named = part
+        .figure
+        .as_deref()
+        .filter(|_| !pad && !written)
+        .and_then(CompFigure::parse);
+    // How much of the figure's bar is struck. See `thinned`.
+    let share = if named.is_some() {
+        dial / NAMED_WHOLE_FROM
     } else {
-        crate::arrangement::chord_subdivision_fill(
-            part.density.unwrap_or_else(|| settings.mood.density()),
-        )
+        (busy - SPAREST) / (WHOLE_FROM - SPAREST)
     };
 
     // How the part comps, drawn once for the section and then restated over every chord in it.
@@ -236,7 +345,10 @@ pub(super) fn comp(
     } else if pad {
         CompFigure::Held
     } else {
-        pick_figure(&mut invent, busy, settings.style)
+        // Drawn whether or not a name overrides it, so that naming a figure leaves every later
+        // draw of this stream where it was.
+        let drawn = pick_figure(&mut invent, busy, settings.style);
+        named.unwrap_or(drawn)
     };
     // The rolled figure's own rhythm. A written one is read where it is struck instead, because
     // it may be longer than the one bar this holds. Drawn from the same stream so that it belongs
@@ -262,16 +374,22 @@ pub(super) fn comp(
     // band's now, asked of each change as it comes: the bass pushes the same ones, and a
     // change that is pushed is pushed every time the progression comes round to it, which
     // keeps the figure's promise from the other side. See `band_pushes`.
-    // Half a felt beat, the distance every push is early by.
-    let push_early = grid.step_ticks() * (grid.steps_per_beat() / 2).max(1) as i64;
+    // Half a felt beat, or a third of a compound one: the distance every push is early by.
+    let push_early = grid.tick_of(grid.sub_beat_steps().max(1));
     // Whether this take lets a chord go before a syncopated strike.
     let lifting = invent.chance(LIFT) && !pad && !written;
 
     for (event_index, event) in section.events.iter().enumerate() {
         // The middle is pulled to the centre on every chord, not only the first, and the voice
         // leading chooses among the inversions that keep it there.
+        // A chord only carried over a bar line stays as thick as it was struck. Drawn whether or
+        // not it is used, like every roll in this crate.
+        let thicker = thicken.chance(upper);
+        if !section.continues_chord(event_index) {
+            doubled = thicker;
+        }
         let voices = match part.voices {
-            0 => auto_voices(event.chord, dial),
+            0 => auto_voices(event.chord, doubled),
             asked => usize::from(asked),
         };
         let voicing = voiced(
@@ -302,7 +420,8 @@ pub(super) fn comp(
         // that could not do anything.
         let bar = grid.step_of(event.start) / grid.steps_per_bar().max(1);
         // The shared phrase plan supplies the turn, including unequal phrase lengths.
-        let figure = if pad || written || !section.closes_phrase(bar) {
+        // A figure asked for by name is kept through it.
+        let figure = if pad || written || named.is_some() || !section.closes_phrase(bar) {
             chosen_figure
         } else {
             let mut rng = bar_stream(frame, part, section, "comp", bar);
@@ -360,25 +479,16 @@ pub(super) fn comp(
         let mut onsets: Vec<usize> = if held_whole {
             vec![0]
         } else {
-            let beat = grid.steps_per_beat().max(1);
-            let half = (beat / 2).max(1);
-            // Three hits to the bar's eight, which is the tresillo on an eighth grid and the
-            // 3-3-2 of every dance record on a sixteenth one. Rounded up so a grid of twelve
-            // gets five rather than the four that would just be the beats again.
-            let cross = crate::rhythm::euclid((per_bar * 3).div_ceil(8).max(2), per_bar, 0);
+            let struck = thinned(grid, figure.steps(grid, &rolled), share);
             // Measured against the bar rather than against the chord, so a figure stays in step
             // with the beat when two chords share a bar.
             let mut chosen: Vec<usize> = (0..grid.step_of(event.length))
                 .filter(|offset| {
                     let at = (from + offset) % per_bar;
-                    let figured = match figure {
-                        CompFigure::Beats => at.is_multiple_of(beat),
-                        CompFigure::Offbeats => at % beat == half,
-                        CompFigure::Charleston => at == 0 || at == beat + half,
-                        CompFigure::Cross => cross.at(at).is_some(),
-                        CompFigure::Rolled if written => written_at(*offset).is_some(),
-                        CompFigure::Rolled => rolled.iter().any(|(step, _)| *step == at),
-                        CompFigure::Held => false,
+                    let figured = if written {
+                        written_at(*offset).is_some()
+                    } else {
+                        struck.contains(&at)
                     };
                     figured || driven.get(at).copied().unwrap_or(false)
                 })
@@ -461,7 +571,7 @@ pub(super) fn comp(
             // section's own push, which lets this one go itself.
             if lifting && position < last {
                 let here = grid.step_of(at);
-                let half = (grid.steps_per_beat() / 2).max(1);
+                let half = grid.sub_beat_steps().max(1);
                 let there = grid.step_of(next);
                 if let Some(boundary) =
                     lift_before(grid, here, there).or_else(|| breath_before(grid, here, there))
@@ -525,7 +635,7 @@ pub(super) fn comp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{Song, bar_steps, part};
+    use crate::fixture::{Song, bar_steps, notes_of, part};
     use crate::spec::{PartSpec, Role};
 
     /// The chords alone over `chart` for `bars` bars at `seed`, with the syncopation dial set.
@@ -693,6 +803,172 @@ mod tests {
             (trio - rock).abs() > 0.05,
             "{trio} and {rock} strikes a bar"
         );
+    }
+
+    #[test]
+    fn a_named_figure_is_played_in_every_bar_of_every_take() {
+        let figures: [(&str, &[usize]); 5] = [
+            ("held", &[0]),
+            ("Beats", &[0, 4, 8, 12]),
+            ("OFFBEATS", &[0, 2, 6, 10, 14]),
+            ("Charleston", &[0, 6]),
+            ("cross", &[0, 3, 6, 8, 11, 14]),
+        ];
+        for (name, expected) in figures {
+            for seed in 0..8u64 {
+                let mut song = chords("@axis", 8, seed, 0.0);
+                song.parts[0].figure = Some(name.into());
+                let (frame, parts) = song.draft();
+                let comp = part(&parts, "chords");
+                for bar in 0..8 {
+                    assert_eq!(
+                        bar_steps(&frame, comp, bar),
+                        expected,
+                        "{name}, seed {seed}, bar {bar}"
+                    );
+                }
+            }
+        }
+        assert_eq!(CompFigure::parse(" Rolled "), Some(CompFigure::Rolled));
+        assert_eq!(CompFigure::parse("alberti"), None);
+    }
+
+    #[test]
+    fn a_name_that_is_no_comp_figure_leaves_the_take_alone() {
+        let write = |figure: Option<&str>, role: Role| {
+            let mut song = chords("@axis", 8, 5, 0.0);
+            song.parts = vec![PartSpec::of_role("part", role)];
+            song.parts[0].figure = figure.map(str::to_string);
+            notes_of(part(&song.draft().1, "part"))
+        };
+        assert_eq!(
+            write(Some("walk"), Role::Chords),
+            write(None, Role::Chords),
+            "a bass figure reached the comp"
+        );
+        // A pad has no figure to choose: it holds.
+        assert_eq!(write(Some("beats"), Role::Pad), write(None, Role::Pad));
+    }
+
+    #[test]
+    fn a_compound_comp_lands_on_the_eighths_of_its_beat() {
+        // Halving a dotted quarter put the offbeats on its dotted eighth, which is no position
+        // 6/8 has.
+        let figures: [(&str, &[usize]); 3] = [
+            ("beats", &[0, 6]),
+            ("offbeats", &[0, 2, 8]),
+            ("charleston", &[0, 8]),
+        ];
+        for (name, expected) in figures {
+            let mut song = chords("@axis", 4, 1, 0.0);
+            song.meter = auris_core::time::TimeSignature::new(6, 8);
+            song.parts[0].figure = Some(name.into());
+            let (frame, parts) = song.draft();
+            for bar in 0..4 {
+                assert_eq!(
+                    bar_steps(&frame, part(&parts, "chords"), bar),
+                    expected,
+                    "{name}, bar {bar}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_low_dial_strikes_fewer_chords_in_every_take() {
+        let strikes = |density: f32| -> (f32, usize) {
+            let mut counts = Vec::new();
+            for seed in 0..48u64 {
+                let mut song = chords("@axis", 8, seed, 0.0);
+                song.parts[0].density = Some(density);
+                let (frame, parts) = song.draft();
+                let comp = part(&parts, "chords");
+                for bar in 0..8 {
+                    let steps = bar_steps(&frame, comp, bar);
+                    assert_eq!(steps.first(), Some(&0), "seed {seed} lost its downbeat");
+                    counts.push(steps.len());
+                }
+            }
+            let mean = counts.iter().sum::<usize>() as f32 / counts.len() as f32;
+            (mean, counts.into_iter().max().unwrap_or(0))
+        };
+        assert_eq!(
+            strikes(0.0),
+            (1.0, 1),
+            "the bottom of the dial is one chord a bar"
+        );
+        assert!(strikes(0.2).1 <= 2, "{:?}", strikes(0.2));
+        assert!(strikes(0.4).0 < 3.0, "{:?}", strikes(0.4));
+        let mut last = 0.0;
+        for tenth in 0..=7 {
+            let (now, _) = strikes(tenth as f32 / 10.0);
+            assert!(
+                now >= last - 0.2,
+                "from {last} strikes a bar to {now} at 0.{tenth}"
+            );
+            last = now;
+        }
+        assert!(last > 3.0, "only {last} strikes a bar at 0.7");
+    }
+
+    #[test]
+    fn thinning_a_figure_takes_its_weakest_strikes_first_and_never_the_downbeat() {
+        let grid = Grid::new(auris_core::time::TimeSignature::new(4, 4), 4);
+        let left = |figure: CompFigure, share| thinned(grid, figure.steps(grid, &[]), share);
+        assert_eq!(left(CompFigure::Beats, 0.0), [0]);
+        assert_eq!(left(CompFigure::Beats, 0.3), [0, 8]);
+        assert_eq!(left(CompFigure::Beats, 0.5), [0, 4, 8]);
+        // Spread across the bar rather than bunched at one end of it.
+        assert_eq!(left(CompFigure::Offbeats, 0.5), [0, 6, 10]);
+        // The Charleston stays itself until there is nothing left but its downbeat.
+        assert_eq!(left(CompFigure::Charleston, 0.1), [0, 6]);
+        for figure in [
+            CompFigure::Held,
+            CompFigure::Beats,
+            CompFigure::Offbeats,
+            CompFigure::Charleston,
+            CompFigure::Cross,
+        ] {
+            let mut last = left(figure, 0.0);
+            assert_eq!(last, [0], "{figure:?}");
+            for hundredth in 1..100 {
+                let now = left(figure, hundredth as f32 / 100.0);
+                assert!(
+                    last.iter().all(|step| now.contains(step)),
+                    "{figure:?}: asking for more took a strike away at {hundredth}"
+                );
+                assert!(now.len() <= last.len() + 1, "{figure:?} at {hundredth}");
+                last = now;
+            }
+            let whole = left(figure, 1.0);
+            assert_eq!(whole, figure.steps(grid, &[]), "{figure:?}");
+            assert!(whole.iter().all(|step| last.contains(step)), "{figure:?}");
+        }
+    }
+
+    #[test]
+    fn the_upper_quarter_of_the_dial_doubles_a_tone_in_more_and_more_chords() {
+        // Every chord took its extra voice at 0.75 exactly, so one notch thickened the part.
+        let thick = |density: f32, voices: u8| -> f32 {
+            let (mut doubled, mut all) = (0, 0);
+            for seed in 0..32u64 {
+                let mut song = chords("@axis", 8, seed, 0.0);
+                song.parts[0].density = Some(density);
+                song.parts[0].voices = voices;
+                for strike in strikes(&song, "chords") {
+                    doubled += usize::from(strike.len() > 3);
+                    all += 1;
+                }
+            }
+            doubled as f32 / all as f32
+        };
+        assert_eq!(thick(0.75, 0), 0.0);
+        let middle = thick(0.875, 0);
+        assert!((0.3..0.7).contains(&middle), "{middle}");
+        assert!(thick(0.78, 0) < middle);
+        assert_eq!(thick(1.0, 0), 1.0);
+        // A count somebody asked for is the count at every setting.
+        assert_eq!(thick(1.0, 3), 0.0);
     }
 
     #[test]

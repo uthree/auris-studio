@@ -294,7 +294,7 @@ fn write_reaching(
         Some((label, instance)) => (label, instance.max(1)),
         None => (recipe.preset.name(), 1),
     };
-    let frame = frame_over(
+    let mut frame = frame_over(
         grid,
         events,
         key,
@@ -305,6 +305,12 @@ fn write_reaching(
         recipe.style,
         mood_for(recipe),
     );
+    // What the clip leads into, which its own events cannot say: they stop at its edge, and the
+    // document's harmony does not.
+    let next_chord = harmony.chord_at(start + length);
+    for section in &mut frame.sections {
+        section.next_chord = next_chord;
+    }
 
     let settings = ScoreSettings {
         style: recipe.style,
@@ -376,6 +382,7 @@ fn write_reaching(
             part.low_root = recipe.low_root;
             part.strum = recipe.strum;
             part.voices = recipe.voices;
+            part.figure = recipe.figure.clone();
             // The recipe decides a chord part's centre, and the octave dial still moves it when
             // nobody has set one.
             if matches!(role, Role::Chords | Role::Pad) {
@@ -430,7 +437,8 @@ fn write_reaching(
 /// The one-section frame a phrase is written against.
 ///
 /// `events` are positioned from the range's start, which is the frame of reference a
-/// [`SectionPlan`] uses and, conveniently, the one a clip uses too.
+/// [`SectionPlan`] uses and, conveniently, the one a clip uses too. What follows the range is
+/// not in them, so [`SectionPlan::next_chord`] is left for a caller that knows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frame_over(
     grid: Grid,
@@ -463,6 +471,7 @@ pub(crate) fn frame_over(
             intensity: intensity.clamp(0.0, 1.0),
             events,
             skeleton,
+            next_chord: None,
         }],
         length,
         seed,
@@ -1163,6 +1172,88 @@ mod tests {
             }
         }
         assert!(checked > 32, "only {checked} bass notes across eight takes");
+    }
+
+    /// Four bars of bass in `figure` over `| I | V | vi | IV |`, with `after` in the bars that
+    /// follow the clip, or nothing written there.
+    fn bass_into(after: Option<&str>, figure: &str, seed: u64) -> Vec<Note> {
+        let mut harmony = axis();
+        if let Some(after) = after {
+            harmony.stamp(&Chart::parse(after).unwrap(), BAR * 4, 1, four_four());
+        } else {
+            harmony.chords.clear_range(BAR * 4, BAR * 8);
+        }
+        let mut recipe = ClipRecipe::new(ClipPreset::Bass, seed);
+        recipe.figure = Some(figure.to_string());
+        recipe.syncopation = 0.0;
+        write_phrase(&harmony, Ticks::ZERO, BAR * 4, four_four(), &recipe, None)
+    }
+
+    #[test]
+    fn a_bass_clip_steps_into_the_chord_that_follows_it() {
+        use auris_core::theory::pitch::PitchClass;
+        // The last bar is IV, F major. Its line used to end on the fifth, C, whatever the next
+        // clip began on, because the clip's own events stop at its edge.
+        for (after, arriving) in [("| V |", 7), ("| ii |", 2), ("| vi |", 9)] {
+            for seed in 1..=8u64 {
+                let notes = bass_into(Some(after), "walk", seed);
+                let last = notes.last().expect("a walking bass writes notes");
+                assert!(last.start >= BAR * 3, "{after}, seed {seed}");
+                let class = PitchClass::new(i32::from(last.pitch));
+                let above = class.distance_up_to(PitchClass::new(arriving));
+                let below = PitchClass::new(arriving).distance_up_to(class);
+                assert!(
+                    (1..=2).contains(&above.min(below)),
+                    "{after}, seed {seed}: ended on {class}, which is not a step from the root"
+                );
+            }
+        }
+        // And the approach figure ends a scale step under the root it is going to.
+        let mut stepped = 0;
+        for seed in 1..=16u64 {
+            let notes = bass_into(Some("| V |"), "approach", seed);
+            let closing: Vec<_> = notes.iter().filter(|note| note.start >= BAR * 3).collect();
+            if closing.len() < 2 {
+                continue;
+            }
+            let class = PitchClass::new(i32::from(closing.last().unwrap().pitch));
+            assert_eq!(class, PitchClass::new(5), "seed {seed}: F goes up to G");
+            stepped += 1;
+        }
+        assert!(stepped > 0, "no take approached the chord after it");
+    }
+
+    #[test]
+    fn a_bass_clip_with_nothing_after_it_has_nothing_to_approach() {
+        use auris_core::theory::pitch::PitchClass;
+        for seed in 1..=16u64 {
+            let notes = bass_into(None, "approach", seed);
+            let closing: Vec<_> = notes.iter().filter(|note| note.start >= BAR * 3).collect();
+            if closing.len() < 2 {
+                continue;
+            }
+            let class = PitchClass::new(i32::from(closing.last().unwrap().pitch));
+            assert_eq!(class, PitchClass::new(0), "seed {seed}: the fifth of F");
+        }
+    }
+
+    #[test]
+    fn a_recipe_names_the_bass_figure() {
+        // Every bar of a walk is quarter notes; every bar of a held root is one note. Neither
+        // is something sixteen seeds would all draw.
+        for seed in 1..=16u64 {
+            let starts = |figure: &str| -> Vec<i64> {
+                bass_into(Some("| I |"), figure, seed)
+                    .iter()
+                    .map(|note| note.start.raw())
+                    .collect()
+            };
+            let beats: Vec<i64> = (0..16).map(|beat| beat * Ticks::QUARTER.raw()).collect();
+            let bars: Vec<i64> = (0..4).map(|bar| (BAR * bar).raw()).collect();
+            assert_eq!(starts("walk"), beats, "seed {seed}");
+            assert_eq!(starts("Walk"), beats, "seed {seed}: any case");
+            assert_eq!(starts("root"), bars, "seed {seed}");
+        }
     }
 
     #[test]

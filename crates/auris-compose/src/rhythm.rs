@@ -64,6 +64,18 @@ impl Grid {
         (self.signature.beat_ticks().raw() / step).max(1) as usize
     }
 
+    /// How many steps make up the largest division of a felt beat: the eighth note, in every
+    /// ordinary meter.
+    ///
+    /// Half of a simple beat and a third of a compound one. Half of a dotted beat is a dotted
+    /// eighth, a duplet against the three eighths the meter counts, so whatever asks for "the
+    /// offbeat" or "half a beat early" asks this rather than halving [`Self::steps_per_beat`].
+    /// At least one, on a grid too coarse to divide its beat.
+    pub fn sub_beat_steps(self) -> usize {
+        let parts = if self.signature.is_compound() { 3 } else { 2 };
+        (self.steps_per_beat() / parts).max(1)
+    }
+
     /// How many steps make up one bar.
     ///
     /// At least one, like [`Self::steps_per_beat`]: `new` keeps the step inside the bar, but a
@@ -611,6 +623,61 @@ pub const GROOVES: &[Groove] = &[
         open_hat: false,
         builds: true,
     },
+    Groove {
+        name: "boom-bap",
+        description: "A lazy hip-hop beat: a kick that drags into the and of three, ghosts behind the backbeat",
+        kick: "x ~ ~ ~ ~ ~ x ~ ~ o x ~ ~ ~ ~ ~",
+        snare: "~ ~ ~ ~ X ~ ~ o ~ ~ ~ ~ X ~ ~ ~",
+        hat: "x ~ x ~ x ~ x ~ x ~ x ~ x ~ x ~",
+        swing: 60,
+        steps_per_beat: 4,
+        open_hat: false,
+        builds: false,
+    },
+    Groove {
+        name: "jazz-swing",
+        description: "The swung ride pattern over a feathered kick, with hardly any snare",
+        kick: "o ~ ~ ~ o ~ ~ ~ o ~ ~ ~ o ~ ~ ~",
+        snare: "~ ~ ~ ~ ~ ~ o ~ ~ ~ ~ ~ o ~ ~ ~",
+        hat: "x ~ ~ ~ x ~ x ~ x ~ ~ ~ x ~ x ~",
+        swing: 66,
+        steps_per_beat: 4,
+        open_hat: false,
+        builds: false,
+    },
+    Groove {
+        name: "city-pop-16",
+        description: "A tight sixteenth-note funk beat: crisp hats over a kick that leaves the bass room",
+        kick: "x ~ ~ x ~ ~ ~ x ~ ~ x ~ ~ ~ ~ ~",
+        snare: "~ ~ ~ ~ X ~ ~ ~ ~ o ~ ~ X ~ ~ o",
+        hat: "X x x x X x x x X x x x X x x x",
+        swing: 53,
+        steps_per_beat: 4,
+        open_hat: false,
+        builds: false,
+    },
+    Groove {
+        name: "two-beat",
+        description: "The fast J-rock two-beat: kick and snare trading eighths under a driving hat",
+        kick: "x ~ ~ ~ x ~ ~ ~ x ~ ~ ~ x ~ ~ ~",
+        snare: "~ ~ X ~ ~ ~ X ~ ~ ~ X ~ ~ ~ X ~",
+        hat: "X ~ x ~ X ~ x ~ X ~ x ~ X ~ x ~",
+        swing: 50,
+        steps_per_beat: 4,
+        open_hat: false,
+        builds: false,
+    },
+    Groove {
+        name: "offbeat-house",
+        description: "House led by its open hat: every offbeat accented over a kick on every beat",
+        kick: "x ~ ~ ~ x ~ ~ ~ x ~ ~ ~ x ~ ~ ~",
+        snare: "~ ~ ~ ~ X ~ ~ ~ ~ ~ ~ ~ X ~ ~ ~",
+        hat: "~ ~ X ~ ~ ~ X ~ ~ ~ X ~ ~ ~ X ~",
+        swing: 50,
+        steps_per_beat: 4,
+        open_hat: true,
+        builds: false,
+    },
     // The compound ones, counted in eighths of a dotted beat rather than sixteenths of a plain
     // one. Mapping a 4/4 groove onto 6/8 keeps its footing but stays a four-beat idea in a
     // two-beat bar; these are the two-beat and four-beat ideas themselves. Nothing chooses one
@@ -937,6 +1004,32 @@ mod tests {
     }
 
     #[test]
+    fn a_felt_beat_divides_in_two_or_in_three_as_the_meter_does() {
+        let sub = |numerator, denominator, steps| {
+            Grid::new(TimeSignature::new(numerator, denominator), steps).sub_beat_steps()
+        };
+        // An eighth is two sixteenths in simple and compound time alike.
+        for (numerator, denominator) in [(4, 4), (3, 4), (5, 4), (6, 8), (9, 8), (12, 8)] {
+            assert_eq!(
+                sub(numerator, denominator, 4),
+                2,
+                "{numerator}/{denominator}"
+            );
+        }
+        // On an eighth grid it is one step, a third of the dotted beat's three.
+        assert_eq!(sub(4, 4, 2), 1);
+        assert_eq!(sub(6, 8, 2), 1);
+        // A beat with nothing inside it still answers with a step.
+        assert_eq!(sub(4, 4, 1), 1);
+        assert_eq!(sub(7, 8, 2), 1);
+        // And in compound time it is always a position the meter offers.
+        let six_eight = Grid::new(TimeSignature::new(6, 8), 4);
+        for step in (0..six_eight.steps_per_bar()).step_by(six_eight.sub_beat_steps()) {
+            assert!(six_eight.weight(step) >= 1, "step {step}");
+        }
+    }
+
+    #[test]
     fn a_groove_is_mapped_onto_the_bar_rather_than_wrapped_round_it() {
         // A bar-long pattern with the downbeat and the turnaround marked, and nothing between.
         let groove = Pattern::parse("x ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ ~ x ~ ~ ~").expect("parses");
@@ -1115,6 +1208,79 @@ mod tests {
     }
 
     #[test]
+    fn the_genre_grooves_play_what_they_are_named_for() {
+        let onsets = |name: &str, voice| groove(name).expect("listed").pattern(voice).onsets();
+        let eighths: Vec<usize> = (0..16).step_by(2).collect();
+        let beats = vec![0, 4, 8, 12];
+        let offbeats = vec![2, 6, 10, 14];
+
+        // Boom-bap: one, the and of two and the and of three under the backbeat.
+        let kick = onsets("boom-bap", DrumVoice::Kick);
+        assert!([0, 6, 10].iter().all(|step| kick.contains(step)));
+        let snare = groove("boom-bap").unwrap().pattern(DrumVoice::Snare);
+        assert_eq!(snare.at(4), Some(Accent::Strong));
+        assert_eq!(snare.at(12), Some(Accent::Strong));
+        assert_eq!(onsets("boom-bap", DrumVoice::ClosedHat), eighths);
+
+        // Jazz: the ride's skip, over drums that are felt more than heard.
+        assert_eq!(
+            onsets("jazz-swing", DrumVoice::ClosedHat),
+            vec![0, 4, 6, 8, 12, 14]
+        );
+        let jazz = groove("jazz-swing").unwrap();
+        for voice in [DrumVoice::Kick, DrumVoice::Snare] {
+            assert!(
+                jazz.pattern(voice)
+                    .steps
+                    .iter()
+                    .flatten()
+                    .all(|accent| *accent == Accent::Ghost),
+                "{voice:?}"
+            );
+        }
+
+        // City pop: every sixteenth on the hat, a kick off the beat, two and four.
+        assert_eq!(onsets("city-pop-16", DrumVoice::ClosedHat).len(), 16);
+        assert!(
+            onsets("city-pop-16", DrumVoice::Kick)
+                .iter()
+                .any(|step| !step.is_multiple_of(2))
+        );
+        let snare = onsets("city-pop-16", DrumVoice::Snare);
+        assert!(snare.contains(&4) && snare.contains(&12));
+
+        // Two-beat: kick, snare, kick, snare, an eighth apart.
+        assert_eq!(onsets("two-beat", DrumVoice::Kick), beats);
+        assert_eq!(onsets("two-beat", DrumVoice::Snare), offbeats);
+        assert_eq!(onsets("two-beat", DrumVoice::ClosedHat), eighths);
+
+        // Offbeat house: the open hat answers every kick.
+        assert_eq!(onsets("offbeat-house", DrumVoice::Kick), beats);
+        assert_eq!(onsets("offbeat-house", DrumVoice::Snare), vec![4, 12]);
+        assert_eq!(onsets("offbeat-house", DrumVoice::ClosedHat), offbeats);
+
+        for (name, swing, open_hat) in [
+            ("boom-bap", 60, false),
+            ("jazz-swing", 66, false),
+            ("city-pop-16", 53, false),
+            ("two-beat", 50, false),
+            ("offbeat-house", 50, true),
+        ] {
+            let groove = groove(name).expect("listed");
+            assert_eq!(groove.swing, swing, "{name}");
+            assert_eq!(groove.open_hat, open_hat, "{name}");
+            assert!(!groove.builds, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_genre_defaults_to_a_groove_that_exists() {
+        for genre in auris_core::style::Genre::ALL {
+            assert!(groove(genre.default_groove()).is_some(), "{genre:?}");
+        }
+    }
+
+    #[test]
     fn drum_voices_use_the_general_midi_numbers() {
         assert_eq!(DrumVoice::Kick.pitch(), 36);
         assert_eq!(DrumVoice::Snare.pitch(), 38);
@@ -1219,6 +1385,11 @@ mod tests {
             ("bossa-nova", SwingFeel::Sixteenth),
             ("half-time", SwingFeel::Eighth),
             ("sparse", SwingFeel::Eighth),
+            ("boom-bap", SwingFeel::Sixteenth),
+            ("jazz-swing", SwingFeel::Eighth),
+            ("city-pop-16", SwingFeel::Sixteenth),
+            ("two-beat", SwingFeel::Eighth),
+            ("offbeat-house", SwingFeel::Eighth),
             // Compound grooves count eighths of a dotted beat and have no sixteenth pair to
             // name; the answer is nominal, because swing is silent in compound time anyway.
             ("six-eight", SwingFeel::Eighth),

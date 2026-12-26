@@ -276,6 +276,20 @@ pub struct ClipRecipe {
     /// `generate_phrase` sets it when it hands a drum or bass part a rhythm, unless told not to.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vary_rhythm: bool,
+    /// The accompaniment figure the part plays, by name, or `None` to let the writer draw one
+    /// from the seed and the style.
+    ///
+    /// Read by the bass (`root`, `walk`, …), the chords (`held`, `charleston`, …) and the
+    /// arpeggio (`up`, `alberti`, …). A name the part does not know is left to the writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure: Option<String>,
+    /// The clips a chord or arpeggio part makes room for, by [`ClipId`](crate::ClipId) number.
+    ///
+    /// Empty leaves the foreground to be found: a singer, or a generated lead. Named clips
+    /// replace that search, and are kept so that writing the part again listens to the same
+    /// melody. A clip deleted since is skipped rather than being an error.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub foreground_clips: Vec<u64>,
     /// What the clip is trying to be.
     pub preset: ClipPreset,
     /// The number every random choice is drawn from. A different one is a different take.
@@ -446,6 +460,8 @@ impl ClipRecipe {
             motif: Vec::new(),
             rhythm: None,
             vary_rhythm: false,
+            figure: None,
+            foreground_clips: Vec::new(),
             preset,
             seed,
             density: 0.5,
@@ -544,6 +560,23 @@ mod tests {
         assert_eq!(next.with_seed(100), kit);
         let saved = serde_json::to_string(&next).unwrap();
         assert_eq!(serde_json::from_str::<ClipRecipe>(&saved).unwrap(), next);
+    }
+
+    #[test]
+    fn the_figure_and_foreground_are_stored_only_when_chosen() {
+        let plain = ClipRecipe::new(ClipPreset::Chords, 5);
+        let saved = serde_json::to_value(&plain).unwrap();
+        assert!(saved.get("figure").is_none() && saved.get("foreground_clips").is_none());
+        // A file from before either field reads as nothing chosen.
+        assert_eq!(serde_json::from_value::<ClipRecipe>(saved).unwrap(), plain);
+
+        let chosen = ClipRecipe {
+            figure: Some("charleston".into()),
+            foreground_clips: vec![7, 12],
+            ..plain
+        };
+        let saved = serde_json::to_string(&chosen).unwrap();
+        assert_eq!(serde_json::from_str::<ClipRecipe>(&saved).unwrap(), chosen);
     }
 
     #[test]

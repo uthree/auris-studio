@@ -343,11 +343,12 @@ pub fn stage_file_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile> {
 ///
 /// Every version bump must decide whether the version it replaces joins this range. Version 32
 /// forgot to, and a project saved the day before would not open at all.
-const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=43;
+const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=44;
 
 /// Reads a project from `path`.
 ///
 /// The format version must match this build, or be one of the older versions it still reads:
+/// 44 and earlier, whose generated clips name neither a figure nor the clips they make room for,
 /// 39 and earlier with two samplers rather than one (see [`merge_samplers`]),
 /// 37, which opens in the standard tuning, 36 and earlier with comments pinned to effects (see `move_effect_comments_to_strips`), 35 and
 /// earlier with sends beside the outputs (see `fold_sends_into_outputs`), 31 with each
