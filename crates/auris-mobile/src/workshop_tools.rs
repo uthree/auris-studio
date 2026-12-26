@@ -77,6 +77,23 @@ mod tests {
     }
 
     #[test]
+    fn localize_tool_failures_without_rewriting_provider_details() {
+        use auris_i18n::Language::{English, Japanese};
+        let raw = "Stop recording before changing a singer.";
+        assert!(
+            failure_label(Japanese, Some(raw))
+                .ends_with("録音を停止してから歌声を変更してください。")
+        );
+        assert!(failure_label(English, Some(raw)).ends_with(raw));
+        let detail = "provider: Preview cancelled";
+        assert!(failure_label(Japanese, Some(detail)).ends_with(detail));
+        assert!(
+            failure_label(Japanese, Some("Preview cancelled"))
+                .ends_with("プレビューをキャンセルしました。")
+        );
+    }
+
+    #[test]
     fn only_an_available_failure_can_be_copied() {
         let copy = |reason| failure_copy(Language::Japanese, "production_record", reason);
         assert!(copy(None).is_none());

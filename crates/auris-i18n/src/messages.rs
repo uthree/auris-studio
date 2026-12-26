@@ -15,7 +15,7 @@ pub use crate::generated::messages::*;
 
 use crate::Language;
 
-/// Recognize exact interruption diagnostics shared by worker errors and failed tools.
+/// Recognize exact operation diagnostics shared by worker errors and failed tools.
 /// Preserve other output and the original transcript for copying and model replay.
 pub fn agent_interruption(error: &str) -> Option<crate::Key> {
     use crate::Key;
@@ -29,6 +29,17 @@ pub fn agent_interruption(error: &str) -> Option<crate::Key> {
         }
         "Agent operation interrupted by recording." => Some(Key::AgentRecordingInterrupted),
         "Agent operation interrupted" => Some(Key::AgentConversationInterrupted),
+        "Choose an installed voice returned by list_voices." => {
+            Some(Key::AgentToolSingerUnavailable)
+        }
+        "Stop recording before changing a singer." => Some(Key::AgentToolSingerRecording),
+        "Unavailable audio preview" => Some(Key::AgentToolPreviewUnavailable),
+        "Missing archived preview" => Some(Key::AgentToolPreviewMissing),
+        "Missing preview digest" => Some(Key::AgentToolPreviewDigestMissing),
+        "Preview cancelled" => Some(Key::AgentToolPreviewStopped),
+        "Sound search cancelled" => Some(Key::AgentToolSoundSearchStopped),
+        "Listening cancelled" => Some(Key::AgentToolListeningStopped),
+        "Inspection cancelled" => Some(Key::AgentToolInspectionStopped),
         _ => None,
     }
 }
