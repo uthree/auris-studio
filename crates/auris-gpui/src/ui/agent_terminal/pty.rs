@@ -75,6 +75,7 @@ pub(crate) struct TerminalEventProxy {
     writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
     palette: Arc<Mutex<TerminalPalette>>,
     generation: Arc<AtomicU64>,
+    bell_count: Arc<AtomicU64>,
 }
 
 impl TerminalEventProxy {
@@ -105,10 +106,17 @@ impl EventListener for TerminalEventProxy {
             Event::Wakeup | Event::CursorBlinkingChange => {
                 self.generation.fetch_add(1, Ordering::Release);
             }
+            Event::Bell => {
+                self.bell_count.fetch_add(1, Ordering::Release);
+            }
             _ => {}
         }
     }
 }
+
+/// Optional title and body extracted from a terminal OSC notification sequence.
+pub(crate) type TerminalNotification = (Option<String>, String);
+type PendingNotification = Arc<Mutex<Option<TerminalNotification>>>;
 
 /// Running PTY + VTE terminal state shared between the reader thread and `TerminalView`.
 pub(crate) struct PtySession {
@@ -118,6 +126,8 @@ pub(crate) struct PtySession {
     child: Mutex<Option<Box<dyn portable_pty::Child + Send + Sync>>>,
     palette: Arc<Mutex<TerminalPalette>>,
     generation: Arc<AtomicU64>,
+    bell_count: Arc<AtomicU64>,
+    pending_notification: PendingNotification,
     exited: Arc<AtomicBool>,
     exit_note: Arc<Mutex<Option<String>>>,
 }
@@ -191,6 +201,8 @@ impl PtySession {
             Arc::new(Mutex::new(Some(raw_writer)));
         let palette_cell = Arc::new(Mutex::new(palette));
         let generation = Arc::new(AtomicU64::new(1));
+        let bell_count = Arc::new(AtomicU64::new(0));
+        let pending_notification = Arc::new(Mutex::new(None));
         let exited = Arc::new(AtomicBool::new(false));
         let exit_note = Arc::new(Mutex::new(None));
 
@@ -198,6 +210,7 @@ impl PtySession {
             writer: Arc::clone(&writer),
             palette: Arc::clone(&palette_cell),
             generation: Arc::clone(&generation),
+            bell_count: Arc::clone(&bell_count),
         };
         let config = TermConfig {
             scrolling_history: 5_000,
@@ -211,13 +224,21 @@ impl PtySession {
 
         let reader_term = Arc::clone(&term);
         let reader_gen = Arc::clone(&generation);
+        let reader_notify = Arc::clone(&pending_notification);
         let reader_exited = Arc::clone(&exited);
         let reader_note = Arc::clone(&exit_note);
 
         std::thread::Builder::new()
             .name("auris-agent-pty".into())
             .spawn(move || {
-                run_reader_loop(reader, reader_term, reader_gen, reader_exited, reader_note);
+                run_reader_loop(
+                    reader,
+                    reader_term,
+                    reader_gen,
+                    reader_notify,
+                    reader_exited,
+                    reader_note,
+                );
             })
             .map_err(|error| format!("Could not spawn PTY reader thread: {error}"))?;
 
@@ -228,6 +249,8 @@ impl PtySession {
             child: Mutex::new(Some(child)),
             palette: palette_cell,
             generation,
+            bell_count,
+            pending_notification,
             exited,
             exit_note,
         })
@@ -253,10 +276,13 @@ impl PtySession {
             Arc::new(Mutex::new(Some(Box::new(VecSink(sink)))));
         let palette_cell = Arc::new(Mutex::new(TerminalPalette::default()));
         let generation = Arc::new(AtomicU64::new(1));
+        let bell_count = Arc::new(AtomicU64::new(0));
+        let pending_notification = Arc::new(Mutex::new(None));
         let proxy = TerminalEventProxy {
             writer: Arc::clone(&writer),
             palette: Arc::clone(&palette_cell),
             generation: Arc::clone(&generation),
+            bell_count: Arc::clone(&bell_count),
         };
         let term = Arc::new(Mutex::new(Term::new(
             TermConfig::default(),
@@ -270,6 +296,8 @@ impl PtySession {
             child: Mutex::new(None),
             palette: palette_cell,
             generation,
+            bell_count,
+            pending_notification,
             exited: Arc::new(AtomicBool::new(false)),
             exit_note: Arc::new(Mutex::new(None)),
         }
@@ -278,6 +306,12 @@ impl PtySession {
     /// Feeds raw ANSI bytes directly into the VTE state (used by unit tests).
     #[cfg(test)]
     pub(crate) fn feed_bytes(&self, bytes: &[u8]) {
+        let mut scanner = OscNotificationScanner::default();
+        if let Some(notification) = scanner.feed(bytes)
+            && let Ok(mut slot) = self.pending_notification.lock()
+        {
+            *slot = Some(notification);
+        }
         let mut parser: Processor = Processor::new();
         if let Ok(mut term) = self.term.lock() {
             parser.advance(&mut *term, bytes);
@@ -331,6 +365,19 @@ impl PtySession {
     /// Monotonic counter incremented whenever PTY output or title changes.
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
+    }
+
+    /// Takes the latest OSC desktop notification emitted by the terminal program, if any.
+    pub(crate) fn take_notification(&self) -> Option<TerminalNotification> {
+        self.pending_notification
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+
+    /// Returns whether the terminal emitted at least one BEL (`\x07`) since the last check.
+    pub(crate) fn take_bell(&self) -> bool {
+        self.bell_count.swap(0, Ordering::AcqRel) > 0
     }
 
     /// Returns whether the child process has exited.
@@ -425,14 +472,119 @@ fn scrub_parent_agent_env(cmd: &mut CommandBuilder) {
     cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 }
 
+/// Lightweight scanner for OSC desktop notification sequences (`OSC 9`, `OSC 777;notify`,
+/// `OSC 99`) emitted by CLI coding agents when they finish a turn or need attention.
+#[derive(Default)]
+struct OscNotificationScanner {
+    state: OscScanState,
+    buf: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum OscScanState {
+    #[default]
+    Normal,
+    Esc,
+    Osc,
+    OscEsc,
+}
+
+impl OscNotificationScanner {
+    const MAX_OSC_LEN: usize = 1024;
+
+    fn feed(&mut self, bytes: &[u8]) -> Option<TerminalNotification> {
+        let mut latest = None;
+        for &byte in bytes {
+            match self.state {
+                OscScanState::Normal => {
+                    if byte == 0x1b {
+                        self.state = OscScanState::Esc;
+                    }
+                }
+                OscScanState::Esc => {
+                    if byte == b']' {
+                        self.buf.clear();
+                        self.state = OscScanState::Osc;
+                    } else if byte != 0x1b {
+                        self.state = OscScanState::Normal;
+                    }
+                }
+                OscScanState::Osc => match byte {
+                    0x07 => {
+                        if let Some(parsed) = parse_osc_notification(&self.buf) {
+                            latest = Some(parsed);
+                        }
+                        self.buf.clear();
+                        self.state = OscScanState::Normal;
+                    }
+                    0x1b => self.state = OscScanState::OscEsc,
+                    _ => {
+                        if self.buf.len() < Self::MAX_OSC_LEN {
+                            self.buf.push(byte);
+                        }
+                    }
+                },
+                OscScanState::OscEsc => {
+                    if byte == b'\\' {
+                        if let Some(parsed) = parse_osc_notification(&self.buf) {
+                            latest = Some(parsed);
+                        }
+                        self.buf.clear();
+                        self.state = OscScanState::Normal;
+                    } else if byte == b']' {
+                        self.buf.clear();
+                        self.state = OscScanState::Osc;
+                    } else {
+                        self.buf.clear();
+                        self.state = OscScanState::Normal;
+                    }
+                }
+            }
+        }
+        latest
+    }
+}
+
+fn parse_osc_notification(payload: &[u8]) -> Option<TerminalNotification> {
+    let text = std::str::from_utf8(payload).ok()?;
+    if let Some(rest) = text.strip_prefix("9;") {
+        // Ignore ConEmu / Windows Terminal progress sequences (`OSC 9;4;...`).
+        if rest.starts_with("4;") {
+            return None;
+        }
+        let body = rest.trim();
+        return (!body.is_empty()).then(|| (None, body.to_owned()));
+    }
+    if let Some(rest) = text.strip_prefix("777;notify;") {
+        let (title, body) = rest.split_once(';')?;
+        let title = title.trim();
+        let body = body.trim();
+        if title.is_empty() && body.is_empty() {
+            return None;
+        }
+        return Some((
+            (!title.is_empty()).then(|| title.to_owned()),
+            body.to_owned(),
+        ));
+    }
+    if let Some(rest) = text.strip_prefix("99;") {
+        let (_, body) = rest.split_once(';')?;
+        let body = body.trim();
+        return (!body.is_empty()).then(|| (None, body.to_owned()));
+    }
+    None
+}
+
 fn run_reader_loop(
     mut reader: Box<dyn Read + Send>,
     term: Arc<Mutex<Term<TerminalEventProxy>>>,
     generation: Arc<AtomicU64>,
+    pending_notification: PendingNotification,
     exited: Arc<AtomicBool>,
     exit_note: Arc<Mutex<Option<String>>>,
 ) {
     let mut parser: Processor = Processor::new();
+    let mut scanner = OscNotificationScanner::default();
     let mut buf = [0u8; 8192];
     loop {
         match reader.read(&mut buf) {
@@ -445,6 +597,11 @@ fn run_reader_loop(
                 break;
             }
             Ok(n) => {
+                if let Some(notification) = scanner.feed(&buf[..n])
+                    && let Ok(mut slot) = pending_notification.lock()
+                {
+                    *slot = Some(notification);
+                }
                 if let Ok(mut guard) = term.lock() {
                     parser.advance(&mut *guard, &buf[..n]);
                 }
@@ -459,5 +616,47 @@ fn run_reader_loop(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn osc_scanner_parses_notifications_and_ignores_progress_sequences() {
+        let mut scanner = OscNotificationScanner::default();
+        assert_eq!(scanner.feed(b"\x1b]9;4;1;50\x07"), None);
+        assert_eq!(
+            scanner.feed(b"\x1b]9;Build finished\x07"),
+            Some((None, "Build finished".to_owned()))
+        );
+        assert_eq!(
+            scanner.feed(b"\x1b]777;notify;Claude;Ready for review\x1b\\"),
+            Some((Some("Claude".to_owned()), "Ready for review".to_owned()))
+        );
+        assert_eq!(
+            scanner.feed(b"\x1b]99;i=1;Turn done\x1b\\"),
+            Some((None, "Turn done".to_owned()))
+        );
+    }
+
+    #[test]
+    fn headless_pty_tracks_bell_and_osc_notifications() {
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let pty = PtySession::headless_for_test(80, 24, sink);
+        assert!(!pty.take_bell());
+        assert_eq!(pty.take_notification(), None);
+
+        pty.feed_bytes(b"hello\x07");
+        assert!(pty.take_bell());
+        assert!(!pty.take_bell());
+
+        pty.feed_bytes(b"\x1b]9;Agent done\x07");
+        assert_eq!(
+            pty.take_notification(),
+            Some((None, "Agent done".to_owned()))
+        );
+        assert_eq!(pty.take_notification(), None);
     }
 }

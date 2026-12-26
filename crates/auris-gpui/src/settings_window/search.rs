@@ -12,6 +12,7 @@ pub(super) enum Section {
     Pointer,
     Autosave,
     AutoUpdate,
+    DesktopNotifications,
     Snap,
     Dictionary,
     Voicevox,
@@ -30,7 +31,7 @@ pub(super) enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 23] = [
         Self::Agent,
         Self::Personalization,
         Self::Appearance,
@@ -38,6 +39,7 @@ impl Section {
         Self::Pointer,
         Self::Autosave,
         Self::AutoUpdate,
+        Self::DesktopNotifications,
         Self::Snap,
         Self::Dictionary,
         Self::Voicevox,
@@ -161,6 +163,9 @@ impl Section {
             ],
             Self::Autosave => &[Key::Autosave, Key::AutosaveNote],
             Self::AutoUpdate => &[Key::AutoUpdate, Key::AutoUpdateNote],
+            Self::DesktopNotifications => {
+                &[Key::DesktopNotifications, Key::DesktopNotificationsNote]
+            }
             Self::Snap => &[Key::SnapNoteLengths, Key::SnapNoteLengthsNote],
             Self::Dictionary => &[
                 Key::TabSinging,
@@ -667,6 +672,14 @@ mod tests {
         assert!(matches(" \t", Section::Autosave.keys()));
         assert!(matches("automatic updates", Section::AutoUpdate.keys()));
         assert!(matches("自動更新", Section::AutoUpdate.keys()));
+        assert!(matches(
+            "desktop notifications",
+            Section::DesktopNotifications.keys()
+        ));
+        assert!(matches(
+            "デスクトップ通知",
+            Section::DesktopNotifications.keys()
+        ));
         assert!(!matches("sample autosave", Section::Rate.keys()));
         assert!(!matches("unfindable-setting", Section::Panels.keys()));
     }

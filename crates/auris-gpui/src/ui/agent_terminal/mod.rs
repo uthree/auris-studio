@@ -16,6 +16,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use atelier::{Button, ControlSize, IconName};
 use auris_i18n::{Key, Language};
@@ -59,6 +60,10 @@ pub(crate) struct AgentTerminalState {
     pub(crate) drop_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// Full-window AI Workshop view state for this project tab.
     pub(crate) workshop: WorkshopViewState,
+    /// Timestamp of the last desktop notification sent for the embedded terminal (debounce).
+    last_notification_at: Option<Instant>,
+    /// Whether the current session's exit has already been observed for notification.
+    notified_exit: bool,
 }
 
 impl Default for AgentTerminalState {
@@ -70,6 +75,8 @@ impl Default for AgentTerminalState {
             last_error: None,
             drop_bounds: Rc::new(Cell::new(None)),
             workshop: WorkshopViewState::default(),
+            last_notification_at: None,
+            notified_exit: false,
         }
     }
 }
@@ -116,6 +123,49 @@ fn cli_short_label(cli: ExternalAgentApp) -> &'static str {
 }
 
 impl AurisApp {
+    /// Polls the embedded CLI agent terminal for completion signals (OSC notifications, BEL,
+    /// or process exit) and emits a desktop notification when the window is unfocused.
+    pub(crate) fn poll_agent_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &self.agent_terminal.session else {
+            return;
+        };
+        let pty = session.view.read(cx).session();
+        let osc = pty.take_notification();
+        let bell = pty.take_bell();
+        let exited = pty.is_exited();
+        let just_exited = exited && !self.agent_terminal.notified_exit;
+        if just_exited {
+            self.agent_terminal.notified_exit = true;
+        }
+        if osc.is_none() && !bell && !just_exited {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .agent_terminal
+            .last_notification_at
+            .is_some_and(|prev| now.duration_since(prev) < Duration::from_secs(2))
+        {
+            return;
+        }
+        let default_title = self.t(Key::NotifyAgentDoneTitle).to_owned();
+        let default_body = auris_i18n::messages::notify_agent_done_body(
+            self.language(),
+            self.session.document_title(),
+        );
+        let (title, body) = match osc {
+            Some((opt_title, body)) => (
+                opt_title.unwrap_or(default_title),
+                if body.is_empty() { default_body } else { body },
+            ),
+            None => (default_title, default_body),
+        };
+        if self.settings.desktop_notifications && !self.owns_active_window(cx) {
+            self.agent_terminal.last_notification_at = Some(now);
+            self.notify_background_task(title, body, cx);
+        }
+    }
+
     /// Returns whether at least one supported CLI coding agent is installed/configured.
     pub(crate) fn any_cli_agent_available(&self) -> bool {
         let paths = self.settings.agent.cli_paths();
@@ -949,6 +999,7 @@ impl AurisApp {
         let theme = self.theme.clone();
         let view = cx.new(|cx| TerminalView::new(session, &theme, cx));
         self.agent_terminal.selected_cli = cli;
+        self.agent_terminal.notified_exit = false;
         self.agent_terminal.session = Some(TerminalSession {
             cli,
             view: view.clone(),

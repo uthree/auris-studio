@@ -1992,6 +1992,11 @@ impl AurisApp {
                             let language = this.language();
                             let text = messages::take_sung(language, &voice_name, seconds);
                             this.set_status(text.clone());
+                            this.notify_background_task(
+                                Key::NotifySingDoneTitle.get(language),
+                                text.clone(),
+                                cx,
+                            );
                             Ok(text)
                         }
                         Ok(None) => {
@@ -2000,8 +2005,14 @@ impl AurisApp {
                             Ok(text)
                         }
                         Err(error) => {
+                            let language = this.language();
                             let text = this.failure(Key::CmdSing, &error);
                             this.set_failed_status(text.clone());
+                            this.notify_background_task(
+                                Key::NotifySingFailedTitle.get(language),
+                                text.clone(),
+                                cx,
+                            );
                             Err(text)
                         }
                     },
@@ -2017,8 +2028,14 @@ impl AurisApp {
                         Ok(text)
                     }
                     Err((false, error)) => {
+                        let language = this.language();
                         let text = this.failure(Key::CmdSing, &error);
                         this.set_failed_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifySingFailedTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Err(text)
                     }
                 };
@@ -3829,6 +3846,11 @@ impl AurisApp {
                             folder.display().to_string(),
                         );
                         this.set_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyExportDoneTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Ok(text)
                     }
                     // Whatever was finished before the button was pressed stays on disk, which is
@@ -3842,6 +3864,11 @@ impl AurisApp {
                         let text =
                             messages::failed(language, Key::CmdExportStems.get(language), &error);
                         this.set_failed_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyExportFailedTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Err(text)
                     }
                 };
@@ -3953,6 +3980,11 @@ impl AurisApp {
                             folder.display().to_string(),
                         );
                         this.set_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyExportDoneTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Ok(text)
                     }
                     Err((true, _)) => {
@@ -3967,6 +3999,11 @@ impl AurisApp {
                             &error,
                         );
                         this.set_failed_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyExportFailedTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Err(text)
                     }
                 };
@@ -4088,6 +4125,11 @@ impl AurisApp {
                     Ok(report) => {
                         let text = report.saved(language, &path.display().to_string());
                         this.set_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyExportDoneTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Ok(text)
                     }
                     // Stopped on purpose. In the ordinary colour, and phrased as a thing that
@@ -4104,6 +4146,11 @@ impl AurisApp {
                         // dismissed the status line is the only record of the failure, and in
                         // the ordinary grey it read as just another note.
                         this.set_failed_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyExportFailedTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Err(text)
                     }
                 };

@@ -190,6 +190,10 @@ pub(crate) struct WorkshopViewState {
     playing_candidate: Option<u64>,
     /// Scroll handle for the conversation & candidate stream.
     scroll: gpui::ScrollHandle,
+    /// Whether the workshop director was planning on the previous poll tick.
+    was_planning: bool,
+    /// Whether any workshop candidate subagent was generating on the previous poll tick.
+    was_generating_candidates: bool,
 }
 
 impl Default for WorkshopViewState {
@@ -214,6 +218,8 @@ impl Default for WorkshopViewState {
             auditions: BTreeMap::new(),
             playing_candidate: None,
             scroll: gpui::ScrollHandle::new(),
+            was_planning: false,
+            was_generating_candidates: false,
         }
     }
 }
@@ -673,6 +679,7 @@ impl AurisApp {
         }
 
         // 1. Drain latest director snapshot.
+        let mut switched_thread = false;
         let latest = self
             .agent_terminal
             .workshop
@@ -680,7 +687,7 @@ impl AurisApp {
             .as_ref()
             .and_then(Workshop::poll);
         if let Some(snapshot) = latest {
-            let switched_thread = self
+            switched_thread = self
                 .agent_terminal
                 .workshop
                 .snapshot
@@ -691,6 +698,8 @@ impl AurisApp {
                 self.session.stop_output_preview();
                 self.agent_terminal.workshop.clear_runners(cx);
                 self.agent_terminal.workshop.choice_picks = None;
+                self.agent_terminal.workshop.was_planning = false;
+                self.agent_terminal.workshop.was_generating_candidates = false;
             }
             if switched_thread || self.agent_terminal.workshop.snapshot.is_none() {
                 self.agent_terminal
@@ -746,6 +755,43 @@ impl AurisApp {
             .collect();
         for id in runner_ids {
             self.poll_single_candidate_runner(id, cx);
+        }
+
+        // 5. Emit a desktop notification when planning or candidate generation finishes while
+        // the window is unfocused.
+        let planning = self
+            .agent_terminal
+            .workshop
+            .snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.planning);
+        let generating = self
+            .agent_terminal
+            .workshop
+            .runners
+            .values()
+            .any(|runner| !runner.finalized || runner.rendering)
+            || self
+                .agent_terminal
+                .workshop
+                .snapshot
+                .as_ref()
+                .is_some_and(|snap| !snap.external_pending.is_empty());
+        let was_planning = self.agent_terminal.workshop.was_planning;
+        let was_generating = self.agent_terminal.workshop.was_generating_candidates;
+        self.agent_terminal.workshop.was_planning = planning;
+        self.agent_terminal.workshop.was_generating_candidates = generating;
+
+        if !switched_thread {
+            if was_generating && !generating {
+                let title = self.t(Key::NotifyWorkshopDoneTitle).to_owned();
+                let body = self.t(Key::NotifyWorkshopDoneBody).to_owned();
+                self.notify_background_task(title, body, cx);
+            } else if was_planning && !planning && !generating {
+                let title = self.t(Key::NotifyWorkshopDoneTitle).to_owned();
+                let body = self.t(Key::NotifyWorkshopReplyBody).to_owned();
+                self.notify_background_task(title, body, cx);
+            }
         }
     }
 
