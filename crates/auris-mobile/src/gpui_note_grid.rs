@@ -273,6 +273,7 @@ use curve_lanes::CurveLanes;
 struct RollPreferences {
     #[serde(flatten)]
     curves: CurveLanes,
+    event_list: bool,
     piano_roll_grid: PianoRollGrid,
     relative_note_snap: bool,
     snap_note_lengths: bool,
@@ -284,6 +285,7 @@ impl Default for RollPreferences {
     fn default() -> Self {
         Self {
             curves: CurveLanes::default(),
+            event_list: false,
             piano_roll_grid: PianoRollGrid::default(),
             relative_note_snap: false,
             snap_note_lengths: true,
@@ -435,6 +437,11 @@ impl GridState {
     #[cfg(any(test, target_os = "android"))]
     pub(super) fn source_curves_visible(&self) -> bool {
         self.layer.editable() && self.curves().ordered().next().is_some()
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub(super) fn shows_event_list(&self) -> bool {
+        self.preferences.event_list && self.layer.editable()
     }
 
     pub(super) fn reset_score(&mut self) {
@@ -889,6 +896,16 @@ impl PianoRoll {
         self.curve_lane = Default::default();
         self.grid.preferences.curves = CurveLanes::default();
         self.remember_roll_preferences();
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn set_event_list(&mut self, open: bool) {
+        self.event_list.suspended = false;
+        self.event_list.followed = None;
+        if self.grid.preferences.event_list != open {
+            self.grid.preferences.event_list = open;
+            self.remember_roll_preferences();
+        }
     }
 
     fn remember_roll_preferences(&mut self) {
@@ -3783,16 +3800,20 @@ mod run_tests {
         )
         .unwrap();
         let mut grid = GridState::load(&path);
+        assert!(!grid.shows_event_list());
+        grid.preferences.event_list = true;
         grid.preferences.curves.set(Bend, true);
         assert!(grid.source_curves_visible());
         grid.switch_layer(ScoreLayer::Performed);
         assert!(!grid.source_curves_visible());
+        assert!(!grid.shows_event_list());
         grid.switch_layer(ScoreLayer::Source);
         assert!(grid.source_curves_visible());
         grid.reset_score();
         grid.save_preferences(&path).unwrap();
         let mut restored = GridState::load(&path);
         assert!(restored.preferences.relative_note_snap);
+        assert!(restored.shows_event_list());
         assert_eq!(
             restored.preferences.curves.ordered().collect::<Vec<_>>(),
             [Bend, C(1), C(11)]
@@ -3829,6 +3850,7 @@ mod run_tests {
         assert!(old.relative_note_snap && !old.note_haptics);
         let expected = RollPreferences {
             curves: CurveLanes::default(),
+            event_list: false,
             note_haptics: true,
             piano_roll_grid: PianoRollGrid::SixteenthTriplet,
             relative_note_snap: true,
@@ -3847,7 +3869,7 @@ mod run_tests {
         assert_eq!(GridState::load(&path).preferences, expected);
         let data = std::fs::read(&path).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 7);
+        assert_eq!(json.as_object().unwrap().len(), 8);
         let desktop: auris_session::Settings = serde_json::from_slice(&data).unwrap();
         assert_eq!(desktop.piano_roll_grid, expected.piano_roll_grid);
         assert!(desktop.relative_note_snap && !desktop.snap_note_lengths);

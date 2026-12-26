@@ -1521,25 +1521,25 @@ public final class SketchActivity extends NativeActivity {
         return dialog;
     }
 
-    // Keep one IME connection across notes. Replacing the window for every
-    // syllable can leave Android showing a non-interactive keyboard snapshot.
-    private EditText advancingLyric;
+    // Keep one IME connection across lyrics and MIDI cells. Replacing the window for every
+    // field can leave Android showing a non-interactive keyboard snapshot.
+    private EditText advancingField;
 
-    // Called only when Rust finished accepting a lyric without a follow-up
+    // Called only when Rust finished accepting a field without a follow-up
     // request (for example, when the project changed during editing).
-    public void endLyricAdvance() {
+    public void endFieldAdvance() {
         runOnUiThread(() -> {
-            if (advancingLyric != null && textDialog != null) {
+            if (advancingField != null && textDialog != null) {
                 AlertDialog previous = textDialog;
-                advancingLyric = null;
+                advancingField = null;
                 textDialog = null;
                 previous.dismiss();
             }
         });
     }
 
-    private void bindLyric(AlertDialog target, EditText input, String current, boolean hasNext) {
-        advancingLyric = null;
+    private void bindAdvancingField(AlertDialog target, EditText input, String current, boolean hasNext) {
+        advancingField = null;
         input.setText(current);
         input.selectAll();
         input.setImeOptions(hasNext ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
@@ -1551,7 +1551,7 @@ public final class SketchActivity extends NativeActivity {
             ok.setEnabled(false);
             String value = input.getText().toString();
             if (hasNext) {
-                advancingLyric = input;
+                advancingField = input;
             } else {
                 textDialog = null;
                 target.dismiss();
@@ -1602,9 +1602,9 @@ public final class SketchActivity extends NativeActivity {
     }
 
     public void requestTextInput(String title, String current, boolean multiline, boolean secret,
-                                 boolean lyric, boolean hasNext) {
+                                 boolean advancing, boolean hasNext) {
         try {
-            showTextInput(dialogLabel(title), current, multiline, secret, lyric, hasNext, null);
+            showTextInput(dialogLabel(title), current, multiline, secret, advancing, hasNext, null);
         } catch (org.json.JSONException invalid) {
             finishTextInput(false, "");
         }
@@ -1636,7 +1636,7 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private void showTextInput(java.util.function.Supplier<String> label, String current,
-                               boolean multiline, boolean secret, boolean lyric, boolean hasNext,
+                               boolean multiline, boolean secret, boolean advancing, boolean hasNext,
                                java.util.function.Supplier<String> midiHint) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
@@ -1644,17 +1644,17 @@ public final class SketchActivity extends NativeActivity {
                 return;
             }
             String title = label.get();
-            if (advancingLyric != null && textDialog != null) {
-                if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
+            if (advancingField != null && textDialog != null) {
+                if (advancing && title.indexOf('\n') < 0 && textDialog.isShowing()) {
                     textDialog.setTitle(title);
-                    advancingLyric.setHint(title);
+                    advancingField.setHint(title);
                     textDialog.setMessage(null);
-                    refreshDialogLanguage = dialogRefresh(textDialog, advancingLyric, label, null);
-                    bindLyric(textDialog, advancingLyric, current, hasNext);
+                    refreshDialogLanguage = dialogRefresh(textDialog, advancingField, label, null);
+                    bindAdvancingField(textDialog, advancingField, current, hasNext);
                     return;
                 }
                 AlertDialog previous = textDialog;
-                advancingLyric = null;
+                advancingField = null;
                 textDialog = null;
                 previous.dismiss();
             }
@@ -1675,7 +1675,7 @@ public final class SketchActivity extends NativeActivity {
                     | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
                 input.setSelectAllOnFocus(true);
             }
-            if (lyric) {
+            if (advancing) {
                 input.setSingleLine(true);
                 input.setSelectAllOnFocus(true);
             }
@@ -1707,8 +1707,8 @@ public final class SketchActivity extends NativeActivity {
                 if (textDialog == null || textDialog == dialog) refreshDialogLanguage = null;
                 if (textDialog == dialog) {
                     textDialog = null;
-                    boolean pending = advancingLyric == null;
-                    advancingLyric = null;
+                    boolean pending = advancingField == null;
+                    advancingField = null;
                     if (pending) finishTextInput(false, "");
                 }
             });
@@ -1718,7 +1718,7 @@ public final class SketchActivity extends NativeActivity {
             }
             textDialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             textDialog.show();
-            if (lyric) bindLyric(textDialog, input, current, hasNext);
+            if (advancing) bindAdvancingField(textDialog, input, current, hasNext);
             if (midiHint != null) {
                 AlertDialog target = textDialog;
                 android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);

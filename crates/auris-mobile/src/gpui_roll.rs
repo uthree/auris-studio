@@ -1438,7 +1438,7 @@ impl Render for PianoRoll {
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.event_list.open && width < px(900.) {
+        if self.panel == Panel::Roll && self.event_list_visible() && width < px(900.) {
             return panel
                 .child(self.render_event_list(width, true, cx))
                 .children(self.message.clone().map(panel_message));
@@ -1449,7 +1449,7 @@ impl Render for PianoRoll {
         let compact = compact
             || (self.panel == Panel::Roll
                 && self.grid.source_curves_visible()
-                && !self.event_list.open
+                && !self.event_list_visible()
                 && window.viewport_size().height - top - bottom < px(600.));
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.grid.source_curves_visible() && compact {
@@ -1551,7 +1551,7 @@ impl Render for PianoRoll {
             .children(split_available.then(|| {
                 let active = self.split_arrangement;
                 #[cfg(target_os = "android")]
-                let active = active && (self.panel != Panel::Roll || !self.event_list.open);
+                let active = active && (self.panel != Panel::Roll || !self.event_list_visible());
                 button(
                     "roll-arrangement-split",
                     auris_i18n::Key::MobileSplitArrangement.get(ui_language()),
@@ -1567,7 +1567,7 @@ impl Render for PianoRoll {
                     #[cfg(target_os = "android")]
                     {
                         if view.panel == Panel::Roll {
-                            view.event_list.open = false;
+                            view.set_event_list(false);
                         }
                         if active {
                             view.spectrograms.cancel_render();
@@ -1692,7 +1692,7 @@ impl Render for PianoRoll {
             return panel.child(self.render_automation_choices(cx));
         }
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.event_list.open {
+        if self.panel == Panel::Roll && self.event_list_visible() {
             let table = self
                 .render_event_list(px(370.), false, cx)
                 .flex_none()

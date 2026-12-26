@@ -22,25 +22,29 @@ const ROW_HEIGHT: Pixels = px(32.);
 
 #[derive(Default)]
 pub(super) struct EventList {
-    pub(super) open: bool,
+    // A direct jump to a note must reveal the grid without changing the saved layout.
+    pub(super) suspended: bool,
     clip: Option<ClipId>,
     point: Option<EventRef>,
     scroll: UniformListScrollHandle,
-    followed: Option<usize>,
+    pub(super) followed: Option<usize>,
 }
 
 impl PianoRoll {
+    pub(super) fn event_list_visible(&self) -> bool {
+        self.grid.shows_event_list() && !self.event_list.suspended
+    }
+
     pub(super) fn event_list_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         button("roll-event-list", Key::CmdShowEventList.get(ui_language()))
-            .bg(rgb(if self.event_list.open {
+            .bg(rgb(if self.event_list_visible() {
                 palette().selected
             } else {
                 palette().raised
             }))
             .on_click(cx.listener(|view, _, _, cx| {
-                view.event_list.open = !view.event_list.open;
-                view.event_list.followed = None;
-                if view.event_list.open {
+                view.set_event_list(!view.event_list_visible());
+                if view.event_list_visible() {
                     if view.split_arrangement {
                         view.spectrograms.cancel_render();
                     }
@@ -79,7 +83,7 @@ impl PianoRoll {
         self.prepare_event_list(false);
         let close = button("close-event-list", super::Panel::Roll.label()).on_click(cx.listener(
             |view, _, _, cx| {
-                view.event_list.open = false;
+                view.set_event_list(false);
                 cx.notify();
             },
         ));
@@ -278,6 +282,16 @@ impl PianoRoll {
         if (!was_selected && column == EventColumn::Event) || !column.applies_to(event.event) {
             return;
         }
+        self.edit_event_cell(id, event, column, cx);
+    }
+
+    fn edit_event_cell(
+        &mut self,
+        id: ClipId,
+        event: ClipEvent,
+        column: EventColumn,
+        cx: &mut Context<Self>,
+    ) {
         let Ok(editor) = &self.editor else {
             return;
         };
@@ -288,6 +302,7 @@ impl PianoRoll {
             return;
         };
         let revision = editor.session().revision();
+        let document = editor.document().to_owned();
         let initial = cell_text(
             &events,
             row,
@@ -296,16 +311,27 @@ impl PianoRoll {
             editor.signatures(),
         );
         let hint = column.hint(event.event);
-        self.request_text(
-            crate::gpui_text_input::DialogTitle::new(|lang| {
-                format!("{} · {}", column.label().get(lang), hint.get(lang))
-            }),
-            &initial,
+        let has_next = column.next_row(&events, event.event).is_some();
+        let count = events.len();
+        let title = crate::gpui_text_input::DialogTitle::new(|lang| {
+            format!(
+                "{}/{} · {} · {}",
+                row + 1,
+                count,
+                column.label().get(lang),
+                hint.get(lang)
+            )
+        });
+        self.await_text(
+            crate::gpui_text_input::request_advancing_field(title, &initial, has_next),
             move |view, text, cx| {
+                let _advance = crate::gpui_text_input::FieldAdvance;
                 let mut saved_event = None;
                 view.edit(
                     |editor| {
-                        if editor.roll_clip() != Some(id) || editor.session().revision() != revision
+                        if editor.document() != document
+                            || editor.roll_clip() != Some(id)
+                            || editor.session().revision() != revision
                         {
                             return Err(Key::MobileEventChanged.get(ui_language()).into());
                         }
@@ -319,17 +345,24 @@ impl PianoRoll {
                         )
                         .ok_or_else(|| hint.get(ui_language()))?;
                         let key = editor.edit_roll_event(id, event.event, edit)?;
-                        saved_event = editor
-                            .session()
-                            .clip_events(id)?
-                            .into_iter()
-                            .find(|item| item.event == key);
+                        let rows = editor.session().clip_events(id)?;
+                        let next = column.next_row(&rows, key);
+                        saved_event = next
+                            .or_else(|| rows.iter().position(|item| item.event == key))
+                            .map(|index| (index, rows[index], next.is_some()));
                         Ok(())
                     },
                     cx,
                 );
-                if let Some(updated) = saved_event {
+                if let Some((index, updated, advance)) = saved_event {
                     view.focus_event_row(id, updated);
+                    view.event_list
+                        .scroll
+                        .scroll_to_item_strict(index, ScrollStrategy::Center);
+                    if advance && view.event_list_visible() {
+                        view.edit_event_cell(id, updated, column, cx);
+                    }
+                    cx.notify();
                 }
             },
             cx,

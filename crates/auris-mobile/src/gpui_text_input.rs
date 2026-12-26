@@ -58,7 +58,7 @@ enum Entry {
     Text,
     MidiNote,
     Secret,
-    Lyric { has_next: bool },
+    Advancing { has_next: bool },
 }
 
 /// A prompt translated against the same selection for every supported locale.
@@ -254,9 +254,9 @@ pub(super) fn focus_composer(
 
 // A follow-up dialog takes PENDING synchronously before the edit callback
 // returns. Only release the held native window when the walk actually stops.
-pub(super) struct LyricAdvance;
+pub(super) struct FieldAdvance;
 
-impl Drop for LyricAdvance {
+impl Drop for FieldAdvance {
     fn drop(&mut self) {
         if PENDING
             .lock()
@@ -267,23 +267,23 @@ impl Drop for LyricAdvance {
         }
         if mobile_jni::with_env(|env| {
             let activity = mobile_jni::activity(env)?;
-            env.call_method(&activity, jni_str!("endLyricAdvance"), jni_sig!("()V"), &[])
+            env.call_method(&activity, jni_str!("endFieldAdvance"), jni_sig!("()V"), &[])
                 .map_err(|error| error.to_string())?;
             Ok(())
         })
         .is_err()
         {
-            log::warn!("Could not close the Android lyric editor");
+            log::warn!("Could not close the Android field editor");
         }
     }
 }
 
-pub(super) fn request_lyric(
+pub(super) fn request_advancing_field(
     title: DialogTitle,
     value: &str,
     has_next: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(&title.0, value, false, Entry::Lyric { has_next }, None)
+    request(&title.0, value, false, Entry::Advancing { has_next }, None)
 }
 
 fn request(
@@ -354,8 +354,8 @@ fn request(
                     JValue::Object(&value),
                     JValue::Bool(multiline),
                     JValue::Bool(matches!(entry, Entry::Secret)),
-                    JValue::Bool(matches!(entry, Entry::Lyric { .. })),
-                    JValue::Bool(matches!(entry, Entry::Lyric { has_next: true })),
+                    JValue::Bool(matches!(entry, Entry::Advancing { .. })),
+                    JValue::Bool(matches!(entry, Entry::Advancing { has_next: true })),
                 ],
             )?;
             Ok(())

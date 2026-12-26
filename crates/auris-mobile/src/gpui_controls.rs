@@ -1851,7 +1851,7 @@ fn drum_controls(
                             button(("lane-roll", key), Key::MenuEditInPianoRoll.get(lang))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.show_panel(Panel::Roll, cx);
-                                    view.event_list.open = false;
+                                    view.event_list.suspended = true;
                                     if let Ok(editor) = &mut view.editor {
                                         editor.drum_mode = crate::editor::DrumRowsMode::Map;
                                     }

@@ -175,7 +175,7 @@ impl PianoRoll {
         }
         Some(match self.panel {
             Panel::Roll if self.curve_lane.menu => Action::CurveMenu,
-            Panel::Roll if self.event_list.open => Action::Events,
+            Panel::Roll if self.event_list_visible() => Action::Events,
             Panel::Roll if self.grid.source_curves_visible() => Action::Curve,
             Panel::Roll => return None,
             Panel::Agent if self.agent_preview_open() => Action::Preview,
@@ -258,7 +258,7 @@ impl PianoRoll {
             Action::Agent(target) => self.agent.dismiss_target(target),
             Action::Workshop => self.back_from_workshop(),
             Action::CurveMenu => self.curve_lane.menu = false,
-            Action::Events => self.event_list.open = false,
+            Action::Events => self.set_event_list(false),
             Action::Curve => self.close_curve_lanes(),
             Action::TrackInput => self.arrangement.input_picker = None,
             Action::Tuning => self.arrangement.tuning_open = false,

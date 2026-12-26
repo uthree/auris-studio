@@ -74,6 +74,12 @@ impl EventColumn {
         }
     }
 
+    /// Continue down this column in the order after an edit, skipping inapplicable cells.
+    pub(super) fn next_row(self, events: &[ClipEvent], landed: EventRef) -> Option<usize> {
+        let at = events.iter().position(|row| row.event == landed)?;
+        (at + 1..events.len()).find(|&i| self.applies_to(events[i].event))
+    }
+
     /// The line under the sheet's field saying what it takes.
     pub fn hint(self, event: EventRef) -> Key {
         match self {
