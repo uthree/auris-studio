@@ -315,6 +315,11 @@ pub(super) struct Range {
 }
 
 impl Range {
+    // Keep song labels inside the shortest ruler (24 px), even with large system text.
+    fn song_font(self) -> Pixels {
+        (self.title_font + px(1.)).min(px(16.))
+    }
+
     // The canvas and the gesture hit test must agree on the top of the waveform.
     fn title_height(self) -> Pixels {
         self.title_font + px(6.)
@@ -635,7 +640,9 @@ impl PianoRoll {
                                 },
                             ))
                             .px(px(4.))
-                            .when(compact, |b| b.text_size(px(12.)))
+                            .when(compact, |b| {
+                                b.text_size(range.song_font()).line_height(px(20.))
+                            })
                             .pt(px(if compact { 4. } else { 9. }))
                             .truncate()
                             .child(span.text)
@@ -748,7 +755,8 @@ impl PianoRoll {
                         .w(key_width)
                         .flex_shrink_0()
                         .pt(px(4.))
-                        .text_size(px(12.))
+                        .text_size(range.song_font())
+                        .line_height(px(20.))
                         .truncate()
                         .child(Key::CmdShowLyricsLane.get(lang)),
                 )
@@ -2075,6 +2083,7 @@ impl PianoRoll {
                                 editor,
                                 (range.start, range.end),
                                 key_width,
+                                range.song_font(),
                                 state.listen_chords,
                                 !harmony.keys.is_constant(),
                                 cx,
@@ -2347,6 +2356,7 @@ impl PianoRoll {
                             editor,
                             (range.start, range.end),
                             key_width,
+                            range.song_font(),
                             state.listen_chords,
                             true,
                             cx,
@@ -2389,8 +2399,10 @@ impl PianoRoll {
                 div()
                     .w(label_width)
                     .flex_shrink_0()
-                    .text_size(px(12.))
-                    .pt(px(3.))
+                    .text_size(range.song_font())
+                    .line_height(px(20.))
+                    .pt(px(2.))
+                    .truncate()
                     .child(Key::MenuPunchTitle.get(ui_language())),
             )
             .child(pointer_input(
@@ -2526,7 +2538,10 @@ impl PianoRoll {
                 .absolute()
                 .top(range.title_height() + CLIP_INSET)
                 .px(px(5.0))
-                .text_size(px(10.0))
+                .text_size(range.title_font)
+                .line_height(range.title_height())
+                .w_full()
+                .truncate()
                 .child(label)
         }));
         lane
@@ -2767,7 +2782,9 @@ fn clip_element(
                         .absolute()
                         .top(range.title_height())
                         .px(px(4.))
-                        .text_size(px(9.))
+                        .text_size(range.title_font)
+                        .line_height(range.title_height())
+                        .w_full()
                         .truncate()
                         .child(auris_i18n::Key::SpectrogramLoading.get(ui_language()))
                 });
@@ -2866,6 +2883,8 @@ mod grid_tests {
                 title_font: clip_title_font(px(rem)),
             };
             assert_eq!(range.title_font, px(font));
+            assert_eq!(range.song_font(), px((font + 1.).min(16.)));
+            assert!(range.song_font() + px(4.) <= px(20.));
             assert!(range.title_height() + CLIP_INSET * 2. + FADE_HANDLE_BAND < LANE_HEIGHT);
         }
     }

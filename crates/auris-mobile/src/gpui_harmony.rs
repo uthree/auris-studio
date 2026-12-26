@@ -267,6 +267,7 @@ pub(super) fn harmony_lanes(
     editor: &Editor,
     (from, to): (Ticks, Ticks),
     key_width: Pixels,
+    font: Pixels,
     listen: bool,
     show_keys: bool,
     cx: &Context<PianoRoll>,
@@ -363,11 +364,13 @@ pub(super) fn harmony_lanes(
         div()
             .w(key_width)
             .flex_shrink_0()
-            .text_size(px(12.))
-            .pt(px(4.))
+            .truncate()
+            .pt(px(2.))
             .child(text)
     };
     div()
+        .text_size(font)
+        .line_height(px(20.))
         .flex()
         .flex_col()
         .flex_shrink_0()
@@ -418,7 +421,6 @@ fn lane_block(from: f32, to: f32, name: String, color: u32) -> Div {
         .bg(rgb(color))
         .flex()
         .items_center()
-        .text_size(px(12.))
         .child(div().min_w_0().truncate().px(px(5.)).child(name))
 }
 
