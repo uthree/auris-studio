@@ -181,10 +181,10 @@ impl PianoRoll {
     }
 
     fn measure_mapped_ranges(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.finder() else { return };
-        if f.measuring.is_some() {
+        if self.singer.range_worker.is_some() {
             return;
         }
+        let Some(f) = self.finder() else { return };
         let Some(map) = f.map.clone() else { return };
         f.stop();
         let Ok(editor) = &mut self.editor else { return };
@@ -199,6 +199,7 @@ impl PianoRoll {
         let Some(f) = self.finder() else { return };
         f.measuring = Some(control.clone());
         f.report = None;
+        self.singer.range_worker = Some(control.clone());
         self.watch_voice_scan(control.clone(), cx);
         cx.spawn(async move |this, cx| {
             let worker = control.clone();
@@ -207,14 +208,23 @@ impl PianoRoll {
                 .spawn(async move { job.run(&worker) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if !view.finder().is_some_and(|f| f.owns(&control)) {
+                // The session owns the measurements. Only the original picker owns the report.
+                if !view
+                    .singer
+                    .range_worker
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &control))
+                {
                     return;
                 }
+                view.singer.range_worker = None;
                 let Ok(editor) = &mut view.editor else { return };
                 let report = editor.singer_session().finish_voice_range_scan(result);
-                if let Some(f) = view.finder() {
+                if let Some(f) = view.finder().filter(|f| f.owns(&control)) {
                     f.measuring = None;
                     f.report = Some(report);
+                } else if let Some(error) = report.unsaved {
+                    log::warn!("Could not save partial voice ranges: {error}");
                 }
                 cx.notify();
             });
@@ -672,7 +682,7 @@ impl PianoRoll {
                             manual: f.manual,
                             track: session.project().track(track).map(|tr| tr.name.as_str()),
                             track_span,
-                            scan: f.measuring.as_deref(),
+                            scan: self.singer.range_worker.as_deref(),
                             report: f.report.as_ref(),
                             fits: fits.as_deref(),
                         },

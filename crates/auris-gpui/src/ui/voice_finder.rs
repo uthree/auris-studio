@@ -538,9 +538,13 @@ pub(crate) fn render_range(
                     .child(controls.button(
                         button(
                             "voice-range-cancel",
-                            t(Key::Cancel),
+                            t(if control.is_cancelled() {
+                                Key::SingerCancelling
+                            } else {
+                                Key::Cancel
+                            }),
                             VoiceFinderButtonKind::Ghost,
-                            true,
+                            !control.is_cancelled(),
                             None,
                         ),
                         VoiceFinderAction::CancelRangeScan,
@@ -571,6 +575,9 @@ pub(crate) fn render_range(
         }
     }
     if let Some(report) = range.report {
+        if report.cancelled {
+            column = column.child(muted(t(Key::AnalysisCancelled).to_owned()));
+        }
         if let Some(error) = &report.unsaved {
             column = column.child(controls.text(format!("! {error}"), VoiceFinderText::Danger));
         }
