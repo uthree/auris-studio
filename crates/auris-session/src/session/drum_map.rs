@@ -1013,8 +1013,27 @@ mod tests {
             .without_plugins()
             .run(&control)
             .unwrap();
-        let kit = &map.points()[0].sound;
+        let instrument = |s: &Session| {
+            s.project()
+                .track(drums)
+                .unwrap()
+                .kind
+                .as_instrument()
+                .unwrap()
+                .instrument_id
+                .clone()
+        };
+        let original = instrument(&session);
+        let kit = map.points().iter().map(|p|&p.sound).find(|sound|
+            matches!(&sound.source,TimbreSource::Builtin(id) if id != &original && auris_synth::authored_drum_map(id).is_some())
+        ).expect("another built-in kit with authored lanes");
         assert!(session.use_drum_kit_sound(melodic, kit).is_err());
         session.use_drum_kit_sound(drums, kit).unwrap();
+        let applied = instrument(&session);
+        assert_ne!(applied, original);
+        session.undo().unwrap();
+        assert_eq!(instrument(&session), original);
+        session.redo().unwrap();
+        assert_eq!(instrument(&session), applied);
     }
 }
