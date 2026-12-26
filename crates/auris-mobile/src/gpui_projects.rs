@@ -50,9 +50,7 @@ impl PianoRoll {
             editor.end_version_audition();
         }
         self.watch_signal_flow(false);
-        if self.panel == Panel::TimbreMap {
-            self.close_timbre_finder();
-        }
+        self.close_active_finder();
         let recording = self.is_recording();
         self.project_browser = ProjectBrowser {
             open: true,

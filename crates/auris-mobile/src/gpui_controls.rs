@@ -318,6 +318,15 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(super) fn close_active_finder(&mut self) {
+        match self.panel {
+            Panel::Sound => self.close_voice_finder(),
+            Panel::TimbreMap => self.close_timbre_finder(),
+            _ => {}
+        }
+    }
+
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.arrangement.progression_at = None;
         self.arrangement.tuning_open = false;
@@ -364,12 +373,7 @@ impl PianoRoll {
                 if self.panel == Panel::TrackColor {
                     self.timbre_colours.cancel();
                 }
-                if self.panel == Panel::Sound {
-                    self.close_voice_finder();
-                }
-                if self.panel == Panel::TimbreMap {
-                    self.close_timbre_finder();
-                }
+                self.close_active_finder();
                 self.curve_lane.cancel_drag();
                 self.arrangement.cancel_structure_interaction();
             }
