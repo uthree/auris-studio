@@ -5585,3 +5585,155 @@ fn brass_mutes_high_oversampling_rubbed_singing_bowl_and_restrike_damping_work()
         "pedalled same-key restrikes should absorb prior swing rather than piling up unboundedly: ratio={energy_ratio:.2}"
     );
 }
+
+/// Milliseconds until one period of the note is half as loud as the note is once settled.
+fn speaks_in(audio: &[f32], pitch: u8) -> f32 {
+    let settled = rms(&audio[43_200..57_600]);
+    let period = (48_000.0 / hz(pitch)).round() as usize;
+    audio
+        .windows(period)
+        .step_by(48)
+        .position(|window| rms(window) > 0.5 * settled)
+        .map_or(f32::INFINITY, |step| step as f32)
+}
+
+#[test]
+fn a_bassoon_speaks_at_once_down_to_its_bottom_notes() {
+    // The Iowa bassoon is at half its level 12 to 35 ms after it starts. Rung with nothing but
+    // its fundamental the model took 200 ms at the median here and 450 at the bottom.
+    let mut taken = Vec::new();
+    for pitch in [34, 38, 43, 48, 55, 62] {
+        for velocity in [0.35, 0.65, 1.0] {
+            let mut bassoon = woodwind(Model::Clarinet, 3.0);
+            let audio = bassoon.render(57_600, &[on(pitch, velocity)]);
+            taken.push(speaks_in(&audio, pitch));
+            // Rung, not struck: it never passes the level it settles at by much.
+            let settled = rms(&audio[43_200..57_600]);
+            let loudest = audio[..28_800].chunks(1_440).map(rms).fold(0.0, f32::max);
+            assert!(
+                loudest < 1.25 * settled,
+                "{pitch} at {velocity}: {loudest} over {settled}"
+            );
+        }
+    }
+    taken.sort_by(f32::total_cmp);
+    let (median, slowest) = (taken[taken.len() / 2], taken[taken.len() - 1]);
+    assert!(median < 150.0, "median {median} ms: {taken:?}");
+    assert!(slowest < 420.0, "slowest {slowest} ms: {taken:?}");
+}
+
+#[test]
+fn a_soft_high_reed_holds_its_level() {
+    // The breath's roughness around the note used to play the reed: these notes came and went
+    // by 5 to 20 dB. A level is read over four periods, so the wave itself is not in it.
+    for (model, instrument, pitch) in [
+        (Model::Bagpipe, 2.0, 78),
+        (Model::Bagpipe, 2.0, 84),
+        (Model::Saxophone, 2.0, 85),
+        (Model::Saxophone, 2.0, 87),
+        (Model::Saxophone, 0.0, 80),
+        (Model::Saxophone, 1.0, 75),
+        (Model::Saxophone, 3.0, 68),
+    ] {
+        let mut player = woodwind(model, instrument);
+        if model == Model::Bagpipe {
+            player.set_param("drone", 0.0);
+        }
+        let audio = player.render(96_000, &[on(pitch, 0.2)]);
+        let window = (4.0 * 48_000.0 / hz(pitch)).round() as usize;
+        let levels: Vec<f32> = audio[38_400..].chunks_exact(window).map(rms).collect();
+        let swing = 20.0
+            * (levels.iter().copied().fold(0.0, f32::max)
+                / levels.iter().copied().fold(f32::INFINITY, f32::min))
+            .log10();
+        assert!(swing < 5.0, "{model:?} {instrument} at {pitch}: {swing} dB");
+    }
+}
+
+/// The spectral centroid of `samples` up to 16 kHz, read every 20 Hz.
+fn centroid(samples: &[f32]) -> f64 {
+    let (moment, total) = (2..800).map(|step| f64::from(step) * 20.0).fold(
+        (0.0, 0.0),
+        |(moment, total), frequency| {
+            let level = windowed(samples, 48_000.0, frequency);
+            (moment + frequency * level, total + level)
+        },
+    );
+    moment / total.max(1.0e-12)
+}
+
+#[test]
+fn a_handbells_rim_leads_through_the_middle_of_the_set() {
+    // The recorded E6 to F#6 strike the mode an octave and a sixth up, 5 to 12 dB over the
+    // fundamental, and it falls at 50 dB/s and more against the fundamental's 10 to 16. The
+    // fundamental leads from A6.
+    let strike = |pitch: u8| {
+        let mut bell = whole(Model::Bell);
+        bell.set_param("bell", 2.0);
+        bell.set_param("decay", 4.0);
+        bell.set_param("warble", 0.0);
+        bell.render(48_000, &[on(pitch, 0.8)])
+    };
+    let mode = |audio: &[f32], pitch: u8, from: usize, ratios: [f64; 2]| {
+        (0..=40)
+            .map(|step| ratios[0] + (ratios[1] - ratios[0]) * f64::from(step) / 40.0)
+            .map(|ratio| windowed(&audio[from..from + 9_600], 48_000.0, hz(pitch) * ratio))
+            .fold(0.0, f64::max)
+    };
+    let lead = |pitch: u8| {
+        let audio = strike(pitch);
+        20.0 * (mode(&audio, pitch, 0, [3.2, 3.6]) / mode(&audio, pitch, 0, [0.99, 1.01])).log10()
+    };
+    for (pitch, range) in [(86, 6.0..20.0), (88, 5.0..15.0), (89, 5.0..18.0)] {
+        let lead = lead(pitch);
+        assert!(range.contains(&lead), "{pitch}: the rim leads by {lead} dB");
+    }
+    let last = strike(93);
+    assert!(mode(&last, 93, 0, [0.99, 1.01]) > mode(&last, 93, 0, [3.2, 4.0]));
+    let audio = strike(89);
+    let fall = |ratios| {
+        20.0 * (mode(&audio, 89, 0, ratios) / mode(&audio, 89, 19_200, ratios)).log10() / 0.4
+    };
+    let (rim, fundamental) = (fall([3.2, 3.6]), fall([0.99, 1.01]));
+    assert!((40.0..80.0).contains(&rim), "the rim falls {rim} dB/s");
+    assert!(rim > 1.5 * fundamental, "the fundamental {fundamental}");
+}
+
+#[test]
+fn a_low_glockenspiel_bar_is_brilliant_struck_hard_and_plain_struck_softly() {
+    // The Iowa bells in the octave from C5: at the strike the modes near seven and eleven times
+    // the note stand level with it or over it at ff, and at pp both are far under it. The mode
+    // at 2.76 times, struck on its node, is 36 dB down and more throughout. Read over 150 ms,
+    // in which the upper two have half died away.
+    for pitch in [72, 74, 76] {
+        let strike = |velocity: f32| {
+            let mut bars = whole(Model::Mallet);
+            bars.set_param("bar", 3.0);
+            bars.set_param("hardness", 0.8);
+            let audio = bars.render(14_400, &[on(pitch, velocity)]);
+            let over = |low: f64, high: f64| {
+                let peak = |from: f64, to: f64| {
+                    (0..=180)
+                        .map(|step| from + (to - from) * f64::from(step) / 180.0)
+                        .map(|ratio| windowed(&audio[..7_200], 48_000.0, hz(pitch) * ratio))
+                        .fold(0.0, f64::max)
+                };
+                20.0 * (peak(low, high) / peak(0.99, 1.01)).log10()
+            };
+            (
+                over(2.7, 2.8),
+                over(6.4, 7.4),
+                over(9.8, 11.6),
+                centroid(&audio[..7_200]),
+            )
+        };
+        let (node, second, third, bright) = strike(1.0);
+        let (_, soft_second, soft_third, plain) = strike(0.35);
+        assert!(node < -28.0, "{pitch}: 2.76x at {node} dB");
+        assert!(second > -4.0, "{pitch}: 7x at {second} dB");
+        assert!(third > -6.0, "{pitch}: 11x at {third} dB");
+        assert!(soft_second < second - 8.0, "{pitch}: 7x soft {soft_second}");
+        assert!(soft_third < third - 18.0, "{pitch}: 11x soft {soft_third}");
+        assert!(bright > 1.6 * plain, "{pitch}: {bright} Hz against {plain}");
+    }
+}

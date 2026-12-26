@@ -677,7 +677,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                     ),
                     (
                         "Glockenspiel",
-                        &[("bar", 3.0), ("hardness", 0.8), ("level", -11.5)],
+                        &[("bar", 3.0), ("hardness", 0.8), ("level", -12.8)],
                     ),
                     (
                         "Celesta",
