@@ -91,6 +91,16 @@ fn windowed(samples: &[f32], rate: f64, hz: f64) -> f64 {
     goertzel(&shaped, rate, hz)
 }
 
+/// Where a stiff string's `n`th partial stands, in hertz.
+fn partial_hz(samples: &[f32], fundamental: f64, n: f64) -> f64 {
+    (-3..=14)
+        .map(|step| fundamental * n * (1.0 + f64::from(step) * 0.002))
+        .map(|hz| (windowed(samples, 48_000.0, hz), hz))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1
+}
+
 /// A note in each model's range whose own frequency is one of its partials.
 fn home(model: Model) -> u8 {
     match model {
@@ -660,6 +670,33 @@ fn a_piano_note_falls_fast_and_then_slow_and_longest_in_the_bass() {
 }
 
 #[test]
+fn the_middle_of_a_piano_rings_on_after_its_first_second() {
+    // Around one second and three, in tenths of a second averaged by power so that a beat's
+    // own silence is not taken for the end of the note.
+    let power = |audio: &[f32], hz: f64, from: usize| {
+        (0..11)
+            .map(|step| from + step * 2_400)
+            .map(|start| windowed(&audio[start..start + 4_800], 48_000.0, hz).powi(2))
+            .sum::<f64>()
+    };
+    let mut piano = whole(Model::Piano);
+    let mut falls = Vec::new();
+    for key in [60, 64, 67] {
+        piano.instrument.reset();
+        let audio = piano.render(160_000, &[on(key, 0.65)]);
+        for n in 1..=10 {
+            let hz = partial_hz(&audio[4_800..24_000], hz(key), f64::from(n));
+            falls.push(10.0 * (power(&audio, hz, 33_600) / power(&audio, hz, 129_600)).log10());
+        }
+    }
+    // With the strings moving in one plane alone the partials of C4, E4 and G4 lost 21 dB in
+    // those two seconds.
+    falls.sort_by(f64::total_cmp);
+    let median = (falls[14] + falls[15]) / 2.0;
+    assert!(median < 19.0, "C4, E4 and G4 lost {median:.1} dB");
+}
+
+#[test]
 fn a_harder_blow_is_brighter_as_well_as_louder() {
     let mut piano = rig(Model::Piano, 48_000.0);
     let mut take = |velocity| {
@@ -729,6 +766,18 @@ fn dampers_stop_a_released_key_and_the_top_of_the_piano_has_none() {
         fall(&free)
     );
     assert_eq!(piano.instrument.active_voices(), 1);
+}
+
+#[test]
+fn a_control_moved_under_a_fallen_damper_leaves_it_on_the_strings() {
+    let mut piano = rig(Model::Piano, 48_000.0);
+    piano.set_param("sympathetic", 0.0);
+    let struck = piano.render(7_200, &[on(60, 0.65), off(4_800, 60)]);
+    // Turning the decay lays out the strings of a sounding note afresh.
+    piano.set_param("decay", 9.0);
+    let after = piano.render(14_400, &[]);
+    let fell = level_db(&struck[..4_800]) - level_db(&after[9_600..]);
+    assert!(fell > 50.0, "middle C fell only {fell:.1} dB");
 }
 
 #[test]
@@ -899,6 +948,39 @@ fn a_honky_tonk_beats_and_a_tuned_piano_does_not() {
     let (tuned, loose) = (wobble(0.26), wobble(9.0));
     assert!(tuned < 1.5, "a tuned unison ripples by {tuned} dB");
     assert!(loose > 4.0, "nine cents apart ripples only {loose} dB");
+}
+
+#[test]
+fn the_partials_of_c5_do_not_fall_silent_one_after_another() {
+    // Strings a fixed share of their pitch apart beat sooner at each partial than at the one
+    // below it. The second partial of this note fell silent at 0.46 seconds, the third at
+    // 0.34, the fourth at 0.25 and the fifth at 0.24: a curve sweeping down the spectrum.
+    const HOP: usize = 480;
+    const WINDOW: usize = 2_400;
+    let mut piano = whole(Model::Piano);
+    for velocity in [0.65, 0.95] {
+        piano.instrument.reset();
+        let audio = piano.render(60_000, &[on(72, velocity)]);
+        for n in 1..=5 {
+            let hz = partial_hz(&audio[4_800..24_000], hz(72), f64::from(n));
+            let levels: Vec<f64> = (0..=(audio.len() - WINDOW) / HOP)
+                .map(|step| windowed(&audio[step * HOP..step * HOP + WINDOW], 48_000.0, hz))
+                .map(|level| 20.0 * level.log10())
+                .collect();
+            let loudest = |levels: &[f64]| levels.iter().copied().fold(f64::MIN, f64::max);
+            // How far each moment of the first second lies under the loudest of the eighth of
+            // a second on either side of it.
+            for at in 12..=97 {
+                let sides = loudest(&levels[at - 12..at]).min(loudest(&levels[at + 1..=at + 12]));
+                let depth = sides - levels[at];
+                assert!(
+                    depth < 5.0,
+                    "partial {n} at velocity {velocity} dips {depth:.1} dB at {:.2} s",
+                    (at * HOP + WINDOW / 2) as f64 / 48_000.0
+                );
+            }
+        }
+    }
 }
 
 // --- Hammered dulcimer -------------------------------------------------------------------
@@ -2048,6 +2130,95 @@ fn open_guitar_strings_answer_a_note_that_shares_their_partials() {
         between < shared - 15.0,
         "B♭3 leaves {between} dB, against A3's {shared} dB"
     );
+}
+
+/// Power of `samples` from `from` to `to` hertz, read through a Blackman-Harris window. Its
+/// skirts are 92 dB down, so a band a note's partials stay out of reads as empty as it is.
+fn band_power(samples: &[f32], rate: f64, from: f64, to: f64) -> f64 {
+    let turn = std::f64::consts::TAU / samples.len() as f64;
+    let shaped: Vec<f32> = samples
+        .iter()
+        .enumerate()
+        .map(|(n, sample)| {
+            let at = turn * n as f64;
+            let window = 0.358_75 - 0.488_29 * at.cos() + 0.141_28 * (2.0 * at).cos()
+                - 0.011_68 * (3.0 * at).cos();
+            (f64::from(*sample) * window) as f32
+        })
+        .collect();
+    // Four readings to each bin of a transform as long as the stretch itself.
+    let step = rate / samples.len() as f64 / 4.0;
+    (0..((to - from) / step) as usize)
+        .map(|bin| goertzel(&shaped, rate, from + bin as f64 * step).powi(2))
+        .sum()
+}
+
+/// Where a note starts, found the way it is in a recording: the first 8 ms, looked for every
+/// 2 ms, to hold a fiftieth of the power the loudest 8 ms holds.
+fn onset(audio: &[f32], rate: f64) -> usize {
+    let hop = (0.002 * rate) as usize;
+    let power = |from: usize| -> f64 {
+        audio[from..from + 4 * hop]
+            .iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum()
+    };
+    let frames = || (0..audio.len() - 4 * hop).step_by(hop);
+    let loudest = frames().map(power).fold(0.0, f64::max);
+    frames()
+        .find(|from| power(*from) > 0.02 * loudest)
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_guitars_box_thumps_as_the_string_is_let_go_and_a_pickup_hears_no_thump() {
+    let pluck = |instrument: Physical| {
+        Rig::new(Box::new(instrument), 48_000.0, 256, 2)
+            .render(28_800, &[NoteEvent::note_on(4_800, 69, 0.65)])
+    };
+    // What lies under A4, from 70 Hz to 0.72 of its fundamental, over the note's first 80 ms
+    // and over the 80 ms that start 300 ms on: each against the note itself, from 0.85 of
+    // the fundamental to 8 kHz, over its first 80 ms.
+    let under = |audio: &[f32]| {
+        let start = onset(audio, 48_000.0);
+        let low =
+            |from: usize| band_power(&audio[from..from + 3_840], 48_000.0, 70.0, 0.72 * hz(69));
+        let note = band_power(
+            &audio[start..start + 3_840],
+            48_000.0,
+            0.85 * hz(69),
+            8_000.0,
+        );
+        let db = |power: f64| 10.0 * (power / note).max(1e-30).log10();
+        (db(low(start)), db(low(start + 14_400)))
+    };
+    // A string held aside pushes on the bridge, and the push is gone as the string is let
+    // go: the box answers at its air and its top plate, both far under this note. On the
+    // recorded guitar that band holds 11 dB less than the note at a middling pluck; with
+    // nothing but the string's partials to move the box, this one held 29 dB less.
+    let (first, later) = under(&pluck(Physical::new(Model::Guitar)));
+    assert!(
+        (-16.0..-8.0).contains(&first),
+        "the band under the note holds {first} dB against it"
+    );
+    assert!(
+        later < first - 15.0,
+        "{later} dB 300 ms on, from {first} dB"
+    );
+    // A magnetic pickup reads how fast the string moves over it, and a push that was only
+    // ever held is nothing to it.
+    let (first, _) = under(&pluck(Physical::new(Model::ElectricGuitar)));
+    assert!(first < -60.0, "a magnetic pickup hears {first} dB");
+    // A pickup under the saddle does read the push, and nothing that stands still: it hears
+    // the edge of the push leaving and is left holding none of it.
+    let mut saddle = Physical::new(Model::Guitar);
+    saddle.set_param_by_key("pickup", 1.0);
+    let audio = pluck(saddle);
+    let (first, _) = under(&audio);
+    assert!(first < -45.0, "a saddle pickup hears {first} dB");
+    let settled = &audio[9_600..14_400];
+    let held = windowed(settled, 48_000.0, 0.0) / windowed(settled, 48_000.0, hz(69));
+    assert!(held < 1.0e-4, "{held} of the note is left standing");
 }
 
 #[test]
