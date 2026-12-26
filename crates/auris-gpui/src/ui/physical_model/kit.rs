@@ -3,6 +3,7 @@
 //! Which keys play which pad, and what kind of body a pad publishes, is the kit's own account:
 //! [`kit_pads`]. This module only says where each pad is drawn and what it looks like. A pad is
 //! found by its place in that list, so the two are held together by a test rather than by hope.
+use super::super::paint;
 use super::instrument::{Drawing, Layout};
 use super::*;
 use auris_session::{KitPad, kit_pads};
@@ -106,6 +107,65 @@ const BOTANICAL: [Spot; 18] = [
     (734., 366., 56., Rim),
     (890., 366., 58., Rim),
 ];
+
+/// The most of the drawing's height a pad's name takes, at any size it is drawn.
+const LABEL_HEIGHT: f32 = 30.;
+/// The space left between two names, and between a name and the edge of the drawing.
+const LABEL_GAP: f32 = 6.;
+/// The smallest a name is drawn before it is cut short instead.
+const LABEL_MIN: Pixels = px(8.);
+
+/// The top of the name of the pad at `spot`: on a body with room for it, under one without.
+fn label_top(&(_, y, r, glyph): &Spot) -> f32 {
+    y + r * if matches!(glyph, Stick | Block | Shaker) {
+        0.5
+    } else {
+        0.3
+    }
+}
+
+/// How far either side of its pad's centre the name of pad `index` may reach: half way to any
+/// name on the same line, and not off the drawing.
+fn label_reach(spots: &[Spot], index: usize) -> f32 {
+    let spot = &spots[index];
+    let edge = spot.0.min(1000. - spot.0) - LABEL_GAP / 2.;
+    spots
+        .iter()
+        .enumerate()
+        .filter(|(other, place)| {
+            *other != index && (label_top(place) - label_top(spot)).abs() < LABEL_HEIGHT
+        })
+        .map(|(_, place)| ((place.0 - spot.0).abs() - LABEL_GAP) / 2.)
+        .fold(edge, f32::min)
+        .max(0.)
+}
+
+/// `name` as it is written in `room`: at `size` if it fits, smaller if that is enough, and
+/// otherwise cut short with an ellipsis.
+fn fit_label(
+    name: &str,
+    size: Pixels,
+    room: Pixels,
+    measure: impl Fn(&str, Pixels) -> Pixels,
+) -> (String, Pixels) {
+    let width = measure(name, size);
+    if width <= room {
+        return (name.to_owned(), size);
+    }
+    // A hair under the exact ratio, which rounding would put back over it.
+    let size = (size * (room / width * 0.99)).max(LABEL_MIN.min(size));
+    if measure(name, size) <= room {
+        return (name.to_owned(), size);
+    }
+    let mut kept = name.to_owned();
+    while kept.pop().is_some() {
+        let cut = format!("{}…", kept.trim_end());
+        if measure(&cut, size) <= room {
+            return (cut, size);
+        }
+    }
+    (String::new(), size)
+}
 
 impl KitStyle {
     /// The kit `id` names, or `None` for an instrument that is not a modelled kit.
@@ -347,15 +407,23 @@ impl Drawing<'_> {
             if let Some(voice) = voice {
                 self.motion(w, body.0, body.1, body.2, glyph == Board, voice, ink);
             }
+        }
+        // The names after every body, so that no pad is drawn over its neighbour's.
+        if self.s < px(0.43) {
+            return;
+        }
+        let spots = style.spots();
+        let size = (self.s * 20.).clamp(px(9.), px(14.));
+        for (index, (pad, spot)) in style.pads().iter().zip(spots).enumerate() {
             let name = pad_label(pad, self.p.language);
-            let below = matches!(glyph, Stick | Block | Shaker);
-            self.label(
-                w,
-                cx,
-                (x - r * 0.9, if below { y + r * 0.5 } else { y + r * 0.3 }),
-                name.to_owned(),
-                c.text,
-            );
+            let room = self.s * (2. * label_reach(spots, index));
+            let (name, size) = fit_label(name, size, room, |text, size| {
+                paint::measure_label(w, text.to_owned(), size)
+            });
+            let width = paint::measure_label(w, name.clone(), size);
+            let mut at = self.pt(spot.0, label_top(spot));
+            at.x -= width / 2.;
+            paint::label(w, cx, at, name, size, c.text);
         }
     }
 }
@@ -393,6 +461,62 @@ mod tests {
         }
         assert_eq!(KitStyle::of("auris.synth.electro_kit"), None);
         assert_eq!(KitStyle::of("auris.synth.noisedrum"), None);
+    }
+
+    #[test]
+    fn no_pads_name_reaches_another_or_the_edge_of_the_drawing() {
+        // Full-width letters are an em wide and the rest about six tenths of one.
+        let measure = |text: &str, size: Pixels| {
+            let ems: f32 = text
+                .chars()
+                .map(|c| if c.is_ascii() { 0.6 } else { 1. })
+                .sum();
+            size * ems
+        };
+        for scale in [0.43, 0.6, 1., 1.6] {
+            let full = px(20. * scale).clamp(px(9.), px(14.));
+            for style in KITS {
+                let spots = style.spots();
+                for language in [Language::English, Language::Japanese] {
+                    let mut drawn: Vec<(f32, f32, f32, f32)> = Vec::new();
+                    for (index, pad) in style.pads().iter().enumerate() {
+                        let name = pad_label(pad, language);
+                        let room = px(2. * label_reach(spots, index) * scale);
+                        let (text, size) = fit_label(name, full, room, measure);
+                        assert!(size >= LABEL_MIN && size <= full, "{name}: {size:?}");
+                        assert!(text.chars().count() > 3 || text == name, "{name}: {text}");
+                        let half = f32::from(measure(&text, size)) / scale / 2.;
+                        let (left, right) = (spots[index].0 - half, spots[index].0 + half);
+                        assert!(left >= 0. && right <= 1000., "{style:?}: {text} is cut off");
+                        let top = label_top(&spots[index]);
+                        let bottom = top + f32::from(size) * paint::LINE_HEIGHT / scale;
+                        assert!(bottom - top <= LABEL_HEIGHT);
+                        for &(a, b, c, d) in &drawn {
+                            assert!(
+                                right <= a || left >= b || bottom <= c || top >= d,
+                                "{style:?} at {scale}: {text} is written over a neighbour"
+                            );
+                        }
+                        drawn.push((left, right, top, bottom));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_shrinks_before_it_is_cut_short() {
+        let measure = |text: &str, size: Pixels| size * text.chars().count() as f32;
+        let fit = |name: &str, room: f32| fit_label(name, px(12.), px(room), measure);
+        assert_eq!(fit("カホン", 36.), ("カホン".to_owned(), px(12.)));
+        let (name, size) = fit("カホン", 30.);
+        assert_eq!(name, "カホン");
+        assert!(size < px(10.) && size > px(9.));
+        assert_eq!(
+            fit("ミュートトライアングル", 40.),
+            ("ミュート…".to_owned(), px(8.))
+        );
+        assert_eq!(fit("カホン", 4.).0, "");
     }
 
     #[test]

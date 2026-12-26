@@ -841,7 +841,7 @@ impl Drawing<'_> {
     fn pipes(&self, w: &mut Window, voice: Option<&MotionVoice>, n: u8, ink: Hsla, live: bool) {
         let c = &self.p.theme.atelier.colors;
         let bamboo = color(0xc9a86a);
-        let low = self.p.kind.low().saturating_add_signed(self.p.shift) - 12;
+        let low = self.p.kind.lowest_key(self.p.shift);
         let sounding = pipe_of(n, low);
         let top = 36.;
         for pipe in 0..PIPES {

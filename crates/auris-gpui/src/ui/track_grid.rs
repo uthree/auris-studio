@@ -537,8 +537,11 @@ impl AurisApp {
             )
             .child(
                 div()
+                    .debug_selector(move || format!("track-grid-status-{}", id.0))
+                    .min_w_0()
                     .text_xs()
                     .text_color(theme.text_muted)
+                    .truncate()
                     .child(self.t(if waiting {
                         Key::VisualizerWaiting
                     } else if model {
@@ -888,6 +891,21 @@ mod tests {
         app.read_with(cx, |app, _| assert!(!app.track_grid.open));
         toggle_grid_from_palette(cx);
         app.read_with(cx, |app, _| assert!(app.track_grid.open));
+    }
+
+    #[gpui::test]
+    fn a_tiles_status_stays_on_one_line_above_its_buttons(cx: &mut TestAppContext) {
+        let (app, cx, tracks) = grid_of(1, cx);
+        let status = format!("track-grid-status-{}", tracks[0].0).leak();
+        let line = cx.debug_bounds(status).unwrap().size.height;
+        assert!(line > px(0.));
+        // A tile narrower than what it says it is waiting for.
+        app.update(cx, |app, _| app.track_grid.set_scale(MIN_TILE_SCALE));
+        harness::resize(&app, cx, size(px(120.), px(900.)));
+        paint(&app, cx);
+        let narrow = cx.debug_bounds(status).unwrap();
+        assert!(narrow.size.width < px(100.), "{narrow:?}");
+        assert_eq!(narrow.size.height, line);
     }
 
     #[gpui::test]

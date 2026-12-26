@@ -166,6 +166,118 @@ pub(super) fn pan_hit(
     })
 }
 
+/// One of an agogo's two bells, seen from the side: a cone that opens downward to its lip.
+struct AgogoBell {
+    x: f32,
+    top: f32,
+    bottom: f32,
+    /// Half the width of its lip.
+    half: f32,
+}
+
+/// Half the width of an agogo bell where the rod holds it.
+const AGOGO_NECK: f32 = 12.;
+/// Half the height of the oval an agogo bell's lip is drawn as.
+const AGOGO_LIP: f32 = 9.;
+/// The large bell and the small one, which is drawn over it where they meet.
+const AGOGO: [AgogoBell; 2] = [
+    AgogoBell {
+        x: 464.,
+        top: 44.,
+        bottom: 240.,
+        half: 76.,
+    },
+    AgogoBell {
+        x: 576.,
+        top: 74.,
+        bottom: 226.,
+        half: 54.,
+    },
+];
+/// How far under the small bell the large one sounds when neither has been given a note.
+const AGOGO_APART: u8 = 5;
+
+impl AgogoBell {
+    fn flank(&self) -> [(f32, f32); 5] {
+        [
+            (self.x - AGOGO_NECK, self.top),
+            (self.x + AGOGO_NECK, self.top),
+            (self.x + self.half, self.bottom),
+            (self.x - self.half, self.bottom),
+            (self.x - AGOGO_NECK, self.top),
+        ]
+    }
+
+    /// How far from the middle of the bell to its edge a point of the drawing is.
+    fn at(&self, x: f32, y: f32) -> Option<f32> {
+        if y < self.top || y > self.bottom + AGOGO_LIP {
+            return None;
+        }
+        let half = if y <= self.bottom {
+            let down = (y - self.top) / (self.bottom - self.top);
+            AGOGO_NECK + (self.half - AGOGO_NECK) * down
+        } else {
+            let under = (y - self.bottom) / AGOGO_LIP;
+            self.half * (1. - under * under).max(0.).sqrt()
+        };
+        let out = (x - self.x).abs();
+        (out <= half).then(|| if half > 0. { out / half } else { 0. })
+    }
+}
+
+/// Whether an agogo plays `pitch` on its small bell. `middle` is the note its keyboard is
+/// centred on.
+fn agogo_high(pitch: u8, middle: u8) -> bool {
+    pitch >= middle
+}
+
+/// A woodblock from the front: its left, its top, its width and its height.
+const WOODBLOCK: [f32; 4] = [382., 81., 236., 120.];
+
+/// What of a drum is under a point of the drawing: which of its bodies, the note a stroke there
+/// plays and how far from the middle of the body it lands. A stroke plays the `selected` note,
+/// except on an agogo, where a note belongs to one of the two bells and the other bell has its
+/// own.
+pub(super) fn drum_hit(
+    drum: Drums,
+    x: f32,
+    y: f32,
+    selected: u8,
+    middle: u8,
+) -> Option<(usize, u8, f32)> {
+    match drum {
+        Drums::Agogo => {
+            // The small bell is drawn last, so it is the one on top.
+            let (lane, at) = AGOGO
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(lane, bell)| Some((lane, bell.at(x, y)?)))?;
+            let high = lane == 1;
+            let pitch = if agogo_high(selected, middle) == high {
+                selected
+            } else if high {
+                middle
+            } else {
+                middle.saturating_sub(AGOGO_APART)
+            };
+            Some((lane, pitch, at))
+        }
+        Drums::Woodblock => {
+            let [left, top, width, height] = WOODBLOCK;
+            if !(left..=left + width).contains(&x) || !(top..=top + height).contains(&y) {
+                return None;
+            }
+            let half = width / 2.;
+            Some((0, selected, (x - left - half).abs() / half))
+        }
+        Drums::Timpani | Drums::Taiko | Drums::Tom | Drums::Synth => {
+            let out = (x - CENTRE.0).hypot(y - CENTRE.1) / 128.;
+            (out <= 1.).then_some((0, selected, out))
+        }
+    }
+}
+
 impl Drawing<'_> {
     /// What mallet bars hang in or stand on: the tubes under them, the cords through them,
     /// the case they lie in or the comb they are cut from.
@@ -319,7 +431,7 @@ impl Drawing<'_> {
         let c = &self.p.theme.atelier.colors;
         let steel: Hsla = gpui::rgb(0xd3c8b8).into();
         let brass: Hsla = gpui::rgb(0xc3944c).into();
-        let base = self.p.kind.low().saturating_add_signed(self.p.shift) - 12;
+        let base = self.p.kind.lowest_key(self.p.shift);
         self.backdrop(w);
         let across = |from: f32, to: f32| {
             [
@@ -345,7 +457,7 @@ impl Drawing<'_> {
         // The rail everything is held on.
         self.fill(w, [20., ROOT, 960., 12.], 4., c.text_faint.opacity(0.7));
         for lane in 0..ELECTRIC_LANES {
-            let pitch = base.saturating_add(lane as u8);
+            let pitch = base.saturating_add(lane as u8).min(127);
             let length = reach(piano, lane);
             let tip = ROOT - length;
             let ink = self.color(pitch);
@@ -764,7 +876,7 @@ impl Drawing<'_> {
             }
             Drums::Agogo => {
                 // Two iron bells on one bent rod, the small one a fourth or so above the other.
-                let high = n >= self.p.kind.low().saturating_add_signed(self.p.shift);
+                let high = agogo_high(n, self.p.kind.low().saturating_add_signed(self.p.shift));
                 let iron: Hsla = gpui::rgb(0x5d6470).into();
                 self.line(
                     w,
@@ -772,31 +884,24 @@ impl Drawing<'_> {
                     8.,
                     iron,
                 );
-                for (x, top, bottom, half, small) in
-                    [(464., 44., 240., 76., false), (576., 74., 226., 54., true)]
-                {
-                    let lit = voice.is_some() && high == small;
-                    let flank = [
-                        (x - 12., top),
-                        (x + 12., top),
-                        (x + half, bottom),
-                        (x - half, bottom),
-                        (x - 12., top),
-                    ];
+                for (lane, bell) in AGOGO.iter().enumerate() {
+                    let lit = voice.is_some() && high == (lane == 1);
+                    let flank = bell.flank();
                     self.poly(w, &flank, c.sunken);
                     self.poly(w, &flank, iron.opacity(0.4));
                     self.line(w, &flank, 5., if lit { ink } else { iron });
-                    self.line(w, &Self::oval(x, bottom, half, 9.), 4., iron);
+                    let lip = Self::oval(bell.x, bell.bottom, bell.half, AGOGO_LIP);
+                    self.line(w, &lip, 4., iron);
                 }
                 face = if high {
-                    (576., 172., 24., true)
+                    (AGOGO[1].x, 172., 24., true)
                 } else {
-                    (464., 178., 34., true)
+                    (AGOGO[0].x, 178., 34., true)
                 };
             }
             Drums::Woodblock => {
                 // A block of hardwood with a slot sawn along it, which is what rings.
-                self.fill(w, [382., 81., 236., 120.], 12., wood);
+                self.fill(w, WOODBLOCK, 12., wood);
                 self.fill(w, [390., 89., 220., 104.], 8., c.sunken);
                 self.fill(w, [390., 89., 220., 104.], 8., wood.opacity(0.25));
                 self.fill(w, [400., 172., 200., 11.], 5., c.sunken);
@@ -873,6 +978,55 @@ mod tests {
         assert!(pan_hit(Pans::GlassHarp, false, 20., 270., 0).is_none());
         assert_eq!(places(Pans::Handpan).len(), FIELDS.len() + 1);
         assert_eq!(places(Pans::GlassHarp).len(), GLASSES.len());
+    }
+
+    #[test]
+    fn each_bell_of_an_agogo_has_a_note_of_its_own() {
+        for middle in [12, 60, 96] {
+            for selected in [0, middle - 5, middle, middle + 7] {
+                let strike = |bell: &AgogoBell| {
+                    let y = (bell.top + bell.bottom) / 2.;
+                    drum_hit(Drums::Agogo, bell.x, y, selected, middle).unwrap()
+                };
+                let (low, high) = (strike(&AGOGO[0]), strike(&AGOGO[1]));
+                assert_eq!((low.0, high.0), (0, 1));
+                // Each lights the bell it was struck on.
+                assert!(!agogo_high(low.1, middle), "{selected}: {}", low.1);
+                assert!(agogo_high(high.1, middle), "{selected}: {}", high.1);
+                // The bell the chosen note belongs to plays it.
+                assert!(low.1 == selected || high.1 == selected);
+                assert_eq!((low.2, high.2), (0., 0.));
+            }
+        }
+        let hit = |x: f32, y: f32| drum_hit(Drums::Agogo, x, y, 60, 60);
+        // Out to the lip of the large bell, which the old circle did not reach.
+        assert_eq!(hit(392., 238.).unwrap().0, 0);
+        assert!(hit(392., 238.).unwrap().2 > 0.9);
+        // Where they meet, the small one is on top.
+        assert_eq!(hit(530., 224.).unwrap().0, 1);
+        // Between the necks, and beside a neck, there is only air.
+        assert!(hit(520., 90.).is_none());
+        assert!(hit(440., 60.).is_none());
+        assert!(hit(464., 260.).is_none());
+    }
+
+    #[test]
+    fn a_woodblock_is_struck_anywhere_on_the_block_and_nowhere_else() {
+        let hit = |x: f32, y: f32| drum_hit(Drums::Woodblock, x, y, 64, 60);
+        assert_eq!(hit(500., 141.), Some((0, 64, 0.)));
+        let [left, top, width, height] = WOODBLOCK;
+        for x in [left + 1., left + width - 1.] {
+            for y in [top + 1., top + height - 1.] {
+                assert!(hit(x, y).unwrap().2 > 0.98);
+            }
+        }
+        // Inside the old circle, above and below the block.
+        assert!(hit(500., top - 5.).is_none());
+        assert!(hit(500., top + height + 5.).is_none());
+        assert!(hit(left - 5., 141.).is_none());
+        // A round head is still round.
+        assert!(drum_hit(Drums::Taiko, 500., 20., 60, 60).is_some());
+        assert!(drum_hit(Drums::Taiko, 380., 80., 60, 60).is_none());
     }
 
     #[test]
