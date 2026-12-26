@@ -990,12 +990,7 @@ impl AurisApp {
                 let lines: Vec<String> = map
                     .failures()
                     .iter()
-                    .map(|failure| match &failure.speaker {
-                        Some(speaker) => {
-                            format!("{} / {speaker}: {}", failure.voice, failure.reason)
-                        }
-                        None => format!("{}: {}", failure.voice, failure.reason),
-                    })
+                    .map(voice_finder::failure_line)
                     .collect();
                 div()
                     .id("voice-failures")

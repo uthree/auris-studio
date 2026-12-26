@@ -34,16 +34,42 @@ pub(crate) fn scan_summary(lang: Language, done: usize, total: usize) -> String 
 
 /// Include skipped speakers even when the remaining voices form a usable map.
 pub(crate) fn map_summary(lang: Language, map: &VoiceMap) -> String {
-    let skipped = format!(
+    let mut parts = vec![format!(
         "{}: {}",
-        Key::TimbreMapSkipped.get(lang),
-        map.failures().len()
-    );
-    if map.limited() {
-        format!("{skipped} · {}", Key::VoiceMapLimited.get(lang))
-    } else {
-        skipped
+        Key::VoiceMapVoices.get(lang),
+        map.points().len()
+    )];
+    if !map.failures().is_empty() {
+        parts.push(format!(
+            "{}: {}",
+            Key::TimbreMapSkipped.get(lang),
+            map.failures().len()
+        ));
     }
+    if map.limited() {
+        parts.push(Key::VoiceMapLimited.get(lang).to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// Identify a failed speaker separately from a bank that could not be opened.
+pub(crate) fn failure_line(failure: &auris_session::voice_timbres::VoiceMapFailure) -> String {
+    match &failure.speaker {
+        Some(speaker) => format!("{} / {speaker}: {}", failure.voice, failure.reason),
+        None => format!("{}: {}", failure.voice, failure.reason),
+    }
+}
+
+#[test]
+fn failure_details_identify_the_failed_speaker_or_the_whole_bank() {
+    let mut failure = auris_session::voice_timbres::VoiceMapFailure {
+        voice: "Bank".into(),
+        speaker: Some("Style".into()),
+        reason: "silent".into(),
+    };
+    assert_eq!(failure_line(&failure), "Bank / Style: silent");
+    failure.speaker = None;
+    assert_eq!(failure_line(&failure), "Bank: silent");
 }
 
 #[test]

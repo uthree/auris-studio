@@ -27,6 +27,7 @@ pub(super) struct Finder {
     pending: Option<Arc<AtomicBool>>,
     playing: Option<auris_session::OutputPreviewStatus>,
     pitch: Option<u8>,
+    show_failures: bool,
     error: Option<String>,
 }
 
@@ -178,6 +179,7 @@ impl PianoRoll {
             pending: None,
             playing: None,
             pitch: None,
+            show_failures: false,
             error: None,
         }));
         self.watch_voice_scan(control.clone(), cx);
@@ -643,7 +645,30 @@ impl PianoRoll {
             page = page.child(t(Key::AnalysisCancelled));
         }
         if let Some(map) = &f.map {
-            page = page.child(c.text(map_summary(lang, map), VoiceFinderText::Caption));
+            let summary = map_summary(lang, map);
+            if map.failures().is_empty() {
+                page = page.child(c.text(summary, VoiceFinderText::Caption));
+            } else {
+                let toggle = if f.show_failures { "−" } else { "+" };
+                page = page.child(
+                    button("vf-failures", format!("{toggle} {summary}"))
+                        .min_h(px(44.))
+                        .flex_shrink_0()
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            if let Some(finder) = view.finder() {
+                                finder.show_failures = !finder.show_failures;
+                                cx.notify();
+                            }
+                        })),
+                );
+                if f.show_failures {
+                    page = page.children(
+                        map.failures()
+                            .iter()
+                            .map(|failure| c.text(failure_line(failure), VoiceFinderText::Danger)),
+                    );
+                }
+            }
             if map.points().is_empty() {
                 page = page.child(t(Key::VoiceMapEmpty));
             } else {
@@ -744,9 +769,6 @@ impl PianoRoll {
                             similar_to: f.similar,
                         },
                     ));
-            }
-            for failure in map.failures() {
-                page = page.child(format!("{}: {}", failure.voice, failure.reason));
             }
         }
         Some(
