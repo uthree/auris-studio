@@ -189,7 +189,7 @@ pub(super) struct SingerPanel {
     dictionary_open: bool,
     catalogs: crate::voice_catalog::Catalogs,
     // Keep ownership until the worker hands back completed speakers, even after Back.
-    range_worker: Option<Arc<auris_session::voice_timbres::VoiceMapControl>>,
+    range_worker: crate::range_worker::RangeWorker,
     portraits: artwork::ArtworkCache<4>,
     icons: artwork::ArtworkCache<256>,
     auto: crate::auto_sing::AutoSing,
@@ -256,9 +256,7 @@ impl SingerPanel {
         self.icons.invalidate();
         self.auto = Default::default();
         self.catalogs.clear();
-        if let Some(control) = self.range_worker.take() {
-            control.cancel();
-        }
+        self.range_worker.reset();
         self.failures.clear();
         self.timer = None;
         if let Some(work) = &self.work {
