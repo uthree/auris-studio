@@ -138,7 +138,7 @@ pub use auris_core::motion::{
 };
 /// What an effect publishes for a window to draw.
 pub use auris_core::resonance::{
-    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_HISTORY_SECONDS, RESONANCE_LOW_HZ,
+    HarmonySpan, RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_HISTORY_SECONDS, RESONANCE_LOW_HZ,
     RESONANCE_MODES, RESONANCE_POINTS, RESONANCE_RESPONSE, RESONANCE_STRINGS, RESONANCE_VALUES,
     ResonanceFrame, ResonanceKind, ResonanceString, history_seconds, response_hz,
 };
@@ -414,6 +414,8 @@ pub mod prelude {
         EQ_BAND_COUNT, EQ_LAYOUT, EQUALIZER_ID, EqBandKind, EqBandLayout, EqBandSetting,
         eq_response_db,
     };
+    /// The same of the effects that ring: how their strings are tuned and their springs laid out.
+    pub use auris_synth::{spring_delay, spring_transits, sympathetic_notes, sympathetic_tuning};
     /// What a singer track stores and what its voice model is fed — see [`auris_vocal`] and
     /// the singer commands on [`Session`].
     pub use auris_vocal::{

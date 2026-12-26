@@ -5,7 +5,7 @@ use atelier::{Label, TextColor, TextSize};
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use auris_session::{RESONANCE_CURVE, RESONANCE_RESPONSE, ResonanceFrame};
-use gpui::{AnyElement, div, prelude::*, px, relative};
+use gpui::{AnyElement, div, prelude::*, px, relative, rems};
 
 use super::plot::{Axis, Graph, Place};
 use super::{
@@ -561,19 +561,23 @@ impl Scene<'_> {
                 .into_any_element()
         });
         let [first, second] = shares.map(|share| format!("{} %", number(100.0 * share, 0)));
+        // As much room for nought as for a hundred, or the ends of the bar would move with it.
         let number = |text: String| {
-            Label::new(text)
-                .size(TextSize::XSmall)
-                .color(TextColor::Muted)
-                .mono()
+            div().flex().flex_none().w(rems(3.0)).child(
+                Label::new(text)
+                    .size(TextSize::XSmall)
+                    .color(TextColor::Muted)
+                    .mono(),
+            )
         };
         div()
             .flex()
             .items_center()
             .gap(tokens.spacing.sm)
-            .child(number(first))
+            .child(number(first).justify_end())
             .child(
                 div()
+                    .debug_selector(|| "effect-crossfade-bar".into())
                     .flex()
                     .flex_1()
                     .min_w_0()

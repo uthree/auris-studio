@@ -128,7 +128,8 @@ pub use physical::{Model, Physical, Quality};
 pub use render::{SegmentRenderer, render_segments, spread_to_all_channels};
 pub use resonators::{
     BodyKind, BodyResonance, CabinetKind, GuitarCabinet, PlateReverb, RotarySpeaker, SpringReverb,
-    SympatheticStrings, TapeEcho, TubeStage, Tuning,
+    SympatheticStrings, TapeEcho, TubeStage, Tuning, spring_delay, spring_transits,
+    sympathetic_notes, sympathetic_tuning,
 };
 pub use sfx::{Sfx, SfxCategory};
 pub use vocal::Vocal;

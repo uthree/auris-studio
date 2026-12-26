@@ -12,7 +12,7 @@
 //! only by a project that does.
 
 use auris_core::EffectSlotId;
-use auris_core::resonance::ResonanceFrame;
+use auris_core::resonance::{HarmonySpan, HarmonyTimeline, ResonanceFrame};
 use auris_engine::RenderGraph;
 
 use super::Session;
@@ -61,6 +61,15 @@ impl Session {
         {
             self.rebuild_graph();
         }
+    }
+
+    /// The song's key and chord at the playhead, as an effect that follows them is tuned.
+    pub fn harmony_at_playhead(&self) -> Option<HarmonySpan> {
+        let (tempo, rate) = (&self.project.tempo_map, self.sample_rate());
+        let now = tempo.ticks_to_samples(self.playhead(), rate).raw();
+        HarmonyTimeline::of(&self.project.harmony, tempo, rate)
+            .at(now)
+            .copied()
     }
 
     /// Whether the effect in `slot` has something to draw besides its parameters.
@@ -183,6 +192,20 @@ mod tests {
         session.remove_effect(slot);
         assert!(!session.has_effect_resonance(slot));
         assert_eq!(session.effect_resonance_count(slot), 0);
+    }
+
+    #[test]
+    fn the_harmony_at_the_playhead_is_the_one_a_follower_is_tuned_to() {
+        let mut session = session();
+        let before = session.harmony_at_playhead().unwrap();
+        assert_eq!(before.chord_root, None);
+        session
+            .stamp_named_progression("axis", Ticks::ZERO, 4)
+            .unwrap();
+        let chord = session.project.harmony.chord_at(Ticks::ZERO).unwrap();
+        let after = session.harmony_at_playhead().unwrap();
+        assert_eq!(after.chord_root, Some(chord.root.semitones() as u8));
+        assert_ne!(after.chord_classes, 0);
     }
 
     #[test]

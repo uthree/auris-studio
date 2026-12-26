@@ -29,6 +29,10 @@ const DASH: (f32, f32) = (4.0, 3.0);
 const REACH: f32 = 1.0;
 /// Space between a number and the graph, and between two numbers in a row, in pixels.
 const NUMBER_GAP: f32 = 6.0;
+/// How far along a rule its words are, in pixels: three dashes of it, and then the air beside the
+/// words. Any less, and the one dash there is room for between them and the number beside the
+/// graph reads as a minus.
+const RULE_LEAD: f32 = 3.0 * (DASH.0 + DASH.1) + NUMBER_GAP / 2.0;
 /// How tall letters are from the top of a "d" to the bottom of a "g", against the size of the
 /// text. The line they stand on is taller, with air over them and under them.
 const LETTERS: f32 = 1.1;
@@ -661,7 +665,7 @@ impl Graph {
                 let middle = area.origin.y + area.size.height * (1.0 - along);
                 let top = (middle - line / 2.0).min(area.bottom() - line);
                 vec![
-                    point(area.origin.x + air, top),
+                    point(area.origin.x + px(RULE_LEAD), top),
                     point(area.right() - air - width, top),
                 ]
             }),
@@ -959,7 +963,12 @@ mod tests {
         // The line goes through the middle of its words, at its start.
         let words = across(-30.0).unwrap();
         assert!((words.center().y - px(100.0)).abs() < px(0.1));
-        assert!(words.left() > px(100.0) && words.right() < px(200.0));
+        assert!(words.right() < px(200.0));
+        // Enough of the line is before them to be seen for one, and not for a minus between them
+        // and the number beside the graph.
+        let dashes = graph().dashes(area(), Way::Across, -30.0);
+        let before = dashes.iter().filter(|dash| dash.right() <= words.left());
+        assert_eq!(before.count(), 3);
         // At the bottom they stay clear of the numbers under the graph.
         assert!(across(-60.0).unwrap().bottom() < px(150.0));
         assert_eq!(across(12.0), None, "it is not on the graph");
