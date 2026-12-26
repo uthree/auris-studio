@@ -129,6 +129,9 @@ impl PianoRoll {
     }
 
     pub(super) fn dismiss_singer(&mut self, BackTarget(track, surface): BackTarget) {
+        if matches!(surface, Surface::Finder) {
+            self.close_voice_finder();
+        }
         self.singer.menu = match surface {
             Surface::Saving => return,
             Surface::DeleteCore => Menu::CoreModels(track, false),
