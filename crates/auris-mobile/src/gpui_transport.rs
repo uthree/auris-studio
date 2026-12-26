@@ -341,7 +341,7 @@ impl PianoRoll {
         use super::transport_position::parse_position;
 
         self.request_text(
-            Key::SetPositionTitle.get(ui_language()),
+            Key::SetPositionTitle,
             &self.position_label(),
             |view, value, cx| {
                 if let Ok(editor) = &view.editor {

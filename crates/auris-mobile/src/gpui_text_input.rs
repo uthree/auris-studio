@@ -57,60 +57,61 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
 enum Entry {
     Text,
     MidiNote,
-    Localized { secret: bool },
+    Secret,
     Lyric { has_next: bool },
 }
 
+/// A prompt translated against the same selection for every supported locale.
+#[derive(Clone)]
+pub(super) struct DialogTitle(String);
+
+impl DialogTitle {
+    pub(super) fn new(render: impl Fn(Language) -> String) -> Self {
+        let labels: serde_json::Map<_, _> = Language::ALL
+            .into_iter()
+            .map(|lang| {
+                (
+                    lang.code().to_owned(),
+                    serde_json::Value::from(render(lang)),
+                )
+            })
+            .collect();
+        Self(
+            serde_json::json!({"labels": labels, "fallback": Language::default().code()})
+                .to_string(),
+        )
+    }
+}
+
+impl From<Key> for DialogTitle {
+    fn from(key: Key) -> Self {
+        Self::new(|lang| key.get(lang).to_owned())
+    }
+}
+
 pub(super) fn request_text(
-    title: &str,
+    title: impl Into<DialogTitle>,
     value: &str,
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, value, multiline, Entry::Text, None)
+    request(&title.into().0, value, multiline, Entry::Text, None)
 }
 
 pub(super) fn request_midi_note(
-    title: &str,
+    title: Key,
     note: u8,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, &note.to_string(), false, Entry::MidiNote, None)
-}
-
-fn localized_title(key: Key) -> String {
-    let labels: serde_json::Map<_, _> = Language::ALL
-        .into_iter()
-        .map(|lang| {
-            (
-                lang.code().to_owned(),
-                serde_json::Value::from(key.get(lang)),
-            )
-        })
-        .collect();
-    serde_json::json!({"labels": labels, "fallback": Language::default().code()}).to_string()
-}
-
-pub(super) fn request_localized_text(
-    title: Key,
-    value: &str,
-    multiline: bool,
-) -> Result<mpsc::Receiver<Option<String>>, String> {
     request(
-        &localized_title(title),
-        value,
-        multiline,
-        Entry::Localized { secret: false },
+        &DialogTitle::from(title).0,
+        &note.to_string(),
+        false,
+        Entry::MidiNote,
         None,
     )
 }
 
 pub(super) fn request_secret(title: Key) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(
-        &localized_title(title),
-        "",
-        false,
-        Entry::Localized { secret: true },
-        None,
-    )
+    request(&DialogTitle::from(title).0, "", false, Entry::Secret, None)
 }
 
 // Keep only the latest IME edit. Final values still travel through PENDING.
@@ -275,11 +276,11 @@ impl Drop for LyricAdvance {
 }
 
 pub(super) fn request_lyric(
-    title: &str,
+    title: DialogTitle,
     value: &str,
     has_next: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, value, false, Entry::Lyric { has_next }, None)
+    request(&title.0, value, false, Entry::Lyric { has_next }, None)
 }
 
 fn request(
@@ -307,9 +308,7 @@ fn request(
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
             if matches!(entry, Entry::MidiNote) {
-                let hint = env.new_string(
-                    auris_i18n::Key::HintMidiNote.get(crate::gpui_roll::ui_language()),
-                )?;
+                let hint = env.new_string(&DialogTitle::from(Key::HintMidiNote).0)?;
                 env.call_method(
                     &activity,
                     jni_str!("requestMidiNote"),
@@ -346,13 +345,12 @@ fn request(
             env.call_method(
                 &activity,
                 jni_str!("requestTextInput"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZZZZ)V"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZZZ)V"),
                 &[
                     JValue::Object(&title),
                     JValue::Object(&value),
                     JValue::Bool(multiline),
-                    JValue::Bool(matches!(entry, Entry::Localized { secret: true })),
-                    JValue::Bool(matches!(entry, Entry::Localized { .. })),
+                    JValue::Bool(matches!(entry, Entry::Secret)),
                     JValue::Bool(matches!(entry, Entry::Lyric { .. })),
                     JValue::Bool(matches!(entry, Entry::Lyric { has_next: true })),
                 ],

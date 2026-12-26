@@ -369,18 +369,17 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn edit_caption(&mut self, at: Ticks, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
-        let lang = ui_language();
         let document = editor.document().to_owned();
         let revision = editor.session().revision();
         let (start, initial) = caption_ui::edit_point(editor.project(), at);
         let initial = initial.to_owned();
         self.arrangement.caption_tap = None;
         self.request_editor_text(
-            Key::SetLyricLineTitle.get(lang),
+            Key::SetLyricLineTitle,
             &initial,
             move |editor, text| {
                 if editor.document() != document || editor.session().revision() != revision {
-                    return Err(Key::MobileLyricsChanged.get(lang).into());
+                    return Err(Key::MobileLyricsChanged.get(ui_language()).into());
                 }
                 editor
                     .singer_session()

@@ -68,7 +68,7 @@ use crate::{
     editor::{Editor, agent_analysis},
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
     gpui_roll::{PianoRoll, button, sfx_designer_ui},
-    gpui_text_input::{request_localized_text, request_secret},
+    gpui_text_input::{request_secret, request_text},
 };
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
@@ -1369,7 +1369,7 @@ impl AgentPanel {
         let receiver = if matches!(input, Input::Search | Input::ModelSearch) {
             crate::gpui_text_input::focus_search(title, current)?
         } else {
-            request_localized_text(
+            request_text(
                 title,
                 current,
                 matches!(input, Input::EditQueued(_) | Input::SystemPrompt),

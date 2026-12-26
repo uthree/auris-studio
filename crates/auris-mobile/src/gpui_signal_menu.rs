@@ -334,7 +334,7 @@ impl PianoRoll {
             TrackAction::Edit(edit) => self.apply_track_edit(track, edit, cx),
             TrackAction::Rename => {
                 self.request_editor_text(
-                    Key::MenuRenameTrack.get(ui_language()),
+                    Key::MenuRenameTrack,
                     &name,
                     move |editor, value| editor.rename_track(track, value),
                     cx,
@@ -568,7 +568,7 @@ impl PianoRoll {
             None
         };
         self.request_text_with_mode(
-            Key::CommentTitle.get(ui_language()),
+            Key::CommentTitle,
             &initial,
             true,
             move |view, text, cx| {

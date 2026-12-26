@@ -396,7 +396,7 @@ fn take_controls(id: ClipId, seed: u64, cx: &Context<PianoRoll>) -> Div {
     let seed_control =
         button("take-number", seed_text).on_click(cx.listener(move |view, _, _, cx| {
             view.request_text(
-                t(Key::PartTakeNumber),
+                Key::PartTakeNumber,
                 &seed.to_string(),
                 move |view, text, cx| {
                     view.apply_part_edit(
@@ -521,7 +521,9 @@ fn rhythm_row(id: ClipId, rhythm: Option<String>, cx: &Context<PianoRoll>) -> Di
         .child(
             button("part-rhythm", label).on_click(cx.listener(move |view, _, _, cx| {
                 view.request_text(
-                    &format!("{} (x X o .)", t(Key::PartRhythm)),
+                    crate::gpui_text_input::DialogTitle::new(|lang| {
+                        format!("{} (x X o .)", Key::PartRhythm.get(lang))
+                    }),
                     rhythm.as_deref().unwrap_or(""),
                     move |view, text, cx| {
                         view.apply_part_edit(|editor| editor.set_part_rhythm(id, text), cx);

@@ -1593,29 +1593,51 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    private java.util.function.Supplier<String> dialogLabel(String catalogue)
+            throws org.json.JSONException {
+        org.json.JSONObject data = new org.json.JSONObject(catalogue);
+        org.json.JSONObject labels = data.getJSONObject("labels");
+        String fallback = data.getString("fallback");
+        return () -> labels.optString(translationCode(labels, fallback));
+    }
+
     public void requestTextInput(String title, String current, boolean multiline, boolean secret,
-                                 boolean localized, boolean lyric, boolean hasNext) {
-        java.util.function.Supplier<String> label = () -> title;
-        if (localized) {
-            try {
-                org.json.JSONObject data = new org.json.JSONObject(title);
-                org.json.JSONObject labels = data.getJSONObject("labels");
-                String fallback = data.getString("fallback");
-                label = () -> labels.optString(translationCode(labels, fallback));
-            } catch (org.json.JSONException invalid) {
-                finishTextInput(false, "");
-                return;
-            }
+                                 boolean lyric, boolean hasNext) {
+        try {
+            showTextInput(dialogLabel(title), current, multiline, secret, lyric, hasNext, null);
+        } catch (org.json.JSONException invalid) {
+            finishTextInput(false, "");
         }
-        showTextInput(label, current, multiline, secret, lyric, hasNext, null);
     }
 
     public void requestMidiNote(String title, String current, String hint) {
-        showTextInput(() -> title, current, false, false, false, false, hint);
+        try {
+            showTextInput(dialogLabel(title), current, false, false, false, false, dialogLabel(hint));
+        } catch (org.json.JSONException invalid) {
+            finishTextInput(false, "");
+        }
     }
 
-    private void showTextInput(java.util.function.Supplier<String> label, String current, boolean multiline, boolean secret,
-                               boolean lyric, boolean hasNext, String midiHint) {
+    private Runnable dialogRefresh(AlertDialog target, EditText input,
+                                   java.util.function.Supplier<String> label,
+                                   java.util.function.Supplier<String> midiHint) {
+        return () -> {
+            if (target != textDialog || !target.isShowing()) return;
+            String updated = label.get();
+            int split = updated.indexOf('\n');
+            String heading = split < 0 ? updated : updated.substring(0, split);
+            target.setTitle(heading);
+            input.setHint(heading);
+            if (split >= 0) target.setMessage(updated.substring(split + 1));
+            if (midiHint != null && input.getError() != null) input.setError(midiHint.get());
+            target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
+            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(getString(android.R.string.ok));
+        };
+    }
+
+    private void showTextInput(java.util.function.Supplier<String> label, String current,
+                               boolean multiline, boolean secret, boolean lyric, boolean hasNext,
+                               java.util.function.Supplier<String> midiHint) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
@@ -1626,6 +1648,8 @@ public final class SketchActivity extends NativeActivity {
                 if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
                     textDialog.setTitle(title);
                     advancingLyric.setHint(title);
+                    textDialog.setMessage(null);
+                    refreshDialogLanguage = dialogRefresh(textDialog, advancingLyric, label, null);
                     bindLyric(textDialog, advancingLyric, current, hasNext);
                     return;
                 }
@@ -1677,24 +1701,10 @@ public final class SketchActivity extends NativeActivity {
                         finishTextInput(true, input.getText().toString());
                     })
                     .create();
-                AlertDialog target = textDialog;
-                refreshDialogLanguage = () -> {
-                    if (target != textDialog || !target.isShowing()) return;
-                    // A lyric window is reused and may already show a later note.
-                    if (!lyric) {
-                        String heading = label.get();
-                        int split = heading.indexOf('\n');
-                        if (split >= 0) heading = heading.substring(0, split);
-                        target.setTitle(heading);
-                        input.setHint(heading);
-                    }
-                    target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
-                    target.getButton(AlertDialog.BUTTON_POSITIVE).setText(getString(android.R.string.ok));
-                };
+                refreshDialogLanguage = dialogRefresh(textDialog, input, label, midiHint);
             }
-            Runnable refresh = refreshDialogLanguage;
             textDialog.setOnDismissListener(dialog -> {
-                if (refreshDialogLanguage == refresh) refreshDialogLanguage = null;
+                if (textDialog == null || textDialog == dialog) refreshDialogLanguage = null;
                 if (textDialog == dialog) {
                     textDialog = null;
                     boolean pending = advancingLyric == null;
@@ -1721,7 +1731,7 @@ public final class SketchActivity extends NativeActivity {
                         note = -1;
                     }
                     if (note < 0 || note > 127) {
-                        input.setError(midiHint);
+                        input.setError(midiHint.get());
                         input.selectAll();
                         return;
                     }

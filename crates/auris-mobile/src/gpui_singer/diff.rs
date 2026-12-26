@@ -130,7 +130,7 @@ impl PianoRoll {
         let staging = Arc::clone(&form.staging);
         let initial = input(&mut form.fields).clone();
         self.request_text(
-            label.get(ui_language()),
+            label,
             &initial,
             move |view, text, cx| {
                 if let Menu::Diff(form) = &mut view.singer.menu
