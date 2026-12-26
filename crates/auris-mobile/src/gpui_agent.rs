@@ -26,6 +26,9 @@ fn composer_commands(choices: &[auris_session::ReasoningEffort], scope: Scope) -
             phase_menu::arguments(name, "")
                 .into_iter()
                 .filter(move |item| {
+                    if name == "/allow" && item.label == agent_modes::AUDIO_EXPORT {
+                        return false;
+                    }
                     name != "/effort"
                         || auris_session::ReasoningEffort::named(&item.label)
                             .is_some_and(|effort| choices.contains(&effort))

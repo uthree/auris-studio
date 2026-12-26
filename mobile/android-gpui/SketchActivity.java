@@ -1196,7 +1196,22 @@ public final class SketchActivity extends NativeActivity {
             } catch (org.json.JSONException invalid) {
                 entries.clear();
             }
-            android.text.TextWatcher filter = new android.text.TextWatcher() {
+            class CommandFilter implements android.text.TextWatcher {
+                final CommandSuggestions matches = new CommandSuggestions(entries);
+
+                void append() {
+                    int before = options.getChildCount();
+                    int count = matches.append(this::bind);
+                    if (count > before && bar.isShowing()) bar.update();
+                }
+
+                void bind(int index, String[] entry) {
+                    TextView option = choice(index);
+                    option.setTag(entry[0]);
+                    option.setText(entry[0].trim() + "\n" + entry[1]);
+                    option.setVisibility(android.view.View.VISIBLE);
+                }
+
                 public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
@@ -1233,23 +1248,8 @@ public final class SketchActivity extends NativeActivity {
                         previewSearch(s.toString());
                         return;
                     }
-                    String prefix = s.toString();
-                    int count = 0;
-                    if (prefix.startsWith("/")) {
-                        boolean argument = prefix.contains(" ");
-                        for (String[] entry : entries) {
-                            String fill = entry[0];
-                            String label = fill.trim();
-                            if (argument != label.contains(" ") || !fill.startsWith(prefix)
-                                    || fill.equals(prefix)) continue;
-                            android.widget.TextView option = choice(count++);
-                            option.setTag(fill);
-                            option.setText(label + "\n" + entry[1]);
-                            option.setVisibility(android.view.View.VISIBLE);
-                            // Narrow a long operation list by typing instead of allocating hundreds of views.
-                            if (count == 24) break;
-                        }
-                    }
+                    matches.reset(s.toString());
+                    int count = matches.append(this::bind);
                     for (int i = count; i < options.getChildCount(); i++) {
                         options.getChildAt(i).setVisibility(android.view.View.GONE);
                     }
@@ -1257,7 +1257,12 @@ public final class SketchActivity extends NativeActivity {
                     suggestions.scrollTo(0, 0);
                     if (bar.isShowing()) bar.update();
                 }
-            };
+            }
+            CommandFilter filter = new CommandFilter();
+            suggestions.setOnScrollChangeListener((v, x, y, oldX, oldY) -> {
+                // Bind the next batch within one viewport of the end.
+                if (x > oldX && x + 2 * v.getWidth() >= options.getWidth()) filter.append();
+            });
             final Button assist = suggest.isEmpty() ? null : new Button(this);
             if (assist != null) {
                 assist.setAllCaps(false);
