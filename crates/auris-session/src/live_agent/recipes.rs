@@ -122,6 +122,12 @@ pub struct PhraseSettings {
     /// pickups and pushes into the next chord, fills at phrase ends, density thinning or
     /// filling it); false plays it exactly, the same every bar, for a riff that must not move.
     pub vary_rhythm: Option<bool>,
+    /// Chords and arp only: optional foreground clip IDs (1..16, e.g. hand-authored melody or
+    /// vocal clips) to make room around. Omitted, singer and generated lead tracks in range are
+    /// avoided automatically.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 16))]
+    pub foreground_clips: Option<Vec<u64>>,
 }
 
 impl PhraseSettings {
@@ -154,6 +160,12 @@ impl PhraseSettings {
                 rhythmic,
                 "drum and bass parts",
             ),
+            (
+                "foreground_clips",
+                self.foreground_clips.is_some(),
+                matches!(preset, ClipPreset::Chords | ClipPreset::Arp),
+                "chords and arp",
+            ),
         ] {
             if supplied && !read {
                 notes.push(format!(
@@ -165,6 +177,7 @@ impl PhraseSettings {
                     "fill" => kept.fill = None,
                     "voices" => kept.voices = None,
                     "strum" => kept.strum = None,
+                    "foreground_clips" => kept.foreground_clips = None,
                     _ => kept.vary_rhythm = None,
                 }
             }

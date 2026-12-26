@@ -109,7 +109,8 @@ impl Session {
                 end = end.min(clip.start);
             }
         }
-        self.generate_clip_at(track, start, end - start, recipe, None, false)
+        self.generate_clip_at(track, start, end - start, recipe, None, false, None)
+            .map(|(clip, _)| clip)
     }
 
     /// Writes a clip on `track` from the harmony underneath it.
@@ -132,7 +133,8 @@ impl Session {
         length: Ticks,
         recipe: ClipRecipe,
     ) -> Result<ClipId, SessionError> {
-        self.generate_clip_at(track, self.snap(start), length, recipe, None, false)
+        self.generate_clip_at(track, self.snap(start), length, recipe, None, false, None)
+            .map(|(clip, _)| clip)
     }
 
     /// [`Session::generate_clip`] with the part placed in a pitch range, MIDI `low..=high`.
@@ -151,14 +153,27 @@ impl Session {
         recipe: ClipRecipe,
         range: (u8, u8),
     ) -> Result<ClipId, SessionError> {
-        self.generate_clip_at(track, self.snap(start), length, recipe, Some(range), false)
+        self.generate_clip_at(
+            track,
+            self.snap(start),
+            length,
+            recipe,
+            Some(range),
+            false,
+            None,
+        )
+        .map(|(clip, _)| clip)
     }
 
-    /// [`Session::generate_clip`] for a caller that may name a pitch range and may name a groove.
+    /// [`Session::generate_clip`] for a caller that may name a pitch range, a groove, and
+    /// optional foreground clips (such as a hand-authored lead melody) that `chords` / `arp`
+    /// make room around.
     ///
-    /// `groove_chosen` keeps the recipe's groove for a bass even where it is the default one:
-    /// a caller that asked for basic-rock by name is not one that left the choice open.
-    pub(crate) fn generate_clip_with(
+    /// `groove_chosen` keeps the recipe's groove for a bass or drum part even where it is the
+    /// default one: a caller that asked for basic-rock by name is not one that left the choice
+    /// open.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_clip_with_foreground(
         &mut self,
         track: TrackId,
         start: Ticks,
@@ -166,7 +181,8 @@ impl Session {
         recipe: ClipRecipe,
         range: Option<(u8, u8)>,
         groove_chosen: bool,
-    ) -> Result<ClipId, SessionError> {
+        foreground: Option<&[u64]>,
+    ) -> Result<(ClipId, Option<&'static str>), SessionError> {
         self.generate_clip_at(
             track,
             self.snap(start),
@@ -174,10 +190,12 @@ impl Session {
             recipe,
             range,
             groove_chosen,
+            foreground,
         )
     }
 
     /// Commits a range whose position has already been resolved by the calling command.
+    #[allow(clippy::too_many_arguments)]
     fn generate_clip_at(
         &mut self,
         track: TrackId,
@@ -186,7 +204,8 @@ impl Session {
         recipe: ClipRecipe,
         range: Option<(u8, u8)>,
         groove_chosen: bool,
-    ) -> Result<ClipId, SessionError> {
+        foreground: Option<&[u64]>,
+    ) -> Result<(ClipId, Option<&'static str>), SessionError> {
         let index = self.require_track(track)?;
         let kind = &self.project.tracks[index].kind;
         let sung = kind.is_singer();
@@ -210,17 +229,29 @@ impl Session {
         }
         let length = Ticks(length.raw().max(1));
         let mut recipe = recipe;
+        if recipe.style.is_none()
+            && let Some(genre) = self.project.style.genre
+        {
+            recipe.style = Some(genre.performance_style());
+        }
         // A bass locks to the kick of the groove its own recipe names: no part reads another's
         // notes. A recipe fresh from the preset names the default groove, so over a kit playing
         // any other the bass followed a kick nobody was striking. Taken once, when the clip is
         // made, and kept in its recipe where it can be read and changed: writing the clip
-        // again never goes looking for a different kit.
-        if recipe.preset == auris_core::ClipPreset::Bass
-            && !groove_chosen
-            && recipe.groove == ClipRecipe::new(recipe.preset, 0).groove
-            && let Some(groove) = drum_groove_under(&self.project, start, start + length)
-        {
-            recipe.groove = groove;
+        // again never goes looking for a different kit. When no groove is specified, fall back
+        // to the project genre's default groove on drums and bass.
+        if !groove_chosen && recipe.groove == ClipRecipe::new(recipe.preset, 0).groove {
+            if recipe.preset == auris_core::ClipPreset::Bass {
+                if let Some(groove) = drum_groove_under(&self.project, start, start + length) {
+                    recipe.groove = groove;
+                } else if let Some(genre) = self.project.style.genre {
+                    recipe.groove = genre.default_groove().to_owned();
+                }
+            } else if recipe.preset.is_drums()
+                && let Some(genre) = self.project.style.genre
+            {
+                recipe.groove = genre.default_groove().to_owned();
+            }
         }
         if let Some(map) = self.project.tracks[index]
             .kind
@@ -272,7 +303,28 @@ impl Session {
                     .map_or(0, |best| best.octave);
             }
         }
-        let notes = self.phrase(start, length, &recipe)?;
+        let (notes, foreground_status) = match foreground.filter(|ids| !ids.is_empty()) {
+            Some(ids) => {
+                let reference = super::accompaniment::foreground_notes(
+                    &self.project,
+                    ids,
+                    start,
+                    start + length,
+                )
+                .map_err(SessionError::InvalidNotes)?;
+                let mut notes = unarranged_project_phrase(&self.project, start, length, &recipe)?;
+                let status = super::lyrics::arrange_backing_around_notes(
+                    &self.project,
+                    start,
+                    length,
+                    &recipe,
+                    &reference,
+                    &mut notes,
+                );
+                (notes, Some(status))
+            }
+            None => (self.phrase(start, length, &recipe)?, None),
+        };
         recipe.text_digest = auris_core::notes_digest(&notes);
 
         let mut candidate = MidiClip::new(ClipId(0), recipe.preset.name(), start, length);
@@ -326,7 +378,7 @@ impl Session {
             .midi_clip_mut(id)
             .ok_or(SessionError::UnknownClip(id.0))? = candidate;
         self.invalidate_graph();
-        Ok(id)
+        Ok((id, foreground_status))
     }
 
     /// Writes a generated clip's notes again from its own recipe, and returns how many there are.

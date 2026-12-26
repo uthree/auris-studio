@@ -1207,7 +1207,7 @@ pub enum Command {
         sections: Vec<HarmonySectionSpec>,
     },
 
-    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Ideal for drafting section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums (generated bass follows the drums' groove on the same bars), and omit placeholder clips in setup_tracks on tracks filled here.
+    /// Generate 1..64 MIDI phrases atomically across tracks and sections using the project's key, chords, style and meter (write harmony with set_harmony/edit_harmony first for melodic parts). Ideal for drafting section-by-section drums, bass, chords, pad or arp backing, which you can then refine with edit_notes. Each item takes {track, part, start_bar, bars, seed?, settings?}; set settings.groove per section on drums (generated bass follows the drums' groove on the same bars, or the project genre's default groove), pass settings.foreground_clips on chords/arp to make room around hand-authored lead clips, and omit placeholder clips in setup_tracks on tracks filled here.
     GeneratePhrases {
         /// Phrase specs, 1..64.
         #[schemars(length(min = 1, max = 64))]
@@ -2410,14 +2410,23 @@ impl Session {
                     recipe.intensity = *intensity;
                 }
                 let intensity = recipe.intensity;
-                let clip = self
-                    .generate_clip_with(
+                let foreground = (matches!(preset, ClipPreset::Chords | ClipPreset::Arp))
+                    .then(|| settings.foreground_clips.as_deref())
+                    .flatten();
+                if let Some(ids) = foreground
+                    && !(1..=16).contains(&ids.len())
+                {
+                    return Err("foreground_clips requires 1..16 clip IDs".into());
+                }
+                let (clip, foreground_status) = self
+                    .generate_clip_with_foreground(
                         TrackId(track),
                         start,
                         end - start,
                         recipe,
                         range,
                         settings.groove.is_some(),
+                        foreground,
                     )
                     .map_err(error)?;
                 let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
@@ -2450,6 +2459,9 @@ impl Session {
                 }
                 if let Some((label, _)) = section {
                     result["struck_for"] = label.into();
+                }
+                if let Some(status) = foreground_status {
+                    result["foreground_adaptation"] = status.into();
                 }
                 if !heard.is_empty() {
                     result["notes_on_settings"] = heard.into();
@@ -2649,14 +2661,25 @@ impl Session {
                             recipe.intensity = *intensity;
                         }
                         let intensity = recipe.intensity;
-                        let clip = self
-                            .generate_clip_with(
+                        let foreground = (matches!(preset, ClipPreset::Chords | ClipPreset::Arp))
+                            .then(|| spec.settings.foreground_clips.as_deref())
+                            .flatten();
+                        if let Some(ids) = foreground
+                            && !(1..=16).contains(&ids.len())
+                        {
+                            return Err(format!(
+                                "phrases[{index}]: foreground_clips requires 1..16 clip IDs"
+                            ));
+                        }
+                        let (clip, foreground_status) = self
+                            .generate_clip_with_foreground(
                                 TrackId(spec.track),
                                 start,
                                 end - start,
                                 recipe,
                                 range,
                                 spec.settings.groove.is_some(),
+                                foreground,
                             )
                             .map_err(|e| format!("phrases[{index}]: {e}"))?;
                         let written = self.project().midi_clip(clip).map(|(_, clip)| clip);
@@ -2678,6 +2701,9 @@ impl Session {
                         }
                         if let Some((label, _)) = section {
                             item["struck_for"] = label.into();
+                        }
+                        if let Some(status) = foreground_status {
+                            item["foreground_adaptation"] = status.into();
                         }
                         if !heard.is_empty() {
                             item["notes_on_settings"] = heard.into();
@@ -3419,6 +3445,158 @@ mod tests {
         assert!(warnings(&session).is_empty());
         let trimmed = session.singer_frames(track).unwrap();
         assert_eq!(trimmed.f0_hz, frames.f0_hz);
+    }
+
+    #[test]
+    fn generate_phrase_inherits_genre_style_and_default_groove() {
+        for genre in auris_core::style::Genre::ALL {
+            assert!(
+                auris_compose::rhythm::groove(genre.default_groove()).is_some(),
+                "{genre:?} default groove {} is unknown",
+                genre.default_groove()
+            );
+        }
+
+        let mut session = session();
+        session.set_style(auris_core::style::Style {
+            genre: Some(auris_core::style::Genre::DanceElectronic),
+            usage: Some(auris_core::style::Usage::Song),
+        });
+        session
+            .agent_edit_harmony(
+                1,
+                8,
+                Some("A minor"),
+                Some("| i | VI | III | VII |"),
+                false,
+                None,
+            )
+            .unwrap();
+        let drums = session.add_default_drum_track("Drums").unwrap();
+        let bass = session.add_default_instrument_track("Bass").unwrap();
+        let chords = session.add_default_instrument_track("Chords").unwrap();
+
+        let batch = serde_json::json!({
+            "action": "generate_phrases",
+            "phrases": [
+                {"track": drums.0, "part": "drums", "start_bar": 1, "bars": 4, "seed": 7},
+                {"track": bass.0, "part": "bass", "start_bar": 1, "bars": 4, "seed": 7},
+                {"track": chords.0, "part": "chords", "start_bar": 1, "bars": 4, "seed": 7},
+                {"track": drums.0, "part": "drums", "start_bar": 5, "bars": 4, "seed": 7,
+                 "settings": {"groove": "basic-rock"}}
+            ]
+        });
+        let reply: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(serde_json::from_value(batch).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        let clips = reply["clips"].as_array().unwrap();
+        assert_eq!(clips[0]["groove"], "house");
+        assert_eq!(clips[1]["groove"], "house");
+        assert_eq!(clips[3]["groove"], "basic-rock");
+        let chord_clip = auris_core::ClipId(clips[2]["clip"].as_u64().unwrap());
+        assert_eq!(
+            session.clip_recipe(chord_clip).unwrap().style,
+            Some(auris_core::PerformanceStyle::Synthwave)
+        );
+    }
+
+    #[test]
+    fn generate_phrase_foreground_clips_thins_chords_around_authored_lead() {
+        let mut session = session();
+        session
+            .agent_edit_harmony(
+                1,
+                4,
+                Some("C major"),
+                Some("| I | vi | IV | V |"),
+                false,
+                None,
+            )
+            .unwrap();
+        let lead_track = session.add_default_instrument_track("Lead").unwrap();
+        let lead_clip = session
+            .add_midi_clip(lead_track, "Lead", Ticks::ZERO, Ticks::QUARTER * 16)
+            .unwrap();
+        let eighth = Ticks(Ticks::QUARTER.raw() / 2);
+        for step in 0..32 {
+            session
+                .add_note(
+                    lead_clip,
+                    auris_core::Note::new(72 + (step % 5) as u8, eighth * step as i64, eighth),
+                )
+                .unwrap();
+        }
+
+        let plain_track = session.add_default_instrument_track("Plain").unwrap();
+        let adapted_track = session.add_default_instrument_track("Adapted").unwrap();
+        let plain: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(
+                    serde_json::from_value(serde_json::json!({
+                        "action": "generate_phrase",
+                        "track": plain_track.0,
+                        "part": "chords",
+                        "start_bar": 1,
+                        "bars": 4,
+                        "seed": 11,
+                        "settings": {"density": 0.65}
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        let adapted: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(
+                    serde_json::from_value(serde_json::json!({
+                        "action": "generate_phrase",
+                        "track": adapted_track.0,
+                        "part": "chords",
+                        "start_bar": 1,
+                        "bars": 4,
+                        "seed": 11,
+                        "settings": {"density": 0.65, "foreground_clips": [lead_clip.0]}
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(adapted["foreground_adaptation"], "evaluated");
+        assert!(
+            adapted["notes"].as_u64().unwrap() < plain["notes"].as_u64().unwrap(),
+            "expected foreground avoidance to thin chords: adapted={adapted}, plain={plain}"
+        );
+
+        let drums = session.add_default_drum_track("Drums").unwrap();
+        let drum_reply: serde_json::Value = serde_json::from_str(
+            &session
+                .agent_command(
+                    serde_json::from_value(serde_json::json!({
+                        "action": "generate_phrase",
+                        "track": drums.0,
+                        "part": "drums",
+                        "start_bar": 1,
+                        "bars": 4,
+                        "seed": 11,
+                        "settings": {"foreground_clips": [lead_clip.0]}
+                    }))
+                    .unwrap(),
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            drum_reply["notes_on_settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m.as_str().is_some_and(|s| s.contains("foreground_clips")))
+        );
     }
 
     #[test]

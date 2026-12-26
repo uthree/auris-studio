@@ -82,6 +82,37 @@ impl Genre {
             Self::Chiptune => "chiptune",
         }
     }
+
+    /// Default phrase-writer vocabulary matching this genre when a recipe leaves `style` unset.
+    pub fn performance_style(self) -> crate::PerformanceStyle {
+        use crate::PerformanceStyle;
+        match self {
+            Self::JPop | Self::AnimeVocaloid | Self::FolkAcoustic | Self::Latin => {
+                PerformanceStyle::PopBand
+            }
+            Self::Rock => PerformanceStyle::Rock,
+            Self::CityPop | Self::RnbNeoSoul | Self::HipHopLofi => PerformanceStyle::CityPop,
+            Self::DanceElectronic => PerformanceStyle::Synthwave,
+            Self::Jazz => PerformanceStyle::JazzTrio,
+            Self::Orchestral => PerformanceStyle::Orchestral,
+            Self::Ambient => PerformanceStyle::Ambient,
+            Self::Chiptune => PerformanceStyle::Chiptune,
+        }
+    }
+
+    /// Default drum/bass groove matching this genre when no groove is specified explicitly.
+    pub fn default_groove(self) -> &'static str {
+        match self {
+            Self::JPop | Self::AnimeVocaloid | Self::Chiptune => "eight-beat",
+            Self::Rock | Self::FolkAcoustic => "basic-rock",
+            Self::CityPop | Self::RnbNeoSoul => "sixteen-beat",
+            Self::HipHopLofi => "breakbeat",
+            Self::DanceElectronic => "house",
+            Self::Jazz => "shuffle",
+            Self::Orchestral | Self::Ambient => "sparse",
+            Self::Latin => "bossa-nova",
+        }
+    }
 }
 
 /// What the music has to do, whatever its genre.
