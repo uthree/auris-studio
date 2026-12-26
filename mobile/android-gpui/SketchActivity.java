@@ -213,6 +213,7 @@ public final class SketchActivity extends NativeActivity {
         boolean dark = isDarkMode(this);
         refreshComposerColors(dark);
         if (refreshComposerLanguage != null) refreshComposerLanguage.run();
+        if (refreshDialogLanguage != null) refreshDialogLanguage.run();
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
             getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
@@ -1101,6 +1102,13 @@ public final class SketchActivity extends NativeActivity {
     }
 
     private Runnable refreshComposerLanguage;
+    private Runnable refreshDialogLanguage;
+
+    private String translationCode(org.json.JSONObject labels, String fallback) {
+        java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
+        if (labels.has(locale.toLanguageTag())) return locale.toLanguageTag();
+        return labels.has(locale.getLanguage()) ? locale.getLanguage() : fallback;
+    }
 
     public void focusComposer(String current, String catalogue, boolean search) {
         runOnUiThread(() -> {
@@ -1206,10 +1214,7 @@ public final class SketchActivity extends NativeActivity {
                 Runnable updateAssist;
 
                 void refresh() {
-                    java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
-                    org.json.JSONObject next = translations.optJSONObject(locale.toLanguageTag());
-                    if (next == null) next = translations.optJSONObject(locale.getLanguage());
-                    if (next == null) next = translations.optJSONObject(fallback);
+                    org.json.JSONObject next = translations.optJSONObject(translationCode(translations, fallback));
                     if (active == next) return;
                     active = next;
                     input.setHint(active.optString("hint"));
@@ -1442,12 +1447,12 @@ public final class SketchActivity extends NativeActivity {
 
     // With a landscape keyboard the stock title and button panels can leave
     // the custom view zero pixels. Measure again when the IME or rotation changes.
-    private AlertDialog multilineDialog(AlertDialog.Builder builder, String title, EditText input) {
+    private AlertDialog multilineDialog(AlertDialog.Builder builder, java.util.function.Supplier<String> title, EditText input) {
         Context context = builder.getContext();
         float density = getResources().getDisplayMetrics().density;
         int gap = Math.round(8 * density);
         TextView description = new TextView(context);
-        description.setText(title);
+        description.setText(title.get());
         input.setId(android.view.View.generateViewId());
         description.setLabelFor(input.getId());
         description.setTextSize(16);
@@ -1465,6 +1470,11 @@ public final class SketchActivity extends NativeActivity {
         cancel.setText(android.R.string.cancel);
         Button accept = new Button(context, null, android.R.attr.borderlessButtonStyle);
         accept.setText(android.R.string.ok);
+        refreshDialogLanguage = () -> {
+            description.setText(title.get());
+            cancel.setText(getString(android.R.string.cancel));
+            accept.setText(getString(android.R.string.ok));
+        };
         minimumTouchTarget(cancel);
         minimumTouchTarget(accept);
         actions.addView(cancel);
@@ -1584,21 +1594,34 @@ public final class SketchActivity extends NativeActivity {
     }
 
     public void requestTextInput(String title, String current, boolean multiline, boolean secret,
-                                 boolean lyric, boolean hasNext) {
-        showTextInput(title, current, multiline, secret, lyric, hasNext, null);
+                                 boolean localized, boolean lyric, boolean hasNext) {
+        java.util.function.Supplier<String> label = () -> title;
+        if (localized) {
+            try {
+                org.json.JSONObject data = new org.json.JSONObject(title);
+                org.json.JSONObject labels = data.getJSONObject("labels");
+                String fallback = data.getString("fallback");
+                label = () -> labels.optString(translationCode(labels, fallback));
+            } catch (org.json.JSONException invalid) {
+                finishTextInput(false, "");
+                return;
+            }
+        }
+        showTextInput(label, current, multiline, secret, lyric, hasNext, null);
     }
 
     public void requestMidiNote(String title, String current, String hint) {
-        showTextInput(title, current, false, false, false, false, hint);
+        showTextInput(() -> title, current, false, false, false, false, hint);
     }
 
-    private void showTextInput(String title, String current, boolean multiline, boolean secret,
+    private void showTextInput(java.util.function.Supplier<String> label, String current, boolean multiline, boolean secret,
                                boolean lyric, boolean hasNext, String midiHint) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) {
                 finishTextInput(false, "");
                 return;
             }
+            String title = label.get();
             if (advancingLyric != null && textDialog != null) {
                 if (lyric && title.indexOf('\n') < 0 && textDialog.isShowing()) {
                     textDialog.setTitle(title);
@@ -1635,7 +1658,7 @@ public final class SketchActivity extends NativeActivity {
             input.setText(current);
             input.setSelection(input.length());
             if (multiline) {
-                textDialog = multilineDialog(builder, title, input);
+                textDialog = multilineDialog(builder, label, input);
             } else {
                 FrameLayout content = new FrameLayout(builder.getContext());
                 int padding = Math.round(20 * getResources().getDisplayMetrics().density);
@@ -1654,8 +1677,24 @@ public final class SketchActivity extends NativeActivity {
                         finishTextInput(true, input.getText().toString());
                     })
                     .create();
+                AlertDialog target = textDialog;
+                refreshDialogLanguage = () -> {
+                    if (target != textDialog || !target.isShowing()) return;
+                    // A lyric window is reused and may already show a later note.
+                    if (!lyric) {
+                        String heading = label.get();
+                        int split = heading.indexOf('\n');
+                        if (split >= 0) heading = heading.substring(0, split);
+                        target.setTitle(heading);
+                        input.setHint(heading);
+                    }
+                    target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
+                    target.getButton(AlertDialog.BUTTON_POSITIVE).setText(getString(android.R.string.ok));
+                };
             }
+            Runnable refresh = refreshDialogLanguage;
             textDialog.setOnDismissListener(dialog -> {
+                if (refreshDialogLanguage == refresh) refreshDialogLanguage = null;
                 if (textDialog == dialog) {
                     textDialog = null;
                     boolean pending = advancingLyric == null;

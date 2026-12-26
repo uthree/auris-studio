@@ -57,7 +57,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
 enum Entry {
     Text,
     MidiNote,
-    Secret,
+    Localized { secret: bool },
     Lyric { has_next: bool },
 }
 
@@ -76,8 +76,41 @@ pub(super) fn request_midi_note(
     request(title, &note.to_string(), false, Entry::MidiNote, None)
 }
 
-pub(super) fn request_secret(title: &str) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(title, "", false, Entry::Secret, None)
+fn localized_title(key: Key) -> String {
+    let labels: serde_json::Map<_, _> = Language::ALL
+        .into_iter()
+        .map(|lang| {
+            (
+                lang.code().to_owned(),
+                serde_json::Value::from(key.get(lang)),
+            )
+        })
+        .collect();
+    serde_json::json!({"labels": labels, "fallback": Language::default().code()}).to_string()
+}
+
+pub(super) fn request_localized_text(
+    title: Key,
+    value: &str,
+    multiline: bool,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(
+        &localized_title(title),
+        value,
+        multiline,
+        Entry::Localized { secret: false },
+        None,
+    )
+}
+
+pub(super) fn request_secret(title: Key) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(
+        &localized_title(title),
+        "",
+        false,
+        Entry::Localized { secret: true },
+        None,
+    )
 }
 
 // Keep only the latest IME edit. Final values still travel through PENDING.
@@ -313,12 +346,13 @@ fn request(
             env.call_method(
                 &activity,
                 jni_str!("requestTextInput"),
-                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZZZ)V"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;ZZZZZ)V"),
                 &[
                     JValue::Object(&title),
                     JValue::Object(&value),
                     JValue::Bool(multiline),
-                    JValue::Bool(matches!(entry, Entry::Secret)),
+                    JValue::Bool(matches!(entry, Entry::Localized { secret: true })),
+                    JValue::Bool(matches!(entry, Entry::Localized { .. })),
                     JValue::Bool(matches!(entry, Entry::Lyric { .. })),
                     JValue::Bool(matches!(entry, Entry::Lyric { has_next: true })),
                 ],

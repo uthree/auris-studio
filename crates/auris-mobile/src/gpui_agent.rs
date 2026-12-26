@@ -68,7 +68,7 @@ use crate::{
     editor::{Editor, agent_analysis},
     gpui::{Context, ScrollHandle, Task, div, prelude::*, px, rgb},
     gpui_roll::{PianoRoll, button, sfx_designer_ui},
-    gpui_text_input::{request_secret, request_text},
+    gpui_text_input::{request_localized_text, request_secret},
 };
 
 #[path = "../../auris-gpui/src/ui/agent_approval.rs"]
@@ -1294,7 +1294,7 @@ impl AgentPanel {
                 return Ok(());
             }
             connection::relay_server(&self.settings.profile().server, true)?;
-            let receiver = request_secret(Key::AgentRelayTokenInput.get(ui_language()))?;
+            let receiver = request_secret(Key::AgentRelayTokenInput)?;
             self.input = Some((input, receiver));
             self.status = None;
             return Ok(());
@@ -1369,8 +1369,8 @@ impl AgentPanel {
         let receiver = if matches!(input, Input::Search | Input::ModelSearch) {
             crate::gpui_text_input::focus_search(title, current)?
         } else {
-            request_text(
-                title.get(ui_language()),
+            request_localized_text(
+                title,
                 current,
                 matches!(input, Input::EditQueued(_) | Input::SystemPrompt),
             )?
