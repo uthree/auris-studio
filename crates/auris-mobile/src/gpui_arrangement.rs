@@ -1067,6 +1067,12 @@ impl PianoRoll {
                     )
                 }
             });
+        // The song strips may sit above the scroll view or inside it. Measure the
+        // actual timeline edge so a pinch can cross either layout without a jump.
+        #[cfg(target_os = "android")]
+        let timeline_top = Rc::new(std::cell::Cell::new(None));
+        #[cfg(target_os = "android")]
+        let ruler_top = timeline_top.clone();
         let ruler_lines = lines.clone();
         let ruler_spans = signatures.spans();
         let ruler = div()
@@ -1079,6 +1085,8 @@ impl PianoRoll {
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, cx| {
+                        #[cfg(target_os = "android")]
+                        ruler_top.set(Some(area.origin.y));
                         paint_bars_and_loop(window, area, range, &ruler_lines, region, 0.30);
                         super::ruler_labels::paint_bars(
                             window,
@@ -1449,9 +1457,14 @@ impl PianoRoll {
                 match event.phase {
                     TouchPhase::Started => {
                         state.pinch = None;
-                        if !bounds.contains(&event.position) || !area.contains(&event.position) {
+                        let top = timeline_top.get().unwrap_or(bounds.origin.y);
+                        if !(area.origin.x..area.right()).contains(&event.position.x)
+                            || !(top..bounds.bottom()).contains(&event.position.y)
+                        {
                             return;
                         }
+                        state.chord_press = None;
+                        state.ruler_gesture = RulerGesture::default();
                         state.swipe = None;
                         state.clip_drag = None;
                         state.audio_drag = None;

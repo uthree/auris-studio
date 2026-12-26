@@ -65,10 +65,10 @@ impl Viewport {
                 Ticks(width),
             ));
         }
-        (center.1
-            - initial.prefix
-            - (initial.center.1 - initial.top - initial.prefix) * self.height / initial.height)
-            .min(0.)
+        // Song strips do not scale with track height. When the gesture starts
+        // there, anchor the first visible track while still allowing vertical pan.
+        let anchor = (initial.center.1.max(0.) - initial.top - initial.prefix).max(0.);
+        (initial.top + dy + anchor * (1. - self.height / initial.height)).min(0.)
     }
 
     pub(super) fn page(&mut self) {
@@ -146,6 +146,31 @@ mod tests {
         assert_eq!(v.pinch(p, (50., 80.), (81., 80.), 200., Ticks(400)), -70.);
         assert_eq!(v.window, Some((Ticks(300), Ticks(400))));
         assert!(!v.follow);
+    }
+
+    #[test]
+    fn chord_strip_pinches_keep_the_first_visible_track_and_pan_time() {
+        for (y, top, prefix, expected) in [(-16., -50., 0., -100.), (18., 0., 60., 0.)] {
+            let mut view = Viewport::default();
+            let pinch = Pinch {
+                center: (120., y),
+                span: (80., 40.),
+                top,
+                prefix,
+                height: 1.,
+                start: Ticks(0),
+                width: Ticks(400),
+            };
+            let offset = view.pinch(pinch, (80., y), (160., 80.), 200., Ticks(400));
+            assert_eq!(offset, expected);
+            assert_eq!(view.window, Some((Ticks(160), Ticks(200))));
+            assert_eq!(view.height, 2.);
+            assert!(!view.follow);
+            assert_eq!(
+                view.pinch(pinch, (80., y - 20.), (160., 80.), 200., Ticks(400)),
+                expected - 20.
+            );
+        }
     }
 
     #[test]
