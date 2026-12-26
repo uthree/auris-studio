@@ -263,10 +263,16 @@ impl DrumStroke {
     }
 }
 
+#[path = "../../auris-gpui/src/curve_lanes.rs"]
+mod curve_lanes;
+use curve_lanes::CurveLanes;
+
 // Match the desktop settings keys without serializing any project or gesture state.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct RollPreferences {
+    #[serde(flatten)]
+    curves: CurveLanes,
     piano_roll_grid: PianoRollGrid,
     relative_note_snap: bool,
     snap_note_lengths: bool,
@@ -277,6 +283,7 @@ struct RollPreferences {
 impl Default for RollPreferences {
     fn default() -> Self {
         Self {
+            curves: CurveLanes::default(),
             piano_roll_grid: PianoRollGrid::default(),
             relative_note_snap: false,
             snap_note_lengths: true,
@@ -420,9 +427,19 @@ impl GridState {
         auris_session::settings::write_config_bytes(path, &serde_json::to_vec(&self.preferences)?)
     }
 
+    #[cfg(any(test, target_os = "android"))]
+    pub(super) fn curves(&self) -> &CurveLanes {
+        &self.preferences.curves
+    }
+
+    #[cfg(any(test, target_os = "android"))]
+    pub(super) fn source_curves_visible(&self) -> bool {
+        self.layer.editable() && self.curves().ordered().next().is_some()
+    }
+
     pub(super) fn reset_score(&mut self) {
         *self = Self {
-            preferences: self.preferences,
+            preferences: std::mem::take(&mut self.preferences),
             ..Self::default()
         };
     }
@@ -855,6 +872,25 @@ impl PianoRoll {
         }
     }
 
+    #[cfg(target_os = "android")]
+    pub(super) fn set_curve_visibility(
+        &mut self,
+        which: auris_session::prelude::ClipCurve,
+        shown: bool,
+    ) {
+        if self.grid.curves().contains(which) != shown {
+            self.grid.preferences.curves.set(which, shown);
+            self.remember_roll_preferences();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub(super) fn close_curve_lanes(&mut self) {
+        self.curve_lane = Default::default();
+        self.grid.preferences.curves = CurveLanes::default();
+        self.remember_roll_preferences();
+    }
+
     fn remember_roll_preferences(&mut self) {
         #[cfg(target_os = "android")]
         if let Some(projects) = &self.projects
@@ -887,7 +923,8 @@ impl PianoRoll {
         }
         self.grid.forget_notes();
         if let auris_session::EventRef::Curve { curve, at } = event.event {
-            self.curve_lane.focus(clip, curve, at);
+            self.focus_curve(clip, curve, at);
+            return;
         }
         if let auris_session::EventRef::Note(index) = event.event
             && let Some(note) = editor.roll_notes().nth(index)
@@ -3736,6 +3773,43 @@ mod run_tests {
     }
 
     #[test]
+    fn curve_strips_follow_the_layout_across_projects_layers_and_restart() {
+        use auris_session::prelude::ClipCurve::{Bend, Controller as C};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("roll.json");
+        std::fs::write(
+            &path,
+            r#"{"relative_note_snap":true,"controller_lanes":[11,1,11,240]}"#,
+        )
+        .unwrap();
+        let mut grid = GridState::load(&path);
+        grid.preferences.curves.set(Bend, true);
+        assert!(grid.source_curves_visible());
+        grid.switch_layer(ScoreLayer::Performed);
+        assert!(!grid.source_curves_visible());
+        grid.switch_layer(ScoreLayer::Source);
+        assert!(grid.source_curves_visible());
+        grid.reset_score();
+        grid.save_preferences(&path).unwrap();
+        let mut restored = GridState::load(&path);
+        assert!(restored.preferences.relative_note_snap);
+        assert_eq!(
+            restored.preferences.curves.ordered().collect::<Vec<_>>(),
+            [Bend, C(1), C(11)]
+        );
+        restored.preferences.curves.set(C(1), false);
+        restored.save_preferences(&path).unwrap();
+        assert_eq!(
+            GridState::load(&path)
+                .preferences
+                .curves
+                .ordered()
+                .collect::<Vec<_>>(),
+            [Bend, C(11)]
+        );
+    }
+
+    #[test]
     fn snap_preferences_survive_score_changes_and_restart_without_gesture_state() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("roll.json");
@@ -3754,13 +3828,14 @@ mod run_tests {
         let old: RollPreferences = serde_json::from_str(r#"{"relative_note_snap":true}"#).unwrap();
         assert!(old.relative_note_snap && !old.note_haptics);
         let expected = RollPreferences {
+            curves: CurveLanes::default(),
             note_haptics: true,
             piano_roll_grid: PianoRollGrid::SixteenthTriplet,
             relative_note_snap: true,
             snap_note_lengths: false,
             hide_sung_pitch: true,
         };
-        grid.preferences = expected;
+        grid.preferences = expected.clone();
         grid.bar = 9;
         grid.velocity = true;
         grid.menu = Some(RollMenu::Grid);
@@ -3772,7 +3847,7 @@ mod run_tests {
         assert_eq!(GridState::load(&path).preferences, expected);
         let data = std::fs::read(&path).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 5);
+        assert_eq!(json.as_object().unwrap().len(), 7);
         let desktop: auris_session::Settings = serde_json::from_slice(&data).unwrap();
         assert_eq!(desktop.piano_roll_grid, expected.piano_roll_grid);
         assert!(desktop.relative_note_snap && !desktop.snap_note_lengths);

@@ -1448,11 +1448,11 @@ impl Render for PianoRoll {
         // crowd out the keyboard even above the usual compact breakpoint.
         let compact = compact
             || (self.panel == Panel::Roll
-                && self.curve_lane.is_open()
+                && self.grid.source_curves_visible()
                 && !self.event_list.open
                 && window.viewport_size().height - top - bottom < px(600.));
         #[cfg(target_os = "android")]
-        if self.panel == Panel::Roll && self.curve_lane.is_open() && compact {
+        if self.panel == Panel::Roll && self.grid.source_curves_visible() && compact {
             let tools = div()
                 .flex()
                 .items_center()

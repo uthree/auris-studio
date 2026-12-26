@@ -28,41 +28,12 @@ const GRAB_RADIUS: Pixels = px(10.);
 #[derive(Default)]
 pub(super) struct CurveLane {
     pub(super) menu: bool,
-    shown: Vec<ClipCurve>,
     scroll: crate::gpui::ScrollHandle,
     selected: Option<(ClipId, ClipCurve, Ticks)>,
     drag: Option<CurveDrag>,
 }
 
 impl CurveLane {
-    pub(super) fn is_open(&self) -> bool {
-        !self.shown.is_empty()
-    }
-
-    fn reveal(&mut self, which: ClipCurve) {
-        // ClipCurve sorts bend before the numbered controllers, like the desktop dock.
-        let index = self.shown.binary_search(&which).unwrap_or_else(|at| {
-            self.shown.insert(at, which);
-            at
-        });
-        self.scroll.scroll_to_item(index);
-        self.drag = None;
-    }
-
-    fn close(&mut self, which: ClipCurve) {
-        self.shown.retain(|lane| *lane != which);
-        if self.selected.is_some_and(|(_, lane, _)| lane == which) {
-            self.selected = None;
-        }
-        self.drag = None;
-    }
-
-    pub(super) fn focus(&mut self, clip: ClipId, which: ClipCurve, at: Ticks) {
-        self.reveal(which);
-        self.selected = Some((clip, which, at));
-        self.drag = None;
-    }
-
     pub(super) fn cancel_drag(&mut self) {
         self.drag = None;
         self.menu = false;
@@ -124,9 +95,30 @@ struct CurveDrag {
 }
 
 impl PianoRoll {
+    fn show_strip(&mut self, which: ClipCurve, shown: bool) {
+        self.set_curve_visibility(which, shown);
+        self.curve_lane.drag = None;
+        if shown {
+            if let Some(index) = self.grid.curves().ordered().position(|lane| lane == which) {
+                self.curve_lane.scroll.scroll_to_item(index);
+            }
+        } else if self
+            .curve_lane
+            .selected
+            .is_some_and(|(_, lane, _)| lane == which)
+        {
+            self.curve_lane.selected = None;
+        }
+    }
+
+    pub(super) fn focus_curve(&mut self, clip: ClipId, which: ClipCurve, at: Ticks) {
+        self.show_strip(which, true);
+        self.curve_lane.selected = Some((clip, which, at));
+    }
+
     pub(super) fn curve_menu_button(&self, cx: &Context<Self>) -> Stateful<Div> {
         button("roll-curve-lanes", Key::CurveLanes.get(ui_language()))
-            .bg(rgb(if self.curve_lane.is_open() {
+            .bg(rgb(if self.grid.source_curves_visible() {
                 palette().selected
             } else {
                 palette().raised
@@ -139,7 +131,7 @@ impl PianoRoll {
     }
 
     pub(super) fn render_curve_menu(&self, cx: &Context<Self>) -> Div {
-        let selected = self.curve_lane.shown.clone();
+        let selected: Vec<_> = self.grid.curves().ordered().collect();
         let carried: Vec<_> = self
             .editor
             .as_ref()
@@ -178,13 +170,8 @@ impl PianoRoll {
                             palette().raised
                         }))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            let lanes = &mut view.curve_lane;
-                            if lanes.shown.contains(&which) {
-                                lanes.close(which);
-                            } else {
-                                lanes.reveal(which);
-                            }
-                            lanes.menu = false;
+                            view.show_strip(which, !view.grid.curves().contains(which));
+                            view.curve_lane.menu = false;
                             cx.notify();
                         }))
                     })
@@ -263,14 +250,14 @@ impl PianoRoll {
     }
 
     pub(super) fn render_curve_lane(&self, view: LaneWindow, cx: &Context<Self>) -> Option<Div> {
-        if !self.curve_lane.is_open() {
+        if !self.grid.source_curves_visible() {
             return None;
         }
         let strips = self
-            .curve_lane
-            .shown
-            .iter()
-            .filter_map(|&which| self.curve_strip(view, which, cx));
+            .grid
+            .curves()
+            .ordered()
+            .filter_map(|which| self.curve_strip(view, which, cx));
         Some(
             div()
                 .flex()
@@ -458,7 +445,7 @@ impl PianoRoll {
                 button(("close-curve-lane", id), Key::Close.get(ui_language()))
                     .h(px(28.))
                     .on_click(cx.listener(move |host, _, _, cx| {
-                        host.curve_lane.close(which);
+                        host.show_strip(which, false);
                         cx.notify();
                     })),
             );
