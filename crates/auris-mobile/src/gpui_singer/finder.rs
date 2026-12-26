@@ -84,7 +84,7 @@ impl PianoRoll {
             return None;
         };
         let editor = self.editor.as_ref().ok()?;
-        (editor.track() == finder.track && editor.is_singer()).then_some(finder)
+        (editor.track() == finder.track).then_some(finder)
     }
 
     fn voice_shortcut_target(&self, editor: &Editor) -> Option<TrackId> {
@@ -125,6 +125,20 @@ impl PianoRoll {
         )
     }
 
+    pub(in crate::gpui_roll) fn browse_voice_map(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        if self.singer.busy() || editor.session().is_recording() {
+            return;
+        }
+        let selected = editor.track();
+        let track = singer_target(editor.project(), Some(selected)).unwrap_or(selected);
+        if track != selected {
+            self.edit(|editor| editor.select_header(track), cx);
+        }
+        self.show_panel(crate::gpui_roll::Panel::Sound, cx);
+        self.open_voice_finder(track, false, cx);
+    }
+
     pub(super) fn open_voice_finder(
         &mut self,
         track: TrackId,
@@ -139,7 +153,7 @@ impl PianoRoll {
             .ok()
             .map(|library| library.voices_directory());
         let Ok(editor) = &mut self.editor else { return };
-        if editor.track() != track || !editor.is_singer() || editor.session().is_recording() {
+        if editor.track() != track || editor.session().is_recording() {
             return;
         }
         let voices = editor.available_voices(shelf.as_deref());
@@ -365,6 +379,9 @@ impl PianoRoll {
     }
 
     fn use_mapped_voice(&mut self, cx: &mut Context<Self>) {
+        if !self.editor.as_ref().is_ok_and(|editor| editor.is_singer()) {
+            return;
+        }
         if self.singer.range_worker.active().is_some() {
             return;
         }
@@ -522,6 +539,7 @@ impl PianoRoll {
             .editor
             .as_ref()
             .ok()
+            .filter(|e| e.is_singer())
             .and_then(|e| e.session().singer_melody_span(e.track()));
         let Some(f) = self.finder() else { return };
         match a {
@@ -555,11 +573,15 @@ impl PianoRoll {
             return None;
         };
         let editor = self.editor.as_ref().ok()?;
-        if editor.track() != f.track || !editor.is_singer() {
+        if editor.track() != f.track {
             return None;
         }
         let session = editor.session();
         let track = f.track;
+        let target = editor
+            .project()
+            .track(track)
+            .filter(|tr| tr.kind.is_singer());
         let range_scan = self.singer.range_worker.active();
         let lang = ui_language();
         let t = |k: Key| k.get(lang);
@@ -625,7 +647,7 @@ impl PianoRoll {
             if map.points().is_empty() {
                 page = page.child(t(Key::VoiceMapEmpty));
             } else {
-                let track_span = session.singer_melody_span(track);
+                let track_span = target.and_then(|tr| session.singer_melody_span(tr.id));
                 let targets = voice_targets(f.targets);
                 let mut rows = scoped_rows(map, f.similar, f.group, &targets);
                 let fits = range_span(f.source, track_span, f.manual)
@@ -640,25 +662,17 @@ impl PianoRoll {
                     page = page
                         .child(p.name().to_owned())
                         .children(render_selected_details(&c, session, lang, map, index))
-                        .child(
-                            c.text(
-                                target_hint(
-                                    lang,
-                                    editor
-                                        .project()
-                                        .track(track)
-                                        .map(|track| track.name.as_str()),
-                                ),
-                                VoiceFinderText::Caption,
-                            ),
-                        )
+                        .child(c.text(
+                            target_hint(lang, target.map(|track| track.name.as_str())),
+                            VoiceFinderText::Caption,
+                        ))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .flex_shrink_0()
                                 .gap(gap)
-                                .when(range_scan.is_none(), |d| {
+                                .when(target.is_some() && range_scan.is_none(), |d| {
                                     d.child(button("vf-use", t(Key::VoiceMapUse)).on_click(
                                         cx.listener(|v, _, _, cx| v.use_mapped_voice(cx)),
                                     ))
@@ -707,7 +721,7 @@ impl PianoRoll {
                             progress_in_header: true,
                             source: f.source,
                             manual: f.manual,
-                            track: session.project().track(track).map(|tr| tr.name.as_str()),
+                            track: target.map(|tr| tr.name.as_str()),
                             track_span,
                             scan: range_scan,
                             report: f.report.as_ref(),
@@ -743,6 +757,7 @@ impl PianoRoll {
                 .min_h_0()
                 .gap(gap)
                 .child(header)
+                .child(self.sound_map_tabs(crate::sound_scan::MapTab::Voices, cx))
                 .child(page)
                 .into_any_element(),
         )

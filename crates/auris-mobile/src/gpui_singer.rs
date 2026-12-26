@@ -90,7 +90,9 @@ enum Surface {
 impl PianoRoll {
     pub(super) fn singer_back_target(&self) -> Option<BackTarget> {
         let editor = self.editor.as_ref().ok()?;
-        if !editor.is_singer() || self.singer.work.is_some() {
+        if (!editor.is_singer() && !matches!(self.singer.menu, Menu::Finder(_)))
+            || self.singer.work.is_some()
+        {
             return None;
         }
         let track = editor.track();
@@ -131,6 +133,9 @@ impl PianoRoll {
     pub(super) fn dismiss_singer(&mut self, BackTarget(track, surface): BackTarget) {
         if matches!(surface, Surface::Finder) {
             self.close_voice_finder();
+            if !self.editor.as_ref().is_ok_and(|editor| editor.is_singer()) {
+                return;
+            }
         }
         self.singer.menu = match surface {
             Surface::Saving => return,

@@ -2,6 +2,7 @@
 
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
+use crate::sound_scan::MapTab;
 use auris_i18n::Key;
 use auris_session::{SoundEnvelope, TimbreMap, TimbreMapControl, TimbreSound};
 
@@ -108,6 +109,34 @@ impl Drop for TimbreFinder {
 }
 
 impl PianoRoll {
+    pub(super) fn sound_map_tabs(&self, current: MapTab, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .gap(px(5.))
+            .flex_shrink_0()
+            .children(MapTab::ALL.into_iter().enumerate().map(|(i, tab)| {
+                let item = button(("sound-map-tab", i), t(tab.label()))
+                    .flex_1()
+                    .min_h(px(44.))
+                    .justify_center();
+                if tab == current {
+                    return item.bg(rgb(palette().selected));
+                }
+                item.on_click(cx.listener(move |view, _, _, cx| {
+                    // Instrument and drum maps share a panel, so switching between them
+                    // must also stop the old scan and release its preview.
+                    if view.panel == Panel::TimbreMap && tab != MapTab::Voices {
+                        view.close_timbre_finder();
+                    }
+                    match tab {
+                        MapTab::Sounds => view.open_timbre_finder(cx),
+                        MapTab::Drums => view.open_drum_finder(cx),
+                        MapTab::Voices => view.browse_voice_map(cx),
+                    }
+                }))
+            }))
+    }
+
     pub(super) fn open_timbre_finder(&mut self, cx: &mut Context<Self>) {
         self.show_panel(Panel::TimbreMap, cx);
         let ready = self
@@ -260,6 +289,14 @@ impl PianoRoll {
             button("timbre-back", Panel::Sound.label())
                 .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Sound, cx))),
         );
+        let rows = rows.child(self.sound_map_tabs(
+            if self.timbre_finder.drums.is_some() {
+                MapTab::Drums
+            } else {
+                MapTab::Sounds
+            },
+            cx,
+        ));
         if let Some(finder) = &self.timbre_finder.drums {
             return self.drum_finder_rows(rows, finder, cx);
         }
@@ -688,7 +725,17 @@ impl PianoRoll {
             .child(
                 button("timbre-use", t(Key::TimbreMapUse))
                     .when(target.is_none(), |row| row.opacity(0.48))
-                    .on_click(cx.listener(|view, _, _, cx| view.adopt_timbre_sound(cx))),
+                    .when(target.is_some(), |row| {
+                        row.on_click(cx.listener(|view, _, _, cx| view.adopt_timbre_sound(cx)))
+                    }),
+            )
+            .child(
+                target
+                    .and_then(|editor| editor.project().track(editor.track()))
+                    .map_or_else(
+                        || t(Key::LibraryNeedsInstrumentTrack).to_owned(),
+                        |track| format!("→ {}", track.name),
+                    ),
             )
             .child(
                 button("timbre-attach-chat", t(Key::AgentSoundAttach))

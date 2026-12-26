@@ -580,22 +580,19 @@ impl AurisApp {
         selected: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use super::sound_scan::MapTab;
         SegmentedControl::new(
             "sound-map-tabs",
-            [
-                Segment::label(self.t(Key::SoundMapTabSounds)),
-                Segment::label(self.t(Key::SoundMapTabVoices)),
-                Segment::label(self.t(Key::SoundMapTabDrums)),
-            ],
+            MapTab::ALL.map(|tab| Segment::label(self.t(tab.label()))),
             selected,
         )
         .size(ControlSize::Small)
         .on_select(cx.listener(|this, tab: &usize, _, cx| {
-            match *tab {
-                0 => this.open_timbre_map(cx),
-                1 => this.open_voice_map(cx),
-                2 => this.open_drum_map(cx),
-                _ => {}
+            match MapTab::ALL.get(*tab) {
+                Some(MapTab::Sounds) => this.open_timbre_map(cx),
+                Some(MapTab::Voices) => this.open_voice_map(cx),
+                Some(MapTab::Drums) => this.open_drum_map(cx),
+                None => return,
             }
             cx.notify();
         }))
