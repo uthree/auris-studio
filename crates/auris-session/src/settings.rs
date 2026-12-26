@@ -676,6 +676,14 @@ pub struct AgentPreferences {
     /// Preferred external coding agent desktop app launched from Auris Studio.
     #[serde(default = "default_external_agent")]
     pub external_agent: ExternalAgentApp,
+    /// Inherit MCP servers already configured in host CLI backends (Codex, Claude Code,
+    /// OpenCode, and Antigravity). External MCP calls remain subject to the approval policy.
+    #[serde(default)]
+    pub inherit_cli_mcp: bool,
+    /// Inherit skills already installed in host CLI backends (Codex, Claude Code, OpenCode,
+    /// and Antigravity).
+    #[serde(default)]
+    pub inherit_cli_skills: bool,
     /// Live tools left out of the catalog a worker offers its model, by tool name. Never saved:
     /// a caller that runs a narrower agent, such as a workshop composer, sets it on its own copy.
     #[serde(skip)]
@@ -712,6 +720,8 @@ impl Default for AgentPreferences {
             url: String::new(),
             api_key_env: String::new(),
             external_agent: default_external_agent(),
+            inherit_cli_mcp: false,
+            inherit_cli_skills: false,
             withheld_tools: Vec::new(),
         }
     }

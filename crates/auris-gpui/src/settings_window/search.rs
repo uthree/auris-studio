@@ -120,6 +120,10 @@ impl Section {
                 Key::AgentOutputTokens,
                 Key::AgentToolCallLimit,
                 Key::AgentToolCallLimitHelp,
+                Key::AgentInheritCliMcp,
+                Key::AgentInheritCliMcpHelp,
+                Key::AgentInheritCliSkills,
+                Key::AgentInheritCliSkillsHelp,
                 Key::AgentEffort,
             ],
             Self::Appearance => &[

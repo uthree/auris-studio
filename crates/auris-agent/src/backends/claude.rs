@@ -37,12 +37,44 @@ fn native_operation(tool: &str) -> Option<&'static str> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HostAccess {
+    mcp: bool,
+    skills: bool,
+}
+
+impl HostAccess {
+    fn from_prefs(prefs: &auris_session::AgentPreferences, native: bool) -> Self {
+        Self {
+            mcp: native && super::inherit_cli_mcp(prefs),
+            skills: native && super::inherit_cli_skills(prefs),
+        }
+    }
+}
+
+fn is_external_mcp_tool(name: &str) -> bool {
+    name.starts_with("mcp__") && !name.starts_with("mcp__auris_live__")
+}
+
+fn format_external_mcp_tool(name: &str) -> Option<String> {
+    let rest = name.strip_prefix("mcp__")?;
+    let (server, tool) = rest.split_once("__")?;
+    (server != "auris_live" && !server.is_empty() && !tool.is_empty())
+        .then(|| format!("{server}/{tool}"))
+}
+
 fn tool_name(name: &str) -> Option<&str> {
     if native_operation(name).is_some() {
         return Some(name);
     }
     name.strip_prefix("mcp__auris_live__")
         .filter(|name| ToolHost::contains(name))
+}
+
+fn tool_allowed(name: &str, access: HostAccess) -> bool {
+    tool_name(name).is_some()
+        || (access.mcp && is_external_mcp_tool(name))
+        || (access.skills && name == "Skill")
 }
 
 pub(crate) fn executable(prefs: &auris_session::AgentPreferences) -> Result<PathBuf, String> {
@@ -92,6 +124,7 @@ fn command(
 ) -> Result<Command, String> {
     // A live conversation whose policy refuses the shell is started without one.
     let shell = native && super::native_tools(prefs);
+    let access = HostAccess::from_prefs(prefs, native);
     let mut command = Command::new(executable(prefs)?);
     // A file, not an argument: the preamble outgrows Windows' 32 767-character command line.
     let prompt = cwd.join("system-prompt.md");
@@ -104,24 +137,39 @@ fn command(
         },
     )
     .map_err(|error| format!("Cannot write the Claude Code system prompt: {error}"))?;
+    let mut builtin_tools = Vec::new();
+    if shell {
+        builtin_tools.extend_from_slice(NATIVE_TOOLS);
+    }
+    if access.skills {
+        builtin_tools.push("Skill");
+    }
+    command.args([
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        if access.mcp || access.skills {
+            "--setting-sources=user,project,local"
+        } else {
+            "--setting-sources="
+        },
+    ]);
+    if !access.mcp {
+        command.arg("--strict-mcp-config");
+    }
+    command
+        .arg("--mcp-config")
+        .arg(cwd.join("mcp.json"))
+        .args(["--tools", &builtin_tools.join(",")]);
+    if !access.skills {
+        command.arg("--disable-slash-commands");
+    }
     command
         .args([
-            "--print",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--include-partial-messages",
-            "--setting-sources=",
-            "--strict-mcp-config",
-            "--mcp-config",
-        ])
-        .arg(cwd.join("mcp.json"))
-        .args([
-            "--tools",
-            if shell { "Bash,Read,Glob,Grep,Write,Edit,NotebookEdit" } else { "" },
-            "--disable-slash-commands",
             "--no-chrome",
             "--permission-mode",
             if native { "default" } else { "dontAsk" },
@@ -542,8 +590,9 @@ async fn conversation(
     if !preloaded {
         bridge.emit(json!({"event":"history","summary":memory.summary,"turns":memory.turns}));
     }
-    let status = wait_for_mcp_connection(cli).await?;
-    validate_servers(&status)?;
+    let access = HostAccess::from_prefs(prefs, true);
+    let status = wait_for_mcp_connection(cli, access.mcp).await?;
+    validate_servers_with_access(&status, access.mcp)?;
     bridge.emit(json!({"event":"ready","model":prefs.model}));
     let mut context = native
         .resume
@@ -579,7 +628,8 @@ async fn conversation(
             "message":{"role":"user","content":content}}),
         )
         .await?;
-        let completed = complete_turn(cli, bridge, prefs.tool_failure_limit()).await;
+        let completed =
+            complete_turn_with_access(cli, bridge, prefs.tool_failure_limit(), access).await;
         let answer = completed.answer;
         mcp.set_active(false);
         let display = wire["display"].as_str().unwrap_or(&said);
@@ -635,11 +685,11 @@ fn read_stays_inside(root: &Path, tool: &str, input: &Value) -> bool {
 ///
 /// Newer Claude Code CLI releases connect HTTP MCP servers asynchronously and can briefly report
 /// `"status": "pending"` on the first `mcp_status` call after initialization.
-async fn wait_for_mcp_connection(cli: &mut Cli) -> Result<Value, String> {
+async fn wait_for_mcp_connection(cli: &mut Cli, allow_external_mcp: bool) -> Result<Value, String> {
     tokio::time::timeout(STARTUP_TIMEOUT, async {
         loop {
             let status = cli.request(json!({"subtype":"mcp_status"})).await?;
-            if !is_pending_live_server(&status) {
+            if !is_pending_live_server(&status, allow_external_mcp) {
                 return Ok::<Value, String>(status);
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
@@ -649,22 +699,39 @@ async fn wait_for_mcp_connection(cli: &mut Cli) -> Result<Value, String> {
     .map_err(|_| "Claude Code MCP startup timed out".to_string())?
 }
 
-fn is_pending_live_server(status: &Value) -> bool {
+fn is_pending_live_server(status: &Value, allow_external_mcp: bool) -> bool {
     status["mcpServers"].as_array().is_some_and(|servers| {
-        servers.len() == 1
-            && servers[0]["name"] == "auris_live"
-            && servers[0]["status"] == "pending"
+        if allow_external_mcp {
+            servers
+                .iter()
+                .any(|server| server["name"] == "auris_live" && server["status"] == "pending")
+        } else {
+            servers.len() == 1
+                && servers[0]["name"] == "auris_live"
+                && servers[0]["status"] == "pending"
+        }
     })
 }
 
+#[cfg(test)]
 fn validate_servers(status: &Value) -> Result<(), String> {
+    validate_servers_with_access(status, false)
+}
+
+fn validate_servers_with_access(status: &Value, allow_external_mcp: bool) -> Result<(), String> {
     let servers = status["mcpServers"]
         .as_array()
         .ok_or("Claude Code did not return its MCP catalog")?;
-    if servers.len() != 1
-        || servers[0]["name"] != "auris_live"
-        || servers[0]["status"] != "connected"
-    {
+    let connected = if allow_external_mcp {
+        servers
+            .iter()
+            .any(|server| server["name"] == "auris_live" && server["status"] == "connected")
+    } else {
+        servers.len() == 1
+            && servers[0]["name"] == "auris_live"
+            && servers[0]["status"] == "connected"
+    };
+    if !connected {
         return Err(
             "Claude Code could not verify an exclusive connection to the Auris live MCP tools"
                 .into(),
@@ -673,14 +740,23 @@ fn validate_servers(status: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_tools(message: &Value, expect_tools: bool) -> Result<(), String> {
+    validate_tools_with_access(message, expect_tools, HostAccess::default())
+}
+
+fn validate_tools_with_access(
+    message: &Value,
+    expect_tools: bool,
+    access: HostAccess,
+) -> Result<(), String> {
     let tools = message["tools"]
         .as_array()
         .ok_or("Claude Code did not return its tool catalog")?;
     if (expect_tools && tools.is_empty())
         || tools
             .iter()
-            .any(|tool| tool.as_str().is_none_or(|name| tool_name(name).is_none()))
+            .any(|tool| tool.as_str().is_none_or(|name| !tool_allowed(name, access)))
     {
         return Err("Claude Code exposed tools outside the Auris live catalog".into());
     }
@@ -715,12 +791,22 @@ impl ToolRecovery {
     }
 }
 
+#[cfg(test)]
 async fn complete_turn(cli: &mut Cli, bridge: &Bridge, limit: usize) -> CompletedTurn {
+    complete_turn_with_access(cli, bridge, limit, HostAccess::default()).await
+}
+
+async fn complete_turn_with_access(
+    cli: &mut Cli,
+    bridge: &Bridge,
+    limit: usize,
+    access: HostAccess,
+) -> CompletedTurn {
     let mut recovery = ToolRecovery::default();
     loop {
         recovery.fresh_failure = false;
         recovery.terminal_result = false;
-        let answer = receive_turn_tracked(cli, bridge, &mut recovery).await;
+        let answer = receive_turn_tracked(cli, bridge, &mut recovery, access).await;
         let finish = |answer| CompletedTurn {
             answer,
             terminal_result: recovery.terminal_result,
@@ -750,13 +836,20 @@ async fn complete_turn(cli: &mut Cli, bridge: &Bridge, limit: usize) -> Complete
 
 #[cfg(test)]
 async fn receive_turn(cli: &mut Cli, bridge: &Bridge) -> Result<String, String> {
-    receive_turn_tracked(cli, bridge, &mut ToolRecovery::default()).await
+    receive_turn_tracked(
+        cli,
+        bridge,
+        &mut ToolRecovery::default(),
+        HostAccess::default(),
+    )
+    .await
 }
 
 async fn receive_turn_tracked(
     cli: &mut Cli,
     bridge: &Bridge,
     recovery: &mut ToolRecovery,
+    access: HostAccess,
 ) -> Result<String, String> {
     let mut answer = String::new();
     let mut streamed = false;
@@ -767,34 +860,68 @@ async fn receive_turn_tracked(
             let request = &message["request"];
             if request["subtype"] == "can_use_tool"
                 && request["input"].is_object()
-                && let Some(operation) = request["tool_name"].as_str().and_then(native_operation)
+                && let Some(requested_tool) = request["tool_name"].as_str()
             {
-                let _guard = bridge.tool_lock().await;
-                let within = cli.root.as_deref().is_some_and(|root| {
-                    request["tool_name"]
-                        .as_str()
-                        .is_some_and(|tool| read_stays_inside(root, tool, &request["input"]))
-                });
-                let origin = crate::permissions::call_origin(
-                    request["tool_use_id"].as_str(),
-                    request["tool_name"]
-                        .as_str()
-                        .and_then(tool_name)
-                        .unwrap_or(operation),
-                    "claude_approval",
-                );
-                let result = crate::permissions::with_origin(origin, crate::permissions::authorize(Some(bridge), operation,
-                    &json!({"backend":"claude","tool":request["tool_name"],"input":request["input"],
-                        "within_project":within}).to_string())).await;
-                let response = match result {
-                    Ok(()) => json!({"behavior":"allow","updatedInput":request["input"]}),
-                    Err(reason) => json!({"behavior":"deny","message":reason}),
-                };
-                cli.send(
-                    json!({"type":"control_response","response":{"subtype":"success",
-                    "request_id":message["request_id"],"response":response}}),
-                )
-                .await?;
+                if let Some(operation) = native_operation(requested_tool) {
+                    let _guard = bridge.tool_lock().await;
+                    let within = cli.root.as_deref().is_some_and(|root| {
+                        read_stays_inside(root, requested_tool, &request["input"])
+                    });
+                    let origin = crate::permissions::call_origin(
+                        request["tool_use_id"].as_str(),
+                        tool_name(requested_tool).unwrap_or(operation),
+                        "claude_approval",
+                    );
+                    let result = crate::permissions::with_origin(origin, crate::permissions::authorize(Some(bridge), operation,
+                        &json!({"backend":"claude","tool":requested_tool,"input":request["input"],
+                            "within_project":within}).to_string())).await;
+                    let response = match result {
+                        Ok(()) => json!({"behavior":"allow","updatedInput":request["input"]}),
+                        Err(reason) => json!({"behavior":"deny","message":reason}),
+                    };
+                    cli.send(
+                        json!({"type":"control_response","response":{"subtype":"success",
+                        "request_id":message["request_id"],"response":response}}),
+                    )
+                    .await?;
+                } else if access.mcp && is_external_mcp_tool(requested_tool) {
+                    let _guard = bridge.tool_lock().await;
+                    let display = format_external_mcp_tool(requested_tool)
+                        .unwrap_or_else(|| requested_tool.to_owned());
+                    let origin = crate::permissions::call_origin(
+                        request["tool_use_id"].as_str(),
+                        &display,
+                        "claude_mcp_approval",
+                    );
+                    let result = crate::permissions::with_origin(
+                        origin,
+                        crate::permissions::authorize(
+                            Some(bridge),
+                            "external_mcp",
+                            &json!({"backend":"claude","tool":display,"input":request["input"]})
+                                .to_string(),
+                        ),
+                    )
+                    .await;
+                    let response = match result {
+                        Ok(()) => json!({"behavior":"allow","updatedInput":request["input"]}),
+                        Err(reason) => json!({"behavior":"deny","message":reason}),
+                    };
+                    cli.send(
+                        json!({"type":"control_response","response":{"subtype":"success",
+                        "request_id":message["request_id"],"response":response}}),
+                    )
+                    .await?;
+                } else if access.skills && requested_tool == "Skill" {
+                    let response = json!({"behavior":"allow","updatedInput":request["input"]});
+                    cli.send(
+                        json!({"type":"control_response","response":{"subtype":"success",
+                        "request_id":message["request_id"],"response":response}}),
+                    )
+                    .await?;
+                } else {
+                    cli.reject_request(&message).await?;
+                }
             } else {
                 cli.reject_request(&message).await?;
             }
@@ -806,7 +933,7 @@ async fn receive_turn_tracked(
         match message["type"].as_str().unwrap_or_default() {
             "system" if message["subtype"] == "init" => {
                 let expect_tools = !ToolHost::new(bridge.clone()).offered().is_empty();
-                validate_tools(&message, expect_tools)?;
+                validate_tools_with_access(&message, expect_tools, access)?;
             }
             "system" if message["subtype"] == "compact_boundary" => {
                 let meta = &message["compact_metadata"];
@@ -857,7 +984,15 @@ async fn receive_turn_tracked(
                                 // It is reported under the name it asked for, as the failed
                                 // call it is, so the log says what was asked.
                                 let requested = part["name"].as_str().unwrap_or_default();
-                                let tool = tool_name(requested).unwrap_or(requested);
+                                let formatted;
+                                let tool = if let Some(name) = tool_name(requested) {
+                                    name
+                                } else if let Some(external) = format_external_mcp_tool(requested) {
+                                    formatted = external;
+                                    &formatted
+                                } else {
+                                    requested
+                                };
                                 let id = part["id"]
                                     .as_str()
                                     .ok_or("Claude Code omitted a tool call ID")?;
@@ -1822,6 +1957,52 @@ mod tests {
         validate_servers(&status).unwrap_or_else(|error| panic!("{error}: {status}"));
     }
 
+    #[tokio::test]
+    #[ignore = "requires an installed Claude Code CLI; runs one minimal turn"]
+    async fn installed_claude_inherits_host_mcp_and_skills() {
+        let (bridge, _commands, _events) = crate::worker::test_bridge();
+        let cwd = tempfile::tempdir().unwrap();
+        let mcp = LiveMcp::start(ToolHost::new(bridge.clone())).await.unwrap();
+        write_mcp_config(cwd.path(), Some(&mcp)).unwrap();
+        let mut preferences = prefs();
+        preferences.inherit_cli_mcp = true;
+        preferences.inherit_cli_skills = true;
+        let (mut cli, _initialized) = tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            Cli::spawn(&preferences, cwd.path(), true, None, Session::Ephemeral),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let status = wait_for_mcp_connection(&mut cli, true).await.unwrap();
+        eprintln!("Claude inherited mcp_status: {status}");
+        validate_servers_with_access(&status, true)
+            .unwrap_or_else(|error| panic!("{error}: {status}"));
+        mcp.set_active(true);
+        cli.send(
+            json!({"type":"user","session_id":"","parent_tool_use_id":null,"client_composed":true,
+            "message":{"role":"user","content":"Reply with just OK. Do not call any tools."}}),
+        )
+        .await
+        .unwrap();
+        let completed = complete_turn_with_access(
+            &mut cli,
+            &bridge,
+            1,
+            HostAccess {
+                mcp: true,
+                skills: true,
+            },
+        )
+        .await;
+        mcp.set_active(false);
+        cli.stop().await;
+        let answer = completed
+            .answer
+            .unwrap_or_else(|error| panic!("Claude turn failed: {error}"));
+        eprintln!("Claude answer: {answer}");
+    }
+
     /// A live tool the host takes longer than a minute over is still answered: Claude Code
     /// cancels an HTTP MCP request after sixty seconds unless the server's entry says otherwise.
     #[test]
@@ -1952,5 +2133,85 @@ mod tests {
         assert!(session.undo().is_some());
         assert_eq!(session.project(), &before);
         worker.cancel();
+    }
+
+    #[test]
+    fn host_mcp_and_skills_flags_and_validators_follow_preferences() {
+        let cwd = tempfile::tempdir().unwrap();
+        let claude_path = if cfg!(windows) {
+            "C:/Tools/claude.exe"
+        } else {
+            "/usr/local/bin/claude"
+        };
+        let mut prefs = auris_session::AgentPreferences {
+            claude_path: claude_path.into(),
+            inherit_cli_mcp: true,
+            inherit_cli_skills: false,
+            ..prefs()
+        };
+        let args: Vec<_> = command(&prefs, cwd.path(), true, Session::Ephemeral)
+            .unwrap()
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(
+            args.iter()
+                .any(|a| a == "--setting-sources=user,project,local")
+        );
+        assert!(args.iter().any(|a| a == "--disable-slash-commands"));
+
+        prefs.inherit_cli_mcp = false;
+        prefs.inherit_cli_skills = true;
+        let args: Vec<_> = command(&prefs, cwd.path(), true, Session::Ephemeral)
+            .unwrap()
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(
+            args.iter()
+                .any(|a| a == "--setting-sources=user,project,local")
+        );
+        assert!(!args.iter().any(|a| a == "--disable-slash-commands"));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--tools" && pair[1].contains("Skill"))
+        );
+
+        let both_servers = json!({"mcpServers":[
+            {"name":"auris_live","status":"connected"},
+            {"name":"suno","status":"connected"}
+        ]});
+        assert!(validate_servers_with_access(&both_servers, false).is_err());
+        assert!(validate_servers_with_access(&both_servers, true).is_ok());
+
+        let mixed_tools =
+            json!({"tools":["mcp__auris_live__add_track","mcp__suno__generate","Skill"]});
+        assert!(validate_tools_with_access(&mixed_tools, true, HostAccess::default()).is_err());
+        assert!(
+            validate_tools_with_access(
+                &mixed_tools,
+                true,
+                HostAccess {
+                    mcp: true,
+                    skills: false
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            validate_tools_with_access(
+                &mixed_tools,
+                true,
+                HostAccess {
+                    mcp: true,
+                    skills: true
+                }
+            )
+            .is_ok()
+        );
     }
 }
