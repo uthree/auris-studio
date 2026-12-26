@@ -8,7 +8,7 @@ use auris_i18n::{Key, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
 use crate::{
-    editor::{BatchClipEdit, ClipAction, ClipRow, Editor},
+    editor::{BatchClipEdit, ClipAction, ClipRow, Editor, TrackSwitch},
     gpui::{
         AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
         ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
@@ -217,7 +217,7 @@ fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
                 let document = editor.document().to_owned();
                 let revision = editor.session().revision();
                 view.request_text(
-                    Key::PerformPresetName.get(lang),
+                    Key::PerformPresetName,
                     "",
                     move |view, name, cx| {
                         let Ok(editor) = &view.editor else { return };
@@ -1035,17 +1035,27 @@ pub(super) fn track_header(
                         )
                         .children(badge)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.select(index as i32), cx)
+                            view.edit(|editor| editor.select_header(id), cx)
                         })),
                 )
                 .child(
                     div().flex().flex_shrink_0().gap(px(4.)).children(
                         [
-                            (Key::MuteInitial, mixer.mute, "track-mute"),
-                            (Key::SoloInitial, mixer.solo, "track-solo"),
+                            (
+                                Key::MuteInitial,
+                                mixer.mute,
+                                "track-mute",
+                                TrackSwitch::Mute,
+                            ),
+                            (
+                                Key::SoloInitial,
+                                mixer.solo,
+                                "track-solo",
+                                TrackSwitch::Solo,
+                            ),
                         ]
                         .into_iter()
-                        .map(|(key, active, control)| {
+                        .map(|(key, active, control, switch)| {
                             button((control, index), key.get(lang))
                                 .w(px(44.))
                                 .h(px(44.))
@@ -1058,17 +1068,7 @@ pub(super) fn track_header(
                                     }))
                                 })
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.edit(
-                                        |editor| {
-                                            editor.select(index as i32)?;
-                                            if key == Key::MuteInitial {
-                                                editor.set_mute(!active)
-                                            } else {
-                                                editor.set_solo(!active)
-                                            }
-                                        },
-                                        cx,
-                                    )
+                                    view.edit(|editor| editor.toggle_track_switch(id, switch), cx)
                                 }))
                         }),
                     ),
@@ -1454,7 +1454,7 @@ pub(super) fn clip_actions(
             button("clip-rename", Key::Rename.get(ui_language())).on_click(cx.listener(
                 move |view, _, _, cx| {
                     view.request_editor_text(
-                        Key::MenuRenameClip.get(ui_language()),
+                        Key::MenuRenameClip,
                         &name,
                         move |editor, value| editor.rename_clip(id, value),
                         cx,
@@ -1480,7 +1480,7 @@ pub(super) fn clip_actions(
                     button("audio-clip-gain", Key::MenuClipGain.get(ui_language())).on_click(
                         cx.listener(move |view, _, _, cx| {
                             view.request_editor_text(
-                                Key::SetClipGainTitle.get(ui_language()),
+                                Key::SetClipGainTitle,
                                 &format!("{gain:.2}"),
                                 move |editor, text| {
                                     editor.set_audio_clip_gain(id, text.trim().parse()?)
@@ -1529,7 +1529,7 @@ fn track_actions(
                 button("rename-track", auris_i18n::Key::Rename.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
                         view.request_editor_text(
-                            auris_i18n::Key::MenuRenameTrack.get(ui_language()),
+                            auris_i18n::Key::MenuRenameTrack,
                             &name,
                             move |editor, value| editor.rename_track(id, value),
                             cx,
@@ -1673,7 +1673,7 @@ fn drum_panel_button(editor: &Editor, cx: &Context<PianoRoll>) -> Option<AnyElem
     editor.is_drum().then(|| {
         button(
             "open-drum-lanes",
-            auris_i18n::Key::MobileLanes.get(ui_language()),
+            auris_i18n::Key::MobileDrumLanes.get(ui_language()),
         )
         .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::DrumLanes, cx)))
         .into_any_element()
@@ -1788,10 +1788,7 @@ fn drum_controls(
                     button("add-lane", Key::DrumEditorAddLane.get(lang)).on_click(cx.listener(
                         move |view, _, _, cx| {
                             view.await_text(
-                                crate::gpui_text_input::request_midi_note(
-                                    Key::DrumMidiNote.get(lang),
-                                    note,
-                                ),
+                                crate::gpui_text_input::request_midi_note(Key::DrumMidiNote, note),
                                 move |view, value, cx| {
                                     let mut added = None;
                                     view.edit(
@@ -1839,7 +1836,7 @@ fn drum_controls(
                         button(("rename-lane", key), Key::Rename.get(lang)).on_click(cx.listener(
                             move |view, _, _, cx| {
                                 view.request_editor_text(
-                                    Key::DrumLaneName.get(lang),
+                                    Key::DrumLaneName,
                                     &name,
                                     move |editor, value| editor.rename_drum_lane(track, id, value),
                                     cx,
@@ -1881,10 +1878,7 @@ fn drum_controls(
                                 actions.child(button((action, key), title.get(lang)).on_click(
                                     cx.listener(move |view, _, _, cx| {
                                         view.await_text(
-                                            crate::gpui_text_input::request_midi_note(
-                                                title.get(lang),
-                                                pitch,
-                                            ),
+                                            crate::gpui_text_input::request_midi_note(title, pitch),
                                             move |view, value, cx| {
                                                 view.edit(
                                                     |editor| {
@@ -2180,28 +2174,33 @@ impl PianoRoll {
                                 ParamAction::Set => {
                                     #[cfg(target_os = "android")]
                                     {
-                                        let lang = ui_language();
-                                        let title = format!(
-                                            "{} ({} – {})",
-                                            auris_i18n::audio::parameter(&descriptor.name, lang),
-                                            param_widget::format_param(
-                                                &descriptor,
-                                                descriptor.min,
-                                                lang
-                                            ),
-                                            param_widget::format_param(
-                                                &descriptor,
-                                                descriptor.max,
-                                                lang
-                                            )
-                                        );
+                                        let title =
+                                            crate::gpui_text_input::DialogTitle::new(|lang| {
+                                                format!(
+                                                    "{} ({} – {})",
+                                                    auris_i18n::audio::parameter(
+                                                        &descriptor.name,
+                                                        lang
+                                                    ),
+                                                    param_widget::format_param(
+                                                        &descriptor,
+                                                        descriptor.min,
+                                                        lang
+                                                    ),
+                                                    param_widget::format_param(
+                                                        &descriptor,
+                                                        descriptor.max,
+                                                        lang
+                                                    )
+                                                )
+                                            });
                                         view.request_editor_text(
-                                            &title,
+                                            title,
                                             &value.to_string(),
                                             move |editor, text| {
                                                 let value = param_widget::parse_param_value(text)
                                                     .ok_or_else(|| {
-                                                    messages::not_a_number(lang, text)
+                                                    messages::not_a_number(ui_language(), text)
                                                 })?;
                                                 editor.set_parameter(target, value)
                                             },

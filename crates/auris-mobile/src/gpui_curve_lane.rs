@@ -331,7 +331,7 @@ impl PianoRoll {
                             if editor.roll_clip() != Some(drag.clip)
                                 || editor.session().revision() != drag.revision
                             {
-                                return Err("The MIDI clip changed. Select the point again.".into());
+                                return Err(Key::MobileCurvePointChanged.get(ui_language()).into());
                             }
                             editor.edit_roll_curve(drag.clip, drag.curve, drag.from, point)
                         },

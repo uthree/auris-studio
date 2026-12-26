@@ -42,12 +42,12 @@ impl State {
         })
     }
 
-    pub(super) fn submit_label(&self) -> &'static str {
-        t(if self.should_queue() {
+    pub(super) fn submit_label(&self) -> Key {
+        if self.should_queue() {
             Key::AgentQueue
         } else {
             Key::WorkshopSend
-        })
+        }
     }
 }
 

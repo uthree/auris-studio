@@ -920,7 +920,7 @@ impl PianoRoll {
                             };
                             let text = edit.text.clone();
                             v.request_text_with_mode(
-                                t(field),
+                                field,
                                 &text,
                                 true,
                                 |v, text, cx| {
@@ -1284,7 +1284,7 @@ impl PianoRoll {
                         }
                         let thread = thread.clone();
                         v.request_text_with_mode(
-                            t(Key::WorkshopMoreCandidates),
+                            Key::WorkshopMoreCandidates,
                             &draft,
                             true,
                             move |v, text, cx| {
@@ -1535,7 +1535,7 @@ impl PianoRoll {
                                     .on_click(cx.listener(move |v, _, _, cx| {
                                         let id = rename_id.clone();
                                         v.request_text(
-                                            t(Key::WorkshopRenameThread),
+                                            Key::WorkshopRenameThread,
                                             &name,
                                             move |v, text, cx| {
                                                 if v.workshop.open
@@ -1977,9 +1977,8 @@ impl PianoRoll {
                     if !pending {
                         let rating = feedback.rating;
                         let comment = feedback.comment.clone();
-                        let title = t(Key::WorkshopFeedbackTitle)
-                            .replace("{label}", &doc.candidate_label(id).unwrap_or_default())
-                            .replace("{song}", &candidate.direction.title);
+                        let label = doc.candidate_label(id).unwrap_or_default();
+                        let song = candidate.direction.title.clone();
                         card = card.child(
                             row().child(
                                 button(
@@ -1990,7 +1989,12 @@ impl PianoRoll {
                                     move |v, _, _, cx| {
                                         let thread = thread.clone();
                                         v.request_text_with_mode(
-                                            &title,
+                                            crate::gpui_text_input::DialogTitle::new(|lang| {
+                                                Key::WorkshopFeedbackTitle
+                                                    .get(lang)
+                                                    .replace("{label}", &label)
+                                                    .replace("{song}", &song)
+                                            }),
                                             &comment,
                                             true,
                                             move |v, text, cx| {
@@ -2110,7 +2114,7 @@ impl PianoRoll {
                         let source = source.clone();
                         let thread = thread.clone();
                         v.request_text(
-                            t(Key::WorkshopSave),
+                            Key::WorkshopSave,
                             &initial,
                             move |v, name, cx| {
                                 if !v.workshop.open
@@ -2205,7 +2209,7 @@ impl PianoRoll {
                     state.composer.is_some(),
                     &doc.draft,
                     state.examples.placeholder(),
-                    state.submit_label(),
+                    t(state.submit_label()),
                     cx,
                     Self::focus_workshop_composer,
                     |view, cx| {
@@ -2523,11 +2527,11 @@ impl PianoRoll {
             return;
         }
         match crate::gpui_text_input::focus_composer(
-            t(state.examples.placeholder()),
+            state.examples.placeholder(),
             &s.document.draft,
             state.submit_label(),
             &self.agent.workshop_commands(),
-            (!s.planning && s.progress.is_empty()).then(|| t(Key::MobileBriefSuggest)),
+            (!s.planning && s.progress.is_empty()).then_some(Key::MobileBriefSuggest),
         ) {
             Ok(receiver) => {
                 state.composer = Some((s.document.thread_id.clone(), receiver));

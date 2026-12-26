@@ -213,7 +213,7 @@ impl PianoRoll {
         };
         let initial = format!("#{:06X}", color.0 & 0x00ff_ffff);
         self.request_text(
-            Key::VideoCustomColour.get(ui_language()),
+            Key::VideoCustomColour,
             &initial,
             move |view, value, cx| {
                 let Some(dialog) = &mut view.video_export.dialog else {

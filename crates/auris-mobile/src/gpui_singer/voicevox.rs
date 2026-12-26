@@ -580,7 +580,7 @@ impl PianoRoll {
         let initial = form.draft.value(field).to_owned();
         let identity = Arc::clone(&form.identity);
         self.request_text(
-            field.label().get(ui_language()),
+            field.label(),
             &initial,
             move |view, input, cx| {
                 let Some(form) = view

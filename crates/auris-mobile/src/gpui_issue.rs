@@ -306,7 +306,7 @@ impl PianoRoll {
                 .unwrap_or_default(),
         };
         self.request_text_with_mode(
-            key.get(ui_language()),
+            key,
             &value,
             !matches!(key, Key::IssueTitle),
             move |view, value, cx| {

@@ -991,9 +991,9 @@ impl PianoRoll {
 
     fn ask_project_name(&mut self, action: NameAction, initial: &str, cx: &mut Context<Self>) {
         let title = match action {
-            NameAction::Create => auris_i18n::Key::CmdNewProject.get(ui_language()),
-            NameAction::SaveAs => Key::CmdSaveAs.get(ui_language()),
-            NameAction::Rename(_) => auris_i18n::Key::MobileRenameProject.get(ui_language()),
+            NameAction::Create => auris_i18n::Key::CmdNewProject,
+            NameAction::SaveAs => Key::CmdSaveAs,
+            NameAction::Rename(_) => auris_i18n::Key::MobileRenameProject,
         };
         self.request_text(
             title,

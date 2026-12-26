@@ -229,7 +229,7 @@ impl PianoRoll {
                             view.arrangement.structure.menu = None;
                             let document = document.clone();
                             view.request_editor_text(
-                                Key::SetSectionTitle.get(ui_language()),
+                                Key::SetSectionTitle,
                                 &initial,
                                 move |editor, name| {
                                     if editor.document() == document.as_path() {

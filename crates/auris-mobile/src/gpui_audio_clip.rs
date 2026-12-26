@@ -127,7 +127,7 @@ impl PianoRoll {
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.request_editor_text(
-                        Key::SetClipSourceTempoTitle.get(ui_language()),
+                        Key::SetClipSourceTempoTitle,
                         &options.suggested_bpm.to_string(),
                         move |editor, text| {
                             let bpm = parse_source_tempo(text)
@@ -177,7 +177,7 @@ impl PianoRoll {
             ProcessAction::Edit(field) => {
                 if let Some(form) = self.clip_processor.as_ref() {
                     self.request_text(
-                        field.label().get(ui_language()),
+                        field.label(),
                         &form.value(field).unwrap_or_default(),
                         move |view, text, _| {
                             if let Some(form) = view.clip_processor.as_mut()

@@ -1,4 +1,7 @@
+#[path = "../../auris-gpui/src/ui/arrangement/header_state.rs"]
+mod header_state;
 use super::roll_grid::{grid_label_for, next_grid};
+use crate::gpui;
 use crate::gpui_roll::{palette, ui_language};
 use auris_i18n::Key;
 use std::rc::Rc;
@@ -369,18 +372,17 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn edit_caption(&mut self, at: Ticks, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
-        let lang = ui_language();
         let document = editor.document().to_owned();
         let revision = editor.session().revision();
         let (start, initial) = caption_ui::edit_point(editor.project(), at);
         let initial = initial.to_owned();
         self.arrangement.caption_tap = None;
         self.request_editor_text(
-            Key::SetLyricLineTitle.get(lang),
+            Key::SetLyricLineTitle,
             &initial,
             move |editor, text| {
                 if editor.document() != document || editor.session().revision() != revision {
-                    return Err(Key::MobileLyricsChanged.get(lang).into());
+                    return Err(Key::MobileLyricsChanged.get(ui_language()).into());
                 }
                 editor
                     .singer_session()
@@ -1125,6 +1127,8 @@ impl PianoRoll {
             )
         });
         let tracks: Vec<_> = editor.track_rows().collect();
+        let project = editor.session().project();
+        let has_solo = project.has_solo();
         #[cfg(target_os = "android")]
         let audio_track = |id| {
             editor
@@ -1168,6 +1172,9 @@ impl PianoRoll {
             .flex_col()
             .gap(LANE_GAP)
             .children(tracks.iter().enumerate().map(|(index, track)| {
+                // track_rows follows project order, including collapsed headers.
+                let mixer = &project.tracks[index].mixer;
+                let dimmed = header_state::dimmed(has_solo, mixer.solo);
                 if track_view && zoom >= 1. {
                     let header = super::controls::track_header(
                         editor,
@@ -1196,6 +1203,7 @@ impl PianoRoll {
                         palette().surface
                     });
                     let strip = div()
+                        .when(dimmed, |row| row.opacity(header_state::SOLO_DIM))
                         .flex()
                         .h(lane_height(track.id))
                         .flex_shrink_0()
@@ -1231,8 +1239,18 @@ impl PianoRoll {
                         .child(strip)
                         .children(plots.get(&track.id).map(|plot| plot.label(cx)));
                 }
+                let id = track.id;
+                let status = header_state::Switches {
+                    muted: mixer.mute,
+                    soloed: mixer.solo,
+                    armed: editor.session().track_arm(track.id).is_some(),
+                    // The separate monitor button stays interactive on narrow screens.
+                    monitored: false,
+                }
+                .strip(|key| key.get(ui_language()));
                 let label = div()
                     .id(("arrangement-track", index))
+                    .when(dimmed, |row| row.opacity(header_state::SOLO_DIM))
                     .h(lane_height(track.id))
                     .flex_shrink_0()
                     .flex()
@@ -1253,7 +1271,18 @@ impl PianoRoll {
                             .text_size(label_font)
                             .min_w_0()
                             .truncate()
-                            .child(div().truncate().child(track.name.to_owned()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                                        "{}   {}",
+                                        index + 1,
+                                        track.name
+                                    )))
+                                    .children(status),
+                            )
                             .children({
                                 #[cfg(target_os = "android")]
                                 let badge = self.singer.header_badge(editor, track.id);
@@ -1266,7 +1295,7 @@ impl PianoRoll {
                                     view.master_mixer = false;
                                     view.parameter_preview = None;
                                 }
-                                view.edit(|editor| editor.select(index as i32), cx);
+                                view.edit(|editor| editor.select_header(id), cx);
                             })),
                     );
                 #[cfg(target_os = "android")]

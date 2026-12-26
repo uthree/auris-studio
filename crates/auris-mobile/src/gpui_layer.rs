@@ -74,7 +74,7 @@ impl PianoRoll {
                                     let mut next = editor
                                         .session()
                                         .layer_shape(track)
-                                        .ok_or("Missing layer")?
+                                        .ok_or_else(|| Key::MobileLayerMissing.get(ui_language()))?
                                         .clone();
                                     next.voice = voice;
                                     editor.set_layer_shape(track, next)
@@ -125,10 +125,10 @@ impl PianoRoll {
                                     {
                                         return Ok(());
                                     }
-                                    let shape = editor
-                                        .session()
-                                        .layer_shape(track)
-                                        .ok_or("Missing layer")?;
+                                    let shape =
+                                        editor.session().layer_shape(track).ok_or_else(|| {
+                                            Key::MobileLayerMissing.get(ui_language())
+                                        })?;
                                     editor.set_layer_shape(
                                         track,
                                         with_layer_dial(shape, dial, fraction),

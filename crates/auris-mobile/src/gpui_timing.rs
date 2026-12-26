@@ -153,8 +153,8 @@ fn timing_row(position: String) -> Div {
 impl PianoRoll {
     fn add_timing_point(&mut self, kind: TimingKind, cx: &mut Context<Self>) {
         let title = match kind {
-            TimingKind::Tempo => Key::MobileTempoPosition.get(super::ui_language()),
-            TimingKind::Meter => Key::MobileMeterPosition.get(super::ui_language()),
+            TimingKind::Tempo => Key::MobileTempoPosition,
+            TimingKind::Meter => Key::MobileMeterPosition,
         };
         let first_bar = self.arrangement.first_bar().max(2).to_string();
         self.request_text(
@@ -196,8 +196,8 @@ impl PianoRoll {
         cx: &mut Context<Self>,
     ) {
         let title = match kind {
-            TimingKind::Tempo => Key::MobileTempoBpm.get(super::ui_language()),
-            TimingKind::Meter => Key::MobileMeterValue.get(super::ui_language()),
+            TimingKind::Tempo => Key::MobileTempoBpm,
+            TimingKind::Meter => Key::MobileMeterValue,
         };
         self.request_editor_text(
             title,

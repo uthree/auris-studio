@@ -248,7 +248,7 @@ impl PianoRoll {
         };
         let staging = Arc::clone(&form.staging);
         let name = form.setup.manifest.name.clone();
-        self.request_text(Key::VoiceSetupName.get(ui_language()), &name, move |v,text,cx| {
+        self.request_text(Key::VoiceSetupName, &name, move |v,text,cx| {
             if matches!(&v.singer.menu,Menu::Leap(current) if Arc::ptr_eq(&staging,&current.staging)) {
                 v.change_leap(cx, |setup| setup.manifest.name = text.trim().to_owned());
             }

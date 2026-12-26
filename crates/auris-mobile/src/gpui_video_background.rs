@@ -13,7 +13,7 @@ impl ImportedBackground {
     fn read(source: &Path, directory: &Path) -> Result<Self> {
         let name = source
             .file_name()
-            .ok_or("The selected image has no filename")?;
+            .ok_or_else(|| Key::MobileTransferFileName.get(crate::gpui_roll::ui_language()))?;
         let image = BackgroundImage::load(source).map_err(|error| match error {
             auris_session::VideoError::Image { detail, .. } => {
                 format!("{}: {detail}", name.to_string_lossy())
