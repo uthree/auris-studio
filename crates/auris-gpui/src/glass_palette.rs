@@ -85,8 +85,12 @@ impl GlassPalette {
         }
     }
 
+    pub(crate) fn chord_color(self, degree: u8) -> u32 {
+        self.chords[chord_style::index(degree)]
+    }
+
     pub(crate) fn chord_fill(self, degree: u8, held: bool) -> u32 {
-        let color = self.chords[chord_style::index(degree)];
+        let color = self.chord_color(degree);
         let channel = |shift: u32| {
             let byte = |rgb: u32| ((rgb >> shift) & 255) as f32;
             (chord_style::tint(byte(self.surface), byte(color), held).round() as u32) << shift

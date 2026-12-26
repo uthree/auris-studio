@@ -99,6 +99,7 @@ pub(super) struct ArrangementState {
     hide_track_harmony: bool,
     pub(super) listen_chords: bool,
     pub(super) chord_sweep: bool,
+    pub(super) chord_press: Option<super::ruler_labels::ChordPress>,
     pub(super) automation: AutomationEditor,
     #[cfg(target_os = "android")]
     structure: structure::StructureLane,
@@ -1844,7 +1845,11 @@ impl PianoRoll {
                                 editor,
                                 (range.start, range.end),
                                 key_width,
-                                (state.listen_chords, self.audio.sounding_chord()),
+                                (
+                                    state.listen_chords,
+                                    self.audio.sounding_chord(),
+                                    state.chord_press.and_then(|press| press.preview),
+                                ),
                                 !harmony.keys.is_constant(),
                                 cx,
                             )
@@ -1895,6 +1900,7 @@ impl PianoRoll {
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.release_audition();
                                     view.arrangement.chord_sweep = false;
+                                    view.arrangement.chord_press = None;
                                     if has_harmony {
                                         view.arrangement.hide_track_harmony = show_harmony;
                                     } else {
@@ -2116,7 +2122,11 @@ impl PianoRoll {
                             editor,
                             (range.start, range.end),
                             key_width,
-                            (state.listen_chords, self.audio.sounding_chord()),
+                            (
+                                state.listen_chords,
+                                self.audio.sounding_chord(),
+                                state.chord_press.and_then(|press| press.preview),
+                            ),
                             true,
                             cx,
                         )
