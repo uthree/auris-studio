@@ -30,6 +30,7 @@ public final class CommandSuggestionsCheck {
         for (int i = 0; i < 51; i++) {
             if (!labels.get(i).equals("/deny tool" + i)) throw new AssertionError("Wrong order");
         }
+        if (matches.completion(6, 6, false) != null) throw new AssertionError("Ambiguous arguments");
         matches.reset("/deny tool50");
         if (matches.append((i, entry) -> {}) != 0) throw new AssertionError("Exact match");
         matches.reset("/deny tool");
@@ -37,6 +38,18 @@ public final class CommandSuggestionsCheck {
         matches.reset("/");
         if (matches.append((i, entry) -> labels.add(i, entry[0])) != 1
                 || !labels.get(0).equals("/deny ")) throw new AssertionError("Stale arguments");
+        if (!"/deny ".equals(matches.completion(1, 1, false))
+                || matches.completion(0, 1, false) != null || matches.completion(0, 0, false) != null
+                || matches.completion(1, 1, true) != null) throw new AssertionError("Tab at draft end only");
+        matches.reset("/deny tool5");
+        if (matches.completion(11, 11, false) != null) throw new AssertionError("Stale match");
+        matches.append((i, entry) -> {});
+        if (matches.completion(11, 11, false) != null) throw new AssertionError("Keep exact argument");
+        entries.add(new String[]{"/default extra", "default"});
+        matches.reset("/default ex");
+        matches.append((i, entry) -> {});
+        if (!"/default extra".equals(matches.completion(11, 11, false)))
+            throw new AssertionError("Unique argument");
         matches.reset("draft");
         if (matches.append((i, entry) -> {}) != 0) throw new AssertionError("Ordinary message");
     }

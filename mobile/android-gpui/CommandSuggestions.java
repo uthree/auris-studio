@@ -9,6 +9,8 @@ final class CommandSuggestions {
     private String prefix = "";
     private int cursor;
     private int visible;
+    private String first;
+    private boolean exact;
 
     CommandSuggestions(List<String[]> entries) {
         this.entries = entries;
@@ -27,6 +29,14 @@ final class CommandSuggestions {
         prefix = draft;
         cursor = draft.startsWith("/") ? 0 : entries.size();
         visible = 0;
+        first = null;
+        exact = false;
+    }
+
+    // Leave Tab to focus navigation unless a complete scan found one replacement.
+    String completion(int start, int end, boolean composing) {
+        return visible == 1 && !exact && cursor == entries.size() && !composing
+                && start == end && end == prefix.length() ? first : null;
     }
 
     int append(BiConsumer<Integer, String[]> bind) {
@@ -35,8 +45,10 @@ final class CommandSuggestions {
         while (cursor < entries.size() && visible < limit) {
             String[] entry = entries.get(cursor++);
             String fill = entry[0];
+            if (fill.equals(prefix)) exact = true;
             if (argument == fill.trim().contains(" ") && fill.startsWith(prefix)
                     && !fill.equals(prefix)) {
+                if (visible == 0) first = fill;
                 bind.accept(visible++, entry);
             }
         }

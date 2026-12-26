@@ -1124,7 +1124,34 @@ public final class SketchActivity extends NativeActivity {
             row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setPadding(pad, pad, pad, pad);
 
-            EditText input = new EditText(this);
+            java.util.List<String[]> entries = new java.util.ArrayList<>();
+            CommandSuggestions matches = new CommandSuggestions(entries);
+            EditText input = new EditText(this) {
+                private boolean completing;
+
+                @Override public boolean onKeyPreIme(int key, KeyEvent event) {
+                    if (!search && key == KeyEvent.KEYCODE_TAB) {
+                        if (event.getAction() == KeyEvent.ACTION_UP && completing) {
+                            completing = false;
+                            return true;
+                        }
+                        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                            if (event.getRepeatCount() == 0) {
+                                completing = false;
+                                String fill = matches.completion(getSelectionStart(), getSelectionEnd(),
+                                    android.view.inputmethod.BaseInputConnection.getComposingSpanStart(getText()) >= 0);
+                                if (event.hasNoModifiers() && fill != null) {
+                                    completing = true;
+                                    setText(fill);
+                                    setSelection(length());
+                                }
+                            }
+                            if (completing) return true;
+                        }
+                    }
+                    return super.onKeyPreIme(key, event);
+                }
+            };
             input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
             if (search) {
                 input.setSingleLine(true);
@@ -1204,7 +1231,6 @@ public final class SketchActivity extends NativeActivity {
             panel.addView(row, -1, -2);
             android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
             final int[] colors = new int[6];
-            java.util.List<String[]> entries = new java.util.ArrayList<>();
             final org.json.JSONObject translations;
             final String fallback;
             try {
@@ -1252,8 +1278,6 @@ public final class SketchActivity extends NativeActivity {
             labels.refresh();
             refreshComposerLanguage = labels::refresh;
             class CommandFilter implements android.text.TextWatcher {
-                final CommandSuggestions matches = new CommandSuggestions(entries);
-
                 void append() {
                     int before = options.getChildCount();
                     int count = matches.append(this::bind);
