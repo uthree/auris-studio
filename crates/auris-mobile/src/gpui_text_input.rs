@@ -154,28 +154,64 @@ pub(super) fn show_brief_result(id: i64, suffix: Option<&str>) {
     }
 }
 
+use auris_i18n::{Key, Language};
+
+// Keep translations tied to the original actions. A locale change must not
+// replace the draft, reset the IME or reinterpret a queued send as a new turn.
+fn composer_labels(
+    hint: Key,
+    action: Key,
+    commands: &[(String, Key)],
+    suggest: Option<Key>,
+) -> String {
+    let mut labels = serde_json::Map::new();
+    for lang in Language::ALL {
+        labels.insert(
+            lang.code().to_owned(),
+            serde_json::json!({
+                "hint": hint.get(lang),
+                "action": action.get(lang),
+                "suggest": suggest.map_or("", |key| key.get(lang)),
+                "confirm": Key::MobileBriefConfirm.get(lang),
+                "descriptions": commands.iter().map(|(_, key)| key.get(lang)).collect::<Vec<_>>(),
+            }),
+        );
+    }
+    serde_json::json!({
+        "labels": labels,
+        "fallback": Language::default().code(),
+        "commands": commands.iter().map(|(fill, _)| fill).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
 pub(super) fn focus_search(
-    hint: &str,
+    hint: Key,
     current: &str,
-    close: &str,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(hint, current, false, Entry::Text, Some((close, "[]", None)))
+    request(
+        "",
+        current,
+        false,
+        Entry::Text,
+        Some(&composer_labels(hint, Key::Close, &[], None)),
+    )
 }
 
 pub(super) fn focus_composer(
-    hint: &str,
+    hint: Key,
     current: &str,
-    action: &str,
-    commands: &str,
-    suggest: Option<&str>,
+    action: Key,
+    commands: &[(String, Key)],
+    suggest: Option<Key>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let _ = take_brief_request();
     request(
-        hint,
+        "",
         current,
         true,
         Entry::Text,
-        Some((action, commands, suggest)),
+        Some(&composer_labels(hint, action, commands, suggest)),
     )
 }
 
@@ -218,7 +254,7 @@ fn request(
     value: &str,
     multiline: bool,
     entry: Entry,
-    composer_action: Option<(&str, &str, Option<&str>)>,
+    composer: Option<&str>,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     let (sender, receiver) = mpsc::channel();
     {
@@ -253,11 +289,8 @@ fn request(
                 )?;
                 return Ok(());
             }
-            if let Some((action, commands, suggest)) = composer_action {
-                let suggest = env.new_string(suggest.unwrap_or_default())?;
-                let confirm = env.new_string(
-                    auris_i18n::Key::MobileBriefConfirm.get(crate::gpui_roll::ui_language()),
-                )?;
+            if let Some(labels) = composer {
+                let labels = env.new_string(labels)?;
                 let search = !multiline;
                 if search {
                     let _ = take_search_preview();
@@ -265,20 +298,14 @@ fn request(
                 // Both search and the composer move focus to a native overlay.
                 // Keep the underlying conversation rendering as the window resizes.
                 mobile_jni::set_live_input_overlay(true);
-                let commands = env.new_string(commands)?;
-                let action = env.new_string(action)?;
                 env.call_method(
                     &activity,
                     jni_str!("focusComposer"),
-                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;)V"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;Z)V"),
                     &[
-                        JValue::Object(&title),
                         JValue::Object(&value),
-                        JValue::Object(&action),
-                        JValue::Object(&commands),
+                        JValue::Object(&labels),
                         JValue::Bool(search),
-                        JValue::Object(&suggest),
-                        JValue::Object(&confirm),
                     ],
                 )?;
                 return Ok(());

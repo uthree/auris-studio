@@ -18,8 +18,10 @@ fn command_menu(scope: Scope) -> impl Iterator<Item = (&'static str, bool, Key)>
         )
 }
 
-fn composer_commands(choices: &[auris_session::ReasoningEffort], scope: Scope) -> String {
-    let lang = ui_language();
+fn composer_commands(
+    choices: &[auris_session::ReasoningEffort],
+    scope: Scope,
+) -> Vec<(String, Key)> {
     let entries = command_menu(scope).flat_map(|entry| {
         let name = entry.0;
         std::iter::once(phase_menu::completion(entry)).chain(
@@ -35,12 +37,7 @@ fn composer_commands(choices: &[auris_session::ReasoningEffort], scope: Scope) -
                 }),
         )
     });
-    json!(
-        entries
-            .map(|item| json!([item.fill, item.description.get(lang)]))
-            .collect::<Vec<_>>()
-    )
-    .to_string()
+    entries.map(|item| (item.fill, item.description)).collect()
 }
 
 fn validate_brief(text: &str) -> Result<(), String> {
@@ -1191,13 +1188,12 @@ impl AgentPanel {
             .unwrap_or_default()
     }
 
-    fn send_label(&self) -> &'static str {
+    fn send_label(&self) -> Key {
         if self.busy || !self.history.queued().is_empty() {
             Key::AgentQueue
         } else {
             Key::AgentSend
         }
-        .get(ui_language())
     }
 
     fn local_control(&mut self, text: &str) -> Result<bool, String> {
@@ -1307,7 +1303,7 @@ impl AgentPanel {
         let profile = self.settings.profile();
         let (title, current) = match input {
             Input::MidiLyric => (
-                Key::AgentMidiLyric.get(ui_language()),
+                Key::AgentMidiLyric,
                 self.midi
                     .as_ref()
                     .and_then(|d| d.current())
@@ -1320,31 +1316,25 @@ impl AgentPanel {
                 } else {
                     self.settings.system_prompt.as_str()
                 };
-                (Key::AgentSystemPrompt.get(ui_language()), prompt)
+                (Key::AgentSystemPrompt, prompt)
             }
-            Input::Server => (
-                Key::AgentUrlLabel.get(ui_language()),
-                profile.server.as_str(),
-            ),
+            Input::Server => (Key::AgentUrlLabel, profile.server.as_str()),
             Input::ModelSearch => (
-                Key::MobileModelSearch.get(ui_language()),
+                Key::MobileModelSearch,
                 self.models
                     .as_ref()
                     .ok_or(auris_i18n::Key::MobileAgentModelListClosed.get(ui_language()))?
                     .query
                     .as_str(),
             ),
-            Input::Model => (
-                Key::AgentModelLabel.get(ui_language()),
-                profile.model.as_str(),
-            ),
+            Input::Model => (Key::AgentModelLabel, profile.model.as_str()),
             Input::RelayToken => unreachable!(),
             Input::Prompt => {
                 if !self.can_compose() {
                     return Ok(());
                 }
                 let receiver = crate::gpui_text_input::focus_composer(
-                    Key::WorkshopMessage.get(ui_language()),
+                    Key::WorkshopMessage,
                     self.composer_text(),
                     self.send_label(),
                     &composer_commands(&self.effort_choices(), Scope::Agent),
@@ -1355,7 +1345,7 @@ impl AgentPanel {
                 return Ok(());
             }
             Input::Rename => (
-                Key::AgentRenameConversation.get(ui_language()),
+                Key::AgentRenameConversation,
                 self.history
                     .menu_target()
                     .ok_or(
@@ -1365,12 +1355,9 @@ impl AgentPanel {
                     .title
                     .as_str(),
             ),
-            Input::Search => (
-                Key::AgentSearchConversations.get(ui_language()),
-                self.history.search.as_str(),
-            ),
+            Input::Search => (Key::AgentSearchConversations, self.history.search.as_str()),
             Input::EditQueued(index) => (
-                Key::AgentQueueEdit.get(ui_language()),
+                Key::AgentQueueEdit,
                 self.history
                     .queued()
                     .get(index)
@@ -1380,10 +1367,10 @@ impl AgentPanel {
             ),
         };
         let receiver = if matches!(input, Input::Search | Input::ModelSearch) {
-            crate::gpui_text_input::focus_search(title, current, Key::Close.get(ui_language()))?
+            crate::gpui_text_input::focus_search(title, current)?
         } else {
             request_text(
-                title,
+                title.get(ui_language()),
                 current,
                 matches!(input, Input::EditQueued(_) | Input::SystemPrompt),
             )?
@@ -1586,7 +1573,7 @@ impl AgentPanel {
             .ok_or(auris_i18n::Key::MobileAgentWorkshopStorage.get(ui_language()))?;
         Ok(auris_session::workshop::Store::new(root.to_owned()))
     }
-    pub(crate) fn workshop_commands(&self) -> String {
+    pub(crate) fn workshop_commands(&self) -> Vec<(String, Key)> {
         composer_commands(&self.effort_choices(), Scope::Workshop)
     }
 
@@ -4203,7 +4190,7 @@ impl PianoRoll {
                         matches!(self.agent.input, Some((Input::Prompt, _))),
                         self.agent.composer_text(),
                         Key::WorkshopMessage,
-                        self.agent.send_label(),
+                        self.agent.send_label().get(ui_language()),
                         cx,
                         |view, cx| view.agent_input(Input::Prompt, cx),
                         |view, cx| {

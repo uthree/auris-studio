@@ -2205,7 +2205,7 @@ impl PianoRoll {
                     state.composer.is_some(),
                     &doc.draft,
                     state.examples.placeholder(),
-                    state.submit_label(),
+                    t(state.submit_label()),
                     cx,
                     Self::focus_workshop_composer,
                     |view, cx| {
@@ -2523,11 +2523,11 @@ impl PianoRoll {
             return;
         }
         match crate::gpui_text_input::focus_composer(
-            t(state.examples.placeholder()),
+            state.examples.placeholder(),
             &s.document.draft,
             state.submit_label(),
             &self.agent.workshop_commands(),
-            (!s.planning && s.progress.is_empty()).then(|| t(Key::MobileBriefSuggest)),
+            (!s.planning && s.progress.is_empty()).then_some(Key::MobileBriefSuggest),
         ) {
             Ok(receiver) => {
                 state.composer = Some((s.document.thread_id.clone(), receiver));

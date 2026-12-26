@@ -212,6 +212,7 @@ public final class SketchActivity extends NativeActivity {
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         boolean dark = isDarkMode(this);
         refreshComposerColors(dark);
+        if (refreshComposerLanguage != null) refreshComposerLanguage.run();
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
             getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
@@ -1099,8 +1100,9 @@ public final class SketchActivity extends NativeActivity {
         view.setMinimumHeight(Math.max(size, view.getMinimumHeight()));
     }
 
-    public void focusComposer(String hint, String current, String action, String commands,
-                              boolean search, String suggest, String confirm) {
+    private Runnable refreshComposerLanguage;
+
+    public void focusComposer(String current, String catalogue, boolean search) {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed() || composer != null) {
                 finishTextInput(false, "");
@@ -1128,13 +1130,11 @@ public final class SketchActivity extends NativeActivity {
             input.setVerticalScrollBarEnabled(!search);
             input.setTextSize(16);
             minimumTouchTarget(input);
-            input.setHint(hint);
-
             input.setText(current);
             input.setSelection(input.length());
             row.addView(input, new android.widget.LinearLayout.LayoutParams(0, -2, 1));
             android.widget.Button send = new android.widget.Button(this);
-            send.setText(action);
+
             send.setAllCaps(false);
             android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
             background.setCornerRadius(24 * density);
@@ -1187,15 +1187,53 @@ public final class SketchActivity extends NativeActivity {
             android.widget.PopupWindow bar = new android.widget.PopupWindow(panel, -1, -2, true);
             final int[] colors = new int[6];
             java.util.List<String[]> entries = new java.util.ArrayList<>();
+            final org.json.JSONObject translations;
+            final String fallback;
             try {
-                org.json.JSONArray list = new org.json.JSONArray(commands);
+                org.json.JSONObject data = new org.json.JSONObject(catalogue);
+                translations = data.getJSONObject("labels");
+                fallback = data.getString("fallback");
+                org.json.JSONArray list = data.getJSONArray("commands");
                 for (int i = 0; i < list.length(); i++) {
-                    org.json.JSONArray item = list.getJSONArray(i);
-                    entries.add(new String[]{item.getString(0), item.getString(1)});
+                    entries.add(new String[]{list.getString(i), ""});
                 }
             } catch (org.json.JSONException invalid) {
-                entries.clear();
+                finishTextInput(false, "");
+                return;
             }
+            class Labels {
+                org.json.JSONObject active;
+                Runnable updateAssist;
+
+                void refresh() {
+                    java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
+                    org.json.JSONObject next = translations.optJSONObject(locale.toLanguageTag());
+                    if (next == null) next = translations.optJSONObject(locale.getLanguage());
+                    if (next == null) next = translations.optJSONObject(fallback);
+                    if (active == next) return;
+                    active = next;
+                    input.setHint(active.optString("hint"));
+                    send.setText(active.optString("action"));
+                    if (updateAssist != null) updateAssist.run();
+                    org.json.JSONArray descriptions = active.optJSONArray("descriptions");
+                    for (int i = 0; i < entries.size(); i++) {
+                        entries.get(i)[1] = descriptions.optString(i);
+                    }
+                    // Rebind in place, keeping the scroll offset and the current IME session.
+                    for (int i = 0; i < options.getChildCount(); i++) {
+                        TextView option = (TextView)options.getChildAt(i);
+                        label(option, (String[])option.getTag());
+                    }
+                    if (bar.isShowing()) bar.update();
+                }
+
+                void label(TextView option, String[] entry) {
+                    option.setText(entry[0].trim() + "\n" + entry[1]);
+                }
+            }
+            Labels labels = new Labels();
+            labels.refresh();
+            refreshComposerLanguage = labels::refresh;
             class CommandFilter implements android.text.TextWatcher {
                 final CommandSuggestions matches = new CommandSuggestions(entries);
 
@@ -1207,8 +1245,8 @@ public final class SketchActivity extends NativeActivity {
 
                 void bind(int index, String[] entry) {
                     TextView option = choice(index);
-                    option.setTag(entry[0]);
-                    option.setText(entry[0].trim() + "\n" + entry[1]);
+                    option.setTag(entry);
+                    labels.label(option, entry);
                     option.setVisibility(android.view.View.VISIBLE);
                 }
 
@@ -1234,7 +1272,7 @@ public final class SketchActivity extends NativeActivity {
                     tintComposerButton(option, colors[1], colors[3]);
                     minimumTouchTarget(option);
                     option.setOnClickListener(v -> {
-                        input.setText((String)v.getTag());
+                        input.setText(((String[])v.getTag())[0]);
                         input.setSelection(input.length());
                     });
                     android.widget.LinearLayout.LayoutParams layout = new android.widget.LinearLayout.LayoutParams(-2, -2);
@@ -1263,7 +1301,7 @@ public final class SketchActivity extends NativeActivity {
                 // Bind the next batch within one viewport of the end.
                 if (x > oldX && x + 2 * v.getWidth() >= options.getWidth()) filter.append();
             });
-            final Button assist = suggest.isEmpty() ? null : new Button(this);
+            final Button assist = labels.active.optString("suggest").isEmpty() ? null : new Button(this);
             if (assist != null) {
                 assist.setAllCaps(false);
                 assist.setMaxLines(3);
@@ -1288,7 +1326,7 @@ public final class SketchActivity extends NativeActivity {
                         request = 0;
                         suffix = null;
                         assist.setContentDescription(null);
-                        assist.setText(suggest);
+                        assist.setText(labels.active.optString("suggest"));
                     }
                     public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                     public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -1303,7 +1341,7 @@ public final class SketchActivity extends NativeActivity {
                     void tap() {
                         if (request != 0) { reset(); return; }
                         if (!atEnd()) {
-                            android.widget.Toast.makeText(SketchActivity.this, confirm,
+                            android.widget.Toast.makeText(SketchActivity.this, labels.active.optString("confirm"),
                                     android.widget.Toast.LENGTH_SHORT).show();
                             return;
                         }
@@ -1323,11 +1361,18 @@ public final class SketchActivity extends NativeActivity {
                         if (!atEnd()) { reset(); return; }
                         suffix = value.isEmpty() ? null : value;
                         assist.setContentDescription(null);
-                        assist.setText(suffix == null ? "\u21bb " + suggest : "+ " + suffix);
+                        assist.setText(suffix == null ? "\u21bb " + labels.active.optString("suggest") : "+ " + suffix);
                         bar.update();
                     }
                 }
                 Brief brief = new Brief();
+                labels.updateAssist = () -> {
+                    if (brief.request != 0) {
+                        assist.setContentDescription(getString(android.R.string.cancel));
+                    } else if (brief.suffix == null) {
+                        assist.setText(labels.active.optString("suggest"));
+                    }
+                };
                 briefResult = brief::result;
                 assist.setOnClickListener(v -> brief.tap());
                 input.addTextChangedListener(brief);
@@ -1380,6 +1425,7 @@ public final class SketchActivity extends NativeActivity {
             });
             bar.setOnDismissListener(() -> {
                 composer = null;
+                refreshComposerLanguage = null;
                 applyComposerColors = null;
                 if (briefResult != null) requestBriefSuggestion(0, "");
                 briefResult = null;
