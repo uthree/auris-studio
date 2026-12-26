@@ -458,18 +458,9 @@ impl Approval {
                 "searching drum kits",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::SearchInstrumentsBatch { .. } => (
+            Command::SearchInstrumentsBatch { .. } | Command::SearchInstruments { .. } => (
                 "searching instruments",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
-            ),
-            Command::SearchInstruments { request, refresh } => (
-                "searching instruments",
-                format!(
-                    "{} · {}{}",
-                    approval_value(&request.name),
-                    request.limit,
-                    if *refresh { " · refresh" } else { "" }
-                ),
             ),
             Command::InstrumentDiagnostics { offset, limit } => (
                 "reading instrument diagnostics",
