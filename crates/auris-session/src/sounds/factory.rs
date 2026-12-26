@@ -165,7 +165,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ("position", 0.045),
                             ("bow_pressure", 0.6),
                             ("players", 2.0),
-                            ("level", -13.5),
+                            ("level", -12.3),
                         ],
                     ),
                     (
@@ -411,7 +411,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                                 ("damping", 0.8),
                                 ("decay", 0.55),
                                 ("release", 0.06),
-                                ("level", 0.5),
+                                ("level", -2.7),
                             ],
                         ),
                         ("Piezo guitar", &[("pickup", 1.0), ("level", -15.5)]),
