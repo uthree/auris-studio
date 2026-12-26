@@ -305,7 +305,7 @@ impl PianoRoll {
                     |editor| {
                         if editor.roll_clip() != Some(id) || editor.session().revision() != revision
                         {
-                            return Err("The MIDI clip changed. Select the event again.".into());
+                            return Err(Key::MobileEventChanged.get(ui_language()).into());
                         }
                         let edit = parse_cell(
                             &events,

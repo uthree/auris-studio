@@ -1169,7 +1169,9 @@ impl Editor {
         at: Option<Ticks>,
     ) -> Result<()> {
         if self.roll_clip() != Some(clip) {
-            return Err("The MIDI clip changed. Select the curve again.".into());
+            return Err(auris_i18n::Key::MobileCurveChanged
+                .get(crate::gpui_roll::ui_language())
+                .into());
         }
         if let Some(at) = at {
             self.session.remove_curve_point(clip, which, at);

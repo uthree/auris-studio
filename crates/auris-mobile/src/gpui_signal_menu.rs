@@ -641,7 +641,7 @@ impl PianoRoll {
                 let index = session
                     .project()
                     .track_index(id)
-                    .ok_or("The new track is missing")?;
+                    .ok_or_else(|| Key::MobileNewTrackMissing.get(ui_language()))?;
                 editor.select(index as i32)
             },
             cx,
