@@ -67,6 +67,10 @@ pub(super) struct ArrangementState {
     pinch: Option<super::track_viewport::Pinch>,
     center_requested: bool,
     rows: crate::gpui::ScrollHandle,
+    // Split panes leave the view tree below the tablet breakpoint. Keep their
+    // offsets separate from the full-width Tracks and Roll layouts.
+    split_tracks: crate::gpui::ScrollHandle,
+    pub(super) split_roll_tools: crate::gpui::ScrollHandle,
     swipe: Option<(Point<Pixels>, Pixels, Range)>,
     #[cfg(target_os = "android")]
     pub(super) input_picker: Option<TrackId>,
@@ -2189,7 +2193,7 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let extra = extra
             .child(super::music_analysis::analysis_button(cx))
-            .child(self.arrangement_spectrum_controls(editor.track(), cx));
+            .child(self.arrangement_spectrum_controls(editor.track(), pane_width, window, cx));
         let extra = extra
             .child(
                 button("harmony-panel", Key::MenuHarmony.get(ui_language())).on_click(cx.listener(
@@ -2238,6 +2242,7 @@ impl PianoRoll {
         let placing = false;
         let content = div()
             .id("arrangement-view")
+            .track_scroll(&state.split_tracks)
             .flex()
             .flex_col()
             .flex_1()

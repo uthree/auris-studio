@@ -916,6 +916,7 @@ impl PianoRoll {
         rem: Pixels,
         width: Pixels,
         compact: bool,
+        split_tools: Option<&crate::gpui::ScrollHandle>,
         cx: &Context<Self>,
     ) -> Div {
         let Ok(editor) = &self.editor else {
@@ -2095,6 +2096,9 @@ impl PianoRoll {
             root.child(
                 div()
                     .id(("roll-tool-shelf", page))
+                    .when_some(split_tools.filter(|_| page == 0), |shelf, handle| {
+                        shelf.track_scroll(handle)
+                    })
                     .flex_none()
                     .max_h(shelf_height(rem, compact, self.grid.menu))
                     .overflow_y_scroll()

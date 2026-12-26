@@ -1480,7 +1480,7 @@ impl Render for PianoRoll {
                 );
             return panel
                 .child(tools)
-                .child(self.render_grid(window.rem_size(), width, compact, cx))
+                .child(self.render_grid(window.rem_size(), width, compact, None, cx))
                 .children(self.message.clone().map(panel_message));
         }
         let toggle_playback = cx.listener(|view, _, _, cx| view.toggle_playback(cx));
@@ -1701,6 +1701,7 @@ impl Render for PianoRoll {
                                 window.rem_size(),
                                 width - px(378.),
                                 compact,
+                                None,
                                 cx,
                             ))
                             .child(table),
@@ -1797,8 +1798,14 @@ impl Render for PianoRoll {
             let detail = if self.panel == Panel::Mixer {
                 self.controls(window, cx)
             } else {
-                self.render_grid(window.rem_size(), right, false, cx)
-                    .into_any_element()
+                self.render_grid(
+                    window.rem_size(),
+                    right,
+                    false,
+                    Some(&self.arrangement.split_roll_tools),
+                    cx,
+                )
+                .into_any_element()
             };
             let pane = |id: &'static str, width, content: crate::gpui::AnyElement, clips: bool| {
                 div()
@@ -1855,7 +1862,7 @@ impl Render for PianoRoll {
                 .children(self.render_parameter_choice(cx));
         }
         panel
-            .child(self.render_grid(window.rem_size(), width, compact, cx))
+            .child(self.render_grid(window.rem_size(), width, compact, None, cx))
             .children(self.message.clone().map(panel_message))
     }
 }
