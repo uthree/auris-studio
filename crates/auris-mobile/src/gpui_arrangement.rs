@@ -360,6 +360,8 @@ enum TrackLane {
 struct Reorder {
     id: TrackId,
     origin: Point<Pixels>,
+    y: Pixels,
+    last_frame: std::time::Instant,
     revision: u64,
     document: std::path::PathBuf,
     target: Option<usize>,
@@ -367,63 +369,152 @@ struct Reorder {
 
 #[cfg(target_os = "android")]
 struct HeaderLayout {
-    top: std::cell::Cell<Pixels>,
+    grips: std::cell::RefCell<Vec<(TrackId, Bounds<Pixels>)>>,
     blocks: Vec<(TrackId, Pixels, Pixels)>,
 }
 
 #[cfg(target_os = "android")]
 impl HeaderLayout {
-    fn grip(self: &Rc<Self>, id: TrackId, cx: &Context<PianoRoll>) -> gpui::AnyElement {
+    fn grip(self: &Rc<Self>, id: TrackId) -> gpui::AnyElement {
+        let layout = self.clone();
+        canvas(
+            move |area, window, _| {
+                let visible = area.intersect(&window.content_mask().bounds);
+                layout.grips.borrow_mut().push((id, visible));
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .into_any_element()
+    }
+
+    // Keep capture on the column: the originating title can scroll entirely out of view.
+    fn input(
+        self: Rc<Self>,
+        active: Option<(TrackId, Point<Pixels>)>,
+        cx: &Context<PianoRoll>,
+    ) -> gpui::AnyElement {
         use gpui::{DispatchPhase, TouchDragEvent, TouchPhase};
         let layout = self.clone();
-        let dispatch = cx.listener(move |view, event: &TouchDragEvent, _, cx| {
-            let Ok(editor) = &view.editor else { return };
-            let state = &mut view.arrangement;
-            match event.phase {
-                TouchPhase::Started => {
-                    state.reorder = Some(Reorder {
-                        id,
-                        origin: event.start_position,
-                        revision: editor.session().revision(),
-                        document: editor.document().to_owned(),
-                        target: None,
-                    });
-                }
-                TouchPhase::Cancelled => state.reorder = None,
-                TouchPhase::Moved | TouchPhase::Ended => {
-                    let Some(mut drag) = state.reorder.take() else {
-                        return;
-                    };
-                    if drag.id == id
-                        && drag.origin == event.start_position
-                        && editor.session().revision() == drag.revision
-                        && editor.document() == drag.document
-                    {
-                        drag.target = automation_geometry::reorder_target(
-                            &layout.blocks,
-                            id,
-                            event.position.y - layout.top.get(),
-                        );
-                        if event.phase == TouchPhase::Moved {
-                            state.reorder = Some(drag);
-                        } else if let Some(to) = drag.target {
-                            view.edit(|editor| editor.move_track(id, to), cx);
+        let dispatch = cx.listener(
+            move |view, (id, event, top): &(TrackId, TouchDragEvent, Pixels), _, cx| {
+                let Ok(editor) = &view.editor else { return };
+                let state = &mut view.arrangement;
+                match event.phase {
+                    TouchPhase::Started => {
+                        state.reorder = Some(Reorder {
+                            id: *id,
+                            origin: event.start_position,
+                            y: event.position.y,
+                            last_frame: std::time::Instant::now(),
+                            revision: editor.session().revision(),
+                            document: editor.document().to_owned(),
+                            target: None,
+                        });
+                    }
+                    TouchPhase::Cancelled => state.reorder = None,
+                    TouchPhase::Moved | TouchPhase::Ended => {
+                        let Some(mut drag) = state.reorder.take() else {
+                            return;
+                        };
+                        if drag.origin == event.start_position
+                            && editor.session().revision() == drag.revision
+                            && editor.document() == drag.document
+                        {
+                            drag.y = event.position.y;
+                            drag.target = automation_geometry::reorder_target(
+                                &layout.blocks,
+                                drag.id,
+                                drag.y - *top,
+                            );
+                            if event.phase == TouchPhase::Moved {
+                                state.reorder = Some(drag);
+                            } else if let Some(to) = drag.target {
+                                view.edit(|editor| editor.move_track(drag.id, to), cx);
+                            }
                         }
                     }
                 }
+                cx.notify();
+            },
+        );
+        let layout = self.clone();
+        let scroll = cx.listener(move |view, top: &Pixels, _, cx| {
+            let state = &mut view.arrangement;
+            let Some(drag) = &mut state.reorder else {
+                return;
+            };
+            if view.panel != Panel::Tracks
+                || !view.editor.as_ref().is_ok_and(|editor| {
+                    editor.session().revision() == drag.revision
+                        && editor.document() == drag.document
+                })
+            {
+                state.reorder = None;
+                cx.notify();
+                return;
             }
-            cx.notify();
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(drag.last_frame).as_secs_f32();
+            drag.last_frame = now;
+            let bounds = state.rows.bounds();
+            let offset = state.rows.offset();
+            let next = px(super::track_viewport::reorder_scroll(
+                (drag.y - bounds.origin.y).into(),
+                bounds.size.height.into(),
+                offset.y.into(),
+                state.rows.max_offset().y.into(),
+                elapsed,
+            ));
+            if next != offset.y {
+                state.rows.set_offset(point(offset.x, next));
+                drag.target = automation_geometry::reorder_target(
+                    &layout.blocks,
+                    drag.id,
+                    drag.y - *top - (next - offset.y),
+                );
+                cx.notify();
+            }
         });
         canvas(
             |_, _, _| (),
             move |area, _, window, _| {
-                let visible = area.intersect(&window.content_mask().bounds);
+                let top = area.origin.y;
+                if active.is_some() {
+                    window.on_next_frame(move |window, cx| scroll(&top, window, cx));
+                }
+                let mut captured = active;
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble && visible.contains(&event.start_position) {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        dispatch(event, window, cx);
+                    if event.phase == TouchPhase::Started {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let Some((id, _)) = self
+                            .grips
+                            .borrow()
+                            .iter()
+                            .find(|(_, bounds)| bounds.contains(&event.start_position))
+                            .copied()
+                        else {
+                            return;
+                        };
+                        captured = Some((id, event.start_position));
+                        dispatch(&(id, event.clone(), top), window, cx);
+                    } else {
+                        let Some((id, origin)) = captured else { return };
+                        if phase != DispatchPhase::Capture || origin != event.start_position {
+                            return;
+                        }
+                        if matches!(event.phase, TouchPhase::Cancelled | TouchPhase::Ended) {
+                            captured = None;
+                        }
+                        dispatch(&(id, event.clone(), top), window, cx);
                     }
+                    window.prevent_default();
+                    cx.stop_propagation();
                 });
             },
         )
@@ -1255,7 +1346,7 @@ impl PianoRoll {
             .collect();
         #[cfg(target_os = "android")]
         let layout = Rc::new(HeaderLayout {
-            top: Default::default(),
+            grips: Default::default(),
             blocks: tracks
                 .iter()
                 .scan(px(0.), |top, track| {
@@ -1280,7 +1371,7 @@ impl PianoRoll {
                 let mixer = &project.tracks[index].mixer;
                 let dimmed = header_state::dimmed(has_solo, mixer.solo);
                 #[cfg(target_os = "android")]
-                let grip = track_view.then(|| layout.grip(track.id, cx));
+                let grip = track_view.then(|| layout.grip(track.id));
                 #[cfg(not(target_os = "android"))]
                 let grip: Option<gpui::AnyElement> = None;
                 if track_view && zoom >= 1. {
@@ -1475,16 +1566,10 @@ impl PianoRoll {
                 })
             });
             labels
-                .child(
-                    canvas(
-                        move |area, _, _| layout.top.set(area.origin.y),
-                        |_, _, _, _| (),
-                    )
-                    .absolute()
-                    .size_full()
-                    .top_0()
-                    .left_0(),
-                )
+                .child(layout.input(
+                    state.reorder.as_ref().map(|drag| (drag.id, drag.origin)),
+                    cx,
+                ))
                 .when_some(marker, |labels, y| {
                     labels.child(
                         div()
