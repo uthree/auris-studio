@@ -1429,3 +1429,263 @@ fn every_instrument_choice_has_its_own_picture(cx: &mut gpui::TestAppContext) {
         );
     }
 }
+
+/// The place at `(x, y)` of the thousand by 440 drawing an instrument is laid out in.
+fn on_drawing(cx: &mut VisualTestContext, x: f32, y: f32) -> Point<Pixels> {
+    let b = cx.debug_bounds("physical-motion").unwrap();
+    b.origin + point(b.size.width * (x / 1000.), b.size.height * (y / 440.))
+}
+
+#[gpui::test]
+fn another_instrument_is_brought_to_an_octave_it_reaches(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    for (id, from, to, button, shift, settled, lowest) in [
+        // Piccolo to flute, and bassoon to clarinet.
+        (
+            "auris.physical.tin_whistle",
+            2,
+            1,
+            "physical-octave-down",
+            -60,
+            -48,
+            0,
+        ),
+        (
+            "auris.physical.clarinet",
+            3,
+            0,
+            "physical-octave-up",
+            60,
+            36,
+            84,
+        ),
+    ] {
+        let (track, mut utility) = open_model(&app, cx, id);
+        choose(&app, &mut utility, track, "instrument", from);
+        for _ in 0..5 {
+            harness::click(button, &mut utility);
+            harness::paint(&app, &mut utility);
+        }
+        let key = on_drawing(&mut utility, 38., 405.);
+        harness::press(&mut utility, key);
+        harness::paint(&app, &mut utility);
+        let offset = app.read_with(&utility, |app, _| {
+            assert_eq!(app.physical_view.key_shift, shift, "{id}");
+            assert!(app.physical_view.touch.unwrap().sounding);
+            i16::from(app.physical_view.pitch) - i16::from(shift)
+        });
+
+        choose(&app, &mut utility, track, "instrument", to);
+        app.read_with(&utility, |app, _| {
+            assert_eq!(app.physical_view.key_shift, settled, "{id}");
+            // The chosen note moves with the keyboard it was chosen on.
+            assert_eq!(
+                i16::from(app.physical_view.pitch) - i16::from(settled),
+                offset,
+                "{id}"
+            );
+            assert!(
+                app.physical_view.touch.is_none(),
+                "{id}: the note is let go"
+            );
+            assert!(app.physical_view.key_pointer.is_none());
+        });
+        harness::release(&mut utility, key);
+
+        harness::press(&mut utility, key);
+        harness::paint(&app, &mut utility);
+        app.read_with(&utility, |app, _| {
+            assert_eq!(app.physical_view.touch.unwrap().pitch, lowest, "{id}");
+        });
+        harness::release(&mut utility, key);
+    }
+}
+
+#[test]
+fn every_keyboard_keeps_all_its_keys_wherever_it_settles() {
+    use instrument::{Kind, Winds, keyboard};
+    for wind in [Winds::Piccolo, Winds::Flute, Winds::Trombone, Winds::Tuba] {
+        let kind = Kind::Wind(wind, 0);
+        for shift in i8::MIN..=i8::MAX {
+            let settled = kind.nearest_shift(shift);
+            assert!(kind.reaches(settled), "{wind:?} at {shift}");
+            assert_eq!(settled == shift, kind.reaches(shift), "{wind:?} at {shift}");
+            let low = kind.low().saturating_add_signed(settled);
+            assert_eq!(keyboard(low).count(), 37, "{wind:?} at {shift}");
+            assert_eq!(
+                keyboard(low).next().unwrap().pitch,
+                kind.lowest_key(settled)
+            );
+            // One that has not settled yet is short of keys rather than a panic.
+            let low = kind.low().saturating_add_signed(shift);
+            assert!(keyboard(low).all(|key| key.pitch <= 127));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_frozen_picture_stays_the_instrument_it_was_taken_from(cx: &mut gpui::TestAppContext) {
+    const ID: &str = "auris.physical.tin_whistle";
+    let (app, cx) = harness::open(cx);
+    let (track, mut utility) = open_model(&app, cx, ID);
+    choose(&app, &mut utility, track, "instrument", 1);
+    sound(&app, &mut utility, ID, 60);
+    let frozen = app.read_with(&utility, |app, _| app.physical_view.frame);
+    choose(&app, &mut utility, track, "instrument", 2);
+    app.read_with(&utility, |app, _| {
+        assert_eq!(app.physical_view.choice.instrument, 1);
+        assert_eq!(app.physical_view.frame, frozen);
+    });
+    app.update(&mut utility, |app, _| app.toggle_physical_freeze());
+    app.read_with(&utility, |app, _| {
+        assert!(!app.physical_view.frozen);
+        assert_eq!(app.physical_view.choice.instrument, 2);
+        // The old instrument's motion is not drawn on the new one's body: all there is to show
+        // is what the session has now, which is silence.
+        let view = &app.physical_view;
+        assert!(
+            view.frame
+                .iter()
+                .chain(&view.history)
+                .all(|frame| frame.active == 0)
+        );
+    });
+}
+
+#[gpui::test]
+fn toolbar_buttons_stay_where_they_are_as_their_labels_change(cx: &mut gpui::TestAppContext) {
+    const ID: &str = "auris.physical.piano";
+    const CONTROLS: [&str; 4] = [
+        "physical-gain",
+        "physical-effects",
+        "physical-freeze",
+        "physical-toolbar-resonance",
+    ];
+    let (app, cx) = harness::open(cx);
+    let (_, mut utility) = open_model(&app, cx, ID);
+    for language in [Language::English, Language::Japanese] {
+        app.update(&mut utility, |app, _| app.language = language);
+        quiet(&app, &mut utility);
+        sound(&app, &mut utility, ID, 60);
+        let places = |cx: &mut VisualTestContext| CONTROLS.map(|name| cx.debug_bounds(name));
+        let before = places(&mut utility);
+        assert!(before.iter().all(Option::is_some));
+        for button in [
+            "physical-gain",
+            "physical-gain",
+            "physical-gain",
+            "physical-effects",
+            "physical-effects",
+            "physical-freeze",
+        ] {
+            harness::click(button, &mut utility);
+            harness::paint(&app, &mut utility);
+            assert_eq!(places(&mut utility), before, "{language:?}: {button}");
+        }
+        app.read_with(&utility, |app, _| assert!(!app.physical_view.frozen));
+    }
+}
+
+#[gpui::test]
+fn the_caption_is_one_line_whatever_it_says(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    for id in [
+        "auris.physical.piano",
+        "auris.physical.violin",
+        "auris.synth.drumkit",
+    ] {
+        let (_, mut utility) = open_model(&app, cx, id);
+        let mut heights = Vec::new();
+        for width in [1080., 360.] {
+            harness::resize(&app, &mut utility, size(px(width), px(1600.)));
+            quiet(&app, &mut utility);
+            heights.push(
+                utility
+                    .debug_bounds("physical-caption")
+                    .unwrap()
+                    .size
+                    .height,
+            );
+            sound(&app, &mut utility, id, 60);
+            heights.push(
+                utility
+                    .debug_bounds("physical-caption")
+                    .unwrap()
+                    .size
+                    .height,
+            );
+        }
+        assert!(heights[0] > px(0.));
+        // The same whatever it says, and one line in a narrow card too: the layout rounds an
+        // edge to the pixel it falls on, so between widths that is to within one.
+        assert_eq!(heights[0], heights[1], "{id}");
+        assert_eq!(heights[2], heights[3], "{id}");
+        assert!(
+            (heights[0] - heights[2]).abs() <= px(1.),
+            "{id}: {heights:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_two_bells_of_an_agogo_are_struck_apart(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    let (track, mut utility) = open_model(&app, cx, "auris.physical.taiko");
+    choose(&app, &mut utility, track, "instrument", 3);
+    let mut strike = |x: f32| {
+        let at = on_drawing(&mut utility, x, 170.);
+        harness::press(&mut utility, at);
+        harness::paint(&app, &mut utility);
+        let pitch = app.read_with(&utility, |app, _| app.physical_view.touch.unwrap().pitch);
+        harness::release(&mut utility, at);
+        harness::paint(&app, &mut utility);
+        pitch
+    };
+    let (low, high, again) = (strike(464.), strike(576.), strike(464.));
+    assert!(low < high, "{low} and {high}");
+    assert_eq!(low, again);
+}
+
+#[gpui::test]
+fn a_note_ends_when_the_window_stops_hearing_the_pointer(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    let (_, mut utility) = open_model(&app, cx, "auris.physical.violin");
+    let at = on_drawing(&mut utility, 500., 220.);
+    let held = |cx: &VisualTestContext| app.read_with(cx, |app, _| app.physical_view.touch);
+
+    // Let go outside the window: the pointer comes back with no button held.
+    harness::press(&mut utility, at);
+    harness::paint(&app, &mut utility);
+    assert!(held(&utility).unwrap().sounding);
+    utility.simulate_mouse_move(at, None, gpui::Modifiers::none());
+    assert_eq!(held(&utility), None);
+    harness::release(&mut utility, at);
+
+    // Another window takes the focus with the bow still down.
+    utility.update(|window, _| window.activate_window());
+    harness::paint(&app, &mut utility);
+    harness::press(&mut utility, at);
+    harness::paint(&app, &mut utility);
+    assert!(held(&utility).unwrap().sounding);
+    utility.deactivate_window();
+    harness::paint(&app, &mut utility);
+    assert_eq!(held(&utility), None);
+}
+
+#[test]
+fn only_a_string_that_has_not_sounded_is_drawn_pulled_aside() {
+    use instrument::{Bowing, Kind};
+    let press = |plucked: bool| {
+        Kind::Bowed(Bowing::Violin, plucked)
+            .hit(780., 220., 60, 0)
+            .unwrap()
+    };
+    assert!(press(false).pulled().is_none(), "a bow holds nothing aside");
+    let mut pizzicato = press(true);
+    assert_eq!(
+        pizzicato.pulled(),
+        Some(pulled_string(pizzicato.at, pizzicato.pull))
+    );
+    pizzicato.sounding = true;
+    assert!(pizzicato.pulled().is_none());
+}

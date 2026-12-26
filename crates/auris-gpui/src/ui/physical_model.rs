@@ -211,6 +211,14 @@ pub(crate) struct Touch {
     sounding: bool,
 }
 
+impl Touch {
+    /// The string held aside under the pointer, until it is let go. A bowed string is never
+    /// pulled, and nothing is once it sounds.
+    fn pulled(&self) -> Option<Vec<f32>> {
+        (!self.sounding).then(|| pulled_string(self.at, self.pull))
+    }
+}
+
 /// The place along a lane and the distance from its rest line that a pointer marks.
 fn lane_touch(bounds: Bounds<Pixels>, position: Point<Pixels>) -> (f32, f32) {
     let inset = px(LANE_INSET);
@@ -379,10 +387,15 @@ impl AurisApp {
             self.physical_view.source = source;
         }
         // Read every time: the selector is a parameter like any other, and the editor beside
-        // the picture is where it is changed.
-        if let Some((track, id)) = self.physical_view.source.take() {
-            self.physical_view.choice = self.instrument_choice(track, &id);
+        // the picture is where it is changed. A frozen frame stays the picture of the
+        // instrument it was taken from, and catches up when it is let go.
+        if !self.physical_view.frozen
+            && let Some((track, id)) = self.physical_view.source.take()
+        {
+            let choice = self.instrument_choice(track, &id);
+            let kind = instrument::Kind::of(&id, choice);
             self.physical_view.source = Some((track, id));
+            self.adopt_physical_choice(choice, kind);
         }
         let track = self.physical_view.source.as_ref().map(|(track, _)| *track);
         self.session
@@ -390,6 +403,27 @@ impl AurisApp {
         if let Some(frame) = track.and_then(|track| self.session.instrument_motion(track)) {
             self.physical_view.accept_frame(frame);
         }
+    }
+    /// Turns the picture to the instrument and technique `choice` names, drawn as `kind`. What
+    /// was sounding was played on the old one, so it is let go, and the keyboard moves to the
+    /// nearest octave the new one reaches.
+    fn adopt_physical_choice(&mut self, choice: Choice, kind: Option<instrument::Kind>) {
+        let previous = self.physical_view.choice;
+        if choice == previous {
+            return;
+        }
+        self.release_physical_preview();
+        let view = &mut self.physical_view;
+        view.choice = choice;
+        if choice.instrument != previous.instrument {
+            // Another instrument's motion is not this one's.
+            view.frame = None;
+            view.history.clear();
+        }
+        let shift = kind.map_or(0, |kind| kind.nearest_shift(view.key_shift));
+        let moved = i16::from(shift) - i16::from(view.key_shift);
+        view.key_shift = shift;
+        view.pitch = (i16::from(view.pitch) + moved).clamp(0, 127) as u8;
     }
     /// Where the selectors of `track`'s instrument `id` stand. Only the built-in models have
     /// any, and nothing else is asked: a hosted plugin's parameters are a round trip to the
@@ -646,67 +680,84 @@ impl AurisApp {
                 has_pedal.then_some(frame.pedal),
             )
         };
-        let toolbar = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(spacing.sm)
-            // A waveform is drawn at the size it is played, and has no trails to switch.
-            .when(!oscillator, |toolbar| {
-                toolbar
-                    .child(
-                        Button::new(
-                            "physical-gain",
-                            format!("{}: {gain:.0}×", self.t(Key::VisualizerDisplayGain)),
-                        )
-                        .ghost()
-                        .size(ControlSize::Small)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.physical_view.gain = match this.physical_view.gain as u32 {
-                                6 => 24.,
-                                24 => 96.,
-                                _ => 6.,
-                            };
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        Button::new("physical-effects", self.t(Key::VisualizerEffects))
-                            .ghost()
-                            .size(ControlSize::Small)
-                            .selected(!effects_disabled)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.physical_view.effects_disabled =
-                                    !this.physical_view.effects_disabled;
-                                cx.notify();
-                            })),
-                    )
-            })
-            .child(
-                Button::new(
-                    "physical-freeze",
-                    self.t(if frozen {
-                        Key::PhysicalResume
-                    } else {
-                        Key::VisualizerFreeze
-                    }),
-                )
+        // Each button in any of its states, so that the room it is given is the widest one's.
+        let gain_button = |id: gpui::ElementId, gain: f32| {
+            let label = Key::VisualizerDisplayGain.get(language);
+            Button::new(id, format!("{label}: {gain:.0}×"))
+                .ghost()
+                .size(ControlSize::Small)
+        };
+        let effects_button = |id: gpui::ElementId, on: bool| {
+            Button::new(id, Key::VisualizerEffects.get(language))
+                .ghost()
+                .size(ControlSize::Small)
+                .selected(on)
+        };
+        let freeze_button = |id: gpui::ElementId, frozen: bool| {
+            let label = if frozen {
+                Key::PhysicalResume
+            } else {
+                Key::VisualizerFreeze
+            };
+            Button::new(id, label.get(language))
                 .icon(IconName::Pause)
                 .size(ControlSize::Small)
                 .selected(frozen)
-                .disabled(frame.active == 0)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_physical_freeze();
-                    if this
-                        .physical_view
-                        .frame
-                        .is_none_or(|frame| frame.active == 0)
-                    {
-                        window.focus(&this.focus);
-                    }
-                    cx.notify();
-                })),
-            );
+        };
+        let toolbar =
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(spacing.sm)
+                // A waveform is drawn at the size it is played, and has no trails to switch.
+                .when(!oscillator, |toolbar| {
+                    toolbar
+                        .child(steady_button(
+                            gain_button("physical-gain".into(), gain).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.physical_view.gain = match this.physical_view.gain as u32 {
+                                        6 => 24.,
+                                        24 => 96.,
+                                        _ => 6.,
+                                    };
+                                    cx.notify();
+                                },
+                            )),
+                            [6., 24., 96.].into_iter().enumerate().map(|(n, gain)| {
+                                gain_button(("physical-gain-room", n).into(), gain)
+                            }),
+                        ))
+                        .child(steady_button(
+                            effects_button("physical-effects".into(), !effects_disabled).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.physical_view.effects_disabled =
+                                        !this.physical_view.effects_disabled;
+                                    cx.notify();
+                                }),
+                            ),
+                            // Latched, a ghost button gains a border.
+                            [effects_button("physical-effects-room".into(), true)],
+                        ))
+                })
+                .child(steady_button(
+                    freeze_button("physical-freeze".into(), frozen)
+                        .disabled(frame.active == 0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_physical_freeze();
+                            if this
+                                .physical_view
+                                .frame
+                                .is_none_or(|frame| frame.active == 0)
+                            {
+                                window.focus(&this.focus);
+                            }
+                            cx.notify();
+                        })),
+                    [false, true].into_iter().enumerate().map(|(n, frozen)| {
+                        freeze_button(("physical-freeze-room", n).into(), frozen)
+                    }),
+                ));
         let motion_card = Card::new()
             .id("physical-model")
             .debug_selector(|| "physical-model".into())
@@ -790,11 +841,7 @@ impl AurisApp {
                                 .color(TextColor::Muted),
                             )
                             .child(self.motion_plots(&id, &frame, &theme))
-                            .child(
-                                Label::new(caption)
-                                    .size(TextSize::Small)
-                                    .color(TextColor::Muted),
-                            ),
+                            .child(caption_line(caption)),
                     )
                     .into_any_element(),
             );
@@ -904,11 +951,7 @@ impl AurisApp {
                 .when(analysis.is_none(), |card| {
                     card.child(self.motion_plots(&id, &frame, &theme))
                 })
-                .child(
-                    Label::new(caption)
-                        .size(TextSize::Small)
-                        .color(TextColor::Muted),
-                );
+                .child(caption_line(caption));
             return Some(
                 div()
                     .id("physical-view")
@@ -956,11 +999,7 @@ impl AurisApp {
                     .size(TextSize::XSmall)
                     .color(TextColor::Faint),
             )
-            .child(
-                Label::new(caption)
-                    .size(TextSize::Small)
-                    .color(TextColor::Muted),
-            );
+            .child(caption_line(caption));
         let analysis = if oscillator {
             Some(self.oscillator_analysis(track, &id, &frame, &theme, cx))
         } else {
@@ -1155,7 +1194,9 @@ impl AurisApp {
     }
 
     /// While a press is held, follows the pointer wherever it goes in the window and catches
-    /// the release even off the body, so a string pulled past its lane still lets go.
+    /// the release even off the body, so a string pulled past its lane still lets go. A button
+    /// let go outside the window is never reported, so a pointer that comes back without it
+    /// held is a release too.
     fn touch_tracker(&self, cx: &mut Context<Self>) -> AnyElement {
         let held = self.physical_view.touch.is_some();
         let entity = cx.entity().downgrade();
@@ -1167,13 +1208,19 @@ impl AurisApp {
                 }
                 let moved = entity.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.pressed_button == Some(MouseButton::Left)
-                    {
-                        moved
-                            .update(cx, |this, cx| this.drag_physical_body(event.position, cx))
-                            .ok();
+                    if phase != DispatchPhase::Bubble {
+                        return;
                     }
+                    let held = event.pressed_button == Some(MouseButton::Left);
+                    moved
+                        .update(cx, |this, cx| {
+                            if held {
+                                this.drag_physical_body(event.position, cx);
+                            } else {
+                                this.release_physical_body(cx);
+                            }
+                        })
+                        .ok();
                 });
                 let released = entity.clone();
                 window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
@@ -1356,6 +1403,41 @@ impl AurisApp {
             }))
             .into_any_element()
     }
+}
+
+/// `button`, in the room its widest state takes, so that changing its label moves nothing beside
+/// it. The `states` are laid out in no height and never drawn or focused.
+fn steady_button(button: Button, states: impl IntoIterator<Item = Button>) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(button.full_width())
+        .children(states.into_iter().map(|state| {
+            div()
+                .h_0()
+                .overflow_hidden()
+                .invisible()
+                .child(state.disabled(true))
+        }))
+}
+
+/// What is sounding, on one line however narrow the card is: a caption that wrapped would move
+/// the picture's card every time a note started. What is cut off is in the tooltip.
+fn caption_line(caption: String) -> AnyElement {
+    div()
+        .id("physical-caption")
+        .debug_selector(|| "physical-caption".into())
+        .w_full()
+        .min_w_0()
+        .tooltip(super::tooltip::text_tip(caption.clone()))
+        .child(
+            Label::new(caption)
+                .size(TextSize::Small)
+                .color(TextColor::Muted)
+                .truncate(),
+        )
+        .into_any_element()
 }
 
 /// What the bodies are drawn from, gathered once per frame.

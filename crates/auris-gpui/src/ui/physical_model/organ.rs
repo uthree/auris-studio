@@ -121,7 +121,7 @@ impl Drawing<'_> {
 
     /// The low key of the keyboard under the picture.
     fn lowest_key(&self) -> u8 {
-        self.p.kind.low().saturating_add_signed(self.p.shift) - 12
+        self.p.kind.lowest_key(self.p.shift)
     }
 
     /// How far each of the four groups of stops is drawn, from zero to one.

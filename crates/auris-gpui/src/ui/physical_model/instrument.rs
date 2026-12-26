@@ -373,12 +373,30 @@ impl Kind {
     pub(super) fn has_octaves(self) -> bool {
         self.has_keys() || matches!(self, Bowed(Bowing::Section, _))
     }
+    /// How far the picture may be moved from where it opens, in semitones: a keyboard between the
+    /// second octave MIDI has and the last whose keys it still counts.
+    fn shifts(self) -> std::ops::RangeInclusive<i8> {
+        if matches!(self, Bowed(Bowing::Section, _)) {
+            return -36..=0;
+        }
+        let low = self.low() as i8;
+        12 - low..=96 - low
+    }
     /// Whether the octave buttons may bring the picture to `shift` semitones from where it opens.
     pub(super) fn reaches(self, shift: i8) -> bool {
-        if matches!(self, Bowed(Bowing::Section, _)) {
-            return (-36..=0).contains(&shift);
-        }
-        (12..=96).contains(&(i16::from(self.low()) + i16::from(shift)))
+        self.shifts().contains(&shift)
+    }
+    /// The shift nearest `shift` that the picture reaches.
+    pub(super) fn nearest_shift(self, shift: i8) -> i8 {
+        let shifts = self.shifts();
+        shift.clamp(*shifts.start(), *shifts.end())
+    }
+    /// The lowest key under the picture when it is moved `shift` semitones.
+    pub(super) fn lowest_key(self, shift: i8) -> u8 {
+        self.low()
+            .saturating_add_signed(shift)
+            .min(127)
+            .saturating_sub(12)
     }
     pub(super) fn low(self) -> u8 {
         match self {
@@ -503,24 +521,24 @@ impl Kind {
             Electric(piano) => {
                 let (lane, at) = super::struck::electric_hit(piano, x, y)?;
                 t.lane = lane;
-                t.pitch = (self.low().saturating_add_signed(shift) - 12).saturating_add(lane as u8);
+                t.pitch = self.lowest_key(shift).saturating_add(lane as u8).min(127);
                 t.at = at;
             }
             Pan(pan, rubbed) => {
                 let (lane, pitch, at) = super::struck::pan_hit(pan, rubbed, x, y, shift)?;
                 (t.lane, t.pitch, t.at) = (lane, pitch, at);
             }
-            Bell(..) | Drum(..) => {
+            Drum(drum, _) => {
+                let middle = self.low().saturating_add_signed(shift);
+                let (lane, pitch, at) = super::struck::drum_hit(drum, x, y, selected, middle)?;
+                (t.lane, t.pitch, t.at) = (lane, pitch, at);
+            }
+            Bell(..) => {
                 let (dx, dy) = (x - 500., y - 141.);
-                let r = dx.hypot(dy) / 128.;
-                if r > 1. {
+                if dx.hypot(dy) > 128. {
                     return None;
                 }
-                t.at = if matches!(self, Bell(..)) {
-                    dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU
-                } else {
-                    r
-                };
+                t.at = dx.atan2(-dy).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
             }
             _ => {
                 if !(24. ..976.).contains(&x) || !(12. ..276.).contains(&y) {
@@ -600,7 +618,7 @@ impl KeyRect {
 }
 pub(super) fn keyboard(low: u8) -> impl Iterator<Item = KeyRect> {
     let mut left = 16.;
-    (low - 12..=low + 24).map(move |pitch| {
+    (low.saturating_sub(12)..=low.saturating_add(24).min(127)).map(move |pitch| {
         let black = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
         let x = if black {
             left
@@ -1330,8 +1348,8 @@ impl Drawing<'_> {
         if let Some(t) = self.p.touch {
             let (y, length) = (koto_row(t.lane), koto_length(KOTO[t.lane]));
             let ink = self.color(t.pitch);
-            if !t.sounding {
-                self.wave(w, &pulled_string(t.at, t.pull), ink, |u, d| {
+            if let Some(pulled) = t.pulled() {
+                self.wave(w, &pulled, ink, |u, d| {
                     (KOTO_BRIDGE - u * length, y - 11. * d)
                 });
             }

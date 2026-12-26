@@ -172,13 +172,15 @@ impl Drawing<'_> {
             self.label(w, cx, (101., y - 20.), midi_name(pitch.into()), c.text);
         }
         let bowed = matches!(kind, Kind::Bowed(bowing, false) if bowing != Bowing::HurdyGurdy);
-        let show = |w: &mut Window, pitch: u8, i: usize, points: &[f32], at: f32| {
+        let show = |w: &mut Window, pitch: u8, i: usize, points: Option<&[f32]>, at: f32| {
             let ink = self.color(pitch);
             let y = row(i.min(count - 1));
             let start = stop(pitch.saturating_sub(open[i.min(count - 1)]).min(20));
-            self.wave(w, points, ink, |t, d| {
-                (850. - t * (850. - start), y - 15. * d)
-            });
+            if let Some(points) = points {
+                self.wave(w, points, ink, |t, d| {
+                    (850. - t * (850. - start), y - 15. * d)
+                });
+            }
             self.dot(w, start, y, 9., ink);
             let x = 850. - at * (850. - start);
             if bowed {
@@ -208,12 +210,13 @@ impl Drawing<'_> {
                 w,
                 n,
                 i,
-                &body_points(v, MotionGeometry::String, self.p.gain),
+                Some(&body_points(v, MotionGeometry::String, self.p.gain)),
                 v.contact,
             );
         }
         if let Some(t) = self.p.touch {
-            show(w, t.pitch, t.lane, &pulled_string(t.at, t.pull), t.at);
+            // A string under the bow is not pulled aside: only where the bow is, is drawn.
+            show(w, t.pitch, t.lane, t.pulled().as_deref(), t.at);
         }
     }
 

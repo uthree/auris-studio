@@ -340,6 +340,10 @@ impl Render for AuxiliaryWindow {
             if lost_focus {
                 app.session.release_typed_notes();
                 app.end_drag(window, cx);
+                if surface == Surface::Plugin {
+                    // The button may come up where this window never hears of it.
+                    app.release_physical_preview();
+                }
             }
             if !surface.wanted(app) {
                 return div().into_any_element();
