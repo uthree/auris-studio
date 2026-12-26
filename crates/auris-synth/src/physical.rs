@@ -1162,7 +1162,7 @@ pub(crate) mod dials {
     pub(crate) const REED_OVER: usize = 122;
     pub(crate) const REED_LOSS: usize = 123;
     pub(crate) const REED_AIR_HZ: usize = 124;
-    /// How loud the tongue rings a cone at its note as a note starts.
+    /// How much of a cone's settled wave the tongue rings it with as a note starts.
     pub(crate) const REED_SEED: usize = 125;
     /// The power of the breath that how far over a reed's threshold it blows goes as.
     pub(crate) const REED_OVER_LAW: usize = 126;
