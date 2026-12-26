@@ -888,6 +888,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn header_switches_follow_track_selection_without_resetting_the_current_clip(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (app, cx, first, first_clip) = with_a_clip(cx);
+        let (other, second) = app.update(cx, |this, _| {
+            let other = this.session.add_default_instrument_track("Other").unwrap();
+            let second = this
+                .session
+                .add_midi_clip(other, "Other clip", Ticks::ZERO, Ticks::QUARTER)
+                .unwrap();
+            this.select_track(first);
+            (other, second)
+        });
+        paint(&app, cx);
+        let press = |name: &'static str, track, cx: &mut gpui::VisualTestContext| {
+            let index = app.read_with(cx, |this, _| {
+                this.project()
+                    .tracks
+                    .iter()
+                    .position(|row| row.id == track)
+                    .unwrap()
+            });
+            let selector = gpui::ElementId::from((name, index)).to_string();
+            crate::harness::click(Box::leak(selector.into_boxed_str()), cx);
+        };
+        press("mute", other, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.project().track(other).unwrap().mixer.mute);
+            assert_eq!(this.selected_track, Some(other));
+            assert_eq!(this.selected_clip, Some(second));
+        });
+        app.update(cx, |this, _| {
+            this.select_track(first);
+            this.select_clips([first_clip, second].into_iter().collect(), Some(first_clip));
+        });
+        paint(&app, cx);
+        press("solo", first, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.project().track(first).unwrap().mixer.solo);
+            assert_eq!(this.selected_clip, Some(first_clip));
+            assert!(this.selected_clips.contains(&second));
+        });
+    }
+
+    #[gpui::test]
     fn a_track_header_names_what_plays_it_rather_than_its_kind(cx: &mut gpui::TestAppContext) {
         let (app, cx, track, _clip) = with_a_clip(cx);
         let (empty_sampler, singer, bus) = app.update(cx, |this, _| {

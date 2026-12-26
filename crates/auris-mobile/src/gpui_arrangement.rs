@@ -1239,6 +1239,7 @@ impl PianoRoll {
                         .child(strip)
                         .children(plots.get(&track.id).map(|plot| plot.label(cx)));
                 }
+                let id = track.id;
                 let status = header_state::Switches {
                     muted: mixer.mute,
                     soloed: mixer.solo,
@@ -1294,7 +1295,7 @@ impl PianoRoll {
                                     view.master_mixer = false;
                                     view.parameter_preview = None;
                                 }
-                                view.edit(|editor| editor.select(index as i32), cx);
+                                view.edit(|editor| editor.select_header(id), cx);
                             })),
                     );
                 #[cfg(target_os = "android")]

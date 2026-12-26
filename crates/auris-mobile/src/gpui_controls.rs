@@ -8,7 +8,7 @@ use auris_i18n::{Key, messages};
 use auris_session::prelude::{ParamDescriptor, ParamTarget, Ticks};
 
 use crate::{
-    editor::{BatchClipEdit, ClipAction, ClipRow, Editor},
+    editor::{BatchClipEdit, ClipAction, ClipRow, Editor, TrackSwitch},
     gpui::{
         AnyElement, Context, Div, ElementId, FocusHandle, PathBuilder, Pixels, Rgba,
         ScrollStrategy, Stateful, UniformListScrollHandle, Window, canvas, div, point, prelude::*,
@@ -1026,17 +1026,27 @@ pub(super) fn track_header(
                         )
                         .children(badge)
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            view.edit(|editor| editor.select(index as i32), cx)
+                            view.edit(|editor| editor.select_header(id), cx)
                         })),
                 )
                 .child(
                     div().flex().flex_shrink_0().gap(px(4.)).children(
                         [
-                            (Key::MuteInitial, mixer.mute, "track-mute"),
-                            (Key::SoloInitial, mixer.solo, "track-solo"),
+                            (
+                                Key::MuteInitial,
+                                mixer.mute,
+                                "track-mute",
+                                TrackSwitch::Mute,
+                            ),
+                            (
+                                Key::SoloInitial,
+                                mixer.solo,
+                                "track-solo",
+                                TrackSwitch::Solo,
+                            ),
                         ]
                         .into_iter()
-                        .map(|(key, active, control)| {
+                        .map(|(key, active, control, switch)| {
                             button((control, index), key.get(lang))
                                 .w(px(44.))
                                 .h(px(44.))
@@ -1049,17 +1059,7 @@ pub(super) fn track_header(
                                     }))
                                 })
                                 .on_click(cx.listener(move |view, _, _, cx| {
-                                    view.edit(
-                                        |editor| {
-                                            editor.select(index as i32)?;
-                                            if key == Key::MuteInitial {
-                                                editor.set_mute(!active)
-                                            } else {
-                                                editor.set_solo(!active)
-                                            }
-                                        },
-                                        cx,
-                                    )
+                                    view.edit(|editor| editor.toggle_track_switch(id, switch), cx)
                                 }))
                         }),
                     ),
