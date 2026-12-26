@@ -14,11 +14,13 @@ use atelier::{
 };
 use auris_i18n::Key;
 use auris_session::prelude::*;
-use auris_session::{DrumKitMap, DrumPreviewKind, DrumTargets, TimbreMapControl};
+use auris_session::{DrumKitMap, DrumPreviewKind, TimbreMapControl};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 
 use crate::app::AurisApp;
+use crate::ui::drum_search::{drum_scoped_rows, drum_target, drum_targets};
 use crate::ui::drums::role_key;
+use crate::ui::map_tabs::MapTab;
 use crate::ui::timbre_map::plot::{TURNS, TimbreView, VIEW_LABELS, plot_data};
 
 /// State for the Find Drums auxiliary window.
@@ -84,44 +86,10 @@ fn pick_source_index(series: &[Vec<usize>], point: Option<PlotPoint>) -> Option<
     series.get(point.series)?.get(point.index).copied()
 }
 
-fn target_value(choice: usize) -> Option<f64> {
-    match choice {
-        1 => Some(0.15),
-        2 => Some(0.5),
-        3 => Some(0.85),
-        _ => None,
-    }
-}
-
-fn drum_targets(choices: [usize; 3]) -> DrumTargets {
-    DrumTargets {
-        brightness: target_value(choices[0]),
-        weight: target_value(choices[1]),
-        decay: target_value(choices[2]),
-        noise: None,
-    }
-}
-
 impl AurisApp {
-    /// The drum track Find Drums would apply a kit to: the selected track if it is a drum track,
-    /// otherwise the sole drum track in the project.
+    /// The drum track Find Drums would apply a kit to.
     pub(crate) fn drum_target(&self) -> Option<TrackId> {
-        self.selected_track
-            .filter(|track| {
-                self.project()
-                    .track(*track)
-                    .is_some_and(|track| track.kind.is_drum())
-            })
-            .or_else(|| {
-                let mut drums = self
-                    .project()
-                    .tracks
-                    .iter()
-                    .filter(|track| track.kind.is_drum())
-                    .map(|track| track.id);
-                let only = drums.next()?;
-                drums.next().is_none().then_some(only)
-            })
+        drum_target(self.project(), self.selected_track)
     }
 
     /// Opens Find Drums, scanning the library the first time in this run.
@@ -299,35 +267,7 @@ impl AurisApp {
             .and_then(|summary| map.points().get(summary.representative))
             .map(|point| point.sound.name.as_str())
             .unwrap_or("—");
-        self.t(Key::DrumMapGroupLike)
-            .replace("{{name}}", representative)
-    }
-
-    fn drum_scoped_rows(
-        &self,
-        map: &DrumKitMap,
-        targets: &DrumTargets,
-    ) -> Vec<(usize, Option<f64>)> {
-        let ranked: Vec<(usize, Option<f64>)> = match self.drum_map.similar_to {
-            Some(anchor) => map
-                .nearest(anchor, map.points().len())
-                .into_iter()
-                .map(|(i, d)| (i, Some(d)))
-                .collect(),
-            None if !targets.is_empty() => map
-                .search_character(targets)
-                .into_iter()
-                .map(|(i, d)| (i, Some(d)))
-                .collect(),
-            None => (0..map.points().len()).map(|i| (i, None)).collect(),
-        };
-        match self.drum_map.group {
-            Some(group) => ranked
-                .into_iter()
-                .filter(|(i, _)| map.clusters().get(*i) == Some(&group))
-                .collect(),
-            None => ranked,
-        }
+        crate::ui::drum_search::group_label(self.language(), representative)
     }
 
     fn render_drum_figure(
@@ -536,43 +476,10 @@ impl AurisApp {
     ) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme.atelier;
         let spacing = theme.spacing;
-        let axis_controls = [
-            (
-                0usize,
-                "drum-axis-brightness",
-                self.t(Key::DrumAxisBrightness),
-                [
-                    self.t(Key::EnvelopeAny),
-                    self.t(Key::VoiceTargetDark),
-                    self.t(Key::VoiceTargetMiddle),
-                    self.t(Key::VoiceTargetBright),
-                ],
-            ),
-            (
-                1usize,
-                "drum-axis-weight",
-                self.t(Key::DrumAxisWeight),
-                [
-                    self.t(Key::EnvelopeAny),
-                    self.t(Key::VoiceTargetLight),
-                    self.t(Key::VoiceTargetMiddle),
-                    self.t(Key::DrumTargetHeavy),
-                ],
-            ),
-            (
-                2usize,
-                "drum-axis-decay",
-                self.t(Key::DrumAxisDecay),
-                [
-                    self.t(Key::EnvelopeAny),
-                    self.t(Key::DrumTargetTight),
-                    self.t(Key::VoiceTargetMiddle),
-                    self.t(Key::DrumTargetLong),
-                ],
-            ),
-        ];
         let mut target_rows = div().flex().flex_col().gap(spacing.xs);
-        for (axis, id, label, choices) in axis_controls {
+        for (axis, (id, label, choices)) in crate::ui::drum_search::AXES.into_iter().enumerate() {
+            let label = self.t(label);
+            let choices = choices.map(|key| self.t(key));
             target_rows = target_rows.child(
                 div()
                     .flex()
@@ -849,7 +756,8 @@ impl AurisApp {
                     content.child(EmptyState::new(IconName::Music, self.t(Key::DrumMapEmpty)));
             } else {
                 let targets = drum_targets(self.drum_map.targets);
-                let rows = self.drum_scoped_rows(map, &targets);
+                let rows =
+                    drum_scoped_rows(map, &targets, self.drum_map.similar_to, self.drum_map.group);
                 let ranked = !targets.is_empty() || self.drum_map.similar_to.is_some();
                 let figure = self.render_drum_figure(map, &rows, ranked, cx);
                 let finder = self.render_drum_finder(map, &rows, cx);
@@ -948,7 +856,7 @@ impl AurisApp {
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(self.render_sound_map_tabs(2, cx))
+                        .child(self.render_sound_map_tabs(MapTab::Drums, cx))
                         .child(
                             div()
                                 .flex()
@@ -1005,18 +913,6 @@ mod tests {
     use super::*;
     use crate::harness::{open, paint};
     use gpui::TestAppContext;
-
-    #[test]
-    fn drum_target_choices_map_to_ordered_axis_values() {
-        assert_eq!(target_value(0), None);
-        assert!(target_value(1).unwrap() < target_value(2).unwrap());
-        assert!(target_value(2).unwrap() < target_value(3).unwrap());
-        let targets = drum_targets([3, 1, 2]);
-        assert_eq!(targets.brightness, target_value(3));
-        assert_eq!(targets.weight, target_value(1));
-        assert_eq!(targets.decay, target_value(2));
-        assert_eq!(targets.noise, None);
-    }
 
     #[gpui::test]
     fn drum_map_window_renders_and_adopts_selected_kit(cx: &mut TestAppContext) {

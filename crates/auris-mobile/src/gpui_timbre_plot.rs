@@ -11,6 +11,21 @@ use crate::gpui_roll::pointer_input::{Pointer, pointer_input};
 
 use super::{Key, PianoRoll, button, default_cluster_color, line, plot, search, t};
 
+/// The plot owns rotation drags. Keep both edges outside its pointer bounds
+/// so the parent can always scroll, even when the toolbar fills several rows.
+pub(in crate::gpui_roll) fn plot_frame(window: &Window, surface: impl IntoElement) -> Div {
+    let safe = window.insets().safe_area;
+    let usable = window.viewport_size().height - safe.top.max(px(24.)) - safe.bottom - px(24.);
+    let height = (usable * 0.46).clamp(px(92.), px(260.));
+    let gutter = (window.viewport_size().width * 0.065).clamp(px(16.), px(36.));
+    div()
+        .w_full()
+        .h(height)
+        .flex_none()
+        .px(gutter)
+        .child(surface)
+}
+
 pub(super) struct Orbit {
     start: Point<Pixels>,
     last: Point<Pixels>,
@@ -79,6 +94,7 @@ impl PianoRoll {
     pub(super) fn render_timbre_plot(
         &self,
         map: &auris_session::TimbreMap,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let state = &self.timbre_finder;
@@ -109,7 +125,7 @@ impl PianoRoll {
             .id("timbre-orbit")
             .relative()
             .w_full()
-            .h(px(225.))
+            .h_full()
             .bg(rgb(palette().background))
             .child(
                 canvas(
@@ -163,7 +179,7 @@ impl PianoRoll {
                     Some(&mut view.timbre_finder.camera)
                 },
             ))
-            .child(surface)
+            .child(plot_frame(window, surface))
             .child(
                 div()
                     .text_sm()

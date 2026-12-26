@@ -449,6 +449,13 @@ impl Session {
                 self.set_track_instrument_choice(track, id, Some(choice_state(id, *choice)?))
             }
             TimbreSource::Builtin(instrument_id) => {
+                // Switching instruments already records the entire edit, including the
+                // authored drum map. Only a reset of the current instrument needs its own step.
+                let same_instrument = self
+                    .project
+                    .track(track)
+                    .and_then(|track| track.kind.as_instrument())
+                    .is_some_and(|inner| inner.instrument_id == *instrument_id);
                 self.set_track_instrument(track, instrument_id)?;
                 // The ordinary library picker keeps a current instrument's edited patch.
                 // A map result instead names the default patch used for its reference recording.
@@ -461,7 +468,9 @@ impl Session {
                         matches!(lane.target, ParamTarget::Instrument { track: id, .. } if id == track)
                     });
                 if needs_reset {
-                    self.record(Edit::ChangeInstrument);
+                    if same_instrument {
+                        self.record(Edit::ChangeInstrument);
+                    }
                     let inner = self
                         .project
                         .track_mut(track)
