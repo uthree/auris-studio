@@ -976,7 +976,7 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn request_editor_text(
         &mut self,
-        title: &str,
+        title: impl Into<crate::gpui_text_input::DialogTitle>,
         initial: &str,
         commit: impl FnOnce(&mut Editor, &str) -> Result<()> + 'static,
         cx: &mut Context<Self>,
@@ -994,7 +994,7 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn request_text(
         &mut self,
-        title: &str,
+        title: impl Into<crate::gpui_text_input::DialogTitle>,
         initial: &str,
         commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -1005,7 +1005,7 @@ impl PianoRoll {
     #[cfg(target_os = "android")]
     fn request_text_with_mode(
         &mut self,
-        title: &str,
+        title: impl Into<crate::gpui_text_input::DialogTitle>,
         initial: &str,
         multiline: bool,
         commit: impl FnOnce(&mut Self, &str, &mut Context<Self>) + 'static,

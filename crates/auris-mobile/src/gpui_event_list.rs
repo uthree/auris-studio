@@ -295,9 +295,11 @@ impl PianoRoll {
             editor.clip_start(),
             editor.signatures(),
         );
-        let hint = column.hint(event.event).get(ui_language());
+        let hint = column.hint(event.event);
         self.request_text(
-            &format!("{} · {hint}", column.label().get(ui_language())),
+            crate::gpui_text_input::DialogTitle::new(|lang| {
+                format!("{} · {}", column.label().get(lang), hint.get(lang))
+            }),
             &initial,
             move |view, text, cx| {
                 let mut saved_event = None;
@@ -305,7 +307,7 @@ impl PianoRoll {
                     |editor| {
                         if editor.roll_clip() != Some(id) || editor.session().revision() != revision
                         {
-                            return Err("The MIDI clip changed. Select the event again.".into());
+                            return Err(Key::MobileEventChanged.get(ui_language()).into());
                         }
                         let edit = parse_cell(
                             &events,
@@ -315,7 +317,7 @@ impl PianoRoll {
                             editor.clip_start(),
                             editor.signatures(),
                         )
-                        .ok_or(hint)?;
+                        .ok_or_else(|| hint.get(ui_language()))?;
                         let key = editor.edit_roll_event(id, event.event, edit)?;
                         saved_event = editor
                             .session()

@@ -24,7 +24,7 @@ impl PianoRoll {
         let revision = editor.session().revision();
         let current = rule.reason.clone();
         self.request_editor_text(
-            t(Key::ProblemsWriteReason),
+            Key::ProblemsWriteReason,
             &current,
             move |editor, reason| {
                 if editor.document() != document {
@@ -465,7 +465,7 @@ impl PianoRoll {
                             let Ok(editor) = &view.editor else { return };
                             let document = editor.document().to_owned();
                             view.request_text_with_mode(
-                                t(Key::ProblemsAskAgent),
+                                Key::ProblemsAskAgent,
                                 &text,
                                 true,
                                 move |view, value, cx| {

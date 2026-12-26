@@ -99,17 +99,18 @@ impl PianoRoll {
     fn send_workspace_file(
         &mut self,
         index: usize,
+        selection: &workspace_files::Selection,
         share: bool,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        let folder = self
+        let session = self.editor.as_ref().map_err(|e| e.to_string())?.session();
+        let (entry, source) = self
             .project_browser
             .workspace
             .as_ref()
-            .ok_or("Workspace closed")?;
-        let entry = folder.entries.get(index).ok_or("File unavailable")?;
-        let session = self.editor.as_ref().map_err(|e| e.to_string())?.session();
-        let source = entry.source(session, &folder.relative)?;
+            .ok_or_else(|| Key::MobileWorkspaceChanged.get(ui_language()))?
+            .selected_file(index, selection, session)?
+            .ok_or_else(|| Key::MobileWorkspaceChanged.get(ui_language()))?;
         self.start_file_export(
             entry.name.clone(),
             entry.mime(),
@@ -226,6 +227,7 @@ impl PianoRoll {
                                         [(false, Key::CmdSaveAs), (true, Key::Share)]
                                             .into_iter()
                                             .map(|(share, key)| {
+                                                let selection = folder.selection(entry);
                                                 button(
                                                     (
                                                         if share {
@@ -239,7 +241,9 @@ impl PianoRoll {
                                                 )
                                                 .on_click(cx.listener(move |v, _, _, cx| {
                                                     v.report_project_operation(cx, |v, cx| {
-                                                        v.send_workspace_file(index, share, cx)
+                                                        v.send_workspace_file(
+                                                            index, &selection, share, cx,
+                                                        )
                                                     })
                                                 }))
                                             }),
