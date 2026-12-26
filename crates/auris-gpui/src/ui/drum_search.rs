@@ -39,6 +39,13 @@ pub(crate) const AXES: [(&str, Key, [Key; 4]); 3] = [
     ),
 ];
 
+/// The translation compiler turns doubled braces into one placeholder.
+pub(crate) fn group_label(language: auris_i18n::Language, representative: &str) -> String {
+    Key::DrumMapGroupLike
+        .get(language)
+        .replace("{name}", representative)
+}
+
 fn target_value(choice: usize) -> Option<f64> {
     match choice {
         1 => Some(0.15),
@@ -110,6 +117,16 @@ pub(crate) fn drum_scoped_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_label_inserts_the_kit_name() {
+        use auris_i18n::Language;
+        for language in [Language::English, Language::Japanese] {
+            let label = group_label(language, "EDM Kit");
+            assert!(label.contains("EDM Kit"));
+            assert!(!label.contains("{name}"));
+        }
+    }
 
     #[test]
     fn drum_target_choices_map_to_ordered_axis_values() {

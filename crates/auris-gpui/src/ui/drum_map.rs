@@ -267,8 +267,7 @@ impl AurisApp {
             .and_then(|summary| map.points().get(summary.representative))
             .map(|point| point.sound.name.as_str())
             .unwrap_or("—");
-        self.t(Key::DrumMapGroupLike)
-            .replace("{{name}}", representative)
+        crate::ui::drum_search::group_label(self.language(), representative)
     }
 
     fn render_drum_figure(

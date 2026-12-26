@@ -311,8 +311,8 @@ impl PianoRoll {
         }
         page = page.child(row().children(map.cluster_summaries().iter().map(|g| {
             let id = g.id;
-            let label = t(Key::DrumMapGroupLike)
-                .replace("{{name}}", &map.points()[g.representative].sound.name);
+            let label =
+                drum_search::group_label(ui_language(), &map.points()[g.representative].sound.name);
             button(("kit-group", id), label)
                 .when(state.group == Some(id), |b| b.bg(rgb(palette().selected)))
                 .on_click(cx.listener(move |v, _, _, cx| {

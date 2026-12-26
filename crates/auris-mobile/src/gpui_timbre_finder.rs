@@ -254,7 +254,7 @@ impl PianoRoll {
             .flex_none()
             .gap(px(6.))
             .child(
-                button("map-back", Panel::Sound.label())
+                button("map-back", t(Key::WorkshopBack))
                     .on_click(cx.listener(|v, _, _, cx| v.show_panel(Panel::Sound, cx))),
             )
             .children(MapTab::ALL.into_iter().map(|tab| {
