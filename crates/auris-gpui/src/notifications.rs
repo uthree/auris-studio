@@ -41,6 +41,7 @@ pub(crate) fn send(notification: DesktopNotification) {
 
 /// Escapes text for inclusion in a Windows Toast XML `<text>` element and strips disallowed XML
 /// control characters.
+#[cfg(any(target_os = "windows", test))]
 fn xml_escape(input: &str) -> String {
     let mut escaped = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -59,6 +60,7 @@ fn xml_escape(input: &str) -> String {
 }
 
 /// Builds the WinRT Toast XML payload for `title` and `body`.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn build_toast_xml(title: &str, body: &str) -> String {
     let title = xml_escape(title);
     let body = xml_escape(body);
