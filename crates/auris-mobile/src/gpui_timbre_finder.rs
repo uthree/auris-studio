@@ -25,8 +25,7 @@ mod labels;
 mod metadata;
 #[path = "../../auris-gpui/src/ui/timbre_plot.rs"]
 pub(super) mod plot;
-#[path = "gpui_preview_keys.rs"]
-mod preview_keys;
+use super::preview_keys;
 #[path = "../../auris-gpui/src/ui/timbre_search.rs"]
 mod search;
 #[path = "gpui_timbre_plot.rs"]
@@ -586,79 +585,6 @@ impl PianoRoll {
         cx.notify();
     }
 
-    fn preview_keyboard(&self, active: bool, cx: &Context<Self>) -> impl crate::gpui::IntoElement {
-        use super::pointer_input::{Pointer, pointer_input};
-        use crate::gpui::relative;
-        use preview_keys::{BLACK, HEIGHT, WHITE, WIDTH};
-        let colors = palette();
-        let count = WHITE.len() as f32;
-        let key = |pitch, left, width, height, fill| {
-            let lit = active && self.timbre_finder.pitch == Some(pitch);
-            div()
-                .absolute()
-                .top_0()
-                .left(relative(left))
-                .w(relative(width))
-                .h(relative(height))
-                .rounded_b_sm()
-                .border_1()
-                .border_color(rgb(colors.border))
-                .bg(rgb(if lit { colors.accent } else { fill }))
-                .flex()
-                .items_end()
-                .justify_center()
-                .pb(px(6.))
-                .text_xs()
-                .text_color(rgb(if lit { colors.on_accent } else { colors.text }))
-                .when(pitch % 12 == 0, |key| {
-                    key.child(envelope::pitch_name(pitch))
-                })
-        };
-        let surface = div()
-            .id("timbre-key")
-            .relative()
-            .w_full()
-            .h(px(112.))
-            .flex_shrink_0()
-            .children(
-                WHITE
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, pitch)| key(pitch, i as f32 / count, 1. / count, 1., colors.raised)),
-            )
-            .children(BLACK.into_iter().map(|(seam, pitch)| {
-                key(
-                    pitch,
-                    (seam as f32 - WIDTH / 2.) / count,
-                    WIDTH / count,
-                    HEIGHT,
-                    if colors.background < colors.text {
-                        colors.sunken
-                    } else {
-                        colors.text
-                    },
-                )
-            }));
-        pointer_input(surface, cx, |view, area, phase, position, cx| {
-            let drag = &mut view.timbre_finder.key_drag;
-            match phase {
-                Pointer::Start => drag.start(),
-                Pointer::End | Pointer::Cancel => {
-                    *drag = Default::default();
-                    return;
-                }
-                Pointer::Move => {}
-            }
-            let at = position - area.origin;
-            if let Some(pitch) = drag.update(
-                f32::from(at.x) / f32::from(area.size.width),
-                f32::from(at.y) / f32::from(area.size.height),
-            ) {
-                view.preview_timbre_note(pitch, cx);
-            }
-        })
-    }
-
     fn render_timbre_selected(&self, map: &TimbreMap, cx: &Context<Self>) -> Div {
         let rows = div().flex().flex_col().gap(px(6.));
         let Some(index) = self
@@ -745,7 +671,14 @@ impl PianoRoll {
             .child(history_controls(cx))
             .children(preparing.then_some(t(Key::TimbreMapPreparing)))
             .child(t(Key::TimbreMapKeyboard))
-            .child(self.preview_keyboard(playing || preparing, cx))
+            .child(preview_keys::keyboard(
+                "timbre-key",
+                true,
+                self.timbre_finder.pitch.filter(|_| playing || preparing),
+                cx,
+                |view| Some(&mut view.timbre_finder.key_drag),
+                Self::preview_timbre_note,
+            ))
             .child(self.render_timbre_categories(map, index, cx))
             .child(self.render_timbre_groups(map, index, cx))
             .child(

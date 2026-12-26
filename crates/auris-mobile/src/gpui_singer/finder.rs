@@ -1,6 +1,6 @@
 //! The desktop voice finder in a single scrolling singer inspector.
 use super::*;
-use crate::gpui_roll::palette;
+use crate::gpui_roll::{palette, preview_keys};
 use crate::gpui_roll::{timbre_finder::surface::PlotState, voice_finder::*};
 use auris_session::{
     voice_ranges::RangeScanReport,
@@ -27,6 +27,7 @@ pub(super) struct Finder {
     pending: Option<Arc<AtomicBool>>,
     playing: Option<auris_session::OutputPreviewStatus>,
     pitch: Option<u8>,
+    key_drag: preview_keys::Drag,
     show_failures: bool,
     error: Option<String>,
 }
@@ -179,6 +180,7 @@ impl PianoRoll {
             pending: None,
             playing: None,
             pitch: None,
+            key_drag: Default::default(),
             show_failures: false,
             error: None,
         }));
@@ -462,38 +464,14 @@ impl VoiceFinderControls for Touch<'_, '_> {
         .into_any_element()
     }
     fn piano(&self, enabled: bool, pressed: Option<u8>) -> AnyElement {
-        let mut keys = div().flex().flex_col().gap(px(2.));
-        for (black, notes) in [
-            (true, &[61u8, 63, 66, 68, 70][..]),
-            (false, &[60, 62, 64, 65, 67, 69, 71, 72][..]),
-        ] {
-            keys = keys.child(div().flex().gap(px(2.)).children(notes.iter().map(|&p| {
-                let label = [
-                    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
-                ][p as usize % 12];
-                button(("vf-key", p as usize), format!("{label}{}", p / 12 - 1))
-                    .px(px(0.))
-                    .justify_center()
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(46.))
-                    .rounded_sm()
-                    .bg(rgb(if pressed == Some(p) {
-                        0x5082bd
-                    } else if black {
-                        0x151921
-                    } else {
-                        0xe8eef7
-                    }))
-                    .text_color(rgb(if black { 0xffffff } else { 0x121626 }))
-                    .when(enabled, |b| {
-                        b.on_click(self.0.listener(move |v, _, _, cx| {
-                            v.finder_action(VoiceFinderAction::Preview(p), cx)
-                        }))
-                    })
-            })));
-        }
-        keys.into_any_element()
+        preview_keys::keyboard(
+            "voice-key",
+            enabled,
+            pressed,
+            self.0,
+            |view| view.finder().map(|finder| &mut finder.key_drag),
+            |view, pitch, cx| view.finder_action(VoiceFinderAction::Preview(pitch), cx),
+        )
     }
     fn progress(&self, ratio: f32) -> AnyElement {
         div()
@@ -717,7 +695,12 @@ impl PianoRoll {
                             lang,
                             &KeyboardControls {
                                 enabled: range_scan.is_none(),
-                                pressed: f.pitch,
+                                pressed: f.pitch.filter(|_| {
+                                    f.pending.is_some()
+                                        || f.playing
+                                            .as_ref()
+                                            .is_some_and(|status| status.is_active())
+                                }),
                                 singing: f.pending.is_some(),
                             },
                             gap,

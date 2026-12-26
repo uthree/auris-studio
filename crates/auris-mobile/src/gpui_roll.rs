@@ -261,6 +261,9 @@ mod preference_form;
 #[path = "../../auris-gpui/src/ui/preset_picker.rs"]
 pub(super) mod preset_picker;
 #[cfg(target_os = "android")]
+#[path = "gpui_preview_keys.rs"]
+mod preview_keys;
+#[cfg(target_os = "android")]
 #[path = "gpui_recording.rs"]
 mod recording;
 #[cfg(target_os = "android")]

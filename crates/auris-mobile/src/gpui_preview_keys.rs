@@ -45,6 +45,99 @@ impl Drag {
     }
 }
 
+#[cfg(target_os = "android")]
+use super::PianoRoll;
+#[cfg(target_os = "android")]
+use crate::gpui::{AnyElement, Context};
+
+/// Route touch events to the owning finder so a late drag cannot start another preview.
+#[cfg(target_os = "android")]
+pub(super) fn keyboard(
+    id: &'static str,
+    enabled: bool,
+    pressed: Option<u8>,
+    cx: &Context<PianoRoll>,
+    drag_for: fn(&mut PianoRoll) -> Option<&mut Drag>,
+    play: fn(&mut PianoRoll, u8, &mut Context<PianoRoll>),
+) -> AnyElement {
+    use super::{
+        palette,
+        pointer_input::{Pointer, pointer_input},
+    };
+    use crate::gpui::{div, prelude::*, px, relative, rgb};
+    let colors = palette();
+    let count = WHITE.len() as f32;
+    let key = |pitch, left, width, height, fill| {
+        let lit = pressed == Some(pitch);
+        div()
+            .absolute()
+            .top_0()
+            .left(relative(left))
+            .w(relative(width))
+            .h(relative(height))
+            .rounded_b_sm()
+            .border_1()
+            .border_color(rgb(colors.border))
+            .bg(rgb(if lit { colors.accent } else { fill }))
+            .flex()
+            .items_end()
+            .justify_center()
+            .pb(px(6.))
+            .text_xs()
+            .text_color(rgb(if lit { colors.on_accent } else { colors.text }))
+            .when(pitch % 12 == 0, |key| {
+                key.child(if pitch == 60 { "C4" } else { "C5" })
+            })
+    };
+    let surface = div()
+        .id(id)
+        .relative()
+        .w_full()
+        .h(px(112.))
+        .flex_shrink_0()
+        .children(
+            WHITE
+                .into_iter()
+                .enumerate()
+                .map(|(i, pitch)| key(pitch, i as f32 / count, 1. / count, 1., colors.raised)),
+        )
+        .children(BLACK.into_iter().map(|(seam, pitch)| {
+            key(
+                pitch,
+                (seam as f32 - WIDTH / 2.) / count,
+                WIDTH / count,
+                HEIGHT,
+                if colors.background < colors.text {
+                    colors.sunken
+                } else {
+                    colors.text
+                },
+            )
+        }));
+    if !enabled {
+        return surface.opacity(0.48).into_any_element();
+    }
+    pointer_input(surface, cx, move |view, area, phase, position, cx| {
+        let Some(drag) = drag_for(view) else { return };
+        match phase {
+            Pointer::Start => drag.start(),
+            Pointer::End | Pointer::Cancel => {
+                *drag = Default::default();
+                return;
+            }
+            Pointer::Move => {}
+        }
+        let at = position - area.origin;
+        if let Some(pitch) = drag.update(
+            f32::from(at.x) / f32::from(area.size.width),
+            f32::from(at.y) / f32::from(area.size.height),
+        ) {
+            play(view, pitch, cx);
+        }
+    })
+    .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
