@@ -539,8 +539,8 @@ pub mod tool_help {
                 {"project":project,"phrases":[
                     {"track":4,"part":"drums","start_bar":1,"bars":8,"settings":{"groove":"eight-beat","density":0.45}},
                     {"track":4,"part":"drums","start_bar":9,"bars":8,"settings":{"groove":"open-rock","density":0.7,"fill":0.7}},
-                    {"track":3,"part":"bass","start_bar":1,"bars":8,"settings":{"density":0.5}},
-                    {"track":2,"part":"chords","start_bar":1,"bars":8,"settings":{"voices":4,"strum":0}}
+                    {"track":3,"part":"bass","start_bar":1,"bars":8,"settings":{"figure":"approach","density":0.5}},
+                    {"track":2,"part":"chords","start_bar":1,"bars":8,"settings":{"figure":"charleston","voices":4,"strum":0,"foreground_clips":[10]}}
                 ]}
             ]),
             _ => serde_json::json!([]),
