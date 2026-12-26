@@ -1139,6 +1139,36 @@ fn split_focus_surface(clips: bool, cx: &Context<PianoRoll>) -> impl IntoElement
     .size_full()
 }
 
+// A larger font wraps the project controls, transport and tabs sooner.
+// Budget for the extra button height across the wrapped rows before
+// deciding whether the editor needs the single scrolling toolbar.
+fn compact_navigation(
+    width: crate::gpui::Pixels,
+    height: crate::gpui::Pixels,
+    rem: crate::gpui::Pixels,
+) -> bool {
+    let extra = (rem * BUTTON_MIN_REMS - px(BUTTON_HEIGHT_PX)).max(px(0.));
+    let narrow = width < (rem * (500. / 16.)).max(px(500.));
+    // At large text sizes a narrow phone also wraps the home and transport
+    // groups onto separate lines, even when the button height barely changes.
+    let wrap = (rem - px(16.)).max(px(0.)) * 4.;
+    height < px(420.) + extra * 3. || (narrow && height < px(640.) + extra * 8. + wrap)
+}
+
+#[test]
+fn navigation_reserves_editor_space_at_large_text_sizes() {
+    let compact = |w, h, rem| compact_navigation(px(w), px(h), px(rem));
+    assert!(!compact(500., 420., 16.));
+    assert!(compact(499., 639., 16.));
+    assert!(!compact(340., 640., 16.));
+    // 360 x 800 phone with horizontal padding and Android system bars.
+    assert!(compact(340., 736., 28.));
+    assert!(!compact(340., 736., 24.));
+    assert!(compact(640., 610., 24.));
+    assert!(!compact(1100., 600., 28.));
+    assert!(compact(1100., 440., 28.));
+}
+
 // Measure in logical pixels. The same width drives note painting and hit testing.
 fn tablet_panes(
     width: crate::gpui::Pixels,
@@ -1428,8 +1458,7 @@ impl Render for PianoRoll {
         let width = window.viewport_size().width - left - right - px(20.);
         let available_height = window.viewport_size().height - top - bottom - px(24.);
         // A narrow portrait window needs extra rows for the toolbar and tabs.
-        let compact =
-            available_height < px(420.) || (width < px(500.) && available_height < px(640.));
+        let compact = compact_navigation(width, available_height, window.rem_size());
 
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.curve_lane.menu {
@@ -1616,7 +1645,7 @@ impl Render for PianoRoll {
             )
             .child(div().flex_1().min_w_0().truncate().child(
                 _editor.document().file_stem().map_or_else(
-                    || "Project".into(),
+                    || auris_i18n::Key::DocumentUntitled.get(ui_language()).into(),
                     |name| name.to_string_lossy().into_owned(),
                 ),
             ))
@@ -1632,7 +1661,12 @@ impl Render for PianoRoll {
                 .child(toolbar.flex_none())
                 .child(tabs.flex_nowrap().flex_none().pb(px(0.)));
             #[cfg(target_os = "android")]
-            let strip = strip.child(projects.flex_none().w(px(300.)).pb(px(0.)));
+            let strip = strip.child(
+                projects
+                    .flex_none()
+                    .w((window.rem_size() * (300. / 16.)).max(px(300.)))
+                    .pb(px(0.)),
+            );
             let navigation = div().flex().items_center().flex_none().gap(px(4.));
             #[cfg(target_os = "android")]
             let navigation = navigation.child(self.settings_button(cx));
