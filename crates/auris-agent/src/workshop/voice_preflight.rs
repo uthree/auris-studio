@@ -115,7 +115,15 @@ mod tests {
 
     #[test]
     fn workshop_discovers_late_registration_and_skips_manual_only_connections() {
-        let temp = tempfile::tempdir().unwrap();
+        // macOS temp paths can start with the /var symlink. Resolve only the system
+        // temp root so automatic access still checks every component of the fixture.
+        let root = std::env::temp_dir();
+        let root = if cfg!(target_os = "macos") {
+            root.canonicalize().unwrap()
+        } else {
+            root
+        };
+        let temp = tempfile::tempdir_in(root).unwrap();
         let shelf = temp.path().join("Voices");
         let settings = Settings {
             voice_paths: vec![shelf.clone()],
