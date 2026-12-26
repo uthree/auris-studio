@@ -352,7 +352,7 @@ mod tests {
 
     /// What each effect is pictured as. The equaliser is not in it: the window draws that one
     /// over a spectrum of its own.
-    const PICTURED: [(&str, ResonanceKind); 14] = [
+    const PICTURED: [(&str, ResonanceKind); 15] = [
         ("auris.fx.chorus", ResonanceKind::Modulation),
         ("auris.fx.compressor", ResonanceKind::Dynamics),
         ("auris.fx.delay", ResonanceKind::Echo),
@@ -366,6 +366,7 @@ mod tests {
         ("auris.fx.pitch_shift", ResonanceKind::Heads),
         ("auris.fx.reverb", ResonanceKind::Space),
         ("auris.fx.ring_mod", ResonanceKind::Carrier),
+        ("auris.fx.trance_gate", ResonanceKind::Dynamics),
         ("auris.fx.transient", ResonanceKind::Dynamics),
     ];
 
