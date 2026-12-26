@@ -1970,6 +1970,16 @@ fn lane_pitch(text: &str) -> crate::editor::Result<u8> {
         .ok_or_else(|| Key::HintMidiNote.get(ui_language()).into())
 }
 
+pub(super) fn parameter_help(text: String) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .text_sm()
+        .whitespace_normal()
+        .text_color(rgb(palette().muted))
+        .child(text)
+}
+
 pub(super) fn parameter_row(
     target: ParamTarget,
     descriptor: ParamDescriptor,
@@ -2314,6 +2324,19 @@ impl PianoRoll {
                         })),
                     ),
             )
+            .when(!choice.descriptor.description.is_empty(), |menu| {
+                let text = auris_i18n::audio::parameter_description(
+                    &choice.descriptor.description,
+                    ui_language(),
+                );
+                menu.child(
+                    div()
+                        .id("parameter-help")
+                        .max_h(px(72.))
+                        .overflow_y_scroll()
+                        .child(parameter_help(text.to_owned())),
+                )
+            })
             .child(match choice.actions {
                 Some(value) => self.parameter_actions(choice, value, cx).into_any_element(),
                 None => list.into_any_element(),

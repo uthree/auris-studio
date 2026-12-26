@@ -388,6 +388,9 @@ fn dial_row(
         .flex_shrink_0()
         .child(label)
         .child(slider)
+        .child(super::controls::parameter_help(
+            t(dial.description()).to_owned(),
+        ))
 }
 
 fn take_controls(id: ClipId, seed: u64, cx: &Context<PianoRoll>) -> Div {
