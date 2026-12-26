@@ -82,6 +82,7 @@ mod tests {
             "auris.fx.granular",
             "auris.fx.transient",
             "auris.fx.gate",
+            "auris.fx.trance_gate",
             "auris.fx.sympathetic",
             "auris.fx.body",
             "auris.fx.cabinet",

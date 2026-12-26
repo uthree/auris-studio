@@ -1747,6 +1747,12 @@ pub struct AurisApp {
     >,
     /// Detect main-window deactivation without silencing another window's keyboard.
     pub(crate) main_was_active: bool,
+    /// Desktop notifications emitted during automated tests.
+    #[cfg(test)]
+    pub(crate) sent_notifications: Vec<crate::notifications::DesktopNotification>,
+    /// Optional focus override for deterministic notification tests.
+    #[cfg(test)]
+    pub(crate) force_window_unfocused_for_test: Option<bool>,
     /// Window owning transient menus and text-entry overlays.
     pub(crate) event_window: Option<gpui::WindowId>,
     /// Surface to bring forward after its state has been updated.
@@ -2124,6 +2130,7 @@ impl AurisApp {
                 if this
                     .update(cx, |this, cx| {
                         this.poll_pending_audition(cx);
+                        this.poll_agent_terminal(cx);
                         this.poll_cli_workshop(cx);
                         this.session.poll();
                         if this.session.take_output_changed() {
@@ -2311,6 +2318,10 @@ impl AurisApp {
             parameter_list: Default::default(),
             auxiliary_windows: Default::default(),
             main_was_active: false,
+            #[cfg(test)]
+            sent_notifications: Vec::new(),
+            #[cfg(test)]
+            force_window_unfocused_for_test: None,
             event_window: None,
             raise_auxiliary: None,
             pending_auxiliary: Default::default(),
@@ -3787,6 +3798,56 @@ impl AurisApp {
         }
     }
 
+    /// Turns background-task desktop notifications on or off and remembers the choice.
+    pub(crate) fn apply_desktop_notifications(&mut self, enabled: bool) {
+        self.settings.desktop_notifications = enabled;
+        if let Err(error) = self.save_settings() {
+            log::warn!("could not save settings: {error}");
+        }
+    }
+
+    /// Returns whether this project's main window or one of its auxiliary/settings windows
+    /// currently has OS focus.
+    pub(crate) fn owns_active_window(&self, cx: &gpui::App) -> bool {
+        #[cfg(test)]
+        if let Some(unfocused) = self.force_window_unfocused_for_test {
+            return !unfocused;
+        }
+        let Some(active) = cx.active_window() else {
+            return false;
+        };
+        let active_id = active.window_id();
+        self.project_window == Some(active_id)
+            || self
+                .auxiliary_windows
+                .values()
+                .any(|handle| handle.window_id() == active_id)
+            || self
+                .settings_window
+                .as_ref()
+                .is_some_and(|handle| handle.window_id() == active_id)
+    }
+
+    /// Sends a system desktop notification when desktop notifications are enabled and none of
+    /// this project's windows currently hold focus.
+    pub(crate) fn notify_background_task(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        cx: &gpui::App,
+    ) {
+        if !self.settings.desktop_notifications || self.owns_active_window(cx) {
+            return;
+        }
+        let notification = crate::notifications::DesktopNotification {
+            title: title.into(),
+            body: body.into(),
+        };
+        #[cfg(test)]
+        self.sent_notifications.push(notification.clone());
+        crate::notifications::send(notification);
+    }
+
     /// Installs and saves toolbar preferences without changing the document.
     pub(crate) fn apply_toolbar(&mut self, toolbar: auris_session::ToolbarPreferences) {
         self.settings.toolbar = toolbar;
@@ -3936,6 +3997,7 @@ impl AurisApp {
         let pointer = self.pointer;
         let autosave = self.session.autosave_enabled();
         let auto_update = self.settings.auto_update;
+        let desktop_notifications = self.settings.desktop_notifications;
         let snap_note_lengths = self.settings.snap_note_lengths;
         let toolbar = self.settings.toolbar.clone();
         let dictionary = self.settings.japanese_dictionary.clone();
@@ -3971,6 +4033,7 @@ impl AurisApp {
                         pointer,
                         autosave,
                         auto_update,
+                        desktop_notifications,
                         snap_note_lengths,
                         toolbar,
                         dictionary,

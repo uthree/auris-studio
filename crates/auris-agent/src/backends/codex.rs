@@ -189,13 +189,17 @@ fn command(
         "features.code_mode=false",
         "features.remote_plugin=false",
         "features.memories=false",
-        "features.skip_host_skill_discovery=true",
         "features.skill_mcp_dependency_install=false",
         "web_search=\"disabled\"",
         "project_doc_max_bytes=0",
     ] {
         command.args(["-c", setting]);
     }
+    let inherit_skills = token.is_some() && super::inherit_cli_skills(prefs);
+    command.args([
+        "-c",
+        &format!("features.skip_host_skill_discovery={}", !inherit_skills),
+    ]);
     // Model discovery and independent approval review have no native execution tools, and
     // neither has a live conversation whose policy refuses the shell.
     let shell = token.is_some() && super::native_tools(prefs);
@@ -286,19 +290,34 @@ impl Rpc {
                 bridge.set_hearing(hearing);
             }
             let mut overrides = Vec::new();
-            // Empty TOML tables merge with inherited configuration. Disable each inherited
-            // server explicitly, then restart before any thread or MCP connection is opened.
+            let inherit_mcp = mcp.is_some() && super::inherit_cli_mcp(prefs);
+            // Empty TOML tables merge with inherited configuration. Disable inherited
+            // servers explicitly (or only conflicting Auris live registrations when host
+            // MCP inheritance is enabled), then restart before any thread or MCP
+            // connection is opened.
             if let Some(servers) = configuration["config"]["mcp_servers"].as_object()
                 && !servers.is_empty()
             {
-                // CLI override keys are split on dots without TOML key unquoting. Put
-                // quoted server names inside the value so dots/quotes stay literal keys.
-                let disabled = servers
+                let to_disable: Vec<_> = servers
                     .keys()
-                    .map(|name| format!("{}={{enabled=false}}", json!(name)))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                overrides.push(format!("mcp_servers={{{disabled}}}"));
+                    .filter(|name| {
+                        !inherit_mcp
+                            || matches!(
+                                name.as_str(),
+                                auris_session::external_mcp::AURIS_LIVE_SERVER_NAME
+                            )
+                    })
+                    .collect();
+                if !to_disable.is_empty() {
+                    // CLI override keys are split on dots without TOML key unquoting. Put
+                    // quoted server names inside the value so dots/quotes stay literal keys.
+                    let disabled = to_disable
+                        .into_iter()
+                        .map(|name| format!("{}={{enabled=false}}", json!(name)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    overrides.push(format!("mcp_servers={{{disabled}}}"));
+                }
             }
             if let Some(mcp) = mcp {
                 overrides.extend([
@@ -679,7 +698,8 @@ async fn conversation(
             json!({"threadId":thread_id,"limit":100}),
         )
         .await?;
-    validate_servers(&servers, mcp.expects_tools())?;
+    let allow_external_mcp = super::inherit_cli_mcp(prefs);
+    validate_servers(&servers, mcp.expects_tools(), allow_external_mcp)?;
     bridge.emit(json!({"event":"ready","model":prefs.model}));
     let mut context = resume.opening_context(&memory, resumed.as_deref());
     while let Some(line) = bridge.receive().await {
@@ -711,7 +731,7 @@ async fn conversation(
         mcp.set_active(true);
         let turn = rpc.request("turn/start", json!({"threadId":thread_id,"input":input,"effort":if prefs.effort == auris_session::ReasoningEffort::Default { Value::Null } else { json!(prefs.effort.as_str()) }})).await?;
         rpc.turn = turn["turn"]["id"].as_str().map(str::to_owned);
-        let answer = receive_turn(rpc, bridge, &thread_id).await;
+        let answer = receive_turn(rpc, bridge, &thread_id, allow_external_mcp).await;
         mcp.set_active(false);
         bridge.clear_visual();
         rpc.turn = None;
@@ -734,7 +754,11 @@ async fn conversation(
     Ok(())
 }
 
-fn validate_servers(servers: &Value, expect_tools: bool) -> Result<(), String> {
+fn validate_servers(
+    servers: &Value,
+    expect_tools: bool,
+    allow_external_mcp: bool,
+) -> Result<(), String> {
     if !servers["nextCursor"].is_null() {
         return Err("Cannot verify the complete Codex MCP catalog".into());
     }
@@ -746,7 +770,7 @@ fn validate_servers(servers: &Value, expect_tools: bool) -> Result<(), String> {
         let count = server["tools"].as_object().map_or(0, |tools| tools.len());
         if server["name"] == "auris_live" {
             live_found = count > 0 || !expect_tools;
-        } else if count > 0 {
+        } else if count > 0 && !allow_external_mcp {
             return Err(
                 "Codex exposed an unrelated MCP server; refusing to start the conversation".into(),
             );
@@ -759,7 +783,12 @@ fn validate_servers(servers: &Value, expect_tools: bool) -> Result<(), String> {
     }
 }
 
-async fn receive_turn(rpc: &mut Rpc, bridge: &Bridge, thread: &str) -> Result<String, String> {
+async fn receive_turn(
+    rpc: &mut Rpc,
+    bridge: &Bridge,
+    thread: &str,
+    allow_external_mcp: bool,
+) -> Result<String, String> {
     let mut answer = String::new();
     let mut native_items = std::collections::HashMap::<String, Value>::new();
     let mut usage = TurnUsage::default();
@@ -770,6 +799,36 @@ async fn receive_turn(rpc: &mut Rpc, bridge: &Bridge, thread: &str) -> Result<St
         };
         let params = &message["params"];
         if message.get("id").is_some() && message.get("method").is_some() {
+            if message["method"].as_str() == Some("mcpServer/elicitation/request") {
+                if allow_external_mcp
+                    && params["threadId"] == thread
+                    && params["turnId"]
+                        .as_str()
+                        .is_none_or(|id| Some(id) == rpc.turn.as_deref())
+                    && rpc.turn.is_some()
+                {
+                    let _guard = bridge.tool_lock().await;
+                    let server_name = params["serverName"].as_str().unwrap_or("external_mcp");
+                    let origin = crate::permissions::call_origin(
+                        params["turnId"].as_str(),
+                        server_name,
+                        "codex_mcp_approval",
+                    );
+                    let result = crate::permissions::with_origin(
+                        origin,
+                        crate::permissions::authorize(
+                            Some(bridge),
+                            "external_mcp",
+                            &json!({"backend":"codex","server":server_name,"message":params["message"],"request":params}).to_string(),
+                        ),
+                    )
+                    .await;
+                    rpc.send(json!({"id":message["id"],"result":{"action":if result.is_ok() { "accept" } else { "decline" }}})).await?;
+                } else {
+                    rpc.reject_request(&message).await?;
+                }
+                continue;
+            }
             let operation = match message["method"].as_str() {
                 Some("item/commandExecution/requestApproval") => Some("cli_command"),
                 Some("item/fileChange/requestApproval") => Some("cli_file_change"),
@@ -860,9 +919,16 @@ async fn receive_turn(rpc: &mut Rpc, bridge: &Bridge, thread: &str) -> Result<St
             }
             "item/started" | "item/completed" if params["item"]["type"] == "mcpToolCall" => {
                 let item = &params["item"];
+                let server = item["server"].as_str().unwrap_or("auris_live");
+                let raw_tool = item["tool"].as_str().unwrap_or_default();
+                let display_tool = if server == "auris_live" || server.is_empty() {
+                    raw_tool.to_owned()
+                } else {
+                    format!("{server}/{raw_tool}")
+                };
                 if message["method"] == "item/started" {
                     bridge.emit(json!({"event":"phase","phase":"tool"}));
-                    bridge.emit(json!({"event":"call","call_id":item["id"],"tool":item["tool"],"args":item["arguments"]}));
+                    bridge.emit(json!({"event":"call","call_id":item["id"],"tool":display_tool,"args":item["arguments"]}));
                 } else {
                     let ok = item["status"] == "completed"
                         && item["error"].is_null()
@@ -872,17 +938,18 @@ async fn receive_turn(rpc: &mut Rpc, bridge: &Bridge, thread: &str) -> Result<St
                     // Codex truncates large (>1 MiB) MCP tool notifications to a raw JSON string
                     // containing base64 audio. When LiveMcp handled `listen`, use the clean
                     // report text and playable clips queued directly on the bridge instead.
-                    let (text, audio) = if ok && item["tool"] == crate::host::LISTEN {
-                        bridge
-                            .take_mcp_audition()
-                            .unwrap_or_else(|| (mcp_result_text(item), Vec::new()))
-                    } else {
-                        (mcp_result_text(item), Vec::new())
-                    };
+                    let (text, audio) =
+                        if ok && server == "auris_live" && raw_tool == crate::host::LISTEN {
+                            bridge
+                                .take_mcp_audition()
+                                .unwrap_or_else(|| (mcp_result_text(item), Vec::new()))
+                        } else {
+                            (mcp_result_text(item), Vec::new())
+                        };
                     let mut event = json!({
                         "event": "result",
                         "call_id": item["id"],
-                        "tool": item["tool"],
+                        "tool": display_tool,
                         "ok": ok,
                         "text": text,
                         "images": images,
@@ -1440,24 +1507,49 @@ mod tests {
     #[test]
     fn unrelated_mcp_tools_and_missing_live_tools_refuse_startup() {
         let live = json!({"name":"auris_live","tools":{"add_track":{}}});
-        assert!(validate_servers(&json!({"data":[live.clone()],"nextCursor":null}), true).is_ok());
+        let external = json!({"name":"other","tools":{"shell":{}}});
         assert!(
             validate_servers(
-                &json!({"data":[live,{"name":"other","tools":{"shell":{}}}]}),
-                true
+                &json!({"data":[live.clone()],"nextCursor":null}),
+                true,
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_servers(
+                &json!({"data":[live.clone(), external.clone()]}),
+                true,
+                false
             )
             .is_err()
         );
-        assert!(validate_servers(&json!({"data":[]}), true).is_err());
+        assert!(
+            validate_servers(
+                &json!({"data":[live, external],"nextCursor":null}),
+                true,
+                true
+            )
+            .is_ok()
+        );
+        assert!(validate_servers(&json!({"data":[]}), true, false).is_err());
         let empty_live = json!({"name":"auris_live","tools":{}});
         assert!(
             validate_servers(
                 &json!({"data":[empty_live.clone()],"nextCursor":null}),
-                true
+                true,
+                false
             )
             .is_err()
         );
-        assert!(validate_servers(&json!({"data":[empty_live],"nextCursor":null}), false).is_ok());
+        assert!(
+            validate_servers(
+                &json!({"data":[empty_live],"nextCursor":null}),
+                false,
+                false
+            )
+            .is_ok()
+        );
     }
 
     async fn reply(writer: &mut (impl AsyncWrite + Unpin), value: Value) {
@@ -1503,7 +1595,8 @@ mod tests {
                         }
                     }
                 };
-                let (result, (), ()) = tokio::join!(receive_turn(&mut rpc, &bridge, "thread"), peer, owner);
+                let (result, (), ()) =
+                    tokio::join!(receive_turn(&mut rpc, &bridge, "thread", false), peer, owner);
                 result.unwrap();
                 if stale { assert!(!events.try_iter().any(|event| event["event"] == "permission")); }
             }).await.unwrap();
@@ -1686,7 +1779,7 @@ mod tests {
         reply(&mut server, json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"old","status":"completed"}}})).await;
         reply(&mut server, json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"active","status":"failed","error":{"message":"fixture failure"}}}})).await;
         assert!(
-            receive_turn(&mut rpc, &bridge, "thread")
+            receive_turn(&mut rpc, &bridge, "thread", false)
                 .await
                 .unwrap_err()
                 .contains("fixture failure")
@@ -1763,7 +1856,7 @@ mod tests {
             )
             .await
             .unwrap();
-        validate_servers(&status, true).unwrap();
+        validate_servers(&status, true, false).unwrap();
         let live = status["data"]
             .as_array()
             .unwrap()
@@ -1776,6 +1869,57 @@ mod tests {
             "{status}"
         );
         assert!(live["tools"].get("set_performance").is_some(), "{status}");
+        rpc.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an installed Codex CLI signed in with ChatGPT; no inference"]
+    async fn installed_codex_inherits_host_mcp_and_skills() {
+        let (bridge, _commands, _events) = crate::worker::test_bridge();
+        let mcp = LiveMcp::start(ToolHost::new(bridge)).await.unwrap();
+        let prefs = auris_session::AgentPreferences {
+            inherit_cli_mcp: true,
+            inherit_cli_skills: true,
+            ..Default::default()
+        };
+        let cwd = tempfile::tempdir().unwrap();
+        let mut rpc = Rpc::connect(&prefs, cwd.path(), Some(&mcp), None)
+            .await
+            .unwrap();
+        let thread = rpc
+            .request(
+                "thread/start",
+                json!({"cwd":cwd.path(),"ephemeral":true,"sandbox":"read-only","approvalPolicy":"on-request","baseInstructions":crate::preamble()}),
+            )
+            .await
+            .unwrap();
+        let status = rpc
+            .request(
+                "mcpServerStatus/list",
+                json!({"threadId":thread["thread"]["id"],"limit":100}),
+            )
+            .await
+            .unwrap();
+        let names: Vec<_> = status["data"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter_map(|server| {
+                let name = server["name"].as_str()?;
+                let count = server["tools"].as_object().map_or(0, |t| t.len());
+                Some(format!("{name}({count})"))
+            })
+            .collect();
+        eprintln!("Codex inherited MCP servers: {names:?}");
+        validate_servers(&status, true, true).unwrap_or_else(|e| panic!("{e}: {status}"));
+        assert!(
+            !status["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "auris-live" && !s["tools"].as_object().unwrap().is_empty()),
+            "conflicting auris-live should be disabled: {status}"
+        );
         rpc.stop().await;
     }
 
@@ -1859,5 +2003,129 @@ mod tests {
         session.undo();
         assert_eq!(session.project(), &before);
         worker.cancel();
+    }
+
+    #[test]
+    fn host_skill_discovery_flag_follows_preference() {
+        let cwd = tempfile::tempdir().unwrap();
+        let codex_path = if cfg!(windows) {
+            "C:/Tools/codex.exe"
+        } else {
+            "/usr/local/bin/codex"
+        };
+        let mut prefs = auris_session::AgentPreferences {
+            codex_path: codex_path.into(),
+            ..Default::default()
+        };
+        let isolated: Vec<_> = command(&prefs, cwd.path(), &[], Some("tok"))
+            .unwrap()
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            isolated
+                .iter()
+                .any(|a| a == "features.skip_host_skill_discovery=true")
+        );
+
+        prefs.inherit_cli_skills = true;
+        let inherited: Vec<_> = command(&prefs, cwd.path(), &[], Some("tok"))
+            .unwrap()
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            inherited
+                .iter()
+                .any(|a| a == "features.skip_host_skill_discovery=false")
+        );
+        // Non-live commands (no token) stay isolated even when the user enables skill inheritance.
+        let non_live: Vec<_> = command(&prefs, cwd.path(), &[], None)
+            .unwrap()
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            non_live
+                .iter()
+                .any(|a| a == "features.skip_host_skill_discovery=true")
+        );
+    }
+
+    #[tokio::test]
+    async fn external_mcp_elicitation_routes_through_approval_policy() {
+        for allowed in [true, false] {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (bridge, commands, events) = crate::worker::test_bridge();
+                let (client, server) = tokio::io::duplex(32768);
+                let (reader, writer) = tokio::io::split(client);
+                let mut rpc = Rpc::transport(None, writer, reader);
+                rpc.thread = Some("thread".into());
+                rpc.turn = Some("turn".into());
+                let (input, mut output) = tokio::io::split(server);
+                let mut lines = BufReader::new(input).lines();
+                let peer = async {
+                    reply(
+                        &mut output,
+                        json!({
+                            "id": 9,
+                            "method": "mcpServer/elicitation/request",
+                            "params": {
+                                "threadId": "thread",
+                                "turnId": "turn",
+                                "serverName": "suno",
+                                "message": "Generate track",
+                                "mode": "form",
+                                "requestedSchema": {"type": "object", "properties": {}}
+                            }
+                        }),
+                    )
+                    .await;
+                    let response: Value =
+                        serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    assert_eq!(response["id"], 9);
+                    assert_eq!(
+                        response["result"]["action"],
+                        if allowed { "accept" } else { "decline" }
+                    );
+                    reply(
+                        &mut output,
+                        json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}),
+                    )
+                    .await;
+                };
+                let owner = async {
+                    loop {
+                        match events.try_recv() {
+                            Ok(event) if event["event"] == "permission" => {
+                                assert_eq!(event["tool"], "external_mcp");
+                                commands
+                                    .send(
+                                        json!({"event":"permission_result","id":event["id"],"ok":allowed,"reason":"test"})
+                                            .to_string(),
+                                    )
+                                    .unwrap();
+                                break;
+                            }
+                            Ok(_) | Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                tokio::task::yield_now().await
+                            }
+                            Err(error) => panic!("{error}"),
+                        }
+                    }
+                };
+                let (result, (), ()) = tokio::join!(
+                    receive_turn(&mut rpc, &bridge, "thread", true),
+                    peer,
+                    owner
+                );
+                result.unwrap();
+            })
+            .await
+            .unwrap();
+        }
     }
 }

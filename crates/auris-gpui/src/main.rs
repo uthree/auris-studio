@@ -30,6 +30,7 @@ mod live_bridge;
 mod logbook;
 mod menu;
 mod native_window;
+mod notifications;
 mod project_tabs;
 mod project_windows;
 mod settings_window;

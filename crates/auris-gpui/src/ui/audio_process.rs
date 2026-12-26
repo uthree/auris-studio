@@ -94,7 +94,10 @@ impl AurisApp {
                                 && form.finish(&mut this.session, &request, result)
                             {
                                 this.clip_processor = None;
-                                this.set_status(this.t(Key::ClipProcessDone));
+                                let done = this.t(Key::ClipProcessDone).to_owned();
+                                let title = this.t(Key::NotifyTaskDoneTitle).to_owned();
+                                this.set_status(done.clone());
+                                this.notify_background_task(title, done, cx);
                             }
                             cx.notify();
                         });

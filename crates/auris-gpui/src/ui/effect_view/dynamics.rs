@@ -54,6 +54,14 @@ pub(super) fn gate_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     frame.values[..4].copy_from_slice(&[SILENT_DB, closed, threshold, range]);
 }
 
+pub(super) fn trance_gate_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
+    let [pattern, rate, gate, swing, depth] =
+        ["pattern", "rate", "gate", "swing", "depth"].map(|key| knobs.get(key));
+    frame.curve = trance_gate_cycle(pattern, gate, swing, depth);
+    frame.curve_len = RESONANCE_CURVE;
+    frame.values = [SILENT_DB, 0.0, 0.0, pattern, rate, gate, swing, depth];
+}
+
 pub(super) fn transient_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     let [attack, sustain, output] =
         ["attack_db", "sustain_db", "output_db"].map(|key| knobs.get(key));
@@ -316,6 +324,51 @@ impl Scene<'_> {
                 self.panel(
                     Key::EffectLastSeconds,
                     &doors.map(|door| (door.name(), color(door))),
+                    14.0,
+                    history,
+                ),
+            ]),
+        ]
+    }
+
+    pub(super) fn trance_gate(&self) -> Vec<AnyElement> {
+        let [heard, gain, step, ..] = self.frame.values;
+        let colors = self.colors();
+        let step_now = if step.is_finite() {
+            step.rem_euclid(16.0)
+        } else {
+            0.0
+        };
+        let step_number = (step_now.floor() as usize % 16) + 1;
+        let pattern = Graph::new(
+            self.theme,
+            Axis::even(0.0, 16.0, 4.0, ""),
+            Axis::named(0.0, 1.05, [(0.0, "0"), (0.5, "50%"), (1.0, "100%")]),
+        )
+        .area(
+            places(&self.frame.curve, self.frame.curve_len),
+            0.0,
+            colors.accent.opacity(0.22),
+        )
+        .line(
+            places(&self.frame.curve, self.frame.curve_len),
+            colors.accent,
+        )
+        .rule_up(step_now, "", colors.warning);
+        let history = self
+            .level_history(QUIET)
+            .line(self.gain_history(), colors.warning);
+        vec![
+            self.figures([
+                self.figure(Key::EffectLevel, level(heard), "dB"),
+                self.gain_figure(gain),
+                self.figure(Key::EffectStep, Some(format!("{step_number} / 16")), ""),
+            ]),
+            self.beside([
+                self.panel(Key::EffectPatternGraph, &[], 14.0, pattern),
+                self.panel(
+                    Key::EffectLastSeconds,
+                    &self.level_and_gain(),
                     14.0,
                     history,
                 ),

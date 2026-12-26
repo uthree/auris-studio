@@ -676,6 +676,14 @@ pub struct AgentPreferences {
     /// Preferred external coding agent desktop app launched from Auris Studio.
     #[serde(default = "default_external_agent")]
     pub external_agent: ExternalAgentApp,
+    /// Inherit MCP servers already configured in host CLI backends (Codex, Claude Code,
+    /// OpenCode, and Antigravity). External MCP calls remain subject to the approval policy.
+    #[serde(default)]
+    pub inherit_cli_mcp: bool,
+    /// Inherit skills already installed in host CLI backends (Codex, Claude Code, OpenCode,
+    /// and Antigravity).
+    #[serde(default)]
+    pub inherit_cli_skills: bool,
     /// Live tools left out of the catalog a worker offers its model, by tool name. Never saved:
     /// a caller that runs a narrower agent, such as a workshop composer, sets it on its own copy.
     #[serde(skip)]
@@ -712,6 +720,8 @@ impl Default for AgentPreferences {
             url: String::new(),
             api_key_env: String::new(),
             external_agent: default_external_agent(),
+            inherit_cli_mcp: false,
+            inherit_cli_skills: false,
             withheld_tools: Vec::new(),
         }
     }
@@ -987,6 +997,12 @@ pub struct Settings {
     /// On by default. Older settings files omit this field and receive the default so the
     /// updater is enabled for existing installations as well.
     pub auto_update: bool,
+    /// Send a system notification when a long-running task finishes while the window is not
+    /// focused.
+    ///
+    /// On by default. Older settings files omit this field and receive the default so desktop
+    /// notifications remain enabled unless turned off.
+    pub desktop_notifications: bool,
     /// Snap a note's right edge to the piano roll's editing grid while it is dragged.
     ///
     /// On by default. This is an editing preference rather than project data: two people can
@@ -1158,6 +1174,7 @@ impl Default for Settings {
             autosave: true,
             background_lint: true,
             auto_update: true,
+            desktop_notifications: true,
             snap_note_lengths: true,
             piano_roll_grid: PianoRollGrid::default(),
             relative_note_snap: false,
@@ -1782,6 +1799,7 @@ mod tests {
         assert_eq!(settings.audio.sample_rate, None);
         assert!(settings.snap_note_lengths);
         assert!(settings.auto_update);
+        assert!(settings.desktop_notifications);
         assert_eq!(settings.piano_roll_grid, PianoRollGrid::Smart);
         assert!(!settings.relative_note_snap);
 

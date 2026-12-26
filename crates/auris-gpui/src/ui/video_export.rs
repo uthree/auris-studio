@@ -371,6 +371,11 @@ impl AurisApp {
                         }
                         .saved(language, &path.display().to_string());
                         this.set_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyVideoExportDoneTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Ok(text)
                     }
                     Err((true, _)) => {
@@ -382,6 +387,11 @@ impl AurisApp {
                         let text =
                             messages::failed(language, Key::CmdExportVideo.get(language), &error);
                         this.set_failed_status(text.clone());
+                        this.notify_background_task(
+                            Key::NotifyVideoExportFailedTitle.get(language),
+                            text.clone(),
+                            cx,
+                        );
                         Err(text)
                     }
                 };

@@ -54,6 +54,7 @@ pub(crate) enum EffectPicture {
     Compressor,
     Limiter,
     Gate,
+    TranceGate,
     Transient,
     Delay,
     Reverb,
@@ -69,7 +70,7 @@ pub(crate) enum EffectPicture {
 
 impl EffectPicture {
     /// Every effect with a picture, by its id.
-    const ALL: [(&'static str, Self); 22] = [
+    const ALL: [(&'static str, Self); 23] = [
         ("auris.fx.sympathetic", Self::Strings),
         ("auris.fx.body", Self::Body),
         ("auris.fx.plate", Self::Plate),
@@ -81,6 +82,7 @@ impl EffectPicture {
         ("auris.fx.compressor", Self::Compressor),
         ("auris.fx.limiter", Self::Limiter),
         ("auris.fx.gate", Self::Gate),
+        ("auris.fx.trance_gate", Self::TranceGate),
         ("auris.fx.transient", Self::Transient),
         ("auris.fx.delay", Self::Delay),
         ("auris.fx.reverb", Self::Reverb),
@@ -113,7 +115,7 @@ impl EffectPicture {
             Self::Valve => ResonanceKind::Tube,
             Self::Rotary => ResonanceKind::Rotary,
             Self::Cabinet => ResonanceKind::Cabinet,
-            Self::Compressor | Self::Limiter | Self::Gate | Self::Transient => {
+            Self::Compressor | Self::Limiter | Self::Gate | Self::TranceGate | Self::Transient => {
                 ResonanceKind::Dynamics
             }
             Self::Delay => ResonanceKind::Echo,
@@ -190,6 +192,11 @@ impl EffectPicture {
                 Key::EffectLimiterHint,
             ),
             Self::Gate => ("effect-gate-card", Key::EffectGate, Key::EffectGateHint),
+            Self::TranceGate => (
+                "effect-trance-gate-card",
+                Key::EffectTranceGate,
+                Key::EffectTranceGateHint,
+            ),
             Self::Transient => (
                 "effect-transient-card",
                 Key::EffectTransient,
@@ -264,6 +271,7 @@ impl EffectPicture {
             Self::Compressor => dynamics::compressor_at_rest(&mut frame, knobs),
             Self::Limiter => dynamics::limiter_at_rest(&mut frame, knobs),
             Self::Gate => dynamics::gate_at_rest(&mut frame, knobs),
+            Self::TranceGate => dynamics::trance_gate_at_rest(&mut frame, knobs),
             Self::Transient => dynamics::transient_at_rest(&mut frame, knobs),
             Self::Delay => time::delay_at_rest(&mut frame, knobs),
             Self::Reverb => time::reverb_at_rest(&mut frame, knobs),
@@ -293,6 +301,7 @@ impl EffectPicture {
             Self::Compressor => scene.compressor(),
             Self::Limiter => scene.limiter(),
             Self::Gate => scene.gate(),
+            Self::TranceGate => scene.trance_gate(),
             Self::Transient => scene.transient(),
             Self::Delay => scene.delay(),
             Self::Reverb => scene.reverb(),
@@ -686,6 +695,7 @@ mod tests {
                 | EffectPicture::Valve
                 | EffectPicture::Rotary => continue,
                 EffectPicture::Chorus => &[0, 1, 2],
+                EffectPicture::TranceGate => &[1, 2],
                 EffectPicture::Granular => &[4],
                 EffectPicture::PitchShift => &[4, 5],
                 EffectPicture::RingMod => &[1, 2],

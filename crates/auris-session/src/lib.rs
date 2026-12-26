@@ -401,7 +401,7 @@ pub mod prelude {
         chorus_detune_cents, compressor_curve_db, delay_time_ms, distortion_curve, echo_taps,
         filter_response_db, gate_curve_db, grain_pitches, grain_rate, guitar_amp_curve,
         guitar_amp_response_db, limiter_curve_db, pitch_shift_fade, reverb_combs_ms, reverb_decay,
-        ring_mod_cycle, ring_mod_sidebands, stereo_matrix,
+        ring_mod_cycle, ring_mod_sidebands, stereo_matrix, trance_gate_cycle,
     };
     /// The equalizer's band table, the settings a display reads out of one, and the curve those
     /// settings make.

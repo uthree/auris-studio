@@ -113,6 +113,8 @@ pub struct SettingsWindow {
     autosave: bool,
     /// Whether release updates are checked and installed automatically.
     auto_update: bool,
+    /// Whether desktop notifications are sent when long-running tasks finish in the background.
+    desktop_notifications: bool,
     /// Whether dragging a note's right edge rounds its duration to the editing grid.
     snap_note_lengths: bool,
     toolbar: ToolbarPreferences,
@@ -206,6 +208,7 @@ impl SettingsWindow {
         pointer: PointerGestures,
         autosave: bool,
         auto_update: bool,
+        desktop_notifications: bool,
         snap_note_lengths: bool,
         toolbar: ToolbarPreferences,
         japanese_dictionary: Option<std::path::PathBuf>,
@@ -229,6 +232,7 @@ impl SettingsWindow {
                 let voice_paths = main.settings.voice_paths.clone();
                 let voice_library_revision = main.voice_library_revision;
                 let auto_update = main.settings.auto_update;
+                let desktop_notifications = main.settings.desktop_notifications;
                 let ports = midi::MidiPorts::of(&main.session);
                 let mut changed = false;
                 if this.midi_ports != ports {
@@ -249,6 +253,10 @@ impl SettingsWindow {
                 }
                 if this.auto_update != auto_update {
                     this.auto_update = auto_update;
+                    changed = true;
+                }
+                if this.desktop_notifications != desktop_notifications {
+                    this.desktop_notifications = desktop_notifications;
                     changed = true;
                 }
                 if changed {
@@ -299,6 +307,7 @@ impl SettingsWindow {
             language: Language::resolve(language_preference),
             autosave,
             auto_update,
+            desktop_notifications,
             snap_note_lengths,
             toolbar,
             japanese_dictionary,
@@ -777,6 +786,13 @@ impl SettingsWindow {
             self.auto_update,
             |this, on, cx| this.apply_auto_update(on, cx),
         );
+        let desktop_notifications = switch(
+            "desktop-notifications",
+            Key::DesktopNotifications,
+            Key::DesktopNotificationsNote,
+            self.desktop_notifications,
+            |this, on, cx| this.apply_desktop_notifications(on, cx),
+        );
         let snap = switch(
             "snap-note-lengths",
             Key::SnapNoteLengths,
@@ -813,9 +829,14 @@ impl SettingsWindow {
         );
 
         let language = self.matches_section(Section::Language);
-        let project = [Section::Autosave, Section::AutoUpdate, Section::Snap]
-            .iter()
-            .any(|section| self.matches_section(*section));
+        let project = [
+            Section::Autosave,
+            Section::AutoUpdate,
+            Section::DesktopNotifications,
+            Section::Snap,
+        ]
+        .iter()
+        .any(|section| self.matches_section(*section));
         let general = language || project;
         div()
             .flex()
@@ -840,6 +861,10 @@ impl SettingsWindow {
                         .when(self.matches_section(Section::AutoUpdate), |group| {
                             group.child(auto_update)
                         })
+                        .when(
+                            self.matches_section(Section::DesktopNotifications),
+                            |group| group.child(desktop_notifications),
+                        )
                         .when(self.matches_section(Section::Snap), |group| {
                             group.child(snap)
                         }),
@@ -996,6 +1021,24 @@ impl SettingsWindow {
             .app
             .update(cx, |app, cx| app.apply_auto_update(enabled, cx));
         cx.notify();
+    }
+
+    /// Hands the desktop notification choice to the application and remembers it.
+    fn apply_desktop_notifications(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.desktop_notifications = enabled;
+        let _ = self
+            .app
+            .update(cx, |app, _| app.apply_desktop_notifications(enabled));
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn apply_desktop_notifications_for_test(
+        &mut self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_desktop_notifications(enabled, cx);
     }
 
     /// Hands the note-length snapping choice to the application and remembers it.

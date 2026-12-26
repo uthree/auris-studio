@@ -115,7 +115,7 @@ fn watching_any_effect_allocates_nothing() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 14, "every effect but the equaliser");
+    assert_eq!(seen, 15, "every effect but the equaliser");
 }
 
 #[test]
