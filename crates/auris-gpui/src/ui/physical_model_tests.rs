@@ -113,22 +113,30 @@ fn lanes_keep_a_chord_in_pitch_order_whatever_the_voices_recency() {
 
 #[test]
 fn every_model_is_played_the_way_the_instrument_is() {
-    assert_eq!(Gesture::of("auris.physical.guitar"), Gesture::Pluck);
-    assert_eq!(Gesture::of("auris.physical.bass"), Gesture::Pluck);
-    assert_eq!(Gesture::of("auris.physical.harp"), Gesture::Pluck);
-    assert_eq!(Gesture::of("auris.physical.sitar"), Gesture::Pluck);
-    assert_eq!(Gesture::of("auris.physical.timpani"), Gesture::Strike);
-    assert_eq!(Gesture::of("auris.physical.taiko"), Gesture::Strike);
-    assert_eq!(Gesture::of("auris.physical.piano"), Gesture::Key);
-    assert_eq!(Gesture::of("auris.physical.harpsichord"), Gesture::Key);
-    assert_eq!(Gesture::of("auris.physical.violin"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.erhu"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.clarinet"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.bagpipe"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.shakuhachi"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.ocarina"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.brass"), Gesture::Sustain);
-    assert_eq!(Gesture::of("auris.physical.handpan"), Gesture::Strike);
+    // As each model opens: its first instrument, played its first way.
+    let played = |id: &str| Gesture::of(id, Choice::default());
+    assert_eq!(played("auris.physical.guitar"), Gesture::Pluck);
+    assert_eq!(played("auris.physical.bass"), Gesture::Pluck);
+    assert_eq!(played("auris.physical.harp"), Gesture::Pluck);
+    assert_eq!(played("auris.physical.koto"), Gesture::Pluck);
+    assert_eq!(played("auris.physical.sitar"), Gesture::Pluck);
+    assert_eq!(played("auris.physical.timpani"), Gesture::Strike);
+    assert_eq!(played("auris.physical.taiko"), Gesture::Strike);
+    assert_eq!(played("auris.physical.bell"), Gesture::Strike);
+    assert_eq!(played("auris.physical.mallet"), Gesture::Strike);
+    assert_eq!(played("auris.physical.piano"), Gesture::Key);
+    assert_eq!(played("auris.physical.harpsichord"), Gesture::Key);
+    assert_eq!(played("auris.physical.electric_piano"), Gesture::Key);
+    assert_eq!(played("auris.physical.organ"), Gesture::Key);
+    assert_eq!(played("auris.physical.violin"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.erhu"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.clarinet"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.saxophone"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.bagpipe"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.shakuhachi"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.ocarina"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.brass"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.handpan"), Gesture::Strike);
     assert_eq!(
         resting_geometry("auris.physical.handpan", MotionGeometry::String),
         MotionGeometry::Shell
@@ -141,12 +149,10 @@ fn every_model_is_played_the_way_the_instrument_is() {
         resting_geometry("auris.physical.brass", MotionGeometry::String),
         MotionGeometry::Bore
     );
-    assert_eq!(Gesture::of("auris.physical.choir"), Gesture::Sustain);
-    assert_eq!(
-        Gesture::of("auris.physical.hammered_dulcimer"),
-        Gesture::Strike
-    );
-    assert_eq!(Gesture::of("auris.synth.drumkit"), Gesture::Strike);
+    assert_eq!(played("auris.physical.choir"), Gesture::Sustain);
+    assert_eq!(played("auris.physical.hammered_dulcimer"), Gesture::Strike);
+    assert_eq!(played("auris.synth.drumkit"), Gesture::Strike);
+    assert_eq!(played("auris.synth.percussion"), Gesture::Strike);
     assert_eq!(
         resting_geometry("auris.physical.tin_whistle", MotionGeometry::String),
         MotionGeometry::Bore
@@ -158,37 +164,226 @@ fn every_model_is_played_the_way_the_instrument_is() {
 }
 
 #[test]
+fn a_technique_that_changes_the_touch_changes_the_gesture() {
+    let first = Choice::default();
+    let second = Choice {
+        technique: 1,
+        ..first
+    };
+    let third = Choice {
+        technique: 2,
+        ..first
+    };
+    // Pizzicato: a bowed string is pulled aside and let go. Its tremolo is still a bow.
+    for id in ["auris.physical.violin", "auris.physical.erhu"] {
+        assert_eq!(Gesture::of(id, second), Gesture::Pluck, "{id}");
+        assert_eq!(Gesture::of(id, third), Gesture::Sustain, "{id}");
+        assert_eq!(touch_hint(id, Gesture::Pluck), Key::PhysicalTouchPluck);
+        assert_eq!(touch_hint(id, Gesture::Sustain), Key::PhysicalTouchBow);
+    }
+    // A roll goes on for as long as the press and no longer; a single stroke rings on.
+    for id in ["auris.physical.timpani", "auris.physical.taiko"] {
+        assert_eq!(Gesture::of(id, first), Gesture::Strike, "{id}");
+        assert_eq!(Gesture::of(id, second), Gesture::Sustain, "{id}");
+        assert_eq!(touch_hint(id, Gesture::Strike), Key::PhysicalTouchHead);
+        assert_eq!(touch_hint(id, Gesture::Sustain), Key::PhysicalTouchRoll);
+    }
+    // So does a rubbed rim.
+    for (id, struck) in [
+        ("auris.physical.bell", Key::PhysicalTouchRim),
+        ("auris.physical.handpan", Key::PhysicalTouchField),
+    ] {
+        assert_eq!(Gesture::of(id, first), Gesture::Strike, "{id}");
+        assert_eq!(Gesture::of(id, second), Gesture::Sustain, "{id}");
+        assert_eq!(touch_hint(id, Gesture::Strike), struck);
+        assert_eq!(touch_hint(id, Gesture::Sustain), Key::PhysicalTouchRub);
+    }
+    // Everywhere else the second technique is a way of sounding, not a way of touching.
+    for id in [
+        "auris.physical.guitar",
+        "auris.physical.koto",
+        "auris.physical.sitar",
+        "auris.physical.clarinet",
+        "auris.physical.saxophone",
+        "auris.physical.ocarina",
+        "auris.physical.piano",
+        "auris.physical.mallet",
+        "auris.synth.drumkit",
+        "auris.synth.fm2",
+    ] {
+        assert_eq!(Gesture::of(id, second), Gesture::of(id, first), "{id}");
+    }
+    // Which of a model's instruments is chosen never changes how it is touched.
+    for id in [
+        "auris.physical.violin",
+        "auris.physical.taiko",
+        "auris.physical.bell",
+        "auris.physical.brass",
+        "auris.physical.koto",
+    ] {
+        for instrument in 0..5 {
+            let chosen = Choice {
+                instrument,
+                mute: 2,
+                ..first
+            };
+            assert_eq!(Gesture::of(id, chosen), Gesture::of(id, first), "{id}");
+        }
+    }
+}
+
+#[test]
+fn every_picture_says_what_a_press_on_it_does() {
+    let hint = |id: &str| touch_hint(id, Gesture::of(id, Choice::default()));
+    assert_eq!(hint("auris.synth.drumkit"), Key::PhysicalTouchHead);
+    assert_eq!(hint("auris.synth.percussion"), Key::PhysicalTouchPad);
+    assert_eq!(hint("auris.synth.botanical_kit"), Key::PhysicalTouchPad);
+    assert_eq!(hint("auris.synth.trap_kit"), Key::SynthTouchPad);
+    assert_eq!(hint("auris.synth.supersaw"), Key::SynthTouchKey);
+    // The organ is drawn as itself and played as the oscillator it is.
+    assert_eq!(hint("auris.physical.organ"), Key::SynthTouchKey);
+    assert_eq!(hint("auris.physical.harp"), Key::PhysicalTouchPluck);
+    assert_eq!(hint("auris.physical.violin"), Key::PhysicalTouchBow);
+    assert_eq!(hint("auris.physical.choir"), Key::PhysicalTouchSing);
+    assert_eq!(hint("auris.physical.brass"), Key::PhysicalTouchBlow);
+    assert_eq!(
+        hint("auris.physical.electric_piano"),
+        Key::PhysicalTouchElectric
+    );
+    assert_eq!(hint("auris.physical.mallet"), Key::PhysicalTouchBar);
+    assert_eq!(
+        hint("auris.physical.hammered_dulcimer"),
+        Key::PhysicalTouchStrike
+    );
+    // Every hint is written in both languages, and none of them is another's.
+    let hints = [
+        Key::PhysicalTouchHead,
+        Key::PhysicalTouchPad,
+        Key::PhysicalTouchRoll,
+        Key::PhysicalTouchRub,
+        Key::PhysicalTouchRim,
+        Key::PhysicalTouchField,
+        Key::PhysicalTouchElectric,
+        Key::PhysicalTouchBar,
+        Key::PhysicalTouchStrike,
+    ];
+    for language in [Language::English, Language::Japanese] {
+        for (index, key) in hints.iter().enumerate() {
+            let text = key.get(language);
+            assert!(!text.is_empty());
+            for other in &hints[..index] {
+                assert_ne!(text, other.get(language), "{key:?} and {other:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn drum_preview_covers_the_kit() {
+    const KIT: &str = "auris.synth.drumkit";
     let mut pitch = 36;
     let mut pitches = Vec::new();
     for _ in 0..12 {
         pitches.push(pitch);
-        pitch = next_drum_preview(pitch, true, false);
+        pitch = next_drum_preview(KIT, pitch, true);
     }
     assert_eq!(pitch, 36);
-    assert_eq!(next_drum_preview(36, false, false), 50);
+    assert_eq!(next_drum_preview(KIT, 36, false), 50);
     assert!(pitches.contains(&51) && pitches.contains(&46));
-    assert_eq!(drum_name(38, false, Language::Japanese), "スネア");
+    assert_eq!(drum_name(KIT, 38, Language::Japanese), "スネア");
+    // A key that is not the one a pad is struck on steps from that pad all the same.
+    assert_eq!(next_drum_preview(KIT, 35, true), 38);
+    assert_eq!(next_drum_preview(KIT, 57, false), 46);
+    // Each tom is a head of its own, and is named as the one it is.
+    assert_eq!(drum_name(KIT, 41, Language::English), "Low floor tom");
+    assert_ne!(
+        drum_name(KIT, 41, Language::Japanese),
+        drum_name(KIT, 50, Language::Japanese)
+    );
+    assert_eq!(drum_geometry(KIT, 36), MotionGeometry::Membrane);
+    assert_eq!(drum_geometry(KIT, 49), MotionGeometry::Plate);
+    // A key the kit does not play is drawn as a head until something says otherwise.
+    assert_eq!(drum_geometry(KIT, 90), MotionGeometry::Membrane);
+}
+
+#[test]
+fn every_modelled_kit_previews_names_and_shapes_its_own_pads() {
+    for (id, count) in [
+        ("auris.synth.drumkit", 12),
+        ("auris.synth.percussion", 19),
+        ("auris.synth.botanical_kit", 18),
+    ] {
+        let pads = auris_session::kit_pads(id);
+        assert_eq!(pads.len(), count, "{id}");
+        // Forward goes round every pad once and comes back; backward undoes it.
+        let mut pitch = pads[0].key();
+        for (index, pad) in pads.iter().enumerate() {
+            assert_eq!(pitch, pad.key(), "{id}");
+            assert_eq!(drum_geometry(id, pitch), pad.geometry, "{id}: {}", pad.name);
+            // Every key of a pad is that pad, and no two pads of a kit share a name.
+            for language in [Language::English, Language::Japanese] {
+                let name = drum_name(id, pitch, language);
+                assert!(!name.is_empty(), "{id}: {}", pad.name);
+                for key in pad.keys {
+                    assert_eq!(drum_name(id, *key, language), name, "{id}: key {key}");
+                }
+                for other in &pads[..index] {
+                    assert_ne!(drum_name(id, other.key(), language), name, "{id}");
+                }
+            }
+            let next = next_drum_preview(id, pitch, true);
+            assert_eq!(next_drum_preview(id, next, false), pitch, "{id}");
+            pitch = next;
+        }
+        assert_eq!(pitch, pads[0].key(), "{id}");
+    }
+    // What the old picture drew as one more drum head.
+    const PERCUSSION: &str = "auris.synth.percussion";
+    assert_eq!(drum_geometry(PERCUSSION, 82), MotionGeometry::Bar);
+    assert_eq!(drum_geometry(PERCUSSION, 54), MotionGeometry::Plate);
+    assert_eq!(drum_geometry(PERCUSSION, 63), MotionGeometry::Membrane);
+    assert_eq!(drum_name(PERCUSSION, 82, Language::English), "Shaker");
+    assert_eq!(
+        drum_name(PERCUSSION, 81, Language::English),
+        "Open triangle"
+    );
+    assert_eq!(drum_name(PERCUSSION, 54, Language::Japanese), "タンバリン");
+    const BOTANICAL: &str = "auris.synth.botanical_kit";
+    assert_eq!(drum_geometry(BOTANICAL, 47), MotionGeometry::Shell);
+    assert_eq!(drum_geometry(BOTANICAL, 60), MotionGeometry::Bar);
+    assert_eq!(drum_name(BOTANICAL, 36, Language::English), "Log thud");
+    // The same key is a different thing on each kit.
+    assert_ne!(
+        drum_name(PERCUSSION, 36, Language::English),
+        drum_name(BOTANICAL, 36, Language::English)
+    );
 }
 
 #[test]
 fn an_electronic_kit_previews_and_names_its_own_pads() {
+    const ELECTRO: &str = "auris.synth.trap_kit";
     let mut pitch = 36;
     let mut pitches = Vec::new();
     for _ in 0..13 {
         pitches.push(pitch);
-        pitch = next_drum_preview(pitch, true, true);
+        pitch = next_drum_preview(ELECTRO, pitch, true);
     }
     assert_eq!(pitch, 36);
     for pad in [35, 37, 39, 56] {
         assert!(pitches.contains(&pad), "{pad} is previewed");
     }
-    assert_eq!(drum_name(39, true, Language::English), "Clap");
-    assert_eq!(drum_name(56, true, Language::Japanese), "カウベル");
+    assert_eq!(drum_name(ELECTRO, 39, Language::English), "Clap");
+    assert_eq!(drum_name(ELECTRO, 56, Language::Japanese), "カウベル");
     // The modelled kit has no clap of its own: 39 is its snare's neighbour.
-    assert_eq!(drum_name(39, false, Language::English), "Snare");
-    assert_eq!(Gesture::of("auris.synth.trap_kit"), Gesture::Strike);
-    assert_eq!(Gesture::of("auris.synth.boom_bass"), Gesture::Key);
+    assert_eq!(
+        drum_name("auris.synth.drumkit", 39, Language::English),
+        "Snare"
+    );
+    assert_eq!(Gesture::of(ELECTRO, Choice::default()), Gesture::Strike);
+    assert_eq!(
+        Gesture::of("auris.synth.boom_bass", Choice::default()),
+        Gesture::Key
+    );
     assert_eq!(
         resting_geometry("auris.synth.edm_kit", MotionGeometry::String),
         MotionGeometry::Oscillator
@@ -220,6 +415,106 @@ fn open_model(
     // A window already that size is not laid out again by the resize.
     harness::paint(app, &mut utility);
     (track, utility)
+}
+
+/// How many choices one of a track's instrument selectors offers.
+fn choices(app: &Entity<AurisApp>, cx: &mut VisualTestContext, track: TrackId, key: &str) -> u8 {
+    app.update(cx, |app, _| {
+        app.session
+            .instrument_descriptors(track)
+            .iter()
+            .find(|descriptor| descriptor.key == key)
+            .unwrap_or_else(|| panic!("the instrument has no `{key}`"))
+            .choices
+            .len() as u8
+    })
+}
+
+/// Moves one of a track's instrument selectors, as the editor beside the picture does, and
+/// lets the picture catch up with it.
+fn choose(
+    app: &Entity<AurisApp>,
+    cx: &mut VisualTestContext,
+    track: TrackId,
+    key: &str,
+    value: u8,
+) {
+    app.update(cx, |app, cx| {
+        let descriptor = app
+            .session
+            .instrument_descriptors(track)
+            .iter()
+            .find(|descriptor| descriptor.key == key)
+            .unwrap_or_else(|| panic!("the instrument has no `{key}`"))
+            .clone();
+        app.session.set_param(
+            ParamTarget::Instrument {
+                track,
+                param: descriptor.id,
+            },
+            f32::from(value),
+        );
+        app.poll_physical_view();
+        cx.notify();
+    });
+    harness::paint(app, cx);
+}
+
+/// Shows `id` with two notes sounding from `pitch`. No audio thread runs here to publish a
+/// frame, so this one is a fixture, and the view is frozen on it so that the next poll does not
+/// take it away again.
+fn sound(app: &Entity<AurisApp>, cx: &mut VisualTestContext, id: &str, pitch: u8) {
+    app.update(cx, |app, cx| {
+        let mut frame = MotionFrame {
+            geometry: resting_geometry(id, MotionGeometry::String),
+            active: 2,
+            pressure: 0.6,
+            ..Default::default()
+        };
+        for (index, voice) in frame.voices.iter_mut().take(2).enumerate() {
+            voice.pitch = f32::from(pitch) + index as f32 * 7.;
+            voice.level = 0.6;
+            voice.held = index == 0;
+            voice.contact = 0.2;
+            voice.excitation = 0.5;
+            for (n, point) in voice.points.iter_mut().enumerate() {
+                *point = (n as f32 * 0.3).sin() * 0.04;
+            }
+            voice.modes = [0.9, 0.7, 0.5, 0.4, 0.6, 0.8, 0.6, 0.3];
+            voice.partials[0] = 0.05;
+            voice.scope[4] = 0.6;
+        }
+        app.physical_view.frozen = false;
+        assert!(
+            app.physical_view.accept_frame(frame),
+            "{id}: the same frame twice"
+        );
+        app.physical_view.frozen = true;
+        cx.notify();
+    });
+    harness::paint(app, cx);
+}
+
+/// Lets go of the fixture [`sound`] left, so that the picture is of the instrument at rest.
+fn quiet(app: &Entity<AurisApp>, cx: &mut VisualTestContext) {
+    app.update(cx, |app, cx| {
+        app.physical_view.frozen = false;
+        app.physical_view.frame = None;
+        app.physical_view.history.clear();
+        cx.notify();
+    });
+    harness::paint(app, cx);
+}
+
+/// What `id` is drawn as with its selectors at `choice`, as something to tell pictures apart by.
+fn picture_of(id: &str, choice: Choice) -> String {
+    match grand::Style::of(id, choice.instrument) {
+        Some(style) => format!("{style:?}"),
+        None => format!(
+            "{:?}",
+            instrument::Kind::of(id, choice).unwrap_or_else(|| panic!("{id} has no picture"))
+        ),
+    }
 }
 
 #[gpui::test]
@@ -275,7 +570,38 @@ fn every_physical_model_shows_its_bodies_in_every_direction(cx: &mut gpui::TestA
         assert!(utility.debug_bounds("physical-resonance").is_none(), "{id}");
         assert_eq!(
             utility.debug_bounds("physical-exciter").is_some(),
-            super::super::physical_stage::Exciter::of(id).is_some(),
+            super::super::physical_stage::Exciter::of(id, Choice::default()).is_some(),
+            "{id}"
+        );
+    }
+    // The instruments with a plan of their own are found by it, and have nothing else under
+    // them: no lanes, no audition keyboard, no separate card for their inside.
+    for (id, plan) in [
+        ("auris.physical.piano", "grand-piano"),
+        ("auris.physical.harpsichord", "harpsichord"),
+        ("auris.physical.guitar", "guitar"),
+        ("auris.physical.electric_guitar", "guitar"),
+    ] {
+        let (track, mut utility) = open_model(&app, cx, id);
+        app.read_with(&utility, |app, _| {
+            assert!(app.session.has_instrument_motion(track), "{id} has a body");
+        });
+        assert!(
+            utility.debug_bounds(plan).is_some(),
+            "{id} is drawn as {plan}"
+        );
+        for absent in [
+            "physical-motion",
+            "physical-audition",
+            "physical-body-0",
+            "physical-analysis",
+            "physical-resonance",
+        ] {
+            assert!(utility.debug_bounds(absent).is_none(), "{id}: {absent}");
+        }
+        assert_eq!(
+            utility.debug_bounds("physical-exciter").is_some(),
+            super::super::physical_stage::Exciter::of(id, Choice::default()).is_some(),
             "{id}"
         );
     }
@@ -1060,4 +1386,46 @@ fn sustain_pedal_keeps_toolbar_controls_stationary(cx: &mut gpui::TestAppContext
         without_pedal.origin, with_pedal.origin,
         "sustain pedal state must not shift toolbar controls to its right"
     );
+}
+
+#[gpui::test]
+fn every_instrument_choice_has_its_own_picture(cx: &mut gpui::TestAppContext) {
+    let (app, cx) = harness::open(cx);
+    for (id, key) in [
+        ("auris.physical.electric_piano", "instrument"),
+        ("auris.physical.koto", "instrument"),
+        ("auris.physical.sitar", "instrument"),
+        ("auris.physical.erhu", "instrument"),
+        ("auris.physical.handpan", "instrument"),
+        ("auris.physical.taiko", "instrument"),
+        ("auris.physical.bagpipe", "instrument"),
+        ("auris.physical.shakuhachi", "instrument"),
+        ("auris.physical.ocarina", "instrument"),
+        ("auris.physical.organ", "instrument"),
+        ("auris.physical.mallet", "bar"),
+        ("auris.physical.bell", "bell"),
+        ("auris.physical.tin_whistle", "instrument"),
+        ("auris.physical.brass", "instrument"),
+    ] {
+        let (track, mut utility) = open_model(&app, cx, id);
+        let count = choices(&app, &mut utility, track, key);
+        assert!(count > 1, "{id} should offer multiple `{key}` choices");
+        let mut seen = std::collections::BTreeSet::new();
+        for value in 0..count {
+            choose(&app, &mut utility, track, key, value);
+            let choice = app.read_with(&utility, |app, _| app.physical_view.choice);
+            assert_eq!(choice.instrument, value, "{id}.{key}");
+            seen.insert(picture_of(id, choice));
+            sound(&app, &mut utility, id, 60);
+            assert!(
+                utility.debug_bounds("physical-motion").is_some(),
+                "{id} choice {value} should render motion surface"
+            );
+            quiet(&app, &mut utility);
+        }
+        assert!(
+            seen.len() > 1,
+            "{id} choices should not collapse to a single picture: {seen:?}"
+        );
+    }
 }

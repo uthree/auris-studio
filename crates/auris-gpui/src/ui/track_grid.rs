@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use super::{
-    physical_model::model_thumbnail,
+    physical_model::{Choice, model_thumbnail},
     scrollbars::ScrollPanel,
     visualizer::waveform_thumbnail,
     widgets::{ButtonStyle, button},
@@ -93,6 +93,9 @@ fn fraction_to_scale(fraction: f32) -> f32 {
 
 struct TileFrame {
     instrument: Option<String>,
+    /// Where the instrument's selectors stood when the tile was last polled, so that the tile
+    /// is of the same instrument as the editor: a cello, not whatever the model opens as.
+    choice: Choice,
     data: TrackFrame,
 }
 
@@ -164,11 +167,27 @@ impl AurisApp {
                     track.id,
                     TileFrame {
                         instrument: instrument_id(&track.kind).map(str::to_owned),
+                        choice: Choice::default(),
                         data: frame,
                     },
                 )
             })
             .collect();
+        // The selectors are read in a second pass: reading them takes the session whole, which
+        // the walk over its tracks above is holding.
+        let models: Vec<(TrackId, String)> = self
+            .track_grid
+            .frames
+            .iter()
+            .filter(|(_, frame)| matches!(frame.data, TrackFrame::Model(_)))
+            .filter_map(|(id, frame)| Some((*id, frame.instrument.clone()?)))
+            .collect();
+        for (id, instrument) in models {
+            let choice = self.instrument_choice(id, &instrument);
+            if let Some(frame) = self.track_grid.frames.get_mut(&id) {
+                frame.choice = choice;
+            }
+        }
     }
 
     pub(crate) fn render_track_workspace(
@@ -383,12 +402,12 @@ impl AurisApp {
         let instrument = instrument_id(&track.kind);
         let label = self.track_sound_label(id).text(self.language);
         let selected = self.selected_track == Some(id);
-        let frame = self
+        let tile = self
             .track_grid
             .frames
             .get(&id)
-            .filter(|frame| frame.instrument.as_deref() == instrument)
-            .map(|frame| &frame.data);
+            .filter(|frame| frame.instrument.as_deref() == instrument);
+        let frame = tile.map(|frame| &frame.data);
         let model = track.kind.as_instrument().is_some() && self.session.has_instrument_motion(id);
         let visualization = if model {
             let motion = match frame {
@@ -397,6 +416,7 @@ impl AurisApp {
             };
             model_thumbnail(
                 instrument.unwrap_or_default().to_owned(),
+                tile.map(|frame| frame.choice).unwrap_or_default(),
                 motion,
                 self.language,
                 theme.clone(),

@@ -16,8 +16,14 @@ use std::{cell::Cell, rc::Rc};
 
 mod grand;
 mod guitar;
+mod harpsichord;
 mod instrument;
+mod kit;
+mod organ;
+mod strings;
+mod struck;
 pub(super) mod surface;
+mod wind;
 use super::physical_bodies::{BodyPlot, BoreEnd, LANE_INSET, Shape, ring_fraction};
 use super::physical_stage::{DECAY_FRAMES, Resonance};
 use super::plugin_window::PluginSubject;
@@ -40,9 +46,25 @@ use surface::Surface;
 /// Lanes on screen, which is every voice a motion frame carries.
 const LANES: usize = auris_session::MOTION_VOICES;
 
+/// Where a model's selectors stand. A model is several instruments — a violin, a viola and a
+/// cello are one — played more than one way, and the picture, the gesture and the trace are
+/// all of the one chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Choice {
+    /// Which of the model's instruments: its `instrument`, `bar`, `bell` or `registration`
+    /// selector, whichever it has.
+    pub(crate) instrument: u8,
+    /// How it is played: its `technique` selector, whose meaning is the model's own.
+    pub(crate) technique: u8,
+    /// The mute in a brass instrument's bell.
+    pub(crate) mute: u8,
+}
+
 #[derive(Debug)]
 pub(crate) struct PhysicalView {
     source: Option<(TrackId, String)>,
+    /// The selectors of the instrument being shown, read each time the view is polled.
+    pub(crate) choice: Choice,
     pub(crate) frame: Option<MotionFrame>,
     pub(crate) frozen: bool,
     pub(crate) playing: bool,
@@ -73,6 +95,7 @@ impl Default for PhysicalView {
     fn default() -> Self {
         Self {
             source: None,
+            choice: Choice::default(),
             frame: None,
             frozen: false,
             playing: false,
@@ -130,7 +153,10 @@ pub(crate) enum Gesture {
 }
 
 impl Gesture {
-    fn of(id: &str) -> Self {
+    fn of(id: &str, choice: Choice) -> Self {
+        // The second technique of every model that has one of these: pizzicato, a roll, a
+        // rubbed rim.
+        let second = choice.technique == 1;
         match id {
             "auris.physical.guitar"
             | "auris.physical.electric_guitar"
@@ -138,6 +164,18 @@ impl Gesture {
             | "auris.physical.harp"
             | "auris.physical.koto"
             | "auris.physical.sitar" => Self::Pluck,
+            // A bowed string played pizzicato is pulled and let go like any other.
+            "auris.physical.violin" | "auris.physical.erhu" if second => Self::Pluck,
+            // A roll goes on striking and a rubbed rim goes on singing for as long as it is
+            // held, and no longer: struck, either would ring on with nothing to stop it.
+            "auris.physical.timpani"
+            | "auris.physical.taiko"
+            | "auris.physical.bell"
+            | "auris.physical.handpan"
+                if second =>
+            {
+                Self::Sustain
+            }
             "auris.physical.piano"
             | "auris.physical.electric_piano"
             | "auris.physical.harpsichord" => Self::Key,
@@ -340,12 +378,49 @@ impl AurisApp {
             }
             self.physical_view.source = source;
         }
+        // Read every time: the selector is a parameter like any other, and the editor beside
+        // the picture is where it is changed.
+        if let Some((track, id)) = self.physical_view.source.take() {
+            self.physical_view.choice = self.instrument_choice(track, &id);
+            self.physical_view.source = Some((track, id));
+        }
         let track = self.physical_view.source.as_ref().map(|(track, _)| *track);
         self.session
             .watch_instrument_motion(track.filter(|_| !self.physical_view.frozen));
         if let Some(frame) = track.and_then(|track| self.session.instrument_motion(track)) {
             self.physical_view.accept_frame(frame);
         }
+    }
+    /// Where the selectors of `track`'s instrument `id` stand. Only the built-in models have
+    /// any, and nothing else is asked: a hosted plugin's parameters are a round trip to the
+    /// plugin, which a picture polled every frame has no business making. The descriptors are
+    /// the registry's own for `id`, which it builds once and keeps.
+    pub(crate) fn instrument_choice(&mut self, track: TrackId, id: &str) -> Choice {
+        let mut choice = Choice::default();
+        if !id.starts_with("auris.physical.") {
+            return choice;
+        }
+        for descriptor in self.session.param_descriptors(id).iter() {
+            if descriptor.choices.is_empty() {
+                continue;
+            }
+            let selector = match descriptor.key.as_ref() {
+                "instrument" | "bar" | "bell" | "registration" => &mut choice.instrument,
+                "technique" => &mut choice.technique,
+                "mute" => &mut choice.mute,
+                _ => continue,
+            };
+            let value = self.session.param_value(
+                ParamTarget::Instrument {
+                    track,
+                    param: descriptor.id,
+                },
+                descriptor,
+            );
+            // A cast from a float saturates, and takes a value that is not a number as zero.
+            *selector = value.round() as u8;
+        }
+        choice
     }
     pub(crate) fn toggle_physical_freeze(&mut self) {
         if self
@@ -377,13 +452,13 @@ impl AurisApp {
     fn transpose_physical_preview(&mut self, delta: i16, cx: &mut Context<Self>) {
         let playing = self.physical_view.playing;
         self.release_physical_preview();
-        let electro = self
-            .physical_view
-            .source
-            .as_ref()
-            .is_some_and(|(_, id)| is_electro_kit(id));
         self.physical_view.pitch = if self.physical_view.drum_preview {
-            next_drum_preview(self.physical_view.pitch, delta > 0, electro)
+            let kit = self
+                .physical_view
+                .source
+                .as_ref()
+                .map_or("", |(_, id)| id.as_str());
+            next_drum_preview(kit, self.physical_view.pitch, delta > 0)
         } else {
             (i16::from(self.physical_view.pitch) + delta).clamp(24, 96) as u8
         };
@@ -416,7 +491,7 @@ impl AurisApp {
             .map_or("", |(_, id)| id.as_str());
         match lane_voices(&frame)[lane] {
             Some(index) => frame.voices[index].geometry.unwrap_or(frame.geometry),
-            None if is_drum_model(id) => drum_geometry(self.physical_view.pitch),
+            None if is_drum_model(id) => drum_geometry(id, self.physical_view.pitch),
             None => resting_geometry(id, frame.geometry),
         }
     }
@@ -452,7 +527,7 @@ impl AurisApp {
         }
         let pitch = self.lane_pitch(lane);
         self.release_physical_preview();
-        let gesture = Gesture::of(&id);
+        let gesture = Gesture::of(&id, self.physical_view.choice);
         let sounding = gesture != Gesture::Pluck;
         if sounding {
             self.session
@@ -476,17 +551,15 @@ impl AurisApp {
             guitar::drag(self, *track, position, cx);
             return;
         }
+        let choice = self.physical_view.choice;
         if let Some((track, id)) = &self.physical_view.source
-            && matches!(
-                id.as_str(),
-                "auris.physical.piano" | "auris.physical.harpsichord"
-            )
+            && grand::Style::of(id, choice.instrument).is_some()
         {
             grand::drag(self, *track, position, cx);
             return;
         }
         if let Some((track, id)) = &self.physical_view.source
-            && let Some(kind) = instrument::Kind::of(id)
+            && let Some(kind) = instrument::Kind::of(id, choice)
         {
             instrument::drag(self, *track, kind, position, cx);
             return;
@@ -519,7 +592,7 @@ impl AurisApp {
         let Some((track, id)) = self.physical_view.source.clone() else {
             return;
         };
-        match Gesture::of(&id) {
+        match Gesture::of(&id, self.physical_view.choice) {
             Gesture::Pluck if guitar::matches(&id) => guitar::pluck(self, track, touch),
             Gesture::Pluck => {
                 self.session.touch_instrument(
@@ -543,17 +616,15 @@ impl AurisApp {
     pub(crate) fn physical_model_display(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.poll_physical_view();
         let (track, id) = self.physical_view.source.clone()?;
-        let piano = matches!(
-            id.as_str(),
-            "auris.physical.piano" | "auris.physical.harpsichord"
-        );
+        let choice = self.physical_view.choice;
+        let grand = grand::Style::of(&id, choice.instrument);
         let has_pedal = id == "auris.physical.piano";
         let guitar = guitar::matches(&id);
-        let instrument = instrument::Kind::of(&id);
+        let instrument = instrument::Kind::of(&id, choice);
         let drums = is_drum_model(&id);
         let pads = is_pad_kit(&id);
         let oscillator = is_oscillator_model(&id);
-        let gesture = Gesture::of(&id);
+        let gesture = Gesture::of(&id, choice);
         let frame = self.physical_view.frame.unwrap_or_default();
         let theme = self.theme.clone();
         let tokens = &theme.atelier;
@@ -675,11 +746,11 @@ impl AurisApp {
                     )
                 }),
             );
-        if piano || guitar {
+        if grand.is_some() || guitar {
             let aspect = super::physical_stage::body_plate(&id);
             let surface = Surface::new(&self.physical_view, &frame, aspect);
-            let picture = if piano {
-                grand::view(frame, &self.physical_view, surface, &theme, cx)
+            let picture = if let Some(style) = grand {
+                grand::view(style, frame, &self.physical_view, surface, &theme, cx)
             } else {
                 guitar::view(
                     frame,
@@ -729,7 +800,7 @@ impl AurisApp {
             );
         }
         let note = if pads {
-            drum_name(self.physical_view.pitch, !drums, language).to_owned()
+            drum_name(&id, self.physical_view.pitch, language).to_owned()
         } else {
             midi_name(i32::from(self.physical_view.pitch))
         };
@@ -747,38 +818,30 @@ impl AurisApp {
                     descriptor,
                 )
             });
-        let hint = self.t(if drums || id == "auris.physical.timpani" {
-            Key::PhysicalTouchHead
-        } else if pads {
-            Key::SynthTouchPad
-        } else if oscillator {
-            Key::SynthTouchKey
-        } else {
-            match (gesture, frame.geometry, id.as_str()) {
-                (Gesture::Pluck, ..) => Key::PhysicalTouchPluck,
-                (Gesture::Sustain, _, "auris.physical.violin" | "auris.physical.erhu") => {
-                    Key::PhysicalTouchBow
-                }
-                (Gesture::Sustain, _, "auris.physical.choir") => Key::PhysicalTouchSing,
-                (Gesture::Sustain, ..) => Key::PhysicalTouchBlow,
-                (Gesture::Key, ..) => Key::PhysicalTouchKey,
-                (_, _, "auris.physical.mallet") => Key::PhysicalTouchBar,
-                (_, _, "auris.physical.bell" | "auris.physical.handpan") => Key::PhysicalTouchRim,
-                _ => Key::PhysicalTouchStrike,
-            }
-        });
+        let hint = self.t(touch_hint(&id, gesture));
         if let Some(kind) = instrument {
             let cycle = if oscillator {
                 self.oscillator_resting_cycle(track, &id)
             } else {
                 Vec::new()
             };
+            // An organ's stops are drawn where the track has them.
+            let mut dials = instrument::DIALS;
+            if matches!(kind, instrument::Kind::Organ(_)) {
+                let keys = ["sub_drawbars", "foundation", "upper_drawbars", "mixture"];
+                for (dial, key) in dials.iter_mut().zip(keys) {
+                    if let Some(value) = self.instrument_param(track, key) {
+                        *dial = value;
+                    }
+                }
+            }
             let picture = instrument::view(
                 kind,
                 frame,
                 &self.physical_view,
                 &theme,
                 cycle,
+                dials,
                 language,
                 cx,
             );
@@ -788,7 +851,7 @@ impl AurisApp {
                 self.physical_analysis(&id, &frame, &theme)
             };
             let card = motion_card
-                .children(kind.has_keys().then(|| {
+                .children(kind.has_octaves().then(|| {
                     let shift = self.physical_view.key_shift;
                     let key = |delta: i8| {
                         if delta < 0 {
@@ -799,8 +862,7 @@ impl AurisApp {
                     };
                     let mut controls = div().flex().items_center().gap(spacing.sm);
                     for delta in [-12i8, 12] {
-                        let next = shift + delta;
-                        let center = i16::from(kind.low()) + i16::from(next);
+                        let next = shift.saturating_add(delta);
                         controls = controls.child(
                             Button::new(
                                 if delta < 0 {
@@ -812,7 +874,7 @@ impl AurisApp {
                             )
                             .ghost()
                             .size(ControlSize::Small)
-                            .disabled(!(12..=96).contains(&center))
+                            .disabled(!kind.reaches(next))
                             .on_click(cx.listener(
                                 move |app, _, _, cx| {
                                     app.release_physical_preview();
@@ -870,7 +932,7 @@ impl AurisApp {
             gain,
             touch: self.physical_view.touch,
             resting: if drums {
-                drum_geometry(self.physical_view.pitch)
+                drum_geometry(&id, self.physical_view.pitch)
             } else {
                 resting_geometry(&id, frame.geometry)
             },
@@ -955,8 +1017,12 @@ impl AurisApp {
             let (label, state) = match shown {
                 Some(voice) => (
                     if bodies.pads {
-                        drum_name(voice.pitch.round() as u8, !bodies.drums, bodies.language)
-                            .to_owned()
+                        drum_name(
+                            &bodies.instrument,
+                            voice.pitch.round() as u8,
+                            bodies.language,
+                        )
+                        .to_owned()
                     } else {
                         let cents = (voice.pitch - voice.pitch.round()) * 100.;
                         let name = midi_name(voice.pitch.round().clamp(0., 127.) as i32);
@@ -975,7 +1041,8 @@ impl AurisApp {
                 ),
                 None if lane == 0 => (
                     if bodies.pads {
-                        drum_name(bodies.resting_pitch, !bodies.drums, bodies.language).to_owned()
+                        drum_name(&bodies.instrument, bodies.resting_pitch, bodies.language)
+                            .to_owned()
                     } else {
                         midi_name(i32::from(bodies.resting_pitch))
                     },
@@ -1488,25 +1555,24 @@ fn resting_geometry(id: &str, observed: MotionGeometry) -> MotionGeometry {
     }
 }
 
-/// A read-only instrument overview, or the loudest body for lane-based models.
+/// A read-only instrument overview, or the loudest body for lane-based models. `choice` is
+/// where the instrument's selectors stand, so the tile is of the same instrument as the editor.
 pub(crate) fn model_thumbnail(
     id: String,
+    choice: Choice,
     frame: Option<MotionFrame>,
-    _language: Language,
+    language: Language,
     theme: Theme,
 ) -> AnyElement {
     let frame = frame.unwrap_or_default();
-    if matches!(
-        id.as_str(),
-        "auris.physical.piano" | "auris.physical.harpsichord"
-    ) {
-        return grand::thumbnail(frame, theme);
+    if let Some(style) = grand::Style::of(&id, choice.instrument) {
+        return grand::thumbnail(style, frame, theme);
     }
     if guitar::matches(&id) {
         return guitar::thumbnail(frame, theme, id == "auris.physical.electric_guitar");
     }
-    if let Some(kind) = instrument::Kind::of(&id) {
-        return instrument::thumbnail(kind, frame, theme, _language);
+    if let Some(kind) = instrument::Kind::of(&id, choice) {
+        return instrument::thumbnail(kind, frame, theme, language);
     }
     let loudest = (0..LANES)
         .filter(|index| active(&frame.voices[*index]))
@@ -1532,26 +1598,40 @@ pub(crate) fn model_thumbnail(
     .plot(0, loudest, geometry, &theme)
 }
 
-fn next_drum_preview(pitch: u8, forward: bool, electro: bool) -> u8 {
-    const KEYS: [u8; 12] = [36, 38, 42, 46, 49, 51, 41, 43, 45, 47, 48, 50];
-    // The electronic kits have a boom kick, a clap, a rim and a cowbell as well.
+/// The pad the audition moves to from the one `pitch` plays, on the kit `id`: the next in the
+/// order the kit lays its pads out, or the one before, round and round. A modelled kit says
+/// what its pads are; an electronic kit's are the same on every one of them.
+fn next_drum_preview(id: &str, pitch: u8, forward: bool) -> u8 {
+    // A boom kick, a clap, a rim and a cowbell beside what a drum kit has.
     const ELECTRO_KEYS: [u8; 13] = [36, 35, 38, 39, 37, 42, 46, 49, 51, 56, 41, 45, 50];
-    let keys: &[u8] = if electro { &ELECTRO_KEYS } else { &KEYS };
-    let current = keys.iter().position(|key| *key == pitch).unwrap_or(0);
-    keys[(current + if forward { 1 } else { keys.len() - 1 }) % keys.len()]
+    let pads = auris_session::kit_pads(id);
+    let step =
+        |count: usize, current: usize| (current + if forward { 1 } else { count - 1 }) % count;
+    if pads.is_empty() {
+        let current = ELECTRO_KEYS.iter().position(|key| *key == pitch);
+        return ELECTRO_KEYS[step(ELECTRO_KEYS.len(), current.unwrap_or(0))];
+    }
+    let current = pads.iter().position(|pad| pad.answers(pitch));
+    pads[step(pads.len(), current.unwrap_or(0))].key()
 }
 
-fn drum_geometry(pitch: u8) -> MotionGeometry {
-    if matches!(pitch, 42 | 44 | 46 | 49 | 51 | 52 | 53 | 55 | 57 | 59) {
-        MotionGeometry::Plate
-    } else {
-        MotionGeometry::Membrane
+/// The kind of body key `pitch` of the modelled kit `id` strikes, which is how its pad is
+/// drawn before it has sounded. A key the kit does not play is drawn as a head.
+fn drum_geometry(id: &str, pitch: u8) -> MotionGeometry {
+    kit::pad_of(id, pitch).map_or(MotionGeometry::Membrane, |pad| pad.geometry)
+}
+
+/// What key `pitch` of the kit `id` strikes: the pad's own name on a modelled kit.
+fn drum_name(id: &str, pitch: u8, language: Language) -> &'static str {
+    match kit::pad_of(id, pitch) {
+        Some(pad) => kit::pad_label(pad, language),
+        None => pad_name(pitch, is_electro_kit(id), language),
     }
 }
 
-/// What a kit's key strikes. The electronic kits give some keys a pad of their own that the
-/// modelled kit plays as a neighbour.
-fn drum_name(pitch: u8, electro: bool, language: Language) -> &'static str {
+/// What a key strikes on a kit with no table of pads. The electronic kits give some keys a
+/// pad of their own that a drum kit plays as a neighbour.
+fn pad_name(pitch: u8, electro: bool, language: Language) -> &'static str {
     let key = match pitch {
         35 if electro => Key::DrumBoomKick,
         37 if electro => Key::DrumRim,
@@ -1566,6 +1646,35 @@ fn drum_name(pitch: u8, electro: bool, language: Language) -> &'static str {
         _ => Key::DrumTom,
     };
     key.get(language)
+}
+
+/// What a press on the picture of `id` does when it is played by `gesture`: the line under it.
+fn touch_hint(id: &str, gesture: Gesture) -> Key {
+    match (id, gesture) {
+        ("auris.synth.drumkit", _) => Key::PhysicalTouchHead,
+        (id, _) if is_drum_model(id) => Key::PhysicalTouchPad,
+        (id, _) if is_electro_kit(id) => Key::SynthTouchPad,
+        (id, _) if is_oscillator_model(id) => Key::SynthTouchKey,
+        (_, Gesture::Pluck) => Key::PhysicalTouchPluck,
+        ("auris.physical.timpani" | "auris.physical.taiko", Gesture::Sustain) => {
+            Key::PhysicalTouchRoll
+        }
+        ("auris.physical.timpani" | "auris.physical.taiko", _) => Key::PhysicalTouchHead,
+        ("auris.physical.bell" | "auris.physical.handpan", Gesture::Sustain) => {
+            Key::PhysicalTouchRub
+        }
+        ("auris.physical.bell", _) => Key::PhysicalTouchRim,
+        ("auris.physical.handpan", _) => Key::PhysicalTouchField,
+        ("auris.physical.violin" | "auris.physical.erhu", Gesture::Sustain) => {
+            Key::PhysicalTouchBow
+        }
+        ("auris.physical.choir", Gesture::Sustain) => Key::PhysicalTouchSing,
+        (_, Gesture::Sustain) => Key::PhysicalTouchBlow,
+        ("auris.physical.electric_piano", _) => Key::PhysicalTouchElectric,
+        (_, Gesture::Key) => Key::PhysicalTouchKey,
+        ("auris.physical.mallet", _) => Key::PhysicalTouchBar,
+        _ => Key::PhysicalTouchStrike,
+    }
 }
 
 fn displayed_motion(value: f32, gain: f32) -> f32 {

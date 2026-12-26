@@ -155,6 +155,9 @@ pub use auris_engine::MIDI_OCTAVE_LIMIT;
 pub use auris_engine::{OutputPreviewOptions, OutputPreviewStatus};
 /// Workspace-owned file error variants exposed for frontend localisation.
 pub use auris_io::IoError;
+/// The pads of a modelled kit and the keys that play each, for a frontend that draws the kit
+/// without naming the synthesiser crate.
+pub use auris_synth::{KitPad, kit_pads};
 pub use error::SessionError;
 mod audition;
 pub use audition::{AuditionNote, AuditionSection, AuditionTimeline, AuditionTrack};
