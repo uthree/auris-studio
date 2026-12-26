@@ -60,7 +60,7 @@ pub(crate) struct ExternalAgentContext {
 }
 
 /// Builds the starter handoff prompt telling the external agent which open Auris Studio tab to
-/// inspect and edit via `auris-live`.
+/// connect to and edit via `auris-live`.
 pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
     let location = ctx
         .project_path
@@ -86,7 +86,7 @@ pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
             }
             lines.push(detail);
             lines.push(format!(
-                "まず live_context と inspect_project に window: \"{}\" を渡して現在の状態を確認してください。",
+                "まず live_context に window: \"{}\" を渡して auris-live MCP の接続だけ確認し、準備ができたら簡潔に知らせてください（プロジェクトの詳細確認は最初の指示があってからで構いません）。",
                 ctx.window_id
             ));
             lines.join("\n")
@@ -110,7 +110,7 @@ pub(crate) fn handoff_prompt(ctx: &ExternalAgentContext) -> String {
             }
             lines.push(detail);
             lines.push(format!(
-                "Start by calling live_context and inspect_project with window: \"{}\" to inspect the current arrangement.",
+                "Start by calling live_context with window: \"{}\" to verify the auris-live MCP connection, then briefly confirm you are ready (no need to inspect the full project until the first request).",
                 ctx.window_id
             ));
             lines.join("\n")
@@ -375,11 +375,14 @@ mod tests {
         assert!(ja.contains("auris-live"));
         assert!(ja.contains("Midnight Express"));
         assert!(ja.contains("Lead Synth"));
+        assert!(ja.contains("live_context"));
+        assert!(!ja.contains("inspect_project"));
 
         let en = handoff_prompt(&sample_ctx(false, Language::English));
         assert!(en.contains("tab-42"));
         assert!(en.contains("unsaved project"));
-        assert!(en.contains("inspect_project"));
+        assert!(en.contains("live_context"));
+        assert!(!en.contains("inspect_project"));
     }
 
     #[test]
