@@ -82,6 +82,7 @@ mod tests {
             "auris.fx.granular",
             "auris.fx.transient",
             "auris.fx.gate",
+            "auris.fx.trance_gate",
         ] {
             assert!(registry.has_effect(id), "{id} is not registered");
         }
