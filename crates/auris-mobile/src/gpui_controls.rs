@@ -530,6 +530,7 @@ impl PianoRoll {
                                 cx,
                                 #[cfg(target_os = "android")]
                                 self.singer.header_badge(editor, track.id),
+                                None,
                             ));
                     if track.selected {
                         row.child(track_actions(
@@ -930,6 +931,7 @@ pub(super) fn track_header(
     index: usize,
     cx: &Context<PianoRoll>,
     #[cfg(target_os = "android")] badge: Option<Div>,
+    grip: Option<crate::gpui::AnyElement>,
 ) -> Div {
     let session = editor.session();
     let id = track.id;
@@ -997,6 +999,8 @@ pub(super) fn track_header(
                 .child(
                     div()
                         .id(("track", index))
+                        .relative()
+                        .children(grip)
                         .when(compact, |title| title.w_full())
                         .flex_1()
                         .min_w_0()

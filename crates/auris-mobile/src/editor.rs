@@ -2650,7 +2650,9 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn move_track(&mut self, track: TrackId, index: usize) -> Result<()> {
+        let revision = self.session.revision();
         self.session.move_track(track, index)?;
+        self.retain_clip_selection(revision);
         Ok(())
     }
 
@@ -3304,14 +3306,18 @@ impl Editor {
             TrackSwitch::Solo => self.session.set_track_solo(track, !strip.solo)?,
         }
         self.select_header(track)?;
-        // Mute and solo leave all clips untouched. Carry only a current selection
-        // across this edit, never one invalidated by a previous document change.
+        self.retain_clip_selection(revision);
+        Ok(())
+    }
+
+    // Only for edits that leave all clips untouched. Never revive stale selections.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn retain_clip_selection(&mut self, revision: u64) {
         if let Some(draft) = &mut self.clip_draft
             && draft.revision == revision
         {
             draft.revision = self.session.revision();
         }
-        Ok(())
     }
 
     #[cfg(any(test, target_os = "android"))]
@@ -4487,6 +4493,28 @@ fn sample_paths_preserve_order_and_duplicate_names() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_tracks_preserves_only_live_clip_selections() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.track();
+        let a = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let second = editor.track();
+        let b = editor.clip().unwrap().id;
+        editor.begin_clip_selection(b).unwrap();
+        editor.toggle_clip_target(b, a).unwrap();
+        editor.move_track(first, 1).unwrap();
+        assert_eq!(editor.session().project().tracks[0].id, second);
+        assert_eq!(editor.track(), second);
+        assert_eq!(editor.clip().unwrap().id, b);
+        assert_eq!(editor.drag_selection(), &[b, a]);
+        editor.undo();
+        assert_eq!(editor.session().project().tracks[0].id, first);
+        editor.move_track(second, 0).unwrap();
+        assert!(editor.drag_selection().is_empty());
+    }
 
     #[test]
     fn track_switches_preserve_current_selection_and_follow_ids_after_reorder() {
