@@ -975,6 +975,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Metal", "金属感"),
     ("Cymbal Decay", "シンバルの長さ"),
     ("Cymbal Level", "シンバルの音量"),
+    ("Cymbal Choke", "シンバルのチョーク"),
     ("Tom Tune", "タムの音程"),
     ("Tom Decay", "タムの長さ"),
     ("Room", "部屋の響き"),
@@ -2403,6 +2404,10 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Stick plays the standard drum kit, Brush excites coated heads and cymbals with fanned wire bristles and snare sweeps, Orchestra voices a concert bass drum, concert snare, hand piatti and timpani-tuned toms.",
         "スティックは標準ドラムキット、ワイヤーブラシは散開した金属線のアタックとスネア擦りスウィッシュ、オーケストラ打楽器はコンサートバスドラム（グランカッサ）・コンサートスネア・合わせシンバル（ピアッティ）・ティンパニ調律タムに切り替えます。",
+    ),
+    (
+        "Lets a crash or ride ring only as long as its note: the end of the note is a hand closing on the cymbal. Off, every hit rings out whatever its length.",
+        "クラッシュとライドを音符の長さだけ鳴らし、音符の終わりでシンバルを手でつかんで止めます。オフでは、音符の長さに関係なく最後まで鳴ります。",
     ),
 ];
 

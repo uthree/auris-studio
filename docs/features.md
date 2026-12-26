@@ -1196,8 +1196,8 @@ in step with each other. An export renders the resulting lead-in and drops it, s
 lines up with the timeline.
 
 Clicking an effect opens its controls in a floating window. Every control is built from the
-parameters the plugin declares, so a plugin you have never seen has an editor; two of them draw a
-picture as well.
+parameters the plugin declares, so a plugin you have never seen has an editor; the built-in ones
+draw a picture as well.
 
 **Dragging an effect reorders the chain.** Take hold of its name and move it over another slot in
 the same strip, in the inspector or on the mixer; the chain rearranges as the pointer travels, so
@@ -1215,6 +1215,15 @@ What the effect hears is what the source puts into the mix — its own chain, fa
 So pulling the kick down ducks less, and muting it stops the duck altogether. The list only offers
 tracks that can actually be used: one that would leave a strip waiting for itself is not on it, and
 neither is the track the effect is sitting on. Deleting a track clears the keys read from it.
+
+**Every built-in effect shows what it is doing.** Its picture stands beside its controls: the curve
+of a compressor with the signal riding on it and the last four seconds of gain, the echoes of a
+delay on either side, the grains of a cloud, the two reading heads of a pitch shifter, the cones of
+a cabinet swinging behind the microphone. It is taken from the effect as it runs, so automation, a
+sidechain and a cutoff still gliding to its place are all in it. While nothing is playing it is
+worked out from the controls instead, and turning one still moves the curve it sets. The corner of
+the card says which of the two it is — **Live**, **Waiting for audio**, or **Bypassed**, when the
+signal is going past the effect unchanged.
 
 **The equalizer draws its curve.** The spectrum going into it sits behind, the response it is
 making is drawn over that, and each band that is switched in has a node on the curve:

@@ -51,6 +51,7 @@ pub mod drum_pads;
 pub(crate) mod drum_search;
 pub mod drums;
 pub(crate) mod dynamics;
+pub(crate) mod effect_view;
 pub mod envelope;
 mod envelope_ui;
 pub mod event_list;

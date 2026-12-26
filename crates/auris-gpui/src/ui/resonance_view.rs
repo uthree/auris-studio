@@ -1,8 +1,15 @@
-//! An effect modelled as a moving thing, live, beside its parameters: the strings it hangs
-//! beside a track, the box or the plate it puts the track through, the springs, the tape, the
-//! valve or the rotors.
+//! An effect at work, live, beside its parameters.
 //!
-//! The same pictures as a physical instrument's, for the same kind of thing. Sympathetic
+//! [`super::effect_view`] says which picture an effect has. This follows the effect the open
+//! window holds, draws the card every picture sits in, and draws the effects that are modelled
+//! as a moving thing: the strings one hangs beside a track, the box or the plate it puts the
+//! track through, the springs, the tape, the valve or the rotors.
+//!
+//! What an effect published last is not always what it is doing. Nothing runs a bypassed effect
+//! or one on a muted track, so its last frame stays where it was, as loud as it was;
+//! [`ResonanceView::follow`] is what lets go of it, and [`Activity`] what the card says instead.
+//!
+//! The moving things are the same pictures as a physical instrument's. Sympathetic
 //! strings are a [`StringLane`] each, labelled with the note they are tuned to and lit by how
 //! strongly they ring, under the chord or scale they are following and over a stem per string of
 //! how loud it is. A body is the plate [`super::physical_stage`] draws for an instrument's
@@ -16,20 +23,23 @@
 //! going through it is doing to it. Everything a picture decides is a free function, because the
 //! view cannot be asserted on and those can.
 
+use std::time::{Duration, Instant};
+
 use atelier::plot::{LinePlot, Plot3d, Series, Shading};
 use atelier::viz::StringLane;
 use atelier::{
     Badge, Button, Card, ControlSize, Label, LevelMeter, SectionHeader, StatusDot, TextColor,
-    TextSize,
+    TextSize, Tone,
 };
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use auris_session::{
-    RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS, RESONANCE_RESPONSE,
-    RESONANCE_STRINGS, ResonanceFrame, ResonanceKind, response_hz,
+    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS,
+    RESONANCE_RESPONSE, RESONANCE_STRINGS, ResonanceFrame, response_hz,
 };
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
+use super::effect_view::{Activity, EffectPicture, Knobs, Scene};
 use super::physical_model::voice_color;
 use super::physical_stage::{PLATE, body_surface};
 use super::plugin_window::PluginSubject;
@@ -40,13 +50,22 @@ const FLOOR_DB: f32 = -72.0;
 /// How far above and below the body's average its response curve is drawn, in decibels.
 const RESPONSE_RANGE: (f32, f32) = (-30.0, 18.0);
 
-/// What the window is showing of a resonating effect.
+/// How long an effect may publish nothing before the last thing it published is not what it is
+/// doing any more. It publishes thirty times a second, and a graph being rebuilt around it is
+/// quiet for less than this.
+const STILL: Duration = Duration::from_millis(500);
+
+/// What the window is showing of an effect.
 #[derive(Debug)]
 pub(crate) struct ResonanceView {
-    /// The effect slot being drawn, if the open window holds a resonator.
-    pub(crate) slot: Option<EffectSlotId>,
-    /// Its newest frame.
+    /// The effect being drawn and its picture, if the open window holds one that has a picture.
+    pub(crate) shown: Option<(EffectSlotId, EffectPicture)>,
+    /// What it is doing now, or `None` while nothing is running it.
     pub(crate) frame: Option<ResonanceFrame>,
+    /// How many frames it had published when last looked at.
+    published: u32,
+    /// When it was last found to have published another.
+    heard: Option<Instant>,
     /// How much the motion is enlarged to be seen.
     pub(crate) gain: f32,
     /// The angle the body is seen from: azimuth and elevation, in degrees.
@@ -56,11 +75,44 @@ pub(crate) struct ResonanceView {
 impl Default for ResonanceView {
     fn default() -> Self {
         Self {
-            slot: None,
+            shown: None,
             frame: None,
+            published: 0,
+            heard: None,
             gain: 24.0,
             orbit: (-32., 34.),
         }
+    }
+}
+
+impl ResonanceView {
+    /// Takes in how many frames the effect has published by `now`, and the newest of them.
+    ///
+    /// A frame is what the effect is doing for as long as others keep coming after it. Once none
+    /// has come for [`STILL`] nothing runs the effect, and what it was doing when it was last run
+    /// is over however loud it was.
+    fn follow(&mut self, published: u32, newest: Option<ResonanceFrame>, now: Instant) {
+        if published != self.published {
+            self.published = published;
+            // A rebuilt effect starts counting again, and has nothing to say at first.
+            if newest.is_some() {
+                self.frame = newest;
+                self.heard = Some(now);
+            }
+        }
+        if self
+            .heard
+            .is_none_or(|heard| now.duration_since(heard) >= STILL)
+        {
+            self.frame = None;
+        }
+    }
+
+    /// Lets go of what is shown, and leaves out the frames `published` up to now.
+    fn forget(&mut self, published: u32) {
+        self.published = published;
+        self.frame = None;
+        self.heard = None;
     }
 }
 
@@ -135,25 +187,6 @@ pub(crate) fn tuning_text(root: i32, classes: u16) -> Option<String> {
     ))
 }
 
-/// Which picture an effect wants before it has published anything, from its parameters' keys.
-pub(crate) fn kind_from_keys<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<ResonanceKind> {
-    let mut kind = None;
-    for key in keys {
-        let found = match key {
-            "body" | "cabinet" => ResonanceKind::Body,
-            "tuning" => ResonanceKind::Strings,
-            "predelay" => ResonanceKind::Plate,
-            "dispersion" => ResonanceKind::Spring,
-            "heads" => ResonanceKind::Tape,
-            "valve" => ResonanceKind::Tube,
-            "speed" => ResonanceKind::Rotary,
-            _ => continue,
-        };
-        kind = Some(found);
-    }
-    kind
-}
-
 /// A frame's curve or trace as plot points, leaving out what is not a number.
 pub(crate) fn curve_points(points: &[[f32; 2]], len: usize) -> Vec<(f32, f32)> {
     points[..len.min(points.len())]
@@ -161,6 +194,32 @@ pub(crate) fn curve_points(points: &[[f32; 2]], len: usize) -> Vec<(f32, f32)> {
         .filter(|[x, y]| x.is_finite() && y.is_finite())
         .map(|[x, y]| (*x, *y))
         .collect()
+}
+
+/// A bank of strings nothing is ringing: as many as there are, each on the note it is tuned to.
+pub(super) fn strings_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
+    let setting = ["tuning", "root", "scale"].map(|key| knobs.get(key));
+    (frame.root, frame.classes) = sympathetic_tuning(setting, knobs.harmony.as_ref());
+    let notes = sympathetic_notes(frame.classes, knobs.get("octave"));
+    frame.string_count = (knobs.get("strings").round() as usize).min(notes.len());
+    for (string, note) in frame.strings[..frame.string_count].iter_mut().zip(notes) {
+        string.pitch = note;
+    }
+}
+
+/// A tank of springs nothing is shaking.
+pub(super) fn springs_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
+    let [length, dispersion, drive] =
+        ["length", "dispersion", "drive_db"].map(|key| knobs.get(key));
+    let transits = spring_transits(length);
+    frame.string_count = transits.len();
+    for (spring, seconds) in frame.strings.iter_mut().zip(transits) {
+        spring.pitch = seconds;
+    }
+    frame.curve = spring_delay(length, dispersion, knobs.sample_rate);
+    frame.curve_len = RESONANCE_CURVE;
+    // The curve goes as far as the springs carry anything.
+    frame.values[..2].copy_from_slice(&[frame.curve[RESONANCE_CURVE - 1][0], drive]);
 }
 
 /// The smallest range holding every `y`, and at least `floor` either side of the middle.
@@ -228,61 +287,105 @@ fn number(value: f32, places: usize) -> String {
 }
 
 impl AurisApp {
-    /// Follows the open plugin window: watches the resonator it holds, if any, and takes its
-    /// newest frame. Asked on every tick, like the physical view.
+    /// The effect `subject` names, its picture and whether it is switched on, or `None` when it
+    /// is not an effect or has no picture.
+    pub(crate) fn effect_picture(
+        &self,
+        subject: PluginSubject,
+    ) -> Option<(EffectSlotId, EffectPicture, bool)> {
+        let PluginSubject::Insert { slot, .. } = subject else {
+            return None;
+        };
+        let (id, enabled) = self.resolve_plugin(subject)?;
+        Some((slot, EffectPicture::of(&id)?, enabled))
+    }
+
+    /// Follows the open plugin window: watches the effect it holds, if that has a picture, and
+    /// takes its newest frame. Asked on every tick, like the physical view.
     pub(crate) fn poll_resonance_view(&mut self) {
-        let slot = self.plugin_window.and_then(|window| match window.subject {
-            PluginSubject::Insert { slot, .. } if self.session.has_effect_resonance(slot) => {
-                Some(slot)
-            }
-            _ => None,
-        });
-        if slot != self.resonance_view.slot {
-            self.resonance_view.slot = slot;
-            self.resonance_view.frame = None;
-            self.session.watch_effect_resonance(slot);
+        let effect = self
+            .plugin_window
+            .and_then(|window| self.effect_picture(window.subject));
+        let shown = effect.map(|(slot, picture, _)| (slot, picture));
+        let changed = shown != self.resonance_view.shown;
+        if changed {
+            self.resonance_view.shown = shown;
+            self.session
+                .watch_effect_resonance(shown.map(|(slot, _)| slot));
         }
-        if let Some(frame) = slot.and_then(|slot| self.session.effect_resonance(slot)) {
-            self.resonance_view.frame = Some(frame);
+        let Some((slot, _, enabled)) = effect else {
+            self.resonance_view.forget(0);
+            return;
+        };
+        let published = self.session.effect_resonance_count(slot);
+        if changed || !enabled {
+            self.resonance_view.forget(published);
+        } else {
+            let newest = self.session.effect_resonance(slot);
+            self.resonance_view
+                .follow(published, newest, Instant::now());
         }
     }
 
-    /// The live picture of the resonator `subject` names, or `None` when it is not one.
+    /// Where the parameters of the effect in `slot` are, for a picture drawn while nothing runs
+    /// it.
+    fn effect_knobs(
+        &mut self,
+        subject: PluginSubject,
+        slot: EffectSlotId,
+        picture: EffectPicture,
+    ) -> Knobs {
+        let descriptors = self.session.effect_descriptors(slot);
+        let values = descriptors
+            .iter()
+            .map(|descriptor| {
+                let target = subject.param_target(descriptor.id);
+                let value = self.session.param_value(target, descriptor);
+                (descriptor.key.clone(), value)
+            })
+            .collect();
+        Knobs {
+            values,
+            bpm: self.project().tempo_map.bpm_at(self.session.playhead()),
+            sample_rate: self.session.sample_rate(),
+            // Laid out afresh each time it is asked for, so only for what is tuned to it.
+            harmony: (picture == EffectPicture::Strings)
+                .then(|| self.session.harmony_at_playhead())
+                .flatten(),
+        }
+    }
+
+    /// The picture of the effect `subject` names, or `None` when it has none.
     pub(crate) fn resonance_display(
         &mut self,
         subject: PluginSubject,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let PluginSubject::Insert { slot, .. } = subject else {
-            return None;
-        };
         self.poll_resonance_view();
-        if self.resonance_view.slot != Some(slot) {
-            return None;
-        }
-        let body = self.resonance_body_choice(subject, slot);
-        let expected = {
-            let descriptors = self.session.effect_descriptors(slot);
-            kind_from_keys(descriptors.iter().map(|descriptor| descriptor.key.as_ref()))
-        };
-        let frame = self
+        let (slot, picture, enabled) = self.effect_picture(subject)?;
+        let knobs = self.effect_knobs(subject, slot, picture);
+        let live = self
             .resonance_view
             .frame
-            .filter(|frame| expected.is_none_or(|kind| kind == frame.kind))
-            .unwrap_or(ResonanceFrame {
-                kind: expected.unwrap_or_default(),
-                ..ResonanceFrame::default()
-            });
+            .filter(|frame| frame.kind == picture.kind());
+        let activity = Activity::of(enabled, live.as_ref());
+        let frame = live.unwrap_or_else(|| picture.at_rest(&knobs));
         let theme = self.theme.clone();
-        let card = match frame.kind {
-            ResonanceKind::Strings => self.resonance_strings(&frame, &theme, cx),
-            ResonanceKind::Body => self.resonance_body(&frame, body.unwrap_or(0.), &theme, cx),
-            ResonanceKind::Plate => self.resonance_plate(&frame, &theme, cx),
-            ResonanceKind::Spring => self.resonance_springs(&frame, &theme, cx),
-            ResonanceKind::Tape => self.resonance_tape(&frame, &theme, cx),
-            ResonanceKind::Tube => self.resonance_tube(&frame, &theme, cx),
-            ResonanceKind::Rotary => self.resonance_rotary(&frame, &theme, cx),
+        let inside = match picture {
+            EffectPicture::Strings => self.resonance_strings(&frame, &theme, cx),
+            EffectPicture::Body => self.resonance_body(&frame, knobs.get("body"), &theme, cx),
+            EffectPicture::Plate => self.resonance_plate(&frame, &theme, cx),
+            EffectPicture::Springs => self.resonance_springs(&frame, &theme, cx),
+            EffectPicture::Tape => self.resonance_tape(&frame, &theme),
+            EffectPicture::Valve => self.resonance_tube(&frame, &theme),
+            EffectPicture::Rotary => self.resonance_rotary(&frame, &theme),
+            plain => plain.draw(&Scene {
+                frame: &frame,
+                theme: &theme,
+                language: self.language,
+            }),
         };
+        let card = self.resonance_card(picture, activity, &frame, &theme, inside);
         Some(
             div()
                 .id("resonance-view")
@@ -294,26 +397,6 @@ impl AurisApp {
                 .child(card)
                 .into_any_element(),
         )
-    }
-
-    /// The body choice of a body effect, or `None` for an effect without one.
-    fn resonance_body_choice(&mut self, subject: PluginSubject, slot: EffectSlotId) -> Option<f32> {
-        let descriptors = self.session.effect_descriptors(slot);
-        let descriptor = descriptors
-            .iter()
-            .find(|descriptor| descriptor.key == "body")?;
-        Some(
-            self.session
-                .param_value(subject.param_target(descriptor.id), descriptor),
-        )
-    }
-
-    fn resonance_badge(&self, frame: &ResonanceFrame) -> Badge {
-        Badge::new(self.t(if frame.input > 1.0e-4 || frame.output > 1.0e-4 {
-            Key::PhysicalLive
-        } else {
-            Key::VisualizerWaiting
-        }))
     }
 
     fn resonance_gain_button(&self, cx: &mut Context<Self>) -> Button {
@@ -337,8 +420,13 @@ impl AurisApp {
         }))
     }
 
-    /// The meters for what goes in and what the resonator gives back.
-    fn resonance_meters(&self, frame: &ResonanceFrame, theme: &Theme) -> AnyElement {
+    /// The meters for what goes in and what comes out, or what a thing that rings gives back.
+    fn resonance_meters(
+        &self,
+        picture: EffectPicture,
+        frame: &ResonanceFrame,
+        theme: &Theme,
+    ) -> AnyElement {
         let spacing = theme.atelier.spacing;
         let meter = |label: &'static str, level: f32| {
             div()
@@ -352,17 +440,23 @@ impl AurisApp {
                         .color(TextColor::Muted),
                 )
                 .child(
-                    div()
-                        .flex_1()
-                        .h(px(6.))
-                        .child(LevelMeter::new(level.clamp(0., 1.)).thickness(px(6.))),
+                    div().flex_1().min_w_0().child(
+                        LevelMeter::db(gain_to_db(level))
+                            .horizontal()
+                            .thickness(px(6.)),
+                    ),
                 )
+        };
+        let output = if picture.rings() {
+            Key::ResonanceOutput
+        } else {
+            Key::EffectOutput
         };
         div()
             .flex()
             .gap(spacing.lg)
             .child(meter(self.t(Key::ResonanceInput), frame.input))
-            .child(meter(self.t(Key::ResonanceOutput), frame.output))
+            .child(meter(self.t(output), frame.output))
             .into_any_element()
     }
 
@@ -371,7 +465,7 @@ impl AurisApp {
         frame: &ResonanceFrame,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let spacing = tokens.spacing;
         let gain = self.resonance_view.gain;
@@ -457,52 +551,23 @@ impl AurisApp {
                     .color(voice_color(theme, string.pitch)),
             );
         }
-        Card::new()
-            .id("resonance-strings-card")
-            .debug_selector(|| "resonance-strings-card".into())
-            .w_full()
-            .flex_shrink_0()
-            .p(spacing.lg)
-            .gap(spacing.md)
-            .child(
-                SectionHeader::new(self.t(Key::ResonanceStrings))
-                    .description(self.t(Key::ResonanceStringsHint))
-                    .action(self.resonance_badge(frame)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(spacing.sm)
-                    .child(self.resonance_gain_button(cx))
-                    .child(
-                        Label::new(format!("{}: {tuning}", self.t(Key::ResonanceTunedTo)))
-                            .size(TextSize::Small)
-                            .mono(),
-                    ),
-            )
-            .child(lanes)
-            .child(
-                Label::new(self.t(Key::ResonanceStringLevels))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Muted),
-            )
-            .child(
-                div()
-                    .h(gpui::rems(6.))
-                    .rounded(tokens.shape.radius_sm)
-                    .bg(tokens.colors.sunken)
-                    .p(spacing.xs)
-                    .child(levels),
-            )
-            .child(self.resonance_meters(frame, theme))
-            .children((frame.input <= 1.0e-4).then(|| {
-                Label::new(self.t(Key::ResonanceWaiting))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Faint)
-            }))
-            .into_any_element()
+        vec![
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(spacing.sm)
+                .child(self.resonance_gain_button(cx))
+                .child(
+                    Label::new(format!("{}: {tuning}", self.t(Key::ResonanceTunedTo)))
+                        .size(TextSize::Small)
+                        .mono(),
+                )
+                .into_any_element(),
+            lanes.into_any_element(),
+            self.resonance_caption(self.t(Key::ResonanceStringLevels), true),
+            self.resonance_well(theme, 6., levels.into_any_element()),
+        ]
     }
 
     fn resonance_body(
@@ -511,28 +576,14 @@ impl AurisApp {
         choice: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
-        let spacing = tokens.spacing;
         let aspect = body_aspect(choice);
-        let (azimuth, elevation) = self.resonance_view.orbit;
         let (columns, rows) = PLATE;
         let modes: [f32; RESONANCE_MODES] = frame.modes;
         let plate = Plot3d::new()
             .id("resonance-body-plot")
             .shading(Shading::Smooth)
-            .view(azimuth, elevation)
-            .on_orbit({
-                let app = cx.entity().downgrade();
-                move |angles, _, cx| {
-                    if let Some(app) = app.upgrade() {
-                        app.update(cx, |this, cx| {
-                            this.resonance_view.orbit = *angles;
-                            cx.notify();
-                        });
-                    }
-                }
-            })
             .surface(
                 columns,
                 rows,
@@ -541,6 +592,7 @@ impl AurisApp {
                 (0., 1.),
             )
             .z_range(-1., 1.);
+        let plate = self.resonance_orbiting_plot(plate, cx);
         let response = LinePlot::new()
             .x_range(RESONANCE_LOW_HZ.log10(), RESONANCE_HIGH_HZ.log10())
             .y_range(RESPONSE_RANGE.0, RESPONSE_RANGE.1)
@@ -553,60 +605,26 @@ impl AurisApp {
                 .faint(),
             )
             .series(Series::line(response_points(&frame.response)).color(tokens.colors.accent));
-        let well = |height: f32, plot: AnyElement| {
+        vec![
             div()
-                .h(gpui::rems(height))
-                .rounded(tokens.shape.radius_sm)
-                .bg(tokens.colors.sunken)
-                .overflow_hidden()
-                .p(spacing.xs)
-                .child(plot)
-        };
-        Card::new()
-            .id("resonance-body-card")
-            .debug_selector(|| "resonance-body-card".into())
-            .w_full()
-            .flex_shrink_0()
-            .p(spacing.lg)
-            .gap(spacing.md)
-            .child(
-                SectionHeader::new(self.t(Key::ResonanceBody))
-                    .description(self.t(Key::PhysicalResonanceHint))
-                    .action(self.resonance_badge(frame)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(spacing.sm)
-                    .child(self.resonance_gain_button(cx)),
-            )
-            .child(well(
+                .flex()
+                .items_center()
+                .gap(tokens.spacing.sm)
+                .child(self.resonance_gain_button(cx))
+                .into_any_element(),
+            self.resonance_well(
+                theme,
                 15.,
                 div()
                     .size_full()
                     .cursor_grab()
                     .child(plate)
                     .into_any_element(),
-            ))
-            .child(
-                Label::new(self.t(Key::ResonanceBodyCaption))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Faint),
-            )
-            .child(
-                Label::new(self.t(Key::ResonanceResponse))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Muted),
-            )
-            .child(well(7., response.into_any_element()))
-            .child(self.resonance_meters(frame, theme))
-            .children((frame.input <= 1.0e-4).then(|| {
-                Label::new(self.t(Key::ResonanceWaiting))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Faint)
-            }))
-            .into_any_element()
+            ),
+            self.resonance_caption(self.t(Key::ResonanceBodyCaption), false),
+            self.resonance_caption(self.t(Key::ResonanceResponse), true),
+            self.resonance_well(theme, 7., response.into_any_element()),
+        ]
     }
 
     /// A sunken well of `height` rems around a plot.
@@ -622,17 +640,35 @@ impl AurisApp {
             .into_any_element()
     }
 
-    /// The card every resonating effect's picture sits in: a header, the pictures, the meters.
+    /// The card an effect's picture sits in: what it is and whether it is happening, what is
+    /// `inside` it, and the levels on either side of the effect.
     fn resonance_card(
         &self,
-        id: &'static str,
-        title: Key,
-        hint: Key,
+        picture: EffectPicture,
+        activity: Activity,
         frame: &ResonanceFrame,
         theme: &Theme,
-        children: Vec<AnyElement>,
+        inside: Vec<AnyElement>,
     ) -> AnyElement {
         let spacing = theme.atelier.spacing;
+        let (id, title, hint) = picture.card();
+        let note = match activity {
+            Activity::Bypassed => Key::EffectBypassedHint,
+            _ if picture.rings() => Key::ResonanceWaiting,
+            _ => Key::EffectWaiting,
+        };
+        // One line whatever it says, and there while it has nothing to say: in a narrow window
+        // the parameters are under the card, and must not move whenever the music stops.
+        let note = div()
+            .w_full()
+            .min_w_0()
+            .when(activity == Activity::Live, |note| note.invisible())
+            .child(
+                Label::new(self.t(note))
+                    .size(TextSize::XSmall)
+                    .color(TextColor::Faint)
+                    .truncate(),
+            );
         Card::new()
             .id(id)
             .debug_selector(move || id.into())
@@ -643,15 +679,21 @@ impl AurisApp {
             .child(
                 SectionHeader::new(self.t(title))
                     .description(self.t(hint))
-                    .action(self.resonance_badge(frame)),
+                    .action(activity.badge(self.language)),
             )
-            .children(children)
-            .child(self.resonance_meters(frame, theme))
-            .children((frame.input <= 1.0e-4).then(|| {
-                Label::new(self.t(Key::ResonanceWaiting))
-                    .size(TextSize::XSmall)
-                    .color(TextColor::Faint)
-            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(spacing.md)
+                    // It is still what the effect is set to, and nothing the track goes through.
+                    .when(activity == Activity::Bypassed, |inside| {
+                        inside.opacity(0.55)
+                    })
+                    .children(inside)
+                    .child(self.resonance_meters(picture, frame, theme)),
+            )
+            .child(note)
             .into_any_element()
     }
 
@@ -685,7 +727,7 @@ impl AurisApp {
         frame: &ResonanceFrame,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let rows = frame.string_count.min(RESONANCE_STRINGS);
         let mut sheet = Plot3d::new()
@@ -717,7 +759,7 @@ impl AurisApp {
             .x_range(50f32.log10(), 16_000f32.log10())
             .y_range(0., top * 1.1)
             .series(Series::line(decay).color(tokens.colors.accent));
-        let children = vec![
+        vec![
             div()
                 .flex()
                 .items_center()
@@ -736,15 +778,7 @@ impl AurisApp {
             self.resonance_caption(self.t(Key::ResonancePlateCaption), false),
             self.resonance_caption(self.t(Key::ResonancePlateDecay), true),
             self.resonance_well(theme, 6., decay_plot.into_any_element()),
-        ];
-        self.resonance_card(
-            "resonance-plate-card",
-            Key::ResonancePlate,
-            Key::PhysicalResonanceHint,
-            frame,
-            theme,
-            children,
-        )
+        ]
     }
 
     fn resonance_springs(
@@ -752,7 +786,7 @@ impl AurisApp {
         frame: &ResonanceFrame,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let spacing = tokens.spacing;
         let gain = self.resonance_view.gain;
@@ -815,7 +849,7 @@ impl AurisApp {
             .x_range(0., frame.values[0].max(1.))
             .y_range(low.max(0.), high)
             .series(Series::line(delay).color(tokens.colors.accent));
-        let children = vec![
+        vec![
             div()
                 .flex()
                 .items_center()
@@ -825,23 +859,10 @@ impl AurisApp {
             lanes.into_any_element(),
             self.resonance_caption(self.t(Key::ResonanceSpringDelay), true),
             self.resonance_well(theme, 6., delay_plot.into_any_element()),
-        ];
-        self.resonance_card(
-            "resonance-springs-card",
-            Key::ResonanceSprings,
-            Key::ResonanceSpringsHint,
-            frame,
-            theme,
-            children,
-        )
+        ]
     }
 
-    fn resonance_tape(
-        &self,
-        frame: &ResonanceFrame,
-        theme: &Theme,
-        _cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn resonance_tape(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let trace = curve_points(&frame.trace, frame.trace_len);
         let field = trace.iter().map(|(h, _)| h.abs()).fold(0.5, f32::max) * 1.1;
@@ -871,7 +892,7 @@ impl AurisApp {
             .t(Key::ResonanceTapeStatus)
             .replace("{speed}", &number(frame.values[3], 1))
             .replace("{offset}", &format!("{:+.2}", frame.values[0]));
-        let children = vec![
+        vec![
             Label::new(status)
                 .size(TextSize::Small)
                 .mono()
@@ -880,23 +901,10 @@ impl AurisApp {
             self.resonance_well(theme, 12., loop_plot.into_any_element()),
             self.resonance_caption(self.t(Key::ResonanceTapeSpeed), true),
             self.resonance_well(theme, 5., speed_plot.into_any_element()),
-        ];
-        self.resonance_card(
-            "resonance-tape-card",
-            Key::ResonanceTape,
-            Key::ResonanceTapeHint,
-            frame,
-            theme,
-            children,
-        )
+        ]
     }
 
-    fn resonance_tube(
-        &self,
-        frame: &ResonanceFrame,
-        theme: &Theme,
-        _cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn resonance_tube(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let curve = curve_points(&frame.curve, frame.curve_len);
         let trace = curve_points(&frame.trace, frame.trace_len);
@@ -917,41 +925,41 @@ impl AurisApp {
             .series(Series::line(curve).color(tokens.colors.text_muted))
             .series(Series::markers(trace).color(tokens.colors.accent))
             .series(Series::markers(vec![(bias, rest)]).color(tokens.colors.text_faint));
+        // Every number as wide as it gets, so that what is after them stays where it is.
         let status = self
             .t(Key::ResonanceTubeStatus)
-            .replace("{bias}", &number(bias, 2))
-            .replace("{plate}", &number(rest, 0))
-            .replace("{cathode}", &number(frame.values[2], 2));
-        let mut line = div()
+            .replace("{bias}", &format!("{:>5}", number(bias, 2)))
+            .replace("{plate}", &format!("{:>3}", number(rest, 0)))
+            .replace("{cathode}", &format!("{:>4}", number(frame.values[2], 2)));
+        // The grid conducts for parts of a cycle, so this lights up and goes out in its place.
+        let conducting = frame.values[6] > 0.5;
+        let line = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(tokens.spacing.sm)
-            .child(Label::new(status).size(TextSize::Small).mono());
-        if frame.values[6] > 0.5 {
-            line = line.child(Badge::new(self.t(Key::ResonanceGridConducting)));
-        }
-        let children = vec![
+            .child(Label::new(status).size(TextSize::Small).mono())
+            .child(
+                div()
+                    .debug_selector(|| "resonance-grid-conducting".into())
+                    .flex_none()
+                    .when(!conducting, |badge| badge.opacity(0.35))
+                    .child(
+                        Badge::new(self.t(Key::ResonanceGridConducting)).tone(if conducting {
+                            Tone::Accent
+                        } else {
+                            Tone::Neutral
+                        }),
+                    ),
+            );
+        vec![
             line.into_any_element(),
             self.resonance_caption(self.t(Key::ResonanceTubeCurve), true),
             self.resonance_well(theme, 13., plot.into_any_element()),
-        ];
-        self.resonance_card(
-            "resonance-tube-card",
-            Key::ResonanceTube,
-            Key::ResonanceTubeHint,
-            frame,
-            theme,
-            children,
-        )
+        ]
     }
 
-    fn resonance_rotary(
-        &self,
-        frame: &ResonanceFrame,
-        theme: &Theme,
-        _cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn resonance_rotary(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let faint = tokens.colors.text_faint;
         let [horn, drum, mics] = rotary_top(&frame.values);
@@ -988,7 +996,7 @@ impl AurisApp {
             .replace("{drum}", &number(frame.values[3], 2))
             .replace("{drum_target}", &number(frame.values[5], 2));
         let spacing = tokens.spacing;
-        let children = vec![
+        vec![
             Label::new(status)
                 .size(TextSize::Small)
                 .mono()
@@ -1015,22 +1023,274 @@ impl AurisApp {
                         ]),
                 )
                 .into_any_element(),
-        ];
-        self.resonance_card(
-            "resonance-rotary-card",
-            Key::ResonanceRotary,
-            Key::ResonanceRotaryHint,
-            frame,
-            theme,
-            children,
-        )
+        ]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use auris_session::RESONANCE_CURVE;
+    use crate::{auxiliary_window::Surface, harness};
+    use auris_i18n::Language;
+    use auris_session::testkit::watched_effect;
+    use auris_session::{ResonanceKind, plugin_catalogue};
+    use gpui::{Entity, TestAppContext, VisualTestContext, size};
+
+    /// Puts `effect` on the master bus and opens it with room for its picture beside its
+    /// parameters.
+    fn open_effect(
+        app: &Entity<AurisApp>,
+        cx: &mut VisualTestContext,
+        effect: &str,
+    ) -> (EffectSlotId, VisualTestContext) {
+        let slot = app.update(cx, |app, cx| {
+            app.close_plugin_window();
+            let slot = app.session.add_effect(None, effect).unwrap();
+            app.open_plugin_window(PluginSubject::Insert { track: None, slot });
+            cx.notify();
+            slot
+        });
+        harness::paint(app, cx);
+        let handle = app.read_with(cx, |app, _| app.auxiliary_windows[&Surface::Plugin]);
+        let mut utility = VisualTestContext::from_window(handle.into(), cx);
+        harness::resize(app, &mut utility, WIDE);
+        (slot, utility)
+    }
+
+    /// A window with room for a picture beside its parameters, and a slightly narrower one.
+    const WIDE: gpui::Size<gpui::Pixels> = size(px(1080.), px(760.));
+    const NARROWER: gpui::Size<gpui::Pixels> = size(px(1040.), px(760.));
+
+    /// Which of the three things a card can say of what is in it is being said now.
+    ///
+    /// A test window never forgets where it drew a thing it no longer draws. What is still there
+    /// is what moves when the right edge of the window does.
+    fn says(app: &Entity<AurisApp>, cx: &mut VisualTestContext) -> Vec<Activity> {
+        const BADGES: [(Activity, &str); 3] = [
+            (Activity::Live, "resonance-live"),
+            (Activity::Waiting, "resonance-waiting"),
+            (Activity::Bypassed, "resonance-bypassed"),
+        ];
+        let mut places = |size| {
+            harness::resize(app, cx, size);
+            BADGES.map(|(_, badge)| cx.debug_bounds(badge))
+        };
+        let (narrower, wide) = (places(NARROWER), places(WIDE));
+        BADGES
+            .into_iter()
+            .zip(narrower.into_iter().zip(wide))
+            .filter(|(_, (narrower, wide))| narrower != wide)
+            .map(|((activity, _), _)| activity)
+            .collect()
+    }
+
+    /// A window too narrow for the parameters to be beside the picture: they are under it.
+    const STACKED: gpui::Size<gpui::Pixels> = size(px(700.), px(760.));
+
+    /// Where a thing that was drawn is.
+    fn place(cx: &mut VisualTestContext, name: &'static str) -> gpui::Bounds<gpui::Pixels> {
+        cx.debug_bounds(name)
+            .unwrap_or_else(|| panic!("nothing called `{name}` was drawn"))
+    }
+
+    /// Where `names` are with the parameters beside the picture, and with them under it.
+    fn places<const N: usize>(
+        app: &Entity<AurisApp>,
+        cx: &mut VisualTestContext,
+        names: [&'static str; N],
+    ) -> [[gpui::Bounds<gpui::Pixels>; N]; 2] {
+        [WIDE, STACKED].map(|window| {
+            harness::resize(app, cx, window);
+            names.map(|name| place(cx, name))
+        })
+    }
+
+    /// Takes in what was just published, and holds on to it: with nobody to publish another
+    /// frame it would be over in half a second, and measuring takes a slow machine longer.
+    fn take_in(app: &Entity<AurisApp>, cx: &mut VisualTestContext) {
+        app.update(cx, |app, _| {
+            app.poll_resonance_view();
+            assert!(app.resonance_view.frame.is_some());
+            app.resonance_view.heard = Some(Instant::now() + Duration::from_secs(600));
+        });
+        harness::paint(app, cx);
+    }
+
+    /// The music stops and starts and the switch is thrown with a hand on the parameters.
+    #[gpui::test]
+    fn an_effect_is_as_tall_live_as_waiting_or_bypassed(cx: &mut TestAppContext) {
+        const RATE: f64 = 48_000.0;
+        let tone: Vec<f32> = (0..RATE as usize / 4)
+            .map(|frame| 0.4 * (frame as f32 / RATE as f32 * 330.0 * std::f32::consts::TAU).sin())
+            .collect();
+        let tone = AudioBuffer::from_planar(vec![tone.clone(), tone], RATE).unwrap();
+        let (app, cx) = harness::open(cx);
+        for language in [Language::English, Language::Japanese] {
+            app.update(cx, |app, _| app.language = language);
+            // Those with rows, badges or a bar of their own, and one that has only graphs.
+            for effect in [
+                "auris.fx.sympathetic",
+                "auris.fx.spring",
+                "auris.fx.tube",
+                "auris.fx.gate",
+                "auris.fx.pitch_shift",
+                "auris.fx.body",
+            ] {
+                let (slot, mut utility) = open_effect(&app, cx, effect);
+                let cx = &mut utility;
+                let (card, ..) = EffectPicture::of(effect).unwrap().card();
+                let names = [card, "pw-physical-parameters"];
+                let waiting = places(&app, cx, names);
+
+                let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+                writer.publish(&watched_effect(effect, &[], &tone, 120.0).unwrap());
+                take_in(&app, cx);
+                assert_eq!(says(&app, cx), [Activity::Live], "{effect}");
+                assert_eq!(places(&app, cx, names), waiting, "{effect}, {language:?}");
+
+                harness::resize(&app, cx, WIDE);
+                harness::click("pw-fx-bypass", cx);
+                harness::paint(&app, cx);
+                assert_eq!(says(&app, cx), [Activity::Bypassed], "{effect}");
+                assert_eq!(places(&app, cx, names), waiting, "{effect}, {language:?}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_valve_whose_grid_conducts_now_and_then_moves_nothing(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        let (slot, mut utility) = open_effect(&app, cx, "auris.fx.tube");
+        let cx = &mut utility;
+        let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+        let names = ["resonance-grid-conducting", "resonance-tube-card"];
+        let mut found = Vec::new();
+        for (conducting, cathode, plate) in [(0., 1.5, 187.), (1., 0.97, 187.), (0., 2., 96.)] {
+            let mut values = [0.; 8];
+            values[..5].copy_from_slice(&[-1.5, plate, cathode, 0., 300.]);
+            values[6] = conducting;
+            writer.publish(&ResonanceFrame {
+                kind: ResonanceKind::Tube,
+                input: 0.5,
+                output: 0.5,
+                values,
+                ..ResonanceFrame::default()
+            });
+            take_in(&app, cx);
+            found.push(places(&app, cx, names));
+        }
+        assert_eq!(found[1], found[0]);
+        assert_eq!(found[2], found[0]);
+    }
+
+    #[gpui::test]
+    fn strings_and_springs_are_still_there_when_nothing_rings(cx: &mut TestAppContext) {
+        const RATE: f64 = 48_000.0;
+        let tone = AudioBuffer::from_planar(vec![vec![0.2; 12_000]; 2], RATE).unwrap();
+        let (app, cx) = harness::open(cx);
+        for (effect, rows, count) in [
+            ("auris.fx.sympathetic", "resonance-strings", 11),
+            ("auris.fx.spring", "resonance-springs", 3),
+        ] {
+            let (slot, mut utility) = open_effect(&app, cx, effect);
+            let cx = &mut utility;
+            let at_rest = app.update(cx, |app, _| {
+                let subject = PluginSubject::Insert { track: None, slot };
+                let picture = EffectPicture::of(effect).unwrap();
+                picture.at_rest(&app.effect_knobs(subject, slot, picture))
+            });
+            assert_eq!(at_rest.string_count, count, "{effect}");
+            let strings = &at_rest.strings[..count];
+            assert!(strings.iter().all(|string| string.level == 0.));
+            assert!(
+                strings
+                    .windows(2)
+                    .all(|pair| 0. < pair[0].pitch && pair[0].pitch < pair[1].pitch),
+                "{effect}"
+            );
+
+            // Waiting, ringing, and then switched off with the last of it still to be read.
+            let waiting = place(cx, rows);
+            assert!(waiting.size.height > px(16. * count as f32), "{effect}");
+            let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+            writer.publish(&watched_effect(effect, &[], &tone, 120.0).unwrap());
+            take_in(&app, cx);
+            assert_eq!(place(cx, rows), waiting, "{effect}");
+            harness::click("pw-fx-bypass", cx);
+            harness::paint(&app, cx);
+            app.read_with(cx, |app, _| assert!(app.resonance_view.frame.is_none()));
+            assert_eq!(place(cx, rows), waiting, "{effect}");
+        }
+    }
+
+    /// What an effect with nothing running it is drawn with is tuned to the song all the same.
+    #[gpui::test]
+    fn strings_at_rest_are_tuned_to_the_chord_at_the_playhead(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        let (slot, mut utility) = open_effect(&app, cx, "auris.fx.sympathetic");
+        app.update(&mut utility, |app, _| {
+            app.session
+                .stamp_named_progression("axis", Ticks::ZERO, 4)
+                .unwrap();
+            let subject = PluginSubject::Insert { track: None, slot };
+            let picture = EffectPicture::Strings;
+            let at_rest = picture.at_rest(&app.effect_knobs(subject, slot, picture));
+            let song = app.session.harmony_at_playhead().unwrap();
+            assert_eq!(Some(at_rest.root), song.chord_root.map(i32::from));
+            assert_eq!(at_rest.classes, song.chord_classes);
+            assert!(
+                at_rest.strings[..at_rest.string_count]
+                    .iter()
+                    .all(|string| {
+                        song.chord_classes & (1 << (string.pitch as i32).rem_euclid(12)) != 0
+                    })
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn what_a_gate_and_a_crossfade_say_takes_the_same_room_whatever_it_is(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        // The state a gate publishes with how much of its hold is left, and how loud a head is.
+        let gate: &[[f32; 2]] = &[[0., 0.], [1., 0.], [2., 0.04], [2., 1.], [3., 0.]];
+        let heads: &[[f32; 2]] = &[[0.25, 0.], [0.25, 0.09], [0.25, 0.5], [0.25, 1.]];
+        for language in [Language::English, Language::Japanese] {
+            app.update(cx, |app, _| app.language = language);
+            for (effect, steady, readings) in [
+                ("auris.fx.gate", "effect-gate-state", gate),
+                ("auris.fx.pitch_shift", "effect-crossfade-bar", heads),
+            ] {
+                let (slot, mut utility) = open_effect(&app, cx, effect);
+                let cx = &mut utility;
+                let kind = EffectPicture::of(effect).unwrap().kind();
+                let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+                let mut first = None;
+                for reading in readings {
+                    let mut frame = ResonanceFrame {
+                        kind,
+                        input: 0.5,
+                        output: 0.5,
+                        ..ResonanceFrame::default()
+                    };
+                    if kind == ResonanceKind::Heads {
+                        frame.values[2] = 50.;
+                        frame.trace[..2].copy_from_slice(&[*reading, [0.75, 1. - reading[1]]]);
+                        frame.trace_len = 2;
+                    } else {
+                        frame.values[4..6].copy_from_slice(reading);
+                    }
+                    writer.publish(&frame);
+                    take_in(&app, cx);
+                    let found = places(&app, cx, [steady]);
+                    assert_eq!(
+                        found,
+                        *first.get_or_insert(found),
+                        "{effect} at {reading:?}, {language:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_tuning_is_named_from_its_root_upwards() {
@@ -1069,38 +1329,20 @@ mod tests {
 
     #[gpui::test]
     fn every_resonator_opens_beside_its_parameters_and_stops_being_watched_on_close(
-        cx: &mut gpui::TestAppContext,
+        cx: &mut TestAppContext,
     ) {
-        use crate::{auxiliary_window::Surface, harness};
-        use gpui::{VisualTestContext, size};
-
         let (app, cx) = harness::open(cx);
         for (effect, card) in [
             ("auris.fx.sympathetic", "resonance-strings-card"),
             ("auris.fx.body", "resonance-body-card"),
-            ("auris.fx.cabinet", "resonance-body-card"),
+            ("auris.fx.cabinet", "effect-cabinet-card"),
             ("auris.fx.plate", "resonance-plate-card"),
             ("auris.fx.spring", "resonance-springs-card"),
             ("auris.fx.tape", "resonance-tape-card"),
             ("auris.fx.tube", "resonance-tube-card"),
             ("auris.fx.rotary", "resonance-rotary-card"),
         ] {
-            let (track, slot) = app.update(cx, |app, cx| {
-                app.close_plugin_window();
-                let track = app.session.add_default_instrument_track("Lead").unwrap();
-                let slot = app.session.add_effect(Some(track), effect).unwrap();
-                app.open_plugin_window(PluginSubject::Insert {
-                    track: Some(track),
-                    slot,
-                });
-                cx.notify();
-                (track, slot)
-            });
-            harness::paint(&app, cx);
-            let handle = app.read_with(cx, |app, _| app.auxiliary_windows[&Surface::Plugin]);
-            let mut utility = VisualTestContext::from_window(handle.into(), cx);
-            harness::resize(&app, &mut utility, size(px(1080.), px(760.)));
-            harness::paint(&app, &mut utility);
+            let (slot, mut utility) = open_effect(&app, cx, effect);
             assert!(utility.debug_bounds("resonance-view").is_some(), "{effect}");
             assert!(utility.debug_bounds(card).is_some(), "{effect}");
             assert!(
@@ -1108,11 +1350,9 @@ mod tests {
                 "{effect}"
             );
             app.read_with(&utility, |app, _| {
-                assert_eq!(app.resonance_view.slot, Some(slot));
-                assert!(
-                    app.session.has_effect_resonance(slot),
-                    "{effect} on {track:?}"
-                );
+                let picture = EffectPicture::of(effect).unwrap();
+                assert_eq!(app.resonance_view.shown, Some((slot, picture)));
+                assert!(app.session.has_effect_resonance(slot), "{effect}");
             });
         }
         app.update(cx, |app, cx| {
@@ -1120,21 +1360,121 @@ mod tests {
             app.poll_resonance_view();
             cx.notify();
         });
-        app.read_with(cx, |app, _| assert_eq!(app.resonance_view.slot, None));
+        app.read_with(cx, |app, _| assert_eq!(app.resonance_view.shown, None));
     }
 
+    #[gpui::test]
+    fn every_built_in_effect_has_a_picture(cx: &mut TestAppContext) {
+        const RATE: f64 = 48_000.0;
+        let tone: Vec<f32> = (0..RATE as usize / 4)
+            .map(|frame| 0.4 * (frame as f32 / RATE as f32 * 330.0 * std::f32::consts::TAU).sin())
+            .collect();
+        let tone = AudioBuffer::from_planar(vec![tone.clone(), tone], RATE).unwrap();
+        let catalogue = plugin_catalogue();
+        let effects: Vec<&str> = catalogue
+            .effects()
+            .map(|effect| effect.id.as_ref())
+            .collect();
+        assert!(effects.len() >= 23, "{effects:?}");
+
+        let (app, cx) = harness::open(cx);
+        for effect in effects {
+            let (slot, mut utility) = open_effect(&app, cx, effect);
+            let Some(picture) = EffectPicture::of(effect) else {
+                // The equalizer's is the curve that is dragged about over the analyser.
+                assert_eq!(effect, EQUALIZER_ID);
+                app.read_with(&utility, |app, _| {
+                    assert!(app.canvas.analyser.get().is_some());
+                });
+                continue;
+            };
+            let (card, ..) = picture.card();
+            // Before anything has gone through it, and with something going through.
+            for expected in [Activity::Waiting, Activity::Live] {
+                if expected == Activity::Live {
+                    let mut writer =
+                        app.update(&mut utility, |app, _| app.session.stand_in_for_effect(slot));
+                    writer.publish(&watched_effect(effect, &[], &tone, 120.0).unwrap());
+                    take_in(&app, &mut utility);
+                }
+                assert_eq!(says(&app, &mut utility), [expected], "{effect}");
+                let drawn = utility.debug_bounds(card);
+                let drawn = drawn.unwrap_or_else(|| panic!("{effect} has no {card}"));
+                let beside = utility.debug_bounds("pw-physical-parameters").unwrap();
+                assert!(drawn.right() <= beside.left(), "{effect}");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_bypassed_effect_is_not_shown_live(cx: &mut TestAppContext) {
+        let (app, cx) = harness::open(cx);
+        // One that is drawn here, and one that is drawn by `effect_view`.
+        for effect in ["auris.fx.body", "auris.fx.compressor"] {
+            let (slot, mut utility) = open_effect(&app, cx, effect);
+            let cx = &mut utility;
+            assert_eq!(says(&app, cx), [Activity::Waiting], "{effect}");
+
+            // There is no audio thread here, so the test publishes in its place.
+            let mut writer = app.update(cx, |app, _| app.session.stand_in_for_effect(slot));
+            writer.publish(&ResonanceFrame {
+                kind: EffectPicture::of(effect).unwrap().kind(),
+                input: 0.5,
+                output: 0.5,
+                ..ResonanceFrame::default()
+            });
+            take_in(&app, cx);
+            assert_eq!(says(&app, cx), [Activity::Live], "{effect}");
+
+            // Loud as the last thing it did was, it is not doing it any more.
+            harness::click("pw-fx-bypass", cx);
+            harness::paint(&app, cx);
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.session.effect_enabled(None, slot), Some(false));
+                assert!(app.resonance_view.frame.is_none(), "{effect}");
+            });
+            assert_eq!(says(&app, cx), [Activity::Bypassed], "{effect}");
+
+            harness::click("pw-fx-bypass", cx);
+            harness::paint(&app, cx);
+            assert_eq!(says(&app, cx), [Activity::Waiting], "{effect}");
+        }
+    }
+
+    /// A muted track runs none of its effects, and nothing is rebuilt when it is muted.
     #[test]
-    fn an_effect_is_recognised_by_its_parameters_before_it_publishes() {
-        assert_eq!(
-            kind_from_keys(["valve", "drive_db", "bias"]),
-            Some(ResonanceKind::Tube)
-        );
-        assert_eq!(
-            kind_from_keys(["speed", "balance"]),
-            Some(ResonanceKind::Rotary)
-        );
-        assert_eq!(kind_from_keys(["time", "heads"]), Some(ResonanceKind::Tape));
-        assert_eq!(kind_from_keys(["mix", "width"]), None);
+    fn what_an_effect_did_last_is_over_once_nothing_runs_it() {
+        let loud = |input| {
+            Some(ResonanceFrame {
+                input,
+                ..ResonanceFrame::default()
+            })
+        };
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let shown = |view: &ResonanceView| view.frame.map(|frame| frame.input);
+        let mut view = ResonanceView::default();
+        view.follow(0, None, at(0));
+        assert_eq!(shown(&view), None);
+        view.follow(1, loud(0.2), at(33));
+        view.follow(2, loud(0.5), at(66));
+        assert_eq!(shown(&view), Some(0.5));
+        // The graph is rebuilt around it: the count starts again, with nothing to read yet.
+        view.follow(0, None, at(100));
+        assert_eq!(shown(&view), Some(0.5));
+        view.follow(1, loud(0.3), at(133));
+        assert_eq!(shown(&view), Some(0.3));
+        // Then nothing more comes, and the last of it stays where it was to be read.
+        view.follow(1, loud(0.3), at(400));
+        assert_eq!(shown(&view), Some(0.3));
+        view.follow(1, loud(0.3), at(633));
+        assert_eq!(shown(&view), None);
+        view.follow(2, loud(0.1), at(700));
+        assert_eq!(shown(&view), Some(0.1));
+        // What it had published by the time it was switched off is no news afterwards.
+        view.forget(2);
+        view.follow(2, loud(0.1), at(710));
+        assert_eq!(shown(&view), None);
     }
 
     #[test]

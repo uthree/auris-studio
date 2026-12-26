@@ -819,7 +819,7 @@ impl Radiator {
             return;
         }
         let amount = amount.clamp(0.0, 1.0);
-        let dry = (1.0 - amount) * self.dry_gain;
+        let dry = self.passes(amount);
         let (mid_awake, side_awake) = (!self.asleep[0], !self.asleep[1]);
         for frame in 0..frames {
             let (push_mid, push_side) = (mid_in[frame], side_in[frame]);
@@ -889,6 +889,11 @@ impl Radiator {
 
     /// Longest block [`Radiator::process`] takes at once.
     pub(crate) const BLOCK: usize = 64;
+
+    /// How much of the bare bridge signal [`Radiator::process`] passes untouched at `amount`.
+    pub(crate) fn passes(&self, amount: f32) -> f32 {
+        (1.0 - amount.clamp(0.0, 1.0)) * self.dry_gain
+    }
 
     fn halves(&mut self, side: bool) -> (&mut Vec<Lane>, &mut Vec<Lane>) {
         if side {

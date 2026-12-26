@@ -45,8 +45,8 @@ pub use body::{BodyKind, BodyResonance};
 pub use cabinet::{CabinetKind, GuitarCabinet};
 pub use plate::PlateReverb;
 pub use rotary::RotarySpeaker;
-pub use spring::SpringReverb;
-pub use sympathetic::{SympatheticStrings, Tuning};
+pub use spring::{SpringReverb, spring_delay, spring_transits};
+pub use sympathetic::{SympatheticStrings, Tuning, sympathetic_notes, sympathetic_tuning};
 pub use tape::TapeEcho;
 pub use tube::TubeStage;
 
