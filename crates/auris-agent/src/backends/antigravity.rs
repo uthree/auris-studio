@@ -86,12 +86,12 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     let entries = std::fs::read_dir(src).map_err(|error| error.to_string())?;
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
-        let file_type = entry.file_type().map_err(|error| error.to_string())?;
+        let path = entry.path();
         let target = dst.join(entry.file_name());
-        if file_type.is_dir() {
-            copy_dir_recursive(&entry.path(), &target)?;
-        } else if file_type.is_file() {
-            std::fs::copy(entry.path(), target).map_err(|error| error.to_string())?;
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else if path.is_file() {
+            std::fs::copy(&path, target).map_err(|error| error.to_string())?;
         }
     }
     Ok(())
@@ -179,9 +179,10 @@ fn prepare_isolated_profile_with_host(
             if let Ok(entries) = std::fs::read_dir(&source_skills) {
                 let target_skills = config.join("skills");
                 for entry in entries.flatten() {
-                    if entry.file_type().is_ok_and(|ft| ft.is_dir())
+                    let path = entry.path();
+                    if path.is_dir()
                         && let Some(name) = entry.file_name().to_str()
-                        && copy_dir_recursive(&entry.path(), &target_skills.join(name)).is_ok()
+                        && copy_dir_recursive(&path, &target_skills.join(name)).is_ok()
                     {
                         skills.push(name.to_owned());
                     }
@@ -1385,6 +1386,44 @@ mod tests {
         assert_eq!(answer.calls.len(), 1);
         assert_eq!(answer.calls[0].name, "add_track");
         assert_eq!(answer.calls[0].arguments["name"], "Transport test");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires signed-in Antigravity CLI and performs inference"]
+    async fn installed_antigravity_inherits_host_mcp_and_skills() {
+        let prefs = AgentPreferences {
+            backend: "antigravity".into(),
+            model: "gemini-3.8-flash-low".into(),
+            inherit_cli_mcp: true,
+            inherit_cli_skills: true,
+            ..Default::default()
+        };
+        let invocation = Invocation::new(&prefs, false).unwrap();
+        let agent = std::fs::read_to_string(
+            invocation
+                .directory
+                .path()
+                .join(format!(".agents/agents/{}.md", invocation.agent)),
+        )
+        .unwrap();
+        let header: String = agent.lines().take(10).collect::<Vec<_>>().join("\n");
+        eprintln!("Antigravity agent header:\n{header}");
+        let mut cli = Cli::spawn(&invocation, &prefs).unwrap();
+        let response = cli
+            .turn(
+                "Reply with text OK and an empty calls array. Do not call any tools.".into(),
+                None,
+            )
+            .await;
+        cli.stop().await;
+        let response = response.unwrap_or_else(|error| {
+            let log = std::fs::read_to_string(invocation.directory.path().join("cli.log"))
+                .unwrap_or_default();
+            panic!("{error}\n--- cli.log ---\n{log}");
+        });
+        let answer: Answer = serde_json::from_value(response).unwrap();
+        eprintln!("Antigravity answer: {}", answer.text);
+        assert!(answer.calls.is_empty());
     }
 
     #[test]

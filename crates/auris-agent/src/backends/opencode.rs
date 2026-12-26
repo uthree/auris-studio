@@ -1775,6 +1775,29 @@ mod tests {
         cli.stop().await;
     }
 
+    #[tokio::test]
+    #[ignore = "requires an installed OpenCode CLI with a configured provider; no inference"]
+    async fn installed_opencode_inherits_host_mcp_and_skills() {
+        let (bridge, _commands, _events) = crate::worker::test_bridge();
+        let mcp = LiveMcp::start(ToolHost::new(bridge)).await.unwrap();
+        let cwd = working_directory().unwrap();
+        let prefs = auris_session::AgentPreferences {
+            inherit_cli_mcp: true,
+            inherit_cli_skills: true,
+            ..Default::default()
+        };
+        let (mut cli, session) = tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            Cli::spawn(&prefs, cwd.path(), None, Some(&mcp), true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        eprintln!("OpenCode inherited session opened: id={}", cli.session);
+        models(&session).unwrap();
+        cli.stop().await;
+    }
+
     #[test]
     fn host_mcp_and_skills_merge_into_opencode_configuration() {
         let temp = tempfile::tempdir().unwrap();

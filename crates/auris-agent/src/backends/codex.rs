@@ -1873,6 +1873,57 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires an installed Codex CLI signed in with ChatGPT; no inference"]
+    async fn installed_codex_inherits_host_mcp_and_skills() {
+        let (bridge, _commands, _events) = crate::worker::test_bridge();
+        let mcp = LiveMcp::start(ToolHost::new(bridge)).await.unwrap();
+        let prefs = auris_session::AgentPreferences {
+            inherit_cli_mcp: true,
+            inherit_cli_skills: true,
+            ..Default::default()
+        };
+        let cwd = tempfile::tempdir().unwrap();
+        let mut rpc = Rpc::connect(&prefs, cwd.path(), Some(&mcp), None)
+            .await
+            .unwrap();
+        let thread = rpc
+            .request(
+                "thread/start",
+                json!({"cwd":cwd.path(),"ephemeral":true,"sandbox":"read-only","approvalPolicy":"on-request","baseInstructions":crate::preamble()}),
+            )
+            .await
+            .unwrap();
+        let status = rpc
+            .request(
+                "mcpServerStatus/list",
+                json!({"threadId":thread["thread"]["id"],"limit":100}),
+            )
+            .await
+            .unwrap();
+        let names: Vec<_> = status["data"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter_map(|server| {
+                let name = server["name"].as_str()?;
+                let count = server["tools"].as_object().map_or(0, |t| t.len());
+                Some(format!("{name}({count})"))
+            })
+            .collect();
+        eprintln!("Codex inherited MCP servers: {names:?}");
+        validate_servers(&status, true, true).unwrap_or_else(|e| panic!("{e}: {status}"));
+        assert!(
+            !status["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "auris-live" && !s["tools"].as_object().unwrap().is_empty()),
+            "conflicting auris-live should be disabled: {status}"
+        );
+        rpc.stop().await;
+    }
+
+    #[tokio::test]
     #[ignore = "runs one real Codex turn using the signed-in ChatGPT subscription"]
     async fn installed_codex_edits_an_unsaved_song() {
         let prefs = auris_session::AgentPreferences {

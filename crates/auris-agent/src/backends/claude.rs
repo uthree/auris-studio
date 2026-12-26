@@ -1957,6 +1957,52 @@ mod tests {
         validate_servers(&status).unwrap_or_else(|error| panic!("{error}: {status}"));
     }
 
+    #[tokio::test]
+    #[ignore = "requires an installed Claude Code CLI; runs one minimal turn"]
+    async fn installed_claude_inherits_host_mcp_and_skills() {
+        let (bridge, _commands, _events) = crate::worker::test_bridge();
+        let cwd = tempfile::tempdir().unwrap();
+        let mcp = LiveMcp::start(ToolHost::new(bridge.clone())).await.unwrap();
+        write_mcp_config(cwd.path(), Some(&mcp)).unwrap();
+        let mut preferences = prefs();
+        preferences.inherit_cli_mcp = true;
+        preferences.inherit_cli_skills = true;
+        let (mut cli, _initialized) = tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            Cli::spawn(&preferences, cwd.path(), true, None, Session::Ephemeral),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let status = wait_for_mcp_connection(&mut cli, true).await.unwrap();
+        eprintln!("Claude inherited mcp_status: {status}");
+        validate_servers_with_access(&status, true)
+            .unwrap_or_else(|error| panic!("{error}: {status}"));
+        mcp.set_active(true);
+        cli.send(
+            json!({"type":"user","session_id":"","parent_tool_use_id":null,"client_composed":true,
+            "message":{"role":"user","content":"Reply with just OK. Do not call any tools."}}),
+        )
+        .await
+        .unwrap();
+        let completed = complete_turn_with_access(
+            &mut cli,
+            &bridge,
+            1,
+            HostAccess {
+                mcp: true,
+                skills: true,
+            },
+        )
+        .await;
+        mcp.set_active(false);
+        cli.stop().await;
+        let answer = completed
+            .answer
+            .unwrap_or_else(|error| panic!("Claude turn failed: {error}"));
+        eprintln!("Claude answer: {answer}");
+    }
+
     /// A live tool the host takes longer than a minute over is still answered: Claude Code
     /// cancels an HTTP MCP request after sixty seconds unless the server's entry says otherwise.
     #[test]
