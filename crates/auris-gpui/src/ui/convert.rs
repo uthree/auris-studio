@@ -81,6 +81,8 @@ impl AurisApp {
                         }
                         let text = this.t(Key::TrackConvertedToAudio).to_string();
                         this.set_status(text.clone());
+                        let title = this.t(Key::NotifyTaskDoneTitle).to_owned();
+                        this.notify_background_task(title, text.clone(), cx);
                         Ok(text)
                     }
                     Err((true, _)) => {
@@ -95,6 +97,8 @@ impl AurisApp {
                             &error,
                         );
                         this.set_failed_status(text.clone());
+                        let title = this.t(Key::NotifyTaskFailedTitle).to_owned();
+                        this.notify_background_task(title, text.clone(), cx);
                         Err(text)
                     }
                 };

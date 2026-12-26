@@ -987,6 +987,12 @@ pub struct Settings {
     /// On by default. Older settings files omit this field and receive the default so the
     /// updater is enabled for existing installations as well.
     pub auto_update: bool,
+    /// Send a system notification when a long-running task finishes while the window is not
+    /// focused.
+    ///
+    /// On by default. Older settings files omit this field and receive the default so desktop
+    /// notifications remain enabled unless turned off.
+    pub desktop_notifications: bool,
     /// Snap a note's right edge to the piano roll's editing grid while it is dragged.
     ///
     /// On by default. This is an editing preference rather than project data: two people can
@@ -1158,6 +1164,7 @@ impl Default for Settings {
             autosave: true,
             background_lint: true,
             auto_update: true,
+            desktop_notifications: true,
             snap_note_lengths: true,
             piano_roll_grid: PianoRollGrid::default(),
             relative_note_snap: false,
@@ -1782,6 +1789,7 @@ mod tests {
         assert_eq!(settings.audio.sample_rate, None);
         assert!(settings.snap_note_lengths);
         assert!(settings.auto_update);
+        assert!(settings.desktop_notifications);
         assert_eq!(settings.piano_roll_grid, PianoRollGrid::Smart);
         assert!(!settings.relative_note_snap);
 
