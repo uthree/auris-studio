@@ -1149,11 +1149,15 @@ fn a_bass_string_rings_for_long_and_a_stopped_one_for_less() {
     );
 }
 
-/// How far each key's first third of a second is from the keys around it, in decibels.
-fn apart_from_neighbours(model: Model, keys: std::ops::RangeInclusive<u8>) -> Vec<(u8, f64)> {
+/// How far each key's first third of a second is from the keys around it, in decibels, on the
+/// instrument `rig` sets up.
+fn apart_from_neighbours(
+    rig: impl Fn() -> Rig,
+    keys: std::ops::RangeInclusive<u8>,
+) -> Vec<(u8, f64)> {
     let levels: Vec<f64> = keys
         .clone()
-        .map(|key| level_db(&whole(model).render(16_800, &[on(key, 0.8)])[960..]))
+        .map(|key| level_db(&rig().render(16_800, &[on(key, 0.8)])[960..]))
         .collect();
     keys.zip(0_usize..)
         .map(|(key, index)| {
@@ -1170,7 +1174,7 @@ fn apart_from_neighbours(model: Model, keys: std::ops::RangeInclusive<u8>) -> Ve
 
 #[test]
 fn no_key_of_a_piano_is_louder_or_quieter_than_the_keys_around_it() {
-    for (key, apart) in apart_from_neighbours(Model::Piano, 28..=100) {
+    for (key, apart) in apart_from_neighbours(|| whole(Model::Piano), 28..=100) {
         assert!(
             apart.abs() < 3.0,
             "key {key} is {apart:+.1} dB from the keys around it"
@@ -1182,14 +1186,36 @@ fn no_key_of_a_piano_is_louder_or_quieter_than_the_keys_around_it() {
 fn a_guitar_and_the_strings_are_evened_out_by_those_who_play_them() {
     // A box has resonances a soundboard has not, and a note on one would be twice as loud as
     // the next: the hand and the bow make up most of it.
-    for (model, keys) in [(Model::Guitar, 40..=84), (Model::Violin, 43..=96)] {
-        for (key, apart) in apart_from_neighbours(model, keys) {
-            assert!(
-                apart.abs() < 5.0,
-                "{model:?}: key {key} is {apart:+.1} dB from the keys around it"
-            );
-        }
+    for (key, apart) in apart_from_neighbours(|| whole(Model::Guitar), 40..=84) {
+        assert!(
+            apart.abs() < 5.0,
+            "Guitar: key {key} is {apart:+.1} dB from the keys around it"
+        );
     }
+    // One player to a note, whose bow it is that does the evening.
+    let solo = || {
+        let mut violin = whole(Model::Violin);
+        violin.set_param("players", 1.0);
+        violin
+    };
+    for (key, apart) in apart_from_neighbours(solo, 43..=96) {
+        assert!(
+            apart.abs() < 4.5,
+            "Violin: key {key} is {apart:+.1} dB from the keys around it"
+        );
+    }
+    // A section's first third of a second is also how its players' strings happened to fall in
+    // with one another. Three of them at nearly one pitch, started a few hundredths of a second
+    // apart, add up or cancel for as long as they take to drift apart, and the same key a
+    // hundredth harder was measured five decibels and more the other way. No one key of a
+    // section says how well it is evened, then; all of them together do.
+    let section = apart_from_neighbours(|| whole(Model::Violin), 43..=96);
+    let spread =
+        (section.iter().map(|(_, apart)| apart * apart).sum::<f64>() / section.len() as f64).sqrt();
+    assert!(
+        spread < 3.0,
+        "a section's keys are {spread:.1} dB from the keys around them"
+    );
 }
 
 #[test]
@@ -1447,18 +1473,29 @@ fn where_and_how_hard_a_string_is_bowed_is_heard() {
     // comes up and the bottom stays where it was. A harmonic is read as the power a third of a
     // semitone either side of it: the thirtieth of a note a few cents from its key is several
     // hertz from where a single bin would look, and a reading there swings by ten decibels
-    // with where the player's ear happened to settle.
+    // with where the player's ear happened to settle. Each reading is taken over stretches
+    // short enough to be as wide as the step to the next one, two cents: over the whole note
+    // a reading is a hertz wide, a harmonic that high lies between two of them more often
+    // than on one, and half a cent's difference in where the ear settled was worth five
+    // decibels of this.
     let pitches = [50_u8, 55, 60, 62, 67, 69, 74];
     let (brighter, level): (Vec<f64>, Vec<f64>) = pitches
         .iter()
         .map(|&pitch| {
             let at = |audio: &[f32], n: f64| {
+                let centre = hz(pitch) * n;
+                let two_cents = centre * (2.0 / 1200.0) * std::f64::consts::LN_2;
+                let stretch = ((48_000.0 / two_cents) as usize).clamp(256, audio.len());
                 (-15..=15)
                     .map(|cents| {
-                        let f = hz(pitch) * n * (f64::from(cents) * 2.0 / 1200.0).exp2();
-                        goertzel(audio, 48_000.0, f).powi(2)
+                        let f = centre * (f64::from(cents) * 2.0 / 1200.0).exp2();
+                        audio
+                            .chunks_exact(stretch)
+                            .map(|chunk| goertzel(chunk, 48_000.0, f).powi(2))
+                            .sum::<f64>()
                     })
                     .sum::<f64>()
+                    / (audio.len() / stretch) as f64
             };
             let top = |audio: &[f32]| {
                 let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
@@ -1473,7 +1510,7 @@ fn where_and_how_hard_a_string_is_bowed_is_heard() {
         })
         .unzip();
     let (brighter, level) = (median(brighter), median(level));
-    assert!(brighter > 3.0, "heavier by {brighter} dB at the top");
+    assert!(brighter > 6.0, "heavier by {brighter} dB at the top");
     assert!(level.abs() < 2.0, "heavier by {level} dB in all");
 }
 
