@@ -6,21 +6,23 @@ use auris_session::prelude::{CONTROLLER_MAX, ClipCurve, CurvePoint, Ticks};
 /// A number that tells one strip's elements from another's.
 ///
 /// gpui needs an id per interactive element, and two strips sharing one would share their scroll
-/// state and their hover. The bend is 128 because that is the one number no controller can be.
+/// state and their hover. Bend and tension use the first two IDs above the MIDI range.
 pub(super) fn lane_id(which: ClipCurve) -> usize {
     match which {
         ClipCurve::Bend => usize::from(CONTROLLER_MAX) + 1,
+        ClipCurve::Tension => usize::from(CONTROLLER_MAX) + 2,
         ClipCurve::Controller(number) => usize::from(number),
     }
 }
 
 #[test]
-fn bend_and_all_controller_strips_have_distinct_widget_ids() {
-    let ids = std::iter::once(ClipCurve::Bend)
+fn bend_tension_and_all_controller_strips_have_distinct_widget_ids() {
+    let ids = [ClipCurve::Bend, ClipCurve::Tension]
+        .into_iter()
         .chain((0..=CONTROLLER_MAX).map(ClipCurve::Controller))
         .map(lane_id)
         .collect::<std::collections::HashSet<_>>();
-    assert_eq!(ids.len(), usize::from(CONTROLLER_MAX) + 2);
+    assert_eq!(ids.len(), usize::from(CONTROLLER_MAX) + 3);
 }
 
 /// What a strip is called, in the gutter and in the menu that opens it.
@@ -31,18 +33,20 @@ fn bend_and_all_controller_strips_have_distinct_widget_ids() {
 pub fn curve_label(which: ClipCurve, language: Language) -> String {
     match which {
         ClipCurve::Bend => Key::BendLane.get(language).to_string(),
+        ClipCurve::Tension => Key::TensionLane.get(language).to_string(),
         ClipCurve::Controller(number) => auris_i18n::controller::controller_label(number, language),
     }
 }
 
 /// What a strip is called in its own gutter, which is a keyboard wide and no wider.
 ///
-/// The number rather than the name, for everything but the bend. Fifty-six pixels does not hold
-/// "エクスプレッション", and a name cut off after three characters says less than `CC11` does —
-/// the menu that opened the lane is where the names are, and it is one click away.
+/// The number rather than the name, for everything but the bend and tension. Fifty-six pixels does
+/// not hold "エクスプレッション", and a name cut off after three characters says less than `CC11`
+/// does — the menu that opened the lane is where the names are, and it is one click away.
 pub fn curve_tag(which: ClipCurve, language: Language) -> String {
     match which {
         ClipCurve::Bend => Key::BendLane.get(language).to_string(),
+        ClipCurve::Tension => Key::TensionLane.get(language).to_string(),
         ClipCurve::Controller(number) => format!("CC{number}"),
     }
 }
@@ -53,8 +57,25 @@ pub fn curve_tag(which: ClipCurve, language: Language) -> String {
 /// already carrying or already showing. That last group is what makes an imported file usable: a
 /// part shaped by controller 85 has a lane to open, and it is the one lane somebody is looking
 /// for — a menu of eight fixed rows would leave that curve audible and undrawable.
+#[cfg(test)]
 pub fn curve_lane_choices(open: &[ClipCurve], carried: &[ClipCurve]) -> Vec<ClipCurve> {
+    curve_lane_choices_for(open, carried, false)
+}
+
+/// The rows the lane menu offers, in the order it offers them, also offering vocal tension when
+/// the selected track is a singer.
+pub fn curve_lane_choices_for(
+    open: &[ClipCurve],
+    carried: &[ClipCurve],
+    include_tension: bool,
+) -> Vec<ClipCurve> {
     let mut rows = vec![ClipCurve::Bend];
+    if include_tension
+        || open.contains(&ClipCurve::Tension)
+        || carried.contains(&ClipCurve::Tension)
+    {
+        rows.push(ClipCurve::Tension);
+    }
     rows.extend(
         auris_i18n::controller::NOTABLE
             .into_iter()
@@ -111,7 +132,7 @@ pub fn curve_of_row(which: ClipCurve, row: f32) -> f32 {
 pub fn curve_scale(which: ClipCurve) -> (String, String) {
     let (low, high) = which.range();
     match which {
-        ClipCurve::Bend => (format!("{high:+.0}"), format!("{low:+.0}")),
+        ClipCurve::Bend | ClipCurve::Tension => (format!("{high:+.0}"), format!("{low:+.0}")),
         // Stored as a fraction, but read as a MIDI controller: 127 is what somebody who has seen
         // a mod wheel before expects the top of its travel to be called.
         ClipCurve::Controller(_) => ("127".to_string(), format!("{low:.0}")),

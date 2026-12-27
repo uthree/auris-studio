@@ -22,6 +22,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use atelier::terminal::{PtySession, TerminalPalette, TerminalView};
 use atelier::{Button, ControlSize, IconName, TextInputEvent};
 use auris_agent::workshop::{
     Command as WorkshopCommand, ExternalCandidate, Preview, Snapshot, Workshop,
@@ -36,8 +37,6 @@ use gpui::{
 };
 
 use super::cli_short_label;
-use super::pty::{PtySession, TerminalPalette};
-use super::view::TerminalView;
 use crate::app::{AurisApp, Pane};
 use crate::dock::Panel;
 use crate::external_agent::{cli_effort_choices, is_cli_available};
@@ -922,8 +921,7 @@ impl AurisApp {
             TerminalPalette::default(),
             &[("AURIS_LIVE_DEFAULT_WINDOW", target_id)],
         )?);
-        let theme = self.theme.clone();
-        Ok(cx.new(|cx| TerminalView::new(session, &theme, cx)))
+        Ok(cx.new(|cx| TerminalView::new(session, cx)))
     }
 
     fn poll_single_candidate_runner(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -1354,14 +1352,6 @@ impl AurisApp {
     ) -> AnyElement {
         self.ensure_workshop_initialized(cx);
         self.reconcile_focus(window, cx);
-
-        // Keep every live candidate terminal synchronized with the active Auris theme.
-        let theme_snapshot = self.theme.clone();
-        for runner in self.agent_terminal.workshop.runners.values() {
-            if let Some(view) = &runner.terminal {
-                view.update(cx, |v, _| v.sync_theme(&theme_snapshot));
-            }
-        }
 
         let theme = self.theme.clone();
         let spacing = theme.atelier.spacing;
