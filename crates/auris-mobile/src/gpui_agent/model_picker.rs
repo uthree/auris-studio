@@ -118,6 +118,9 @@ impl AgentPanel {
     }
 
     pub(super) fn finish_model_command(&mut self) {
+        if self.pending_model_restore && !self.busy && !self.chat_waiting() {
+            self.restore_conversation_model();
+        }
         let Some(picker) = &mut self.models else {
             return;
         };

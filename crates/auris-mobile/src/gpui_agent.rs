@@ -3083,12 +3083,6 @@ impl PianoRoll {
                         if view.agent.chat_waiting() {
                             view.agent.read_chat_session("status");
                         }
-                        if view.agent.pending_model_restore
-                            && !view.agent.busy
-                            && !view.agent.chat_waiting()
-                        {
-                            view.agent.restore_conversation_model();
-                        }
                         view.agent.finish_model_command();
                         cx.notify();
                         if view
