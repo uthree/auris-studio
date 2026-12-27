@@ -766,6 +766,7 @@ impl SingingBackend for DiffSingerBackend {
                     phonemes: frames.phonemes[range.clone()].to_vec(),
                     f0_hz: frames.f0_hz[range.clone()].to_vec(),
                     energy: frames.energy[range.clone()].to_vec(),
+                    tension: Vec::new(),
                 };
                 let name = backend
                     .resources
@@ -1289,6 +1290,7 @@ mod tests {
             phonemes: vec![0, 1, 1, 2],
             f0_hz: vec![0.0, 220.0, 220.0, 220.0],
             energy: vec![0.0; 4],
+            tension: Vec::new(),
         };
         let error = arrange(&frames, 0..4, &["SP".into(), "a".into()]).unwrap_err();
         assert!(error.to_string().contains("missing"));

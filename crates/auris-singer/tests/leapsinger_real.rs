@@ -62,6 +62,7 @@ fn trained_leapsinger_speakers_render_a_pitched_phrase() {
         phonemes: vec![0; pad],
         f0_hz: vec![0.0; pad],
         energy: vec![0.0; pad],
+        tension: Vec::new(),
     };
     for f0 in pitches {
         frames.phonemes.extend(vec![1; note]);

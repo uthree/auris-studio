@@ -231,6 +231,9 @@ pub(super) fn schedule_clip(
                     clip: clip.id.0,
                     events: reserved,
                 })?;
+            if which == auris_core::project::ClipCurve::Tension {
+                continue;
+            }
             let curve_events = clip.sounding_performance_curve_events(
                 which,
                 auris_core::project::CURVE_STEP,
@@ -249,6 +252,7 @@ pub(super) fn schedule_clip(
                             frame: 0,
                             semitones: value,
                         },
+                        auris_core::project::ClipCurve::Tension => unreachable!(),
                         auris_core::project::ClipCurve::Controller(number) => {
                             NoteEvent::Controller {
                                 frame: 0,

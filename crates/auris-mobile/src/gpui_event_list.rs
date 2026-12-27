@@ -33,6 +33,7 @@ fn column_widths(
     let lang = ui_language();
     let mut seen = [false; 256];
     let mut bend = false;
+    let mut tension = false;
     let mut name = measure_label(window, "C#-1", font);
     let mut largest = [9999_i64; 6];
     let mut previous = start;
@@ -52,6 +53,11 @@ fn column_widths(
             }
             ClipEventKind::Controller { number, .. } => {
                 if std::mem::replace(&mut seen[number as usize], true) {
+                    continue;
+                }
+            }
+            ClipEventKind::Tension { .. } => {
+                if std::mem::replace(&mut tension, true) {
                     continue;
                 }
             }
@@ -301,7 +307,9 @@ impl PianoRoll {
                         let color = match event.kind {
                             ClipEventKind::Note { .. } => palette().text,
                             ClipEventKind::Controller { .. } => palette().accent_text,
-                            ClipEventKind::Bend { .. } => palette().warning,
+                            ClipEventKind::Bend { .. } | ClipEventKind::Tension { .. } => {
+                                palette().warning
+                            }
                         };
                         let background = if selections[index] {
                             palette().selected

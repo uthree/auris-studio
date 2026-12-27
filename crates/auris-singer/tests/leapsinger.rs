@@ -80,6 +80,7 @@ fn phrase() -> SingerFrames {
         phonemes: vec![1, 1, 2, 2, 3, 3, 4, 1],
         f0_hz: vec![220.0, 220.0, 220.0, 220.0, 440.0, 440.0, 440.0, 440.0],
         energy: vec![1.0; 8],
+        tension: Vec::new(),
     }
 }
 
@@ -223,6 +224,7 @@ fn nhvsing_v3x_tail_and_short_phrases_keep_the_requested_sample_count() {
                 phonemes: vec![1; length],
                 f0_hz: vec![220.0; length],
                 energy: vec![1.0; length],
+                tension: Vec::new(),
             };
             // Acoustic padding is silence and must not extend the vowel's duration.
             let expected_frames = vec![expected(1, length, 220.0, true, false, 0.0); length];
@@ -242,6 +244,7 @@ fn chunk_progress_can_cancel_before_inference() {
         phonemes: vec![1; len],
         f0_hz: vec![220.0; len],
         energy: vec![1.0; len],
+        tension: Vec::new(),
     };
     let mut calls = Vec::new();
     let error = voice
@@ -372,6 +375,7 @@ fn empty_and_silent_scores_skip_inference() {
             phonemes: vec![0; len],
             f0_hz: vec![0.0; len],
             energy: vec![0.0; len],
+            tension: Vec::new(),
         };
         let mut calls = Vec::new();
         let samples = voice
@@ -396,6 +400,7 @@ fn cancelling_after_a_chunk_stops_before_the_next_inference() {
         phonemes: vec![1; len],
         f0_hz: vec![220.0; len],
         energy: vec![1.0; len],
+        tension: Vec::new(),
     };
     let mut calls = Vec::new();
     let error = voice

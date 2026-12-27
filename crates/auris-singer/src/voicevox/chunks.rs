@@ -141,12 +141,18 @@ pub(super) fn slice_score(score: &SingerScore, range: Range<usize>) -> SingerSco
 }
 
 pub(super) fn slice_frames(frames: &SingerFrames, range: Range<usize>) -> SingerFrames {
+    let tension = if frames.tension.is_empty() {
+        Vec::new()
+    } else {
+        frames.tension[range.clone()].to_vec()
+    };
     SingerFrames {
         hop_seconds: frames.hop_seconds,
         inventory: frames.inventory.clone(),
         phonemes: frames.phonemes[range.clone()].to_vec(),
         f0_hz: frames.f0_hz[range.clone()].to_vec(),
         energy: frames.energy[range].to_vec(),
+        tension,
     }
 }
 

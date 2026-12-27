@@ -64,6 +64,7 @@ impl BackendKind {
         VoiceCapabilities {
             manual_phonemes: direct_phonemes,
             phoneme_timing: direct_phonemes,
+            tension: self == Self::Voicevox,
             curves: match self {
                 Self::Voicevox => crate::voicevox::VoicevoxBackend::SOURCES,
                 Self::DiffSinger | Self::LeapSinger => CurveSources::default(),
@@ -81,6 +82,8 @@ pub struct VoiceCapabilities {
     pub manual_phonemes: bool,
     /// Whether per-phoneme duration pins affect the voice's pronunciation timing.
     pub phoneme_timing: bool,
+    /// Whether per-frame vocal tension curves affect synthesis.
+    pub tension: bool,
 }
 
 impl Default for VoiceCapabilities {
@@ -89,6 +92,7 @@ impl Default for VoiceCapabilities {
             curves: CurveSources::default(),
             manual_phonemes: true,
             phoneme_timing: true,
+            tension: false,
         }
     }
 }

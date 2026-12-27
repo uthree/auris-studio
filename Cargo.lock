@@ -648,13 +648,15 @@ dependencies = [
 [[package]]
 name = "atelier"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=f5d3aac70ab259b29d2a27c4cb09b81a6335727c#f5d3aac70ab259b29d2a27c4cb09b81a6335727c"
+source = "git+https://github.com/uthree/atelier?rev=dd376bbd181f6022a66c17bfbba8841dc0c4ccee#dd376bbd181f6022a66c17bfbba8841dc0c4ccee"
 dependencies = [
+ "alacritty_terminal",
  "atelier-tokens",
  "gpui",
  "image",
  "objc2",
  "pollster 0.4.0",
+ "portable-pty",
  "pulldown-cmark",
  "raw-window-handle",
  "unicode-segmentation",
@@ -664,7 +666,7 @@ dependencies = [
 [[package]]
 name = "atelier-bridge"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=f5d3aac70ab259b29d2a27c4cb09b81a6335727c#f5d3aac70ab259b29d2a27c4cb09b81a6335727c"
+source = "git+https://github.com/uthree/atelier?rev=dd376bbd181f6022a66c17bfbba8841dc0c4ccee#dd376bbd181f6022a66c17bfbba8841dc0c4ccee"
 dependencies = [
  "getrandom 0.3.4",
  "serde",
@@ -684,7 +686,7 @@ dependencies = [
 [[package]]
 name = "atelier-tokens"
 version = "0.4.0"
-source = "git+https://github.com/uthree/atelier?rev=f5d3aac70ab259b29d2a27c4cb09b81a6335727c#f5d3aac70ab259b29d2a27c4cb09b81a6335727c"
+source = "git+https://github.com/uthree/atelier?rev=dd376bbd181f6022a66c17bfbba8841dc0c4ccee#dd376bbd181f6022a66c17bfbba8841dc0c4ccee"
 
 [[package]]
 name = "atomic"
@@ -879,7 +881,6 @@ dependencies = [
 name = "auris-gpui"
 version = "0.31.0"
 dependencies = [
- "alacritty_terminal",
  "atelier",
  "atelier-bridge",
  "auris-agent",
@@ -899,7 +900,6 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "portable-pty",
  "raw-window-handle",
  "rfd",
  "semver",

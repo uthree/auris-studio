@@ -18,7 +18,7 @@ use super::{
 #[path = "../../auris-gpui/src/ui/roll_curve_ui.rs"]
 mod shared;
 use shared::{
-    curve_label, curve_lane_choices, curve_line, curve_of_row, curve_point_at, curve_row,
+    curve_label, curve_lane_choices_for, curve_line, curve_of_row, curve_point_at, curve_row,
     curve_scale, curve_tag, lane_id,
 };
 
@@ -138,13 +138,19 @@ impl PianoRoll {
             .ok()
             .and_then(|editor| editor.session().midi_clip(editor.roll_clip()?))
             .map_or_else(Vec::new, |clip| {
-                clip.controllers
+                let mut lanes: Vec<_> = clip
+                    .controllers
                     .keys()
                     .copied()
                     .map(ClipCurve::Controller)
-                    .collect()
+                    .collect();
+                if !clip.tension.is_empty() {
+                    lanes.push(ClipCurve::Tension);
+                }
+                lanes
             });
-        let mut choices = curve_lane_choices(&selected, &carried);
+        let include_tension = self.editor.as_ref().is_ok_and(|editor| editor.is_singer());
+        let mut choices = curve_lane_choices_for(&selected, &carried, include_tension);
         for number in 0..=CONTROLLER_MAX {
             let lane = ClipCurve::Controller(number);
             if !choices.contains(&lane) {

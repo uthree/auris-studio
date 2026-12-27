@@ -262,6 +262,10 @@ pub enum Edit {
     WriteBend(ClipId),
     /// A point was taken off a clip's bend, or the whole curve was.
     EraseBend,
+    /// A point was written on a clip's vocal tension curve, or moved along it.
+    WriteTension(ClipId),
+    /// A point was taken off a clip's vocal tension curve, or the whole curve was.
+    EraseTension,
     /// A point was written on one of a clip's controllers, or moved along it.
     ///
     /// The controller number travels with the clip, so a frontend can say which lane was drawn on
@@ -341,6 +345,7 @@ impl Edit {
     pub fn write_curve(which: ClipCurve, clip: ClipId) -> Edit {
         match which {
             ClipCurve::Bend => Edit::WriteBend(clip),
+            ClipCurve::Tension => Edit::WriteTension(clip),
             ClipCurve::Controller(number) => Edit::WriteController(number, clip),
         }
     }
@@ -349,6 +354,7 @@ impl Edit {
     pub fn erase_curve(which: ClipCurve) -> Edit {
         match which {
             ClipCurve::Bend => Edit::EraseBend,
+            ClipCurve::Tension => Edit::EraseTension,
             ClipCurve::Controller(number) => Edit::EraseController(number),
         }
     }
