@@ -48,8 +48,9 @@ pub(super) fn graph(
             .gap(px(4.))
             .child(t(Key::EffectFilterGraph))
             .child(format!(
-                "{} {cutoff:.0} Hz   {} {response:+.1} dB",
+                "{} {}   {} {response:+.1} dB",
                 t(Key::SynthCutoff),
+                super::frequency::hertz_text(cutoff),
                 t(Key::EffectAtCutoff)
             ))
             .child(

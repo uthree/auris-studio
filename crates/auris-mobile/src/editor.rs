@@ -3383,8 +3383,10 @@ impl Editor {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
             let id = effect.effect_id.as_str();
-            (id == "auris.fx.filter" || dynamics_kind(id).is_some() || shaper_kind(id).is_some())
-                .then_some((slot, effect.enabled))
+            (matches!(id, "auris.fx.filter" | "auris.fx.ring_mod")
+                || dynamics_kind(id).is_some()
+                || shaper_kind(id).is_some())
+            .then_some((slot, effect.enabled))
         });
         self.effect_monitor.poll(&mut self.session, effect, false);
     }

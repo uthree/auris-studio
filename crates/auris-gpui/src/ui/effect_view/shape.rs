@@ -3,11 +3,11 @@
 
 #[path = "filter_plot.rs"]
 mod filter_plot;
+#[path = "ring.rs"]
+mod ring;
 use auris_i18n::Key;
 use auris_session::prelude::*;
-use auris_session::{
-    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, ResonanceFrame, response_hz,
-};
+use auris_session::{RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, ResonanceFrame, response_hz};
 use gpui::AnyElement;
 
 use super::plot::{Axis, Graph, Place, hertz_text};
@@ -18,10 +18,7 @@ mod shaper;
 use shaper::{HARMONIC_FLOOR_DB, HARMONICS, Shaper};
 
 pub(super) fn ring_mod_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [carrier, mix] = ["frequency", "mix"].map(|key| knobs.get(key));
-    frame.curve = ring_mod_cycle(mix);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values[..5].copy_from_slice(&[carrier, 0.0, frame.curve[0][1], mix, 0.0]);
+    ring::preview(frame, |key| knobs.get(key));
 }
 
 pub(super) fn distortion_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
@@ -45,7 +42,7 @@ fn room_before(sideband: f32, heard: f32) -> bool {
 
 impl Scene<'_> {
     pub(super) fn ring_mod(&self) -> Vec<AnyElement> {
-        let [carrier, turns, times, mix, heard, ..] = self.frame.values;
+        let [carrier, turns, times, ..] = self.frame.values;
         let colors = self.colors();
         let cycle = Graph::new(
             self.theme,
@@ -72,20 +69,25 @@ impl Scene<'_> {
         // over that for the carrier's.
         let mut spectrum = Graph::new(
             self.theme,
-            Axis::hertz(20.0, 20_000.0),
+            Axis::hertz(ring::HZ.0, ring::HZ.1),
             Axis::named::<&str>(0.0, 1.5, []),
         )
         .rule_up(carrier, self.t(Key::SynthCarrier), colors.text_faint);
-        let hears = heard.is_finite() && heard > 0.0;
-        let sidebands = ring_mod_sidebands(carrier, heard);
-        if hears {
+        let bands = ring::bands(self.frame);
+        if let Some(ring::Bands {
+            heard,
+            dry,
+            sidebands,
+            wet,
+        }) = bands
+        {
             spectrum = spectrum
                 .stems([(heard, 1.0)], 0.0, colors.text_muted)
-                .stems([(heard, 1.0 - mix)], 0.0, colors.accent)
+                .stems([(heard, dry)], 0.0, colors.accent)
                 .words((heard, 1.0), 0.5, hertz_text(heard), colors.text_muted);
             // The lower one is named to its left and the upper one to its right, so that they are
             // out of each other's way however close together they are.
-            let [lower, upper] = sidebands.map(|hz| (hz, 0.5 * mix));
+            let [lower, upper] = sidebands.map(|hz| (hz, wet));
             spectrum = spectrum.stems([lower, upper], 0.0, colors.accent).words(
                 upper,
                 0.0,
@@ -96,11 +98,11 @@ impl Scene<'_> {
                 spectrum = spectrum.words(lower, 1.0, hertz_text(lower.0), colors.accent_text);
             }
         }
-        let [difference, sum] = sidebands.map(|hz| frequency(hz).filter(|_| hears));
+        let [difference, sum] = bands.map_or([None, None], |b| b.sidebands.map(frequency));
         vec![
             self.figures([
                 self.figure(Key::SynthCarrier, frequency(carrier), ""),
-                self.figure(Key::EffectHeard, frequency(heard), ""),
+                self.figure(Key::EffectHeard, bands.and_then(|b| frequency(b.heard)), ""),
                 self.figure(Key::EffectDifference, difference, ""),
                 self.figure(Key::EffectSum, sum, ""),
             ]),

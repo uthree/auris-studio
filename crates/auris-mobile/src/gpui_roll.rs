@@ -181,6 +181,8 @@ mod envelope_ui;
 mod filter_plot;
 #[path = "gpui_filter.rs"]
 mod filter_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/frequency.rs"]
+mod frequency;
 #[path = "../../auris-gpui/src/ui/graph_paint.rs"]
 mod graph_paint;
 #[path = "gpui_harmony.rs"]
@@ -201,6 +203,10 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
+mod ring;
+#[path = "gpui_ring.rs"]
+mod ring_ui;
 #[path = "gpui_shaper.rs"]
 mod shaper_ui;
 #[path = "gpui_transfer.rs"]
