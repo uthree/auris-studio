@@ -113,3 +113,12 @@ mod gpui_text_input;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 use gpui_mobile::gpui;
+
+// Host library tests compile the editor without an Android window or the example binary.
+#[cfg(all(
+    test,
+    not(target_os = "android"),
+    any(feature = "gpui-experiment", feature = "gpui-desktop-probe")
+))]
+#[path = "gpui_editor_tests.rs"]
+mod gpui_roll;

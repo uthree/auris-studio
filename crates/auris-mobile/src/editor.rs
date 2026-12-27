@@ -7341,7 +7341,7 @@ mod tests {
         assert_eq!(editor.session.layer_source(layer), Some(source));
     }
 
-    #[cfg(feature = "gpui-desktop-probe")]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     #[test]
     fn track_menu_duplicates_layers_and_round_trips_an_empty_project() {
         use crate::gpui_roll::track_edits::TrackEdit;
@@ -7390,7 +7390,7 @@ mod tests {
         assert!(reopened.roll_clip().is_some());
     }
 
-    #[cfg(feature = "gpui-desktop-probe")]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     #[test]
     fn accompany_keeps_the_melody_selected_and_undoes_all_three_parts() {
         let dir = tempfile::tempdir().unwrap();
