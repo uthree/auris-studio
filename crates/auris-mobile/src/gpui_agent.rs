@@ -3361,6 +3361,31 @@ impl PianoRoll {
         rows
     }
 
+    /// The native search field owns focus above the keyboard. Give its live
+    /// matches the rest of the pane, including space normally used by the tabs.
+    pub(super) fn live_search_results(&self, cx: &Context<Self>) -> Option<crate::gpui::Div> {
+        let (input, _) = self.agent.input.as_ref()?;
+        let results = match input {
+            Input::Search if self.agent.history.browser => {
+                self.conversation_results(cx).into_any_element()
+            }
+            Input::ModelSearch => self
+                .model_results(self.agent.models.as_ref()?, cx)
+                .into_any_element(),
+            _ => return None,
+        };
+        let height = crate::gpui_text_input::composer_height();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .pb(px(if height > 0 { height as f32 } else { 64. }))
+                .child(results),
+        )
+    }
+
     pub(super) fn render_agent(
         &self,
         layout: crate::gpui_roll::ConversationLayout,

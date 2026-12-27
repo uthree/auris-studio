@@ -188,9 +188,8 @@ impl PianoRoll {
         cx.notify();
     }
 
-    pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn model_results(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
         let lang = ui_language();
-        let settings = &self.agent.settings;
         let mut list = div()
             .id("agent-model-list")
             .flex()
@@ -239,6 +238,12 @@ impl PianoRoll {
                     })),
             );
         }
+        list
+    }
+
+    pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
+        let lang = ui_language();
+        let settings = &self.agent.settings;
         div()
             .flex()
             .flex_col()
@@ -285,6 +290,6 @@ impl PianoRoll {
                 cx,
             ))
             .children(self.agent.status_text())
-            .child(list)
+            .child(self.model_results(picker, cx))
     }
 }
