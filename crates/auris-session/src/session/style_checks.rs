@@ -26,6 +26,9 @@ pub struct StyleChecks {
     /// Whether a held note outside the key and its chord is only noted rather than warned
     /// about, because chromatic tensions are the genre's ordinary harmony.
     pub chromatic_harmony: bool,
+    /// Whether drum tracks are held to an acoustic drummer's two-hand limit. Electronic and
+    /// programmed styles layer snares, claps and hats on one kit track on purpose.
+    pub acoustic_drums: bool,
     /// The integrated loudness, lowest and highest in LUFS, the style's page asks the mix to
     /// land in, or `None` where the page names no level. A loop under a game leaves room for
     /// its sounds and a dance track is loud on purpose; one target for both fits neither.
@@ -63,6 +66,14 @@ pub fn style_checks(style: Style) -> StyleChecks {
         // Built on one loop by design: a chorus over the verse's progression is the idiom.
         chorus_own_progression: !is(&[Genre::HipHopLofi, Genre::DanceElectronic, Genre::Ambient]),
         chromatic_harmony: is(&[Genre::Jazz, Genre::RnbNeoSoul, Genre::CityPop, Genre::Latin]),
+        acoustic_drums: !is(&[
+            Genre::DanceElectronic,
+            Genre::HipHopLofi,
+            Genre::Chiptune,
+            Genre::AnimeVocaloid,
+            Genre::JPop,
+            Genre::Ambient,
+        ]),
         loudness: loudness(style),
     }
 }
@@ -108,10 +119,15 @@ mod tests {
         assert_eq!(
             StyleChecks {
                 loudness: None,
+                acoustic_drums: true,
                 ..jpop
             },
             checks
         );
+        assert!(checks.acoustic_drums);
+        assert!(!jpop.acoustic_drums);
+        assert!(of(Some(Genre::Rock), None).acoustic_drums);
+        assert!(!of(Some(Genre::DanceElectronic), None).acoustic_drums);
     }
 
     #[test]

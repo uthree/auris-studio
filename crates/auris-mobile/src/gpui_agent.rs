@@ -511,13 +511,9 @@ impl Approval {
             Command::InspectInstrument { track, .. } => {
                 ("reading instrument parameters", track_name(*track))
             }
-            Command::SuggestHarmony { request } => (
+            Command::SuggestHarmony { .. } => (
                 "suggesting chords",
-                format!(
-                    "Read {} melody clip(s) to suggest chords for {}.",
-                    request.melody_clips.len(),
-                    bar_range(request.start_bar, request.bars),
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::Layer { operation } => {
                 use auris_session::live_agent::layers::Operation;
@@ -3363,6 +3359,31 @@ impl PianoRoll {
         }
 
         rows
+    }
+
+    /// The native search field owns focus above the keyboard. Give its live
+    /// matches the rest of the pane, including space normally used by the tabs.
+    pub(super) fn live_search_results(&self, cx: &Context<Self>) -> Option<crate::gpui::Div> {
+        let (input, _) = self.agent.input.as_ref()?;
+        let results = match input {
+            Input::Search if self.agent.history.browser => {
+                self.conversation_results(cx).into_any_element()
+            }
+            Input::ModelSearch => self
+                .model_results(self.agent.models.as_ref()?, cx)
+                .into_any_element(),
+            _ => return None,
+        };
+        let height = crate::gpui_text_input::composer_height();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .pb(px(if height > 0 { height as f32 } else { 64. }))
+                .child(results),
+        )
     }
 
     pub(super) fn render_agent(

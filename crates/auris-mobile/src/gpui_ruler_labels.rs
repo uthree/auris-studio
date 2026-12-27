@@ -113,6 +113,18 @@ fn tracks_leave_room_for_clips_and_stack_touch_controls_on_phones() {
     assert!(track_layout(840., 24.).2);
 }
 
+/// Full-size lyrics use the body font and retain nine pixels of padding on either side.
+pub(super) fn caption_line(rem: f32) -> f32 {
+    (rem * 1.5).max(24.)
+}
+
+#[test]
+fn lyrics_keep_the_default_height_and_grow_with_body_text() {
+    for (rem, height) in [(12., 42.), (16., 42.), (24., 54.), (32., 66.)] {
+        assert_eq!(caption_line(rem) + 18., height);
+    }
+}
+
 /// Grow the common track gutter with text while leaving room to edit in split view.
 pub(super) fn track_gutter(pane: f32, rem: f32) -> f32 {
     (76. * (rem / 16.).clamp(1., 1.5)).min((pane * 0.30).max(0.))

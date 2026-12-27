@@ -1012,6 +1012,7 @@ mod tests {
             phonemes: vec![0, 1, 1, 2, 3, 4, 0],
             f0_hz: vec![0.0, 220.0, 220.0, 220.0, 220.0, 220.0, 0.0],
             energy: vec![1.0; 7],
+            tension: Vec::new(),
         };
         let score = arrange(&frames, 0..7, &symbols).unwrap();
         assert_eq!(score.tokens, [0, 1, 2, 3, 4, 0]);

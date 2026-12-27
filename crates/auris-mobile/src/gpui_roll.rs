@@ -1450,6 +1450,12 @@ impl Render for PianoRoll {
             return panel.child(self.render_settings(page, cx));
         }
         #[cfg(target_os = "android")]
+        if (self.panel == Panel::Agent || self.workshop.open)
+            && let Some(results) = self.live_search_results(cx)
+        {
+            return panel.child(results);
+        }
+        #[cfg(target_os = "android")]
         if self.startup_open && self.workshop.open {
             return panel.child(self.render_workshop(layout, cx));
         }

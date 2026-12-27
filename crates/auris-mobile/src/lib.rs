@@ -142,5 +142,8 @@ mod track_viewport;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_text_input;
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod dialog_title;
+
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 use gpui_mobile::gpui;

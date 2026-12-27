@@ -69,6 +69,8 @@ where
 pub enum ClipCurve {
     /// The pitch bend, in semitones either side of the note.
     Bend,
+    /// Vocal tension for singing synthesis, from -3 (relaxed) to +3 (tense), centred at 0.
+    Tension,
     /// A MIDI controller, from nothing to all the way up.
     ///
     /// The number is the wire's own: 1 is the modulation wheel, 11 expression, 64 the sustain
@@ -96,10 +98,10 @@ impl ClipCurve {
     /// the notes it holds.
     pub const SUSTAIN: ClipCurve = ClipCurve::Controller(64);
 
-    /// The controller number, when this is a controller rather than the bend.
+    /// The controller number, when this is a controller rather than the bend or tension.
     pub fn controller(self) -> Option<u8> {
         match self {
-            ClipCurve::Bend => None,
+            ClipCurve::Bend | ClipCurve::Tension => None,
             ClipCurve::Controller(number) => Some(number),
         }
     }
@@ -108,16 +110,18 @@ impl ClipCurve {
     pub fn limit(self) -> f32 {
         match self {
             ClipCurve::Bend => BEND_LIMIT,
+            ClipCurve::Tension => TENSION_LIMIT,
             ClipCurve::Controller(_) => CONTROLLER_LIMIT,
         }
     }
 
     /// Whether the curve goes below zero.
     ///
-    /// A bend does — the whole point of one is that it goes both ways — and a controller does
-    /// not: it is up or it is down, and there is nothing below the bottom of its travel.
+    /// A bend and vocal tension do — the whole point of either is that it goes both ways — and a
+    /// controller does not: it is up or it is down, and there is nothing below the bottom of its
+    /// travel.
     pub fn is_bipolar(self) -> bool {
-        matches!(self, ClipCurve::Bend)
+        matches!(self, ClipCurve::Bend | ClipCurve::Tension)
     }
 
     /// The lowest and highest a point may be written at.
@@ -136,6 +140,11 @@ impl ClipCurve {
 /// than a fourteen-bit fraction, so nothing here has to agree with anything about a range — and a
 /// dive of an octave is a sound people want.
 pub const BEND_LIMIT: f32 = 12.0;
+
+/// How far vocal tension may be written, either way.
+///
+/// Matches VOICEVOX's frame tension range (-3 to +3, with 0 as neutral).
+pub const TENSION_LIMIT: f32 = 3.0;
 
 /// How far a controller goes.
 ///

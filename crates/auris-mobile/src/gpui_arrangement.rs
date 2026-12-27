@@ -398,6 +398,7 @@ impl PianoRoll {
         &self,
         editor: &crate::editor::Editor,
         range: Range,
+        rem: Pixels,
         key_width: Pixels,
         cx: &Context<Self>,
     ) -> Div {
@@ -429,11 +430,13 @@ impl PianoRoll {
         .filter(|&t| t >= range.start && t < range.end);
         let at = cursor.unwrap_or(range.start);
         let current = lyrics.text_at(at);
+        let line = px(super::ruler_labels::caption_line(rem.into()));
         let lane = div()
             .id("caption-lane")
             .relative()
             .flex_1()
-            .h(px(if compact { 28. } else { 42. }))
+            .h(if compact { px(28.) } else { line + px(18.) })
+            .when(!compact, |lane| lane.line_height(line))
             .overflow_hidden()
             .bg(rgb(palette().sunken))
             .children(
@@ -1801,7 +1804,8 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             let (lyrics_button, lyrics_lane) = (
                 Some(caption_toggle.flex_shrink_0()),
-                captions.then(|| self.caption_lane(editor, range, key_width, cx)),
+                captions
+                    .then(|| self.caption_lane(editor, range, window.rem_size(), key_width, cx)),
             );
             #[cfg(not(target_os = "android"))]
             let (lyrics_button, lyrics_lane) = (None::<Div>, None::<Div>);
@@ -2061,8 +2065,8 @@ impl PianoRoll {
             .children(comments)
             .children({
                 #[cfg(target_os = "android")]
-                let lane =
-                    (!placing && captions).then(|| self.caption_lane(editor, range, key_width, cx));
+                let lane = (!placing && captions)
+                    .then(|| self.caption_lane(editor, range, window.rem_size(), key_width, cx));
                 #[cfg(not(target_os = "android"))]
                 let lane = None::<Div>;
                 lane

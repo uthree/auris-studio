@@ -107,6 +107,17 @@ impl PianoRoll {
         }
         if session.status == "ready" {
             panel = panel.child(
+                button("chatgpt-usage", Key::ChatGptManageUsage.get(lang)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        if crate::gpui_android::show_chatgpt_plan().is_err() {
+                            view.agent.status =
+                                Some(Key::AgentActionFailed.get(ui_language()).to_owned());
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+            panel = panel.child(
                 button("chatgpt-model", Key::AgentChooseModel.get(lang)).on_click(cx.listener(
                     |view, _, _, cx| {
                         view.agent.chat_account_open = false;

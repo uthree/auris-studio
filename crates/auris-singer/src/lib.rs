@@ -257,6 +257,21 @@ pub fn validate_frames(frames: &auris_vocal::SingerFrames) -> Result<(), SingErr
     {
         return Err(invalid("energy must be finite and between 0 and 1"));
     }
+    if !frames.tension.is_empty() {
+        if frames.tension.len() != phonemes {
+            return Err(invalid(
+                "tension must either be empty or have one value per frame",
+            ));
+        }
+        let limit = auris_core::project::TENSION_LIMIT;
+        if frames
+            .tension
+            .iter()
+            .any(|value| !value.is_finite() || !(-limit..=limit).contains(value))
+        {
+            return Err(invalid("tension must be finite and between -3 and 3"));
+        }
+    }
     Ok(())
 }
 
@@ -283,6 +298,7 @@ mod tests {
             phonemes: vec![0, 0],
             f0_hz: vec![0.0],
             energy: vec![0.0, 0.0],
+            tension: Vec::new(),
         };
 
         assert!(matches!(
@@ -302,6 +318,7 @@ mod tests {
             phonemes: vec![0, 1],
             f0_hz: vec![0.0, 440.0],
             energy: vec![0.0, 1.0],
+            tension: Vec::new(),
         }
     }
 

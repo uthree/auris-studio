@@ -147,6 +147,7 @@ mod tests {
             phonemes,
             f0_hz,
             energy,
+            tension: Vec::new(),
         }
     }
 

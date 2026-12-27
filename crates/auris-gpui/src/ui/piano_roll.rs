@@ -1132,7 +1132,12 @@ impl AurisApp {
                 self.panels.event_list,
             )
             .separator();
-        curve_lane_choices(&open, &carried)
+        let include_tension = self
+            .selected_clip
+            .and_then(|clip| self.project().track_of_clip(clip))
+            .and_then(|track| self.project().track(track))
+            .is_some_and(|track| track.kind.is_singer());
+        curve_lane_choices_for(&open, &carried, include_tension)
             .into_iter()
             .fold(menu, |menu, which| {
                 let shown = self.panels.curve_lane(which);
@@ -2492,9 +2497,11 @@ const CURVE_SCALE_TEXT: f32 = 9.0;
 
 #[path = "roll_curve_ui.rs"]
 mod curve_ui;
+#[cfg(test)]
+use curve_ui::curve_lane_choices;
 use curve_ui::curve_line;
 pub use curve_ui::{
-    curve_label, curve_lane_choices, curve_of_row, curve_point_at, curve_row, curve_scale,
+    curve_label, curve_lane_choices_for, curve_of_row, curve_point_at, curve_row, curve_scale,
     curve_tag,
 };
 
@@ -2505,6 +2512,7 @@ pub use curve_ui::{
 fn lane_id(which: ClipCurve) -> usize {
     match which {
         ClipCurve::Bend => usize::from(CONTROLLER_MAX) + 1,
+        ClipCurve::Tension => usize::from(CONTROLLER_MAX) + 2,
         ClipCurve::Controller(number) => usize::from(number),
     }
 }
@@ -3042,6 +3050,7 @@ mod tests {
             phonemes: vec![1, 1, 0, 1, 1],
             f0_hz: vec![440.0, 440.0, 0.0, 226.446, 226.446],
             energy: vec![0.5, 0.5, 0.0, 0.5, 0.5],
+            tension: Vec::new(),
         };
         let tempo = TempoMap::constant(120.0);
         let runs = f0_contour(&frames, &tempo);
@@ -3129,6 +3138,7 @@ mod tests {
             phonemes: vec![0, 1, 1, 2, 2, 0],
             f0_hz: vec![0.0, 440.0, 440.0, 440.0, 440.0, 0.0],
             energy: vec![0.0, 0.5, 0.5, 0.5, 0.5, 0.0],
+            tension: Vec::new(),
         };
         let tempo = TempoMap::constant(120.0);
         let spans = phoneme_spans(&frames, &tempo);

@@ -24,6 +24,7 @@ fn trained_diffsinger_renders_a_vowel_phrase() {
         phonemes: vec![0; 25],
         f0_hz: vec![0.0; 25],
         energy: vec![0.0; 25],
+        tension: Vec::new(),
     };
     for pitch in [261.625_58, 329.627_56, 391.995_42] {
         frames.phonemes.extend(vec![1; 40]);

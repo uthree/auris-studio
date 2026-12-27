@@ -50,6 +50,26 @@ pub(super) fn details(command: &Value, language: Language) -> Option<String> {
                 arrangement(op)?
             )
         }
+        "suggest_harmony" => {
+            let request = &command["request"];
+            let span = approval_bars(
+                request["start_bar"].as_u64()?,
+                request["bars"].as_u64()?,
+                language,
+            )?;
+            let clips = request["melody_clips"].as_array()?;
+            if !(1..=8).contains(&clips.len()) {
+                return None;
+            }
+            let ids = clips
+                .iter()
+                .map(|id| Some(format!("#{}", id.as_u64()?)))
+                .collect::<Option<Vec<_>>>()?;
+            t(Key::AgentSuggestHarmony)
+                .replace("{range}", &span)
+                .replace("{count}", &ids.len().to_string())
+                .replace("{ids}", &ids.join(", "))
+        }
         "accompaniment" => {
             let ids = |field: &str| {
                 command[field]
@@ -69,6 +89,28 @@ pub(super) fn details(command: &Value, language: Language) -> Option<String> {
             )
         }
         _ => return None,
+    })
+}
+
+/// Format a one-based inclusive bar range for an approval card.
+pub(crate) fn approval_bars(
+    first: u64,
+    count: u64,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    if first == 0 {
+        return None;
+    }
+    let last = first.checked_add(count.checked_sub(1)?)?;
+    Some(if last == first {
+        Key::HistoryBar
+            .get(language)
+            .replace("{bar}", &first.to_string())
+    } else {
+        Key::HistoryBars
+            .get(language)
+            .replace("{first}", &first.to_string())
+            .replace("{last}", &last.to_string())
     })
 }
 
@@ -145,6 +187,46 @@ fn arrangement(operation: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn harmony_suggestion_card_identifies_read_only_sources() {
+        use auris_i18n::Language::{English, Japanese};
+        let mut cmd = serde_json::json!({"action":"suggest_harmony","request":{"start_bar":3,"bars":4,"melody_clips":[12,7]}});
+        for (lang, range, scope) in [
+            (Japanese, "3–6小節", "曲は変更しません"),
+            (English, "3–6", "No project changes"),
+        ] {
+            let text = details(&cmd, lang).unwrap();
+            for part in [range, scope, "#12, #7"] {
+                assert!(text.contains(part), "{text}");
+            }
+        }
+        cmd["request"]["melody_clips"] = serde_json::json!([]);
+        assert!(details(&cmd, English).is_none());
+    }
+
+    #[test]
+    fn one_bar_harmony_card_follows_the_live_command_schema() {
+        use auris_session::live_agent::Command;
+        let command: Command = serde_json::from_value(serde_json::json!({
+            "action": "suggest_harmony",
+            "request": {"start_bar": 8, "bars": 1, "melody_clips": [42]}
+        }))
+        .unwrap();
+        assert!(!command.is_mutating());
+        let args = serde_json::to_value(command).unwrap();
+        for (lang, range, count) in [
+            (Language::Japanese, "8小節", "1件"),
+            (Language::English, "bar 8", "read: 1"),
+        ] {
+            let text = details(&args, lang).unwrap();
+            assert!(
+                text.contains(range) && text.contains(count) && text.contains("#42"),
+                "{text}"
+            );
+            assert!(!text.contains('{'), "{text}");
+        }
+    }
 
     #[test]
     fn backing_approval_includes_each_target_and_harmony_change() {

@@ -59,9 +59,9 @@ const CHORD_LONGEST: f64 = 0.6;
 const CHORD_SHORTEST: f64 = 0.1;
 /// The most chord notes asked about per track.
 const CHORD_MAX_NOTES: usize = 256;
-/// Mono-loss windows are longer than peak windows: cancellation is a property of a sound, not a
-/// click.
-const PHASE_WINDOW_SECONDS: f64 = 0.4;
+/// Mono-loss windows are longer than peak windows: cancellation is a property of a sustained
+/// sound, not a transient chorus or Haas-delay dip.
+const PHASE_WINDOW_SECONDS: f64 = 0.8;
 /// Mono loss is judged only where the mix is loud enough to be heard.
 const PHASE_LEVEL_DB: f32 = -40.0;
 

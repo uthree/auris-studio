@@ -1,13 +1,10 @@
 //! Embedded CLI coding-agent terminal inside the desktop Agent panel.
 //!
 //! Runs installed coding-agent CLIs (`agy`, `claude`, `codex`, `opencode`) directly inside
-//! Auris Studio's Agent dock via an OS pseudo-terminal (`portable-pty`) and `alacritty_terminal`,
+//! Auris Studio's Agent dock via `atelier::terminal` (`PtySession` + `TerminalView`),
 //! bound to the active project tab over `auris-mcp --live` with session-scoped auto-approval for
 //! reversible edits.
 
-mod input;
-mod pty;
-mod view;
 mod workshop;
 
 pub(crate) use workshop::WorkshopViewState;
@@ -18,6 +15,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use atelier::terminal::{PtySession, TerminalPalette, TerminalView, format_dropped_path};
 use atelier::{Button, ControlSize, IconName};
 use auris_i18n::{Key, Language};
 use auris_session::{ExternalAgentApp, ReasoningEffort};
@@ -26,9 +24,6 @@ use gpui::{
     Window, canvas, div, prelude::*, px,
 };
 
-use self::input::format_dropped_path;
-use self::pty::{PtySession, TerminalPalette};
-use self::view::TerminalView;
 use crate::app::AurisApp;
 use crate::external_agent::{
     LaunchPlan, cli_effort_choices, effective_cli_effort, is_cli_available,
@@ -123,21 +118,18 @@ fn cli_short_label(cli: ExternalAgentApp) -> &'static str {
 }
 
 impl AurisApp {
-    /// Polls the embedded CLI agent terminal for completion signals (OSC notifications, BEL,
-    /// or process exit) and emits a desktop notification when the window is unfocused.
+    /// Polls the embedded CLI agent terminal for process exit and emits a desktop notification
+    /// when the window is unfocused.
     pub(crate) fn poll_agent_terminal(&mut self, cx: &mut Context<Self>) {
         let Some(session) = &self.agent_terminal.session else {
             return;
         };
-        let pty = session.view.read(cx).session();
-        let osc = pty.take_notification();
-        let bell = pty.take_bell();
-        let exited = pty.is_exited();
+        let exited = session.view.read(cx).session().is_exited();
         let just_exited = exited && !self.agent_terminal.notified_exit;
         if just_exited {
             self.agent_terminal.notified_exit = true;
         }
-        if osc.is_none() && !bell && !just_exited {
+        if !just_exited {
             return;
         }
         let now = Instant::now();
@@ -148,18 +140,11 @@ impl AurisApp {
         {
             return;
         }
-        let default_title = self.t(Key::NotifyAgentDoneTitle).to_owned();
-        let default_body = auris_i18n::messages::notify_agent_done_body(
+        let title = self.t(Key::NotifyAgentDoneTitle).to_owned();
+        let body = auris_i18n::messages::notify_agent_done_body(
             self.language(),
             self.session.document_title(),
         );
-        let (title, body) = match osc {
-            Some((opt_title, body)) => (
-                opt_title.unwrap_or(default_title),
-                if body.is_empty() { default_body } else { body },
-            ),
-            None => (default_title, default_body),
-        };
         if self.settings.desktop_notifications && !self.owns_active_window(cx) {
             self.agent_terminal.last_notification_at = Some(now);
             self.notify_background_task(title, body, cx);
@@ -192,14 +177,6 @@ impl AurisApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        // Keep the active terminal view synchronized with the active Auris theme.
-        let theme_snapshot = self.theme.clone();
-        if let Some(session) = &self.agent_terminal.session {
-            session.view.update(cx, |view, _| {
-                view.sync_theme(&theme_snapshot);
-            });
-        }
-
         let is_ja = self.language() == Language::Japanese;
         let paths = self.settings.agent.cli_paths();
         let cli_states: Vec<(ExternalAgentApp, bool)> = ExternalAgentApp::cli_apps()
@@ -996,8 +973,12 @@ impl AurisApp {
             }
         };
 
-        let theme = self.theme.clone();
-        let view = cx.new(|cx| TerminalView::new(session, &theme, cx));
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::new(session, cx);
+            // `ui::root` routes external file drops over `drop_bounds` to `agent_terminal_accept_drop`.
+            view.set_accept_file_drops(false);
+            view
+        });
         self.agent_terminal.selected_cli = cli;
         self.agent_terminal.notified_exit = false;
         self.agent_terminal.session = Some(TerminalSession {
@@ -1127,7 +1108,21 @@ fn localize_exit_note(note: &str, is_ja: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::sync::Mutex;
+
+    struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
 
     #[test]
     fn exit_note_localizes_cleanly() {
@@ -1144,12 +1139,19 @@ mod tests {
     ) {
         let (app, cx) = crate::harness::open(cx);
         let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let session = Arc::new(PtySession::headless_for_test(80, 24, Arc::clone(&sink)));
+        let session = Arc::new(PtySession::headless(
+            80,
+            24,
+            Box::new(SharedSink(Arc::clone(&sink))),
+        ));
 
         app.update(cx, |this, cx| {
             this.panels.show(crate::dock::Panel::Agent);
-            let theme = this.theme.clone();
-            let view = cx.new(|cx| TerminalView::new(session, &theme, cx));
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::new(session, cx);
+                view.set_accept_file_drops(false);
+                view
+            });
             this.agent_terminal.session = Some(TerminalSession {
                 cli: ExternalAgentApp::AntigravityCli,
                 view,
@@ -1191,5 +1193,58 @@ mod tests {
             written.contains("\"C:\\Audio\\My Loop.wav\""),
             "written={written}"
         );
+    }
+
+    #[gpui::test]
+    fn terminal_ctrl_click_opens_hyperlink(cx: &mut gpui::TestAppContext) {
+        let (app, cx) = crate::harness::open(cx);
+        let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let session = Arc::new(PtySession::headless(
+            80,
+            24,
+            Box::new(SharedSink(Arc::clone(&sink))),
+        ));
+        session.feed_bytes(b"Open https://example.com/docs now");
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let opened_cb = Arc::clone(&opened);
+
+        app.update(cx, |this, cx| {
+            this.panels.show(crate::dock::Panel::Agent);
+            let view = cx.new(|cx| {
+                let mut view = TerminalView::new(Arc::clone(&session), cx);
+                view.set_accept_file_drops(false);
+                view.set_on_open_url(move |url, _, _| {
+                    opened_cb.lock().unwrap().push(url.to_owned());
+                });
+                view
+            });
+            this.agent_terminal.session = Some(TerminalSession {
+                cli: ExternalAgentApp::AntigravityCli,
+                view,
+            });
+            cx.notify();
+        });
+        crate::harness::paint(&app, cx);
+
+        let bounds = app
+            .read_with(cx, |this, _| this.agent_terminal.drop_bounds.get())
+            .expect("terminal drop bounds painted");
+        // First row, over `https://example.com/docs` (starts at column 5).
+        let url_point = gpui::point(
+            bounds.origin.x + px(8.0 + 10.0 * 8.0),
+            bounds.origin.y + px(14.0),
+        );
+        let link_modifiers = if cfg!(target_os = "macos") {
+            gpui::Modifiers::command()
+        } else {
+            gpui::Modifiers::control()
+        };
+
+        cx.simulate_mouse_move(url_point, None, link_modifiers);
+        cx.simulate_mouse_down(url_point, MouseButton::Left, link_modifiers);
+        cx.simulate_mouse_up(url_point, MouseButton::Left, link_modifiers);
+
+        let urls = opened.lock().unwrap();
+        assert_eq!(urls.as_slice(), &["https://example.com/docs"]);
     }
 }
