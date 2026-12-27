@@ -253,6 +253,55 @@ fn meter_changes_survive_overview_and_partial_bars() {
     );
 }
 
+#[path = "../../auris-gpui/src/ui/tempo_label.rs"]
+mod tempo_label;
+
+/// Keep the extra row stable while scrolling, even across stretches without changes.
+pub(super) fn tempo_row_height(points: usize, rem: f32) -> f32 {
+    if points > 1 {
+        (rem * 1.125).max(18.)
+    } else {
+        0.
+    }
+}
+
+/// Limit work to the viewport. A ramp at the right edge still points to its offscreen target.
+pub(super) fn tempo_labels(
+    points: &[auris_session::prelude::TempoPoint],
+    start: Ticks,
+    end: Ticks,
+) -> Vec<(Ticks, String)> {
+    if points.len() < 2 || start >= end {
+        return Vec::new();
+    }
+    let first = points.partition_point(|point| point.tick < start);
+    let stop = points.partition_point(|point| point.tick < end);
+    (first..stop)
+        .map(|i| (points[i].tick, tempo_label::tempo_mark(points, i)))
+        .collect()
+}
+
+#[test]
+fn tempo_ruler_follows_the_visible_range_and_keeps_ramp_context() {
+    let mut map = auris_session::prelude::TempoMap::constant(120.);
+    assert!(tempo_labels(map.points(), Ticks::ZERO, Ticks(960)).is_empty());
+    assert_eq!(tempo_row_height(map.points().len(), 24.), 0.);
+    map.set_point(Ticks(480), 97.5);
+    map.set_point(Ticks(960), 80.);
+    map.set_ramp(Ticks(480), true);
+    let points = map.points();
+    assert_eq!(
+        tempo_labels(points, Ticks(480), Ticks(960)),
+        [(Ticks(480), "97.5 →".to_owned())]
+    );
+    assert_eq!(
+        tempo_labels(points, Ticks(960), Ticks(1920)),
+        [(Ticks(960), "80".to_owned())]
+    );
+    assert!(tempo_labels(points, Ticks(481), Ticks(960)).is_empty());
+    assert!(tempo_row_height(points.len(), 24.) > tempo_row_height(points.len(), 16.));
+}
+
 #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
 pub(super) fn paint_bars(
     window: &mut crate::gpui::Window,

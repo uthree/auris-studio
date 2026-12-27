@@ -1068,25 +1068,75 @@ impl PianoRoll {
             });
         let ruler_lines = lines.clone();
         let ruler_spans = signatures.spans();
+        let tempo = editor.tempo_map().points();
+        let tempo_height = px(super::ruler_labels::tempo_row_height(
+            tempo.len(),
+            f32::from(window.rem_size()),
+        ));
+        let tempo_labels = super::ruler_labels::tempo_labels(tempo, range.start, range.end);
         let ruler = div()
             .id("arrangement-ruler")
             .relative()
             .flex_1()
-            .h(px(30.))
+            .h(px(30.) + tempo_height)
             .bg(rgb(palette().surface))
             .child(
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, cx| {
                         paint_bars_and_loop(window, area, range, &ruler_lines, region, 0.30);
+                        let mut bars = area;
+                        bars.size.height -= tempo_height;
                         super::ruler_labels::paint_bars(
                             window,
                             cx,
-                            area,
+                            bars,
                             &ruler_spans,
                             range.start,
                             range.end,
                         );
+                        if !tempo_labels.is_empty() {
+                            use super::canvas_text::{LINE_HEIGHT, label, measure_label};
+                            let top = area.origin.y + bars.size.height;
+                            let font = (tempo_height - px(2.)) * (1. / LINE_HEIGHT);
+                            let color = rgb(palette().accent_text);
+                            let right = area.origin.x + area.size.width;
+                            for (index, (tick, text)) in tempo_labels.iter().enumerate() {
+                                let x = range.x(area, *tick);
+                                let edge = tempo_labels
+                                    .get(index + 1)
+                                    .map_or(right, |(next, _)| range.x(area, *next));
+                                window.paint_quad(fill(
+                                    Bounds {
+                                        origin: point(x, top),
+                                        size: size(px(2.).min(right - x), tempo_height),
+                                    },
+                                    color,
+                                ));
+                                // Keep the tick even if its BPM cannot fit before the next change.
+                                let mut text: gpui::SharedString = text.clone().into();
+                                let available = edge - x - px(6.);
+                                if available <= px(0.) {
+                                    continue;
+                                }
+                                let mut width = measure_label(window, text.clone(), font);
+                                if width > available && text.contains(' ') {
+                                    text = text.replace(' ', "").into();
+                                    width = measure_label(window, text.clone(), font);
+                                }
+                                // Leave at least ten scaled pixels for legibility.
+                                let small = (window.rem_size() * 0.625).min(font);
+                                let font = if width <= available {
+                                    font
+                                } else if measure_label(window, text.clone(), small) <= available {
+                                    small
+                                } else {
+                                    continue;
+                                };
+                                let y = top + (tempo_height - font * LINE_HEIGHT) * 0.5;
+                                label(window, cx, point(x + px(4.), y), text, font, color.into());
+                            }
+                        }
                         if let Some(tick) = playhead {
                             let x = range.x(area, tick);
                             region_tint(
