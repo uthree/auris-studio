@@ -22,7 +22,7 @@ use super::{
     automation::AutomationEditor,
     automation_geometry, button,
     controls::history_controls,
-    harmony::harmony_lanes,
+    harmony::{HarmonyWindow, harmony_lanes},
     pointer_input::{Pointer, pointer_input, scrolling_input},
     transport::RulerGesture,
 };
@@ -868,6 +868,12 @@ impl PianoRoll {
         #[cfg(not(target_os = "android"))]
         let inputs: Option<Div> = None;
         let state = &self.arrangement;
+        let harmony_window = HarmonyWindow {
+            from: range.start,
+            to: range.end,
+            sounding: self.audio.sounding_chord(),
+            preview: state.chord_press.and_then(|press| press.preview),
+        };
         let plots = state
             .automation
             .plots(self.editor.as_mut().expect("open editor"));
@@ -1856,13 +1862,9 @@ impl PianoRoll {
                         .children(show_harmony.then(|| {
                             harmony_lanes(
                                 editor,
-                                (range.start, range.end),
+                                harmony_window,
                                 key_width,
-                                (
-                                    state.listen_chords,
-                                    self.audio.sounding_chord(),
-                                    state.chord_press.and_then(|press| press.preview),
-                                ),
+                                state.listen_chords,
                                 !harmony.keys.is_constant(),
                                 cx,
                             )
@@ -2133,13 +2135,9 @@ impl PianoRoll {
                     || {
                         harmony_lanes(
                             editor,
-                            (range.start, range.end),
+                            harmony_window,
                             key_width,
-                            (
-                                state.listen_chords,
-                                self.audio.sounding_chord(),
-                                state.chord_press.and_then(|press| press.preview),
-                            ),
+                            state.listen_chords,
                             true,
                             cx,
                         )

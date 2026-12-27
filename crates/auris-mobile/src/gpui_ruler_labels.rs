@@ -400,61 +400,6 @@ pub(super) fn tap_tick(
     }
 }
 
-#[test]
-fn roll_pan_and_zoom_preserve_anchor_and_clamp_both_edges() {
-    let rows = RowWindow {
-        first: 56,
-        count: 12,
-    };
-    assert_eq!(
-        rows.gesture(128, 0.5, 0.75, 1.),
-        RowWindow {
-            first: 53,
-            count: 12
-        }
-    );
-    assert_eq!(
-        rows.gesture(128, 0.5, 0.5, 2.),
-        RowWindow {
-            first: 59,
-            count: 6
-        }
-    );
-    assert_eq!(
-        rows.gesture(128, 0.5, 0.5, 0.5),
-        RowWindow {
-            first: 50,
-            count: 24
-        }
-    );
-    assert_eq!(rows.gesture(128, 0., 10., 1.).first, 0);
-    assert_eq!(rows.gesture(128, 0., -10., 1.).first, 116);
-    assert_eq!(
-        RowWindow { first: 0, count: 2 }
-            .gesture(2, 0., 1., 2.)
-            .count,
-        2
-    );
-}
-
-#[test]
-fn ruler_taps_snap_on_both_sides_of_the_bar_but_preserve_intentional_offsets() {
-    let map = auris_session::prelude::SignatureMap::default();
-    let bar = map.bar_start(2);
-    let visible = (Ticks::ZERO, map.bar_start(3));
-    for offset in [-60, 0, 50] {
-        assert_eq!(tap_tick(&map, bar + Ticks(offset), visible, 768.), bar);
-    }
-    assert_eq!(
-        tap_tick(&map, bar + Ticks(180), visible, 768.),
-        bar + Ticks(180)
-    );
-    assert_eq!(
-        tap_tick(&map, bar + Ticks(30), (bar + Ticks(20), visible.1), 500.),
-        bar + Ticks(30)
-    );
-}
-
 /// Only the written start has a handle, even if the viewport or a key change
 /// splits a chord into several visible blocks.
 #[derive(Clone, Copy)]
@@ -526,4 +471,59 @@ fn chord_drags_preserve_the_grab_offset_and_never_move_a_clipped_start() {
         body.update(180., 10., snap);
         assert!(!body.tap() && body.preview.is_none());
     }
+}
+
+#[test]
+fn roll_pan_and_zoom_preserve_anchor_and_clamp_both_edges() {
+    let rows = RowWindow {
+        first: 56,
+        count: 12,
+    };
+    assert_eq!(
+        rows.gesture(128, 0.5, 0.75, 1.),
+        RowWindow {
+            first: 53,
+            count: 12
+        }
+    );
+    assert_eq!(
+        rows.gesture(128, 0.5, 0.5, 2.),
+        RowWindow {
+            first: 59,
+            count: 6
+        }
+    );
+    assert_eq!(
+        rows.gesture(128, 0.5, 0.5, 0.5),
+        RowWindow {
+            first: 50,
+            count: 24
+        }
+    );
+    assert_eq!(rows.gesture(128, 0., 10., 1.).first, 0);
+    assert_eq!(rows.gesture(128, 0., -10., 1.).first, 116);
+    assert_eq!(
+        RowWindow { first: 0, count: 2 }
+            .gesture(2, 0., 1., 2.)
+            .count,
+        2
+    );
+}
+
+#[test]
+fn ruler_taps_snap_on_both_sides_of_the_bar_but_preserve_intentional_offsets() {
+    let map = auris_session::prelude::SignatureMap::default();
+    let bar = map.bar_start(2);
+    let visible = (Ticks::ZERO, map.bar_start(3));
+    for offset in [-60, 0, 50] {
+        assert_eq!(tap_tick(&map, bar + Ticks(offset), visible, 768.), bar);
+    }
+    assert_eq!(
+        tap_tick(&map, bar + Ticks(180), visible, 768.),
+        bar + Ticks(180)
+    );
+    assert_eq!(
+        tap_tick(&map, bar + Ticks(30), (bar + Ticks(20), visible.1), 500.),
+        bar + Ticks(30)
+    );
 }

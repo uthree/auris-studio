@@ -263,11 +263,25 @@ fn add_button(
     button(id, label).on_click(cx.listener(move |view, _, _, cx| view.add_harmony(kind, cx)))
 }
 
+/// Visible time span and transient chord markers shared by both lane layouts.
+#[derive(Clone, Copy)]
+pub(super) struct HarmonyWindow {
+    pub(super) from: Ticks,
+    pub(super) to: Ticks,
+    pub(super) sounding: Option<Ticks>,
+    pub(super) preview: Option<Ticks>,
+}
+
 pub(super) fn harmony_lanes(
     editor: &Editor,
-    (from, to): (Ticks, Ticks),
+    HarmonyWindow {
+        from,
+        to,
+        sounding,
+        preview,
+    }: HarmonyWindow,
     key_width: Pixels,
-    (listen, sounding, preview): (bool, Option<Ticks>, Option<Ticks>),
+    listen: bool,
     show_keys: bool,
     cx: &Context<PianoRoll>,
 ) -> Div {
