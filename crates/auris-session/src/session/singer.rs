@@ -3415,6 +3415,13 @@ pub fn take_fingerprint(
     for energy in &frames.energy {
         eat(&energy.to_le_bytes());
     }
+    if !frames.tension.is_empty() {
+        eat(b"tension");
+        eat(&(frames.tension.len() as u64).to_le_bytes());
+        for tension in &frames.tension {
+            eat(&tension.to_le_bytes());
+        }
+    }
     // Musical controls can be identical across different note boundaries. A score-based
     // backend still articulates those notes separately, so the score is an input of its own.
     eat(&(score.notes.len() as u64).to_le_bytes());
@@ -5628,6 +5635,7 @@ mod tests {
             phonemes: vec![0, 1, 1],
             f0_hz: vec![0.0; 3],
             energy: vec![0.0; 3],
+            tension: Vec::new(),
         };
         assert!(matches!(
             validate_singer_frame_limits_with(&frames, 2, 4, 16),

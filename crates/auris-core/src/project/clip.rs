@@ -275,6 +275,12 @@ pub struct MidiClip {
     /// the timeline could not do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bend: Vec<CurvePoint>,
+    /// The vocal tension written across the clip, in time order (-3 to +3, 0 is neutral).
+    ///
+    /// Lives beside the bend so moving, copying, looping and splitting a sung clip carry its
+    /// tension contour along. Non-singing tracks ignore it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tension: Vec<CurvePoint>,
     /// The controllers written across the clip, by MIDI controller number, each in time order.
     ///
     /// Beside the bend and for the same reasons: a controller is a message an instrument answers
@@ -368,6 +374,7 @@ impl MidiClip {
             muted: false,
             recipe: None,
             bend: Vec::new(),
+            tension: Vec::new(),
             controllers: BTreeMap::new(),
             // A new clip's length is a default, not a decision, so notes written past it still
             // grow it. Dragging its edge is what makes it a decision.
@@ -610,6 +617,7 @@ impl MidiClip {
     pub fn curve(&self, which: ClipCurve) -> &[CurvePoint] {
         match which {
             ClipCurve::Bend => &self.bend,
+            ClipCurve::Tension => &self.tension,
             ClipCurve::Controller(number) => self
                 .controllers
                 .get(&number)
@@ -626,18 +634,20 @@ impl MidiClip {
     pub fn curve_mut(&mut self, which: ClipCurve) -> &mut Vec<CurvePoint> {
         match which {
             ClipCurve::Bend => &mut self.bend,
+            ClipCurve::Tension => &mut self.tension,
             ClipCurve::Controller(number) => self.controllers.entry(number).or_default(),
         }
     }
 
-    /// Every curve the clip actually carries, bend first and the controllers in number order.
+    /// Every curve the clip actually carries: bend, tension, and controllers in number order.
     ///
     /// What a scheduler, a MIDI writer and a stack of lanes all iterate. A clip that has never
-    /// been bent lists no bend: the curves a clip *could* hold are a hundred and twenty-nine, and
+    /// been bent lists no bend: the curves a clip *could* hold are a hundred and thirty, and
     /// walking those to find the two that exist would put the emptiness in every loop.
     pub fn curves(&self) -> impl Iterator<Item = ClipCurve> + '_ {
         let bend = (!self.bend.is_empty()).then_some(ClipCurve::Bend);
-        bend.into_iter().chain(
+        let tension = (!self.tension.is_empty()).then_some(ClipCurve::Tension);
+        bend.into_iter().chain(tension).chain(
             self.controllers
                 .iter()
                 .filter(|(_, points)| !points.is_empty())
@@ -1357,6 +1367,7 @@ impl Project {
                 recipe.trim_drum_accents(offset);
             }
             right.bend = split_curve_right(&clip.bend, offset, ClipCurve::Bend);
+            right.tension = split_curve_right(&clip.tension, offset, ClipCurve::Tension);
             for (number, points) in &mut right.controllers {
                 *points = split_curve_right(points, offset, ClipCurve::Controller(*number));
             }
@@ -1406,6 +1417,7 @@ impl Project {
                 }
             }
             left.bend = split_curve_left(&clip.bend, offset, ClipCurve::Bend);
+            left.tension = split_curve_left(&clip.tension, offset, ClipCurve::Tension);
             for (number, points) in &mut left.controllers {
                 *points = split_curve_left(points, offset, ClipCurve::Controller(*number));
             }
@@ -1510,6 +1522,7 @@ impl Project {
         let mut joined = MidiClip {
             notes: Vec::new(),
             bend: Vec::new(),
+            tension: Vec::new(),
             controllers: BTreeMap::new(),
             glissandi: Vec::new(),
             comments: Vec::new(),
@@ -1773,6 +1786,10 @@ impl Project {
             for clip in clips {
                 if clip.bend.windows(2).any(|pair| pair[0].at > pair[1].at) {
                     clip.bend.sort_by_key(|point| point.at);
+                    repaired = true;
+                }
+                if clip.tension.windows(2).any(|pair| pair[0].at > pair[1].at) {
+                    clip.tension.sort_by_key(|point| point.at);
                     repaired = true;
                 }
                 for points in clip.controllers.values_mut() {

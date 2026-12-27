@@ -3791,7 +3791,7 @@ mod run_tests {
 
     #[test]
     fn curve_strips_follow_the_layout_across_projects_layers_and_restart() {
-        use auris_session::prelude::ClipCurve::{Bend, Controller as C};
+        use auris_session::prelude::ClipCurve::{Bend, Controller as C, Tension};
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("roll.json");
         std::fs::write(
@@ -3803,6 +3803,7 @@ mod run_tests {
         assert!(!grid.shows_event_list());
         grid.preferences.event_list = true;
         grid.preferences.curves.set(Bend, true);
+        grid.preferences.curves.set(Tension, true);
         assert!(grid.source_curves_visible());
         grid.switch_layer(ScoreLayer::Performed);
         assert!(!grid.source_curves_visible());
@@ -3816,7 +3817,7 @@ mod run_tests {
         assert!(restored.shows_event_list());
         assert_eq!(
             restored.preferences.curves.ordered().collect::<Vec<_>>(),
-            [Bend, C(1), C(11)]
+            [Bend, Tension, C(1), C(11)]
         );
         restored.preferences.curves.set(C(1), false);
         restored.save_preferences(&path).unwrap();
@@ -3826,7 +3827,7 @@ mod run_tests {
                 .curves
                 .ordered()
                 .collect::<Vec<_>>(),
-            [Bend, C(11)]
+            [Bend, Tension, C(11)]
         );
     }
 
@@ -3869,7 +3870,8 @@ mod run_tests {
         assert_eq!(GridState::load(&path).preferences, expected);
         let data = std::fs::read(&path).unwrap();
         let json: serde_json::Value = serde_json::from_slice(&data).unwrap();
-        assert_eq!(json.as_object().unwrap().len(), 8);
+        assert_eq!(json.as_object().unwrap().len(), 9);
+        assert_eq!(json["tension_lane"], false);
         let desktop: auris_session::Settings = serde_json::from_slice(&data).unwrap();
         assert_eq!(desktop.piano_roll_grid, expected.piano_roll_grid);
         assert!(desktop.relative_note_snap && !desktop.snap_note_lengths);
