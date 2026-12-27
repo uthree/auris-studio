@@ -7,6 +7,9 @@ mod android_cpu;
 
 #[cfg(any(target_os = "android", test))]
 mod editor;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/effect_view/effect_picture.rs"]
+mod effect_picture;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[path = "../../auris-gpui/src/ui/agent_arguments.rs"]

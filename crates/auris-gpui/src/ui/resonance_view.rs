@@ -5,9 +5,8 @@
 //! as a moving thing: the strings one hangs beside a track, the box or the plate it puts the
 //! track through, the springs, the tape, the valve or the rotors.
 //!
-//! What an effect published last is not always what it is doing. Nothing runs a bypassed effect
-//! or one on a muted track, so its last frame stays where it was, as loud as it was;
-//! [`ResonanceView::follow`] is what lets go of it, and [`Activity`] what the card says instead.
+//! A bypassed effect or a muted track can leave a loud last frame behind.
+//! [`EffectMonitor`] drops stale frames and [`Activity`] supplies the card status.
 //!
 //! The moving things are the same pictures as a physical instrument's. Sympathetic
 //! strings are a [`StringLane`] each, labelled with the note they are tuned to and lit by how
@@ -237,11 +236,7 @@ impl AurisApp {
                     ),
                 )
         };
-        let output = if picture.rings() {
-            Key::ResonanceOutput
-        } else {
-            Key::EffectOutput
-        };
+        let output = picture.output();
         div()
             .flex()
             .gap(spacing.lg)
@@ -442,11 +437,7 @@ impl AurisApp {
     ) -> AnyElement {
         let spacing = theme.atelier.spacing;
         let (id, title, hint) = picture.card();
-        let note = match activity {
-            Activity::Bypassed => Key::EffectBypassedHint,
-            _ if picture.rings() => Key::ResonanceWaiting,
-            _ => Key::EffectWaiting,
-        };
+        let note = activity.note(picture);
         // One line whatever it says, and there while it has nothing to say: in a narrow window
         // the parameters are under the card, and must not move whenever the music stops.
         let note = div()

@@ -2,7 +2,7 @@
 use super::numbers::change;
 use auris_session::{ResonanceFrame, prelude::stereo_matrix};
 type Place = (f32, f32);
-pub(crate) const AUDIBLE: f32 = 1.0e-4;
+use super::effect_picture::AUDIBLE;
 pub(crate) fn at_rest(frame: &mut ResonanceFrame, get: impl Fn(&str) -> f32) {
     let [gain, pan, width, invert] = ["gain_db", "pan", "width", "invert"].map(get);
     let [left, right] = side_gains(pan);

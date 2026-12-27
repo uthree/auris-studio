@@ -235,6 +235,7 @@ mod ring_ui;
 mod shaper_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
 mod stereo_field;
+use crate::effect_picture;
 #[path = "gpui_stereo.rs"]
 mod stereo_ui;
 #[path = "gpui_transfer.rs"]

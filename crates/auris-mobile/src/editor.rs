@@ -3387,27 +3387,9 @@ impl Editor {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
             let id = effect.effect_id.as_str();
-            (matches!(
-                id,
-                "auris.fx.filter"
-                    | "auris.fx.ring_mod"
-                    | "auris.fx.gain"
-                    | "auris.fx.delay"
-                    | "auris.fx.reverb"
-                    | "auris.fx.chorus"
-                    | "auris.fx.pitch_shift"
-                    | "auris.fx.granular"
-                    | "auris.fx.tape"
-                    | "auris.fx.tube"
-                    | "auris.fx.rotary"
-                    | "auris.fx.body"
-                    | "auris.fx.plate"
-                    | "auris.fx.spring"
-                    | "auris.fx.sympathetic"
-                    | "auris.fx.cabinet"
-            ) || dynamics_kind(id).is_some()
-                || shaper_kind(id).is_some())
-            .then_some((slot, effect.enabled))
+            crate::effect_picture::EffectPicture::of(id)
+                .is_some()
+                .then_some((slot, effect.enabled))
         });
         self.effect_monitor.poll(&mut self.session, effect, false);
     }
@@ -8639,6 +8621,17 @@ mod tests {
         );
         reopened.set_sidechain(Some(bus), slot, None).unwrap();
         assert_eq!(reopened.session.effect_sidechain(Some(bus), slot), None);
+    }
+
+    #[test]
+    fn shaper_previews_cover_every_monitored_shaper() {
+        for (id, picture) in crate::effect_picture::EffectPicture::ALL {
+            assert_eq!(
+                shaper_kind(id).is_some(),
+                picture.kind() == auris_session::ResonanceKind::Shaper,
+                "{id}"
+            );
+        }
     }
 
     #[test]
