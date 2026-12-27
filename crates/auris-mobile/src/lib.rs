@@ -37,6 +37,8 @@ mod agent_tool_history;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod auto_sing;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod leap_bank;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod preview_gate;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod queued_selection;
