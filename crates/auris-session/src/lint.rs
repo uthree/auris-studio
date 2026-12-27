@@ -395,7 +395,7 @@ impl Diagnostic {
         let limit = self.limit.unwrap_or_default();
         match self.rule {
             Rule::CrowdedOnset => format!(
-                "{value:.0} notes start at the same moment (more than {limit:.0}); the attack smears and the voicing is unplayable"
+                "{value:.0} distinct pitches start at the same moment (more than {limit:.0}); the voicing is crowded"
             ),
             Rule::DenseNotes => format!(
                 "{value:.1} attacks per beat in this bar (limit {limit:.0}); notes this close cannot be heard separately"

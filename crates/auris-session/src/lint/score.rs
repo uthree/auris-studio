@@ -31,20 +31,21 @@ pub fn long_lyric_portrait() -> f64 {
     auris_video::lyric_fit_ems(auris_video::VideoSize::new(1080, 1920))
 }
 
-/// Notes one track may strike on one tick before the voicing is unplayable mush.
-pub const CROWDED_TRACK: usize = 8;
-/// Pitched notes the whole arrangement may strike on one tick.
-pub const CROWDED_MIX: usize = 12;
-/// Distinct attacks per quarter note, averaged over a bar: continuous 32nds is eight.
-pub const DENSE_ATTACKS_PER_BEAT: f32 = 8.0;
+/// Distinct pitches one track may strike on one tick before the voicing is unplayable mush.
+pub const CROWDED_TRACK: usize = 10;
+/// Distinct pitched notes the whole arrangement may strike on one tick. Doubled or layered
+/// tracks playing the same pitch do not inflate this count.
+pub const CROWDED_MIX: usize = 14;
+/// Distinct attacks per quarter note, averaged over a bar: continuous 32nd triplets is twelve.
+pub const DENSE_ATTACKS_PER_BEAT: f32 = 12.0;
 /// Notes per quarter note, chords counted note by note, averaged over a bar.
-pub const DENSE_NOTES_PER_BEAT: f32 = 24.0;
+pub const DENSE_NOTES_PER_BEAT: f32 = 32.0;
 /// How long two notes a semitone apart must ring together to count: one beat.
 pub const HARSH_OVERLAP: Ticks = Ticks(TICKS_PER_QUARTER);
-/// The top of the register where seconds turn to mud (B2).
-pub const MUDDY_CEILING: u8 = 47;
-/// How long two low notes a second apart must ring together to count: an eighth.
-pub const MUDDY_OVERLAP: Ticks = Ticks(TICKS_PER_QUARTER / 2);
+/// The top of the register where seconds turn to mud (G2).
+pub const MUDDY_CEILING: u8 = 43;
+/// How long two low notes a second apart must ring together to count: one beat.
+pub const MUDDY_OVERLAP: Ticks = Ticks(TICKS_PER_QUARTER);
 /// Shortest note the key and chord rules consider; anything quicker is a passing tone.
 pub const SUSTAINED: Ticks = Ticks(TICKS_PER_QUARTER / 2);
 /// How long an avoid note must ring against its chord to count: one beat.
@@ -66,10 +67,12 @@ pub const STRUMMED_CHORDS: usize = 8;
 /// Notes struck on one tick that make a strummed chord rather than a double stop.
 const STRUM_STRINGS: usize = 3;
 
-/// General MIDI drum notes a drummer plays with a hand: every kit piece but the pedals.
-const HAND_DRUMS: std::ops::RangeInclusive<u8> = 37..=81;
-/// The kick and pedal hi-hat notes, played with the feet.
-const FOOT_DRUMS: [u8; 3] = [35, 36, 44];
+/// General MIDI acoustic drum kit pieces played with sticks (snares, toms, hi-hats and
+/// cymbals). Auxiliary percussion and layered hits such as hand claps (39), tambourines (54)
+/// and cowbells (56) are excluded so layered percussion is not flagged as a third hand.
+const KIT_HAND_DRUMS: [u8; 18] = [
+    37, 38, 40, 41, 42, 43, 45, 46, 47, 48, 49, 50, 51, 52, 53, 55, 57, 59,
+];
 /// The closed hi-hat note, which one hat cannot sound with the open one.
 const CLOSED_HAT: u8 = 42;
 /// The open hi-hat note.
@@ -87,7 +90,7 @@ pub const CHORD_TONES: usize = 3;
 pub const CHORD_SHARE: f32 = 0.12;
 
 /// Ticks within which two attacks count as the same moment.
-const SAME_MOMENT: i64 = 15;
+pub(super) const SAME_MOMENT: i64 = 15;
 /// No document is linted past this many sounding notes; a looped clip can repeat thousands.
 const MAX_EVENTS: usize = 200_000;
 /// The most problems one rule reports, so one mistake repeated by a loop is not a wall of text.
@@ -130,7 +133,7 @@ pub fn lint_score_with_ranges(
     diagnostics.extend(limit(crowded_onsets(&events)));
     diagnostics.extend(limit(dense_bars(project, &events)));
     if semitones {
-        diagnostics.extend(intervals(&events));
+        diagnostics.extend(intervals(project, &events));
         diagnostics.extend(harmony(project, &events));
         diagnostics.extend(limit(missing_chords(project, &events)));
     }
@@ -230,19 +233,28 @@ fn crowded_onsets(events: &[Event]) -> Vec<Diagnostic> {
         }
         let mut reported = false;
         for (track, members) in by_track {
-            if members.len() > CROWDED_TRACK {
-                diagnostics.push(crowd(&members, Some(TrackId(track)), CROWDED_TRACK));
+            let distinct = sorted_pitches(members.iter().map(|event| event.pitch));
+            if distinct.len() > CROWDED_TRACK {
+                diagnostics.push(crowd(
+                    &members,
+                    distinct,
+                    Some(TrackId(track)),
+                    CROWDED_TRACK,
+                ));
                 reported = true;
             }
         }
-        if !reported && group.len() > CROWDED_MIX {
-            diagnostics.push(crowd(&group, None, CROWDED_MIX));
+        if !reported {
+            let distinct = sorted_pitches(group.iter().map(|event| event.pitch));
+            if distinct.len() > CROWDED_MIX {
+                diagnostics.push(crowd(&group, distinct, None, CROWDED_MIX));
+            }
         }
     }
     diagnostics
 }
 
-fn crowd(members: &[&Event], track: Option<TrackId>, limit: usize) -> Diagnostic {
+fn crowd(members: &[&Event], pitches: Vec<u8>, track: Option<TrackId>, limit: usize) -> Diagnostic {
     let start = members[0].start;
     let shortest = members
         .iter()
@@ -259,8 +271,8 @@ fn crowd(members: &[&Event], track: Option<TrackId>, limit: usize) -> Diagnostic
     diagnostic.notes = members.iter().map(|event| event.note).collect();
     diagnostic.notes.sort();
     diagnostic.notes.dedup();
-    diagnostic.pitches = sorted_pitches(members.iter().map(|event| event.pitch));
-    diagnostic.value = Some(members.len() as f32);
+    diagnostic.value = Some(pitches.len() as f32);
+    diagnostic.pitches = pitches;
     diagnostic.limit = Some(limit as f32);
     diagnostic
 }
@@ -274,9 +286,10 @@ fn sorted_pitches(pitches: impl Iterator<Item = u8>) -> Vec<u8> {
 
 fn dense_bars(project: &Project, events: &[Event]) -> Vec<Diagnostic> {
     let signatures = &project.signatures;
-    // (track, bar) → attacks and notes in it.
+    // (track, bar) → attacks and notes in it. Drum tracks are skipped because snare rolls,
+    // trap hi-hat rolls and EDM buildups legitimately exceed melodic note density limits.
     let mut bars: BTreeMap<(u64, u32), (HashSet<i64>, usize)> = BTreeMap::new();
-    for event in events {
+    for event in events.iter().filter(|event| !event.drum) {
         let bar = signatures.bar_of(event.start);
         let entry = bars.entry((event.track.0, bar)).or_default();
         entry.0.insert(event.start.raw() / SAME_MOMENT);
@@ -555,6 +568,17 @@ fn harmony(project: &Project, events: &[Event]) -> Vec<Diagnostic> {
         let next = points.partition_point(|point| point.tick <= event.start);
         let chord_end = points.get(next).map_or(event.end, |point| point.tick);
         let against = event.end.min(chord_end) - event.start;
+        // A syncopated anticipation (up to one beat early) that ties into the next chord and
+        // belongs to that chord or its key is an idiom, not a wrong note.
+        if event.end > chord_end && against <= Ticks(TICKS_PER_QUARTER) {
+            let next_chord = harmony.chord_at(chord_end);
+            let next_key = harmony.key_at(chord_end);
+            if next_chord.is_some_and(|c| c.contains(class))
+                || next_key.scale.contains(next_key.tonic, class)
+            {
+                continue;
+            }
+        }
         let (rule, severity, target) = if !key.scale.contains(key.tonic, class) {
             let target = chord.nearest_tone(event.pitch as i32);
             (Rule::OutOfKey, out_of_key_severity, target)
@@ -692,9 +716,11 @@ fn clip_rules(project: &Project, ranges: &BTreeMap<TrackId, (u8, u8)>) -> Vec<Di
     all
 }
 
-/// Drum attacks no drummer can play: more hand-played pieces at one moment than two hands, or
-/// an open and a closed hi-hat together. Read per drum track on the timeline, loops included.
+/// Drum attacks no drummer can play: more hand-played kit pieces at one moment than two hands
+/// (in acoustic drum styles), or an open and a closed hi-hat together. Read per drum track on
+/// the timeline, loops included.
 fn impossible_drum_hits(project: &Project) -> Vec<Diagnostic> {
+    let check_hands = crate::session::style_checks::style_checks(project.style).acoustic_drums;
     let mut found = Vec::new();
     for track in project.tracks.iter().filter(|t| !t.mixer.mute) {
         let TrackKind::Drum(instrument) = &track.kind else {
@@ -716,10 +742,11 @@ fn impossible_drum_hits(project: &Project) -> Vec<Diagnostic> {
                 pitches
                     .iter()
                     .copied()
-                    .filter(|p| HAND_DRUMS.contains(p) && !FOOT_DRUMS.contains(p)),
+                    .filter(|p| KIT_HAND_DRUMS.contains(p)),
             );
+            let too_many_hands = check_hands && hands.len() > DRUM_HANDS;
             let hats = pitches.contains(&CLOSED_HAT) && pitches.contains(&OPEN_HAT);
-            if hands.len() <= DRUM_HANDS && !hats {
+            if !too_many_hands && !hats {
                 continue;
             }
             let mut diagnostic = Diagnostic::new(
@@ -730,7 +757,7 @@ fn impossible_drum_hits(project: &Project) -> Vec<Diagnostic> {
             );
             diagnostic.track = Some(track.id);
             // Zero names the hi-hat conflict; otherwise the count of hands asked for.
-            diagnostic.value = Some(if hands.len() > DRUM_HANDS {
+            diagnostic.value = Some(if too_many_hands {
                 hands.len() as f32
             } else {
                 0.0
@@ -812,9 +839,20 @@ fn tight_strums(project: &Project) -> Vec<Diagnostic> {
             for (index, note) in clip.playable_notes_with_indices() {
                 by_onset.entry(note.start).or_default().push((index, note));
             }
+            // Require at least three distinct pitch classes as well as three notes so tight
+            // three-string power chords (root + fifth + octave) are not flagged as missing strum.
             let chords: Vec<_> = by_onset
                 .values()
-                .filter(|notes| notes.len() >= STRUM_STRINGS)
+                .filter(|notes| {
+                    if notes.len() < STRUM_STRINGS {
+                        return false;
+                    }
+                    let mut classes = [false; 12];
+                    for (_, note) in *notes {
+                        classes[(note.pitch % 12) as usize] = true;
+                    }
+                    classes.iter().filter(|&&c| c).count() >= STRUM_STRINGS
+                })
                 .collect();
             if chords.len() < STRUMMED_CHORDS {
                 continue;
@@ -878,9 +916,21 @@ const TOP_FRET: u8 = 22;
 /// Frets one hand spans between its lowest and highest fretted finger, open strings aside.
 pub const FRET_STRETCH: u8 = 4;
 
+/// Fret above which frets are narrow enough that one hand comfortably spans an extra fret.
+const HIGH_POSITION_FRET: u8 = 7;
+
+/// Allowed fret stretch for a fingering whose lowest fretted note is `low`.
+fn max_fret_stretch(low: u8) -> u8 {
+    if low >= HIGH_POSITION_FRET {
+        FRET_STRETCH + 1
+    } else {
+        FRET_STRETCH
+    }
+}
+
 /// Whether `pitches` (two or more, at one onset) can be fretted: each on its own string, every
-/// fretted note within [`FRET_STRETCH`] frets of the others. A note below the low string or
-/// above the top fret is left to the range rule and passes here.
+/// fretted note within [`FRET_STRETCH`] frets of the others (plus one fret in high positions).
+/// A note below the low string or above the top fret is left to the range rule and passes here.
 fn frettable(pitches: &[u8]) -> bool {
     if pitches.len() > GUITAR_STRINGS.len() {
         return false;
@@ -905,7 +955,7 @@ fn frettable(pitches: &[u8]) -> bool {
             } else {
                 (low.min(fret), high.max(fret))
             };
-            if lo != u8::MAX && hi - lo > FRET_STRETCH {
+            if lo != u8::MAX && hi - lo > max_fret_stretch(lo) {
                 continue;
             }
             used[string] = true;
@@ -945,7 +995,7 @@ fn hand_positions(pitches: &[u8]) -> Vec<u8> {
             } else {
                 (low.min(fret), high.max(fret))
             };
-            if lo != u8::MAX && hi - lo > FRET_STRETCH {
+            if lo != u8::MAX && hi - lo > max_fret_stretch(lo) {
                 continue;
             }
             used[string] = true;
@@ -1404,7 +1454,7 @@ fn long_lyric_lines(project: &Project) -> Vec<Diagnostic> {
         };
         let width = auris_video::lyric_line_ems(text);
         let (severity, limit) = if width > landscape {
-            (Severity::Warning, landscape)
+            (Severity::Info, landscape)
         } else if width > portrait {
             (Severity::Info, portrait)
         } else {
@@ -1495,9 +1545,9 @@ mod tests {
     }
 
     #[test]
-    fn nine_notes_struck_together_by_one_track_are_crowded() {
-        let notes = (0..9)
-            .map(|i| Note::new(48 + i * 4, Ticks(i as i64), Ticks(960)))
+    fn eleven_distinct_pitches_on_one_track_are_crowded_but_doubled_tracks_are_not() {
+        let notes = (0..11)
+            .map(|i| Note::new(40 + i * 3, Ticks(i as i64), Ticks(960)))
             .collect();
         let (project, _) = project_with(notes);
         let found = lint_score(&project);
@@ -1506,9 +1556,34 @@ mod tests {
             .filter(|d| d.rule == Rule::CrowdedOnset)
             .collect();
         assert_eq!(crowded.len(), 1);
-        assert_eq!(crowded[0].value, Some(9.0));
-        assert_eq!(crowded[0].notes.len(), 9);
+        assert_eq!(crowded[0].value, Some(11.0));
+        assert_eq!(crowded[0].notes.len(), 11);
         assert!(crowded[0].fix.is_none());
+
+        // Four tracks doubling the same 4-note chord (16 note events, 4 distinct pitches)
+        // is ordinary stereo doubling / layering, not a crowded onset.
+        let mut doubled = Project::new("Doubled", 48_000.0);
+        for (name, pan) in [
+            ("Gtr L", -0.8),
+            ("Gtr R", 0.8),
+            ("Pad L", -0.5),
+            ("Pad R", 0.5),
+        ] {
+            let track = doubled.add_instrument_track(name, "auris.synth.pulse");
+            doubled.track_mut(track).unwrap().mixer.pan = pan;
+            let clip = doubled
+                .add_midi_clip(track, "Clip", Ticks::ZERO, Ticks(3840))
+                .unwrap();
+            doubled.midi_clip_mut(clip).unwrap().notes = [48, 55, 60, 64]
+                .into_iter()
+                .map(|p| Note::new(p, Ticks::ZERO, Ticks(1920)))
+                .collect();
+        }
+        assert!(
+            !lint_score(&doubled)
+                .iter()
+                .any(|d| d.rule == Rule::CrowdedOnset)
+        );
     }
 
     #[test]
@@ -1674,7 +1749,7 @@ mod tests {
         );
     }
 
-    /// A clip on a track named `name` striking `chords` three-string power chords a bar apart.
+    /// A clip on a track named `name` striking `chords` three-string triads a bar apart.
     fn strummed(name: &str, chords: i64, transforms: Vec<NoteTransform>) -> Project {
         let mut project = Project::new("Lint", 48_000.0);
         let track = project.add_instrument_track(name, "auris.synth.pulse");
@@ -1684,7 +1759,7 @@ mod tests {
         let clip = project.midi_clip_mut(clip).unwrap();
         clip.notes = (0..chords)
             .flat_map(|bar| {
-                [40, 47, 52].map(|pitch| Note::new(pitch, Ticks(3840 * bar), Ticks(1920)))
+                [40, 47, 56].map(|pitch| Note::new(pitch, Ticks(3840 * bar), Ticks(1920)))
             })
             .collect();
         clip.set_transforms(transforms);
@@ -2094,10 +2169,65 @@ mod tests {
         assert_eq!((found[0].start, found[0].end), (Ticks(3840), Ticks(7680)));
         assert_eq!(found[0].value, Some(18.0));
         assert_eq!(found[0].limit, Some(14.0));
-        assert_eq!(found[1].severity, Severity::Warning);
+        assert_eq!(found[1].severity, Severity::Info);
         assert_eq!(found[1].value, Some(28.0));
         assert_eq!(found[1].limit, Some(25.0));
         assert_eq!(found[1].end, Ticks(11_520));
         assert!(found[1].describe().contains("28"));
+    }
+
+    #[test]
+    fn maj7_semitone_and_chord_anticipation_are_not_false_positives() {
+        // CMaj7 contains B and C: holding B4 and C5 together is not a harsh wrong note.
+        let (mut project, _) = project_with(vec![
+            Note::new(71, Ticks(0), Ticks(1920)),
+            Note::new(72, Ticks(0), Ticks(1920)),
+        ]);
+        in_c_with_chord(&mut project, "Imaj7");
+        assert!(!rules(&project).contains(&Rule::HarshInterval));
+
+        // Anticipating a bVI (Ab) chord by an eighth note before bar 2 is not OutOfKey.
+        let (mut project, _) = project_with(vec![Note::new(68, Ticks(3840 - 480), Ticks(1440))]);
+        in_c_with_chord(&mut project, "I");
+        project
+            .harmony
+            .chords
+            .set_point(Ticks(3840), Some(Numeral::parse("bVI").unwrap()));
+        assert!(!rules(&project).contains(&Rule::OutOfKey));
+    }
+
+    #[test]
+    fn drum_rolls_layered_claps_and_power_chords_are_allowed() {
+        // Electronic drum track layering kick + snare + clap + hat + 64th snare roll.
+        let mut project = Project::new("EDM", 48_000.0);
+        project.style.genre = Some(auris_core::style::Genre::DanceElectronic);
+        let kit = project.add_drum_track("Kit", "auris.sampler");
+        let clip = project
+            .add_midi_clip(kit, "Roll", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        let mut notes = vec![
+            Note::new(36, Ticks(0), Ticks(120)),
+            Note::new(38, Ticks(0), Ticks(120)),
+            Note::new(39, Ticks(0), Ticks(120)),
+            Note::new(42, Ticks(0), Ticks(120)),
+            Note::new(49, Ticks(0), Ticks(120)),
+        ];
+        notes.extend((0..64).map(|i| Note::new(38, Ticks(i * 60), Ticks(50))));
+        project.midi_clip_mut(clip).unwrap().notes = notes;
+        assert!(found(&project, Rule::DenseNotes).is_empty());
+        assert!(found(&project, Rule::ImpossibleDrumHit).is_empty());
+
+        // Three-string power chords (E2 + B2 + E3, two pitch classes) do not require strum.
+        let mut rock = Project::new("Rock", 48_000.0);
+        let gtr = rock.add_instrument_track("Rhythm guitar", "auris.synth.pulse");
+        let clip = rock
+            .add_midi_clip(gtr, "Power", Ticks::ZERO, Ticks(3840 * 8))
+            .unwrap();
+        rock.midi_clip_mut(clip).unwrap().notes = (0..8)
+            .flat_map(|bar| {
+                [40, 47, 52].map(|pitch| Note::new(pitch, Ticks(3840 * bar), Ticks(1920)))
+            })
+            .collect();
+        assert!(found(&rock, Rule::TightStrum).is_empty());
     }
 }
