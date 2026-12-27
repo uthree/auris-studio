@@ -111,6 +111,16 @@ impl AurisApp {
                 .tooltip(crate::ui::tooltip::text_tip(speaker))
                 .into_any_element(),
             );
+            if let Some(hint) = labels::tension_hint(&self.session, track, &info.capabilities) {
+                rows.push(
+                    div()
+                        .w_full()
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(self.t(hint))
+                        .into_any_element(),
+                );
+            }
             if let Some(hint) = labels::phoneme_hint(&info.capabilities) {
                 rows.push(
                     div()

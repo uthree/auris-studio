@@ -641,6 +641,14 @@ impl SingerPanel {
             });
         let is_voicevox = info.backend == BackendKind::Voicevox;
         content
+            .children(
+                singer_labels::tension_hint(session, track, &info.capabilities).map(|hint| {
+                    div()
+                        .text_sm()
+                        .text_color(gpui::rgb(palette().muted))
+                        .child(hint.get(lang))
+                }),
+            )
             .children(singer_labels::phoneme_hint(&info.capabilities).map(|hint| {
                 div()
                     .text_sm()
