@@ -1839,7 +1839,7 @@ mod tests {
         let core = default_system_prompt();
         assert!(!core.contains(MUSICAL_DESIGN_INSTRUCTIONS));
         assert!(
-            core.len() < 4500,
+            core.len() < 5000,
             "The common core grew to {} bytes",
             core.len()
         );
@@ -1847,6 +1847,7 @@ mod tests {
             "read_notes",
             "expected_revision",
             "0..1",
+            "generate_phrases",
             "guitar_amp",
             "set_performance",
             "normalize_mix",

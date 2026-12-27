@@ -109,6 +109,7 @@ impl PianoRoll {
     pub(super) fn render_timbre_plot(
         &self,
         map: &auris_session::TimbreMap,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let state = &self.timbre_finder;
@@ -127,8 +128,8 @@ impl PianoRoll {
         .collect();
 
         self.render_sound_plot(
-            &map.positions(),
-            map.clusters(),
+            (&map.positions(), map.clusters()),
+            window,
             selected,
             highlighted,
             Key::TimbreMapGeometry,
@@ -146,8 +147,8 @@ impl PianoRoll {
 
     pub(super) fn render_sound_plot(
         &self,
-        positions: &[[f64; 3]],
-        clusters: &[usize],
+        (positions, clusters): (&[[f64; 3]], &[usize]),
+        window: &Window,
         selected: Option<usize>,
         highlighted: BTreeSet<usize>,
         geometry: Key,
@@ -156,6 +157,7 @@ impl PianoRoll {
         self.timbre_finder
             .plot
             .render(
+                window,
                 SoundPlot {
                     positions,
                     clusters,
@@ -181,8 +183,27 @@ impl PianoRoll {
     }
 }
 
+// Leave a scrollable gutter beside the orbit gesture on short screens.
+fn plot_frame(window: &Window, surface: impl IntoElement) -> Div {
+    let safe = window.insets().safe_area;
+    let usable = window.viewport_size().height - safe.top.max(px(24.)) - safe.bottom - px(24.);
+    let height = (usable * 0.46).clamp(px(92.), px(260.));
+    let gutter = (window.viewport_size().width * 0.065).clamp(px(16.), px(36.));
+    div()
+        .w_full()
+        .h(height)
+        .flex_none()
+        .px(gutter)
+        .child(surface)
+}
+
 impl PlotState {
-    pub(in crate::gpui_roll) fn render(&self, data: SoundPlot<'_>, cx: &Context<PianoRoll>) -> Div {
+    pub(in crate::gpui_roll) fn render(
+        &self,
+        window: &Window,
+        data: SoundPlot<'_>,
+        cx: &Context<PianoRoll>,
+    ) -> Div {
         let SoundPlot {
             positions,
             clusters,
@@ -214,7 +235,7 @@ impl PlotState {
             .w_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .h(px(300.))
+            .h_full()
             .bg(rgb(palette().background))
             .child(
                 canvas(
@@ -291,7 +312,7 @@ impl PlotState {
                     })),
                 ),
             )
-            .child(surface)
+            .child(plot_frame(window, surface))
     }
 
     fn orbit_input(

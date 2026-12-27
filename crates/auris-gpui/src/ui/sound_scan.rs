@@ -2,26 +2,6 @@
 use auris_i18n::{Key, Language};
 use auris_session::TimbreMapControl;
 
-/// Shared order and captions for switching between sound finders.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MapTab {
-    Sounds,
-    Voices,
-    Drums,
-}
-
-impl MapTab {
-    pub(crate) const ALL: [Self; 3] = [Self::Sounds, Self::Voices, Self::Drums];
-
-    pub(crate) fn label(self) -> Key {
-        match self {
-            Self::Sounds => Key::SoundMapTabSounds,
-            Self::Voices => Key::SoundMapTabVoices,
-            Self::Drums => Key::SoundMapTabDrums,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) enum Scan {
     Drums,

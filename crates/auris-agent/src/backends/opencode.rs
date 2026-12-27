@@ -105,9 +105,60 @@ fn opencode_preamble(prefs: &auris_session::AgentPreferences) -> String {
     )
 }
 
+fn read_host_mcp_servers(path: Option<&Path>) -> serde_json::Map<String, Value> {
+    let Some(path) = path else {
+        return serde_json::Map::new();
+    };
+    let Ok(bytes) = std::fs::read(path) else {
+        return serde_json::Map::new();
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let Ok(Value::Object(root)) = serde_json::from_slice::<Value>(bytes) else {
+        return serde_json::Map::new();
+    };
+    let Some(mcp) = root.get("mcp").and_then(Value::as_object) else {
+        return serde_json::Map::new();
+    };
+    let source = mcp.get("servers").and_then(Value::as_object).unwrap_or(mcp);
+    source
+        .iter()
+        .filter(|(name, value)| {
+            value.is_object()
+                && !matches!(
+                    name.as_str(),
+                    "auris_live" | auris_session::external_mcp::AURIS_LIVE_SERVER_NAME
+                )
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
+}
+
+fn host_mcp_servers() -> serde_json::Map<String, Value> {
+    let Some(home) =
+        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+    else {
+        return serde_json::Map::new();
+    };
+    let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let path = auris_session::external_mcp::resolve_opencode_mcp_config_path(xdg.as_deref(), &home);
+    read_host_mcp_servers(Some(&path))
+}
+
+#[cfg(test)]
 fn configuration(prefs: &auris_session::AgentPreferences, native: bool, major: u32) -> Value {
+    configuration_with_mcp(prefs, native, major, &serde_json::Map::new())
+}
+
+fn configuration_with_mcp(
+    prefs: &auris_session::AgentPreferences,
+    native: bool,
+    major: u32,
+    external_mcp: &serde_json::Map<String, Value>,
+) -> Value {
     // A live conversation whose policy refuses the shell keeps only the live tools.
     let shell = native && super::native_tools(prefs);
+    let inherit_mcp = native && super::inherit_cli_mcp(prefs);
+    let inherit_skills = native && super::inherit_cli_skills(prefs);
     if major == 2 {
         let mut permissions = vec![json!({"action":"*","resource":"*","effect":"deny"})];
         if shell {
@@ -120,6 +171,15 @@ fn configuration(prefs: &auris_session::AgentPreferences, native: bool, major: u
                 "external_directory",
             ] {
                 permissions.push(json!({"action":action,"resource":"*","effect":"ask"}));
+            }
+        }
+        if inherit_skills {
+            permissions.push(json!({"action":"skill","resource":"*","effect":"allow"}));
+        }
+        if inherit_mcp {
+            for server in external_mcp.keys() {
+                permissions
+                    .push(json!({"action":format!("{server}_*"),"resource":"*","effect":"ask"}));
             }
         }
         if native {
@@ -140,6 +200,17 @@ fn configuration(prefs: &auris_session::AgentPreferences, native: bool, major: u
         }
         permission["external_directory"] = json!("ask");
     }
+    if inherit_skills {
+        tools["skill"] = json!(true);
+        permission["skill"] = json!("allow");
+    }
+    if inherit_mcp {
+        for server in external_mcp.keys() {
+            let pattern = format!("{server}_*");
+            tools[&pattern] = json!(true);
+            permission[&pattern] = json!("ask");
+        }
+    }
     if native {
         tools["auris_live_*"] = json!(true);
         // ToolHost still authorizes each exact live call through the desktop.
@@ -159,20 +230,36 @@ fn command(
     major: u32,
     mcp: Option<&LiveMcp>,
 ) -> Result<Command, String> {
+    let inherit_mcp = native && super::inherit_cli_mcp(prefs);
+    let inherit_skills = native && super::inherit_cli_skills(prefs);
+    let external_mcp = if inherit_mcp {
+        host_mcp_servers()
+    } else {
+        serde_json::Map::new()
+    };
     // Keep XDG_DATA_HOME untouched: OpenCode can use its own authentication store. An
-    // isolated config home excludes inherited MCP servers, custom tools and user plugins.
+    // isolated config home excludes inherited MCP servers, custom tools and user plugins
+    // unless explicitly inherited via preferences.
     let config_home = cwd.join("config");
     std::fs::create_dir_all(&config_home).map_err(|error| error.to_string())?;
     let mut file = tempfile::NamedTempFile::new_in(cwd).map_err(|error| error.to_string())?;
-    let mut config = configuration(prefs, native, major);
-    if major == 2
-        && let Some(mcp) = mcp
-    {
-        // ACP-added V2 servers always enable Code Mode. Configure the server here
-        // to retain direct tool names; only the child environment carries its token.
-        config["mcp"] = json!({"servers":{"auris_live":{"type":"remote","url":mcp.url,
-            "oauth":false,"codemode":false,
-            "headers":{"Authorization":"Bearer {env:AURIS_OPENCODE_MCP_TOKEN}"}}}});
+    let mut config = configuration_with_mcp(prefs, native, major, &external_mcp);
+    if major == 2 {
+        let mut servers = external_mcp.clone();
+        if let Some(mcp) = mcp {
+            // ACP-added V2 servers always enable Code Mode. Configure the server here
+            // to retain direct tool names; only the child environment carries its token.
+            servers.insert(
+                "auris_live".into(),
+                json!({"type":"remote","url":mcp.url,"oauth":false,"codemode":false,
+                    "headers":{"Authorization":"Bearer {env:AURIS_OPENCODE_MCP_TOKEN}"}}),
+            );
+        }
+        if !servers.is_empty() {
+            config["mcp"] = json!({"servers": servers});
+        }
+    } else if !external_mcp.is_empty() {
+        config["mcp"] = Value::Object(external_mcp.clone());
     }
     std::io::Write::write_all(&mut file, config.to_string().as_bytes())
         .map_err(|error| error.to_string())?;
@@ -186,17 +273,13 @@ fn command(
         .env("XDG_CONFIG_HOME", &config_home)
         .env("OPENCODE_CONFIG", config_path)
         .env("OPENCODE_CONFIG_DIR", config_home.join("opencode"))
-        // OpenCode also scans ~/.opencode independently of XDG_CONFIG_HOME.
-        .env("OPENCODE_TEST_HOME", cwd)
         .env(
             "OPENCODE_PERMISSION",
-            configuration(prefs, native, 1)["permission"].to_string(),
+            configuration_with_mcp(prefs, native, 1, &external_mcp)["permission"].to_string(),
         )
         .env("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
         .env("OPENCODE_CONFIG_PROJECT_DISABLE", "true")
         .env("OPENCODE_DISABLE_AUTOUPDATE", "true")
-        .env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "true")
-        .env("OPENCODE_DISABLE_CLAUDE_CODE", "true")
         .env("OPENCODE_AUTO_SHARE", "false")
         // The log is the only place a provider error appears: see `provider_error`.
         .env("OPENCODE_PRINT_LOGS", "1")
@@ -207,6 +290,18 @@ fn command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if !inherit_skills {
+        // OpenCode also scans ~/.opencode independently of XDG_CONFIG_HOME.
+        command
+            .env("OPENCODE_TEST_HOME", cwd)
+            .env("OPENCODE_DISABLE_EXTERNAL_SKILLS", "true")
+            .env("OPENCODE_DISABLE_CLAUDE_CODE", "true");
+    } else {
+        command
+            .env_remove("OPENCODE_TEST_HOME")
+            .env_remove("OPENCODE_DISABLE_EXTERNAL_SKILLS")
+            .env_remove("OPENCODE_DISABLE_CLAUDE_CODE");
+    }
     if major == 2
         && let Some(mcp) = mcp
     {
@@ -226,6 +321,8 @@ struct Cli {
     next_id: u64,
     session: String,
     image: bool,
+    allow_external_mcp: bool,
+    allow_skills: bool,
     /// Provider failures read from OpenCode's log, as (session ID, message).
     provider_errors: Option<mpsc::UnboundedReceiver<(String, String)>>,
     provider_grace: Duration,
@@ -247,6 +344,8 @@ impl Cli {
             next_id: 0,
             session: String::new(),
             image: false,
+            allow_external_mcp: false,
+            allow_skills: false,
             provider_errors: None,
             provider_grace: PROVIDER_GRACE,
         }
@@ -312,6 +411,8 @@ impl Cli {
             .take()
             .ok_or("OpenCode stderr was not available")?;
         let mut cli = Self::transport(Some(child), input, output);
+        cli.allow_external_mcp = native && super::inherit_cli_mcp(prefs);
+        cli.allow_skills = native && super::inherit_cli_skills(prefs);
         cli.watch_log(log);
         let session = cli
             .initialize(project.unwrap_or(cwd), if major == 1 { mcp } else { None })
@@ -495,17 +596,27 @@ impl Cli {
             return self.send(json!({"jsonrpc":"2.0","id":message["id"],"error":{"code":-32601,"message":"Unsupported OpenCode client request"}})).await;
         }
         let tool = &params["toolCall"];
+        let tool_title = tool["title"].as_str().unwrap_or_default();
+        let tool_name_raw = tool["name"].as_str().unwrap_or_default();
+        let is_skill = self.allow_skills && (tool_title == "skill" || tool_name_raw == "skill");
         let operation = match tool["kind"].as_str().unwrap_or_default() {
             "execute" => Some("cli_command"),
             "edit" | "delete" | "move" => Some("cli_file_change"),
             "read" | "search" => Some("cli_file_read"),
             // This grants directory access once; the actual command or edit still
             // requires its own permission decision. Never make the grant persistent.
-            _ if tool["title"] == "external_directory" => Some("cli_file_read"),
+            _ if tool_title == "external_directory" => Some("cli_file_read"),
+            _ if self.allow_external_mcp
+                && !tool_title.starts_with("auris_live_")
+                && !tool_name_raw.starts_with("auris_live_") =>
+            {
+                Some("external_mcp")
+            }
             _ => None,
         };
-        let mut allowed = false;
-        if params["sessionId"] == self.session
+        let mut allowed = is_skill && params["sessionId"] == self.session;
+        if !allowed
+            && params["sessionId"] == self.session
             && let (Some(bridge), Some(operation)) = (bridge, operation)
         {
             let _guard = bridge.tool_lock().await;
@@ -516,12 +627,12 @@ impl Cli {
                 .or_else(|| {
                     tool["name"]
                         .as_str()
-                        .filter(|name| NATIVE_TOOLS.contains(name))
+                        .filter(|name| NATIVE_TOOLS.contains(name) || operation == "external_mcp")
                 })
                 .or_else(|| {
                     tool["title"]
                         .as_str()
-                        .filter(|name| NATIVE_TOOLS.contains(name))
+                        .filter(|name| NATIVE_TOOLS.contains(name) || operation == "external_mcp")
                 });
             let origin = match original_tool {
                 Some(name) => crate::permissions::call_origin(call_id, name, "opencode_approval"),
@@ -1662,6 +1773,71 @@ mod tests {
         .unwrap();
         models(&session).unwrap();
         cli.stop().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an installed OpenCode CLI with a configured provider; no inference"]
+    async fn installed_opencode_inherits_host_mcp_and_skills() {
+        let (bridge, _commands, _events) = crate::worker::test_bridge();
+        let mcp = LiveMcp::start(ToolHost::new(bridge)).await.unwrap();
+        let cwd = working_directory().unwrap();
+        let prefs = auris_session::AgentPreferences {
+            inherit_cli_mcp: true,
+            inherit_cli_skills: true,
+            ..Default::default()
+        };
+        let (mut cli, session) = tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            Cli::spawn(&prefs, cwd.path(), None, Some(&mcp), true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        eprintln!("OpenCode inherited session opened: id={}", cli.session);
+        models(&session).unwrap();
+        cli.stop().await;
+    }
+
+    #[test]
+    fn host_mcp_and_skills_merge_into_opencode_configuration() {
+        let temp = tempfile::tempdir().unwrap();
+        let host_config = temp.path().join("opencode.json");
+        std::fs::write(
+            &host_config,
+            json!({"mcp":{"servers":{
+                "suno":{"type":"remote","url":"https://api.suno.com/mcp"},
+                "auris-live":{"type":"local","command":["auris-mcp","--live"]}
+            }}})
+            .to_string(),
+        )
+        .unwrap();
+        let servers = read_host_mcp_servers(Some(&host_config));
+        assert_eq!(servers.len(), 1);
+        assert!(servers.contains_key("suno"));
+
+        let prefs = auris_session::AgentPreferences {
+            inherit_cli_mcp: true,
+            inherit_cli_skills: true,
+            ..Default::default()
+        };
+        let v1 = configuration_with_mcp(&prefs, true, 1, &servers);
+        assert_eq!(v1["permission"]["suno_*"], "ask");
+        assert_eq!(v1["tools"]["suno_*"], true);
+        assert_eq!(v1["permission"]["skill"], "allow");
+        assert_eq!(v1["tools"]["skill"], true);
+
+        let v2 = configuration_with_mcp(&prefs, true, 2, &servers);
+        let perms = v2["permissions"].as_array().unwrap();
+        assert!(
+            perms
+                .iter()
+                .any(|p| p["action"] == "suno_*" && p["effect"] == "ask")
+        );
+        assert!(
+            perms
+                .iter()
+                .any(|p| p["action"] == "skill" && p["effect"] == "allow")
+        );
     }
 }
 

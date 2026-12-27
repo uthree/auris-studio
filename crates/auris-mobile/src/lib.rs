@@ -78,6 +78,9 @@ mod attachment_feedback;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_agent;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/ui/map_tabs.rs"]
+mod map_tabs;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 #[path = "../../auris-gpui/src/ui/sound_scan.rs"]
 mod sound_scan;
 

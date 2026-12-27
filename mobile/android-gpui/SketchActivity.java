@@ -222,6 +222,7 @@ public final class SketchActivity extends NativeActivity {
     @Override
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
+        if (refreshComposerMetrics != null) refreshComposerMetrics.run();
         publishTextConfiguration();
     }
 
@@ -1071,6 +1072,7 @@ public final class SketchActivity extends NativeActivity {
     // NativeActivity owns the surface input queue. Give the focused composer a
     // separate input connection so Japanese composition and selection stay native.
     private android.widget.PopupWindow composer;
+    private Runnable refreshComposerMetrics;
     private java.util.function.Consumer<int[]> applyComposerColors;
 
     private static native int[] composerColors(boolean dark);
@@ -1151,16 +1153,25 @@ public final class SketchActivity extends NativeActivity {
             send.setEllipsize(android.text.TextUtils.TruncateAt.END);
             minimumTouchTarget(send);
             row.addView(send, new android.widget.LinearLayout.LayoutParams(-2, -2));
+            android.widget.LinearLayout options = new android.widget.LinearLayout(this);
             android.widget.LinearLayout panel = new android.widget.LinearLayout(this) {
                 @Override protected void onMeasure(int widthSpec, int heightSpec) {
                     int width = MeasureSpec.getSize(widthSpec);
                     int height = MeasureSpec.getSize(heightSpec);
+                    float scale = getResources().getDisplayMetrics().density;
                     // Measure the space above the keyboard again after rotation or IME changes.
                     boolean shortWindow = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
-                            && height < Math.max(220 * density, 6 * input.getLineHeight());
-                    boolean beside = shortWindow && width >= 480 * density;
+                            && height < Math.max(220 * scale, 6 * input.getLineHeight());
+                    boolean beside = shortWindow && width >= 480 * scale;
                     setOrientation(beside ? HORIZONTAL : VERTICAL);
                     setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+                    // The suggestion strip can be narrower than the Activity in split
+                    // mode. Reflow existing command buttons as the divider moves.
+                    int optionWidth = Math.max(1, Math.round(width * (beside ? 0.4f : 0.8f)));
+                    for (int i = 0; i < options.getChildCount(); i++) {
+                        TextView option = (TextView)options.getChildAt(i);
+                        if (option.getMaxWidth() != optionWidth) option.setMaxWidth(optionWidth);
+                    }
                     int available = height;
                     for (int i = 0; i < getChildCount(); i++) {
                         android.view.View child = getChildAt(i);
@@ -1169,14 +1180,14 @@ public final class SketchActivity extends NativeActivity {
                         params.weight = beside && child == row ? 1 : 0;
                         params.height = -2;
                         if (shortWindow && !beside && child != row && child.getVisibility() != GONE) {
-                            params.height = Math.min(height / 3, Math.round(56 * density));
+                            params.height = Math.min(height / 3, Math.round(56 * scale));
                             available -= params.height;
                         }
                     }
                     int limit = Math.round(width * (beside ? 0.24f : 0.4f));
                     if (send.getMaxWidth() != limit) send.setMaxWidth(limit);
                     if (!search) {
-                        int lines = shortWindow ? Math.max(1, Math.min(4, (available - 2 * pad
+                        int lines = shortWindow ? Math.max(1, Math.min(4, (available - row.getPaddingTop() - row.getPaddingBottom()
                                 - input.getCompoundPaddingTop() - input.getCompoundPaddingBottom())
                                 / Math.max(1, input.getLineHeight()))) : 4;
                         int minimum = shortWindow ? 1 : 2;
@@ -1188,7 +1199,6 @@ public final class SketchActivity extends NativeActivity {
             };
             panel.setOrientation(android.widget.LinearLayout.VERTICAL);
             android.widget.HorizontalScrollView suggestions = new android.widget.HorizontalScrollView(this);
-            android.widget.LinearLayout options = new android.widget.LinearLayout(this);
             suggestions.addView(options);
             panel.addView(suggestions, -1, -2);
             panel.addView(row, -1, -2);
@@ -1269,7 +1279,8 @@ public final class SketchActivity extends NativeActivity {
 
                     option.setTextSize(14);
                     option.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                    option.setMaxWidth((int)(getResources().getDisplayMetrics().widthPixels * 0.8));
+                    float density = getResources().getDisplayMetrics().density;
+                    int pad = Math.round(8 * density);
                     option.setPadding(pad, pad, pad, pad);
                     android.graphics.drawable.GradientDrawable pill = new android.graphics.drawable.GradientDrawable();
                     pill.setCornerRadius(14 * density);
@@ -1401,6 +1412,39 @@ public final class SketchActivity extends NativeActivity {
                 });
             }
             composer = bar;
+            // Keep the same EditText, selection and IME session across configuration changes.
+            refreshComposerMetrics = () -> {
+                float scale = getResources().getDisplayMetrics().density;
+                int gap = Math.round(8 * scale);
+                int target = Math.round(48 * scale);
+                input.setMinimumHeight(target);
+                input.setMinimumWidth(target);
+                send.setMinimumHeight(target);
+                send.setMinimumWidth(target);
+                row.setPadding(gap, gap, gap, gap);
+                background.setCornerRadius(24 * scale);
+                input.setTextSize(16);
+                send.setTextSize(14);
+                if (assist != null) {
+                    assist.setMinimumHeight(target);
+                    assist.setMinimumWidth(target);
+                    assist.setTextSize(14);
+                    assist.setPadding(gap, gap, gap, gap);
+                }
+                for (int i = 0; i < options.getChildCount(); i++) {
+                    TextView option = (TextView)options.getChildAt(i);
+                    option.setMinimumHeight(target);
+                    option.setMinimumWidth(target);
+                    option.setTextSize(14);
+                    option.setPadding(gap, gap, gap, gap);
+                    android.widget.LinearLayout.LayoutParams params =
+                            (android.widget.LinearLayout.LayoutParams)option.getLayoutParams();
+                    params.setMargins(gap, gap, 0, 0);
+                    option.setLayoutParams(params);
+                }
+                panel.requestLayout();
+                if (bar.isShowing()) bar.update();
+            };
             bar.setOutsideTouchable(true);
             bar.setTouchModal(false);
             android.graphics.drawable.ColorDrawable popupBackground =
@@ -1431,6 +1475,7 @@ public final class SketchActivity extends NativeActivity {
             bar.setOnDismissListener(() -> {
                 composer = null;
                 refreshComposerLanguage = null;
+                refreshComposerMetrics = null;
                 applyComposerColors = null;
                 if (briefResult != null) requestBriefSuggestion(0, "");
                 briefResult = null;

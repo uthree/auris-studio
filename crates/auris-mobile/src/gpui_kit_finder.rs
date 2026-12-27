@@ -181,7 +181,13 @@ impl PianoRoll {
         );
     }
 
-    pub(super) fn drum_finder_rows(&self, rows: Div, state: &Finder, cx: &Context<Self>) -> Div {
+    pub(super) fn drum_finder_rows(
+        &self,
+        rows: Div,
+        state: &Finder,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let row = || div().flex().flex_wrap().items_center().gap(px(6.));
         if let Some(control) = &state.scan {
             return rows
@@ -238,8 +244,8 @@ impl PianoRoll {
                 .collect();
             rows = rows.child(
                 self.render_sound_plot(
-                    &map.positions(),
-                    map.clusters(),
+                    (&map.positions(), map.clusters()),
+                    window,
                     state.selected,
                     highlighted,
                     Key::DrumMapGeometry,

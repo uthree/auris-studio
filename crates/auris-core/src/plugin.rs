@@ -668,10 +668,12 @@ pub trait Effect: Parameterized + Send {
         0
     }
 
-    /// Reader for this effect's live observation, for a resonator a window can draw.
+    /// Reader for this effect's live observation, for a window that draws what it is doing.
     ///
-    /// Asked on the thread that builds the graph, before it is handed to audio. The default is
-    /// `None`, which is every effect that is not a body of some kind.
+    /// Asked on the thread that builds the graph, before it is handed to audio. An effect that
+    /// answers publishes only while the reader is watched, and what it publishes must not change
+    /// a sample of what it plays. The default is `None`, an effect with nothing to show but its
+    /// parameters.
     fn resonance_monitor(&self) -> Option<std::sync::Arc<crate::resonance::ResonanceMonitor>> {
         None
     }

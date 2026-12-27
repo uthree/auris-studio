@@ -547,6 +547,7 @@ impl PianoRoll {
     }
     pub(in crate::gpui_roll) fn render_voice_finder(
         &self,
+        window: &gpui::Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let Menu::Finder(f) = &self.singer.menu else {
@@ -572,14 +573,6 @@ impl PianoRoll {
             .flex_wrap()
             .gap(gap)
             .flex_shrink_0()
-            .child(
-                button("vf-back", t(Key::WorkshopBack)).on_click(cx.listener(|v, _, _, cx| {
-                    if let Some(target) = v.singer_back_target() {
-                        v.dismiss_singer(target);
-                    }
-                    cx.notify();
-                })),
-            )
             .when(f.scan.is_some(), |d| {
                 d.child(
                     button("vf-cancel", t(Key::Cancel)).on_click(cx.listener(|v, _, _, cx| {
@@ -710,7 +703,7 @@ impl PianoRoll {
                 }
                 page = page
                     .child(section(
-                        plot::render(map, f, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), cx).into_any_element(),
+                        plot::render(window, map, f, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), cx).into_any_element(),
                     ))
                     .child(c.text(t(Key::VoiceMapGeometry).to_owned(),VoiceFinderText::Caption))
                     .child(div().flex().flex_wrap().flex_shrink_0().gap(gap).children(map.cluster_summaries().iter().map(|group| {
@@ -761,8 +754,8 @@ impl PianoRoll {
                 .flex_1()
                 .min_h_0()
                 .gap(gap)
+                .child(self.library_tabs(cx))
                 .child(header)
-                .child(self.sound_map_tabs(crate::sound_scan::MapTab::Voices, cx))
                 .child(page)
                 .into_any_element(),
         )

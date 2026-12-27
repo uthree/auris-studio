@@ -1,15 +1,23 @@
 //! `auris.fx.chorus` — a modulated delay with a quadrature stereo spread.
+//!
+//! Watched, it publishes [`ResonanceKind::Modulation`]. The values are how far through its cycle
+//! the oscillator is, from zero to one, the left delay and the right delay now in milliseconds,
+//! then the rate, the depth in milliseconds as it glides, the mix, and [`chorus_detune_cents`].
+
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{ParamDescriptor, ParamId, ParamUnit};
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor};
 
 use crate::MILLISECONDS_PER_SECOND;
 use crate::bank::ParamBank;
 use crate::delay_line::DelayLine;
 use crate::smooth::SmoothedValue;
+use crate::telemetry::{Telemetry, TelemetryCurve, curve};
 
 const P_RATE_HZ: u32 = 0;
 const P_DEPTH_MS: u32 = 1;
@@ -41,6 +49,29 @@ const MIX_SMOOTHING_SECONDS: f32 = 0.020;
 /// side simply inverting the other — a mono sum keeps both voices.
 const CHANNEL_PHASE_OFFSET: f32 = std::f32::consts::FRAC_PI_2;
 
+/// How long the left and the right channel's copies are held back over one turn of the
+/// oscillator, each as `[turns, milliseconds]`.
+pub fn chorus_cycle(depth_ms: f32) -> [TelemetryCurve; 2] {
+    std::array::from_fn(|channel| {
+        curve(|along| {
+            let phase = along * std::f32::consts::TAU;
+            [along, swept_ms(depth_ms, phase, channel)]
+        })
+    })
+}
+
+/// How far the copy is pushed out of tune at the fastest point of its sweep, in cents either way.
+pub fn chorus_detune_cents(rate_hz: f32, depth_ms: f32) -> f32 {
+    // A delay growing by some part of a second every second is played slower by that part.
+    let slope = std::f32::consts::TAU * rate_hz * depth_ms / MILLISECONDS_PER_SECOND;
+    1_200.0 * (1.0 + slope).log2()
+}
+
+/// A channel's delay in milliseconds with the oscillator at `phase`.
+fn swept_ms(depth_ms: f32, phase: f32, channel: usize) -> f32 {
+    BASE_DELAY_MS + depth_ms * (phase + channel as f32 * CHANNEL_PHASE_OFFSET).sin()
+}
+
 /// A single modulated tap per channel, swept by one shared sine.
 ///
 /// The wet voice is the input read `BASE_DELAY_MS` ago, with the read position swung by up
@@ -57,6 +88,7 @@ pub struct Chorus {
     /// Modulation depth, smoothed in *samples* so a depth change glides the tap.
     depth: SmoothedValue,
     mix: SmoothedValue,
+    telemetry: Telemetry,
 }
 
 impl Default for Chorus {
@@ -85,6 +117,7 @@ impl Chorus {
             phase: 0.0,
             depth: SmoothedValue::new(0.0, DEPTH_SMOOTHING_SECONDS, sample_rate),
             mix: SmoothedValue::new(0.0, MIX_SMOOTHING_SECONDS, sample_rate),
+            telemetry: Telemetry::new(ResonanceKind::Modulation),
         };
         plugin.snap_to_params();
         plugin
@@ -143,6 +176,7 @@ impl Effect for Chorus {
         self.depth
             .set_time(DEPTH_SMOOTHING_SECONDS, self.sample_rate);
         self.mix.set_time(MIX_SMOOTHING_SECONDS, self.sample_rate);
+        self.telemetry.prepare(self.sample_rate);
         self.snap_to_params();
     }
 
@@ -151,6 +185,7 @@ impl Effect for Chorus {
             line.reset();
         }
         self.phase = 0.0;
+        self.telemetry.reset();
         self.snap_to_params();
     }
 
@@ -160,8 +195,10 @@ impl Effect for Chorus {
         if frames == 0 || channels == 0 {
             return;
         }
+        let view = self.telemetry.open(buffer);
 
-        let increment = std::f32::consts::TAU * self.params.at(P_RATE_HZ) / self.sample_rate;
+        let rate_hz = self.params.at(P_RATE_HZ);
+        let increment = std::f32::consts::TAU * rate_hz / self.sample_rate;
         let base = self.base_in_samples();
         self.depth.set_target(self.depth_in_samples());
         self.mix.set_target(self.params.at(P_MIX));
@@ -197,6 +234,27 @@ impl Effect for Chorus {
 
         // Bounded phase keeps the sine's argument in the range where `f32` still resolves it.
         self.phase = self.phase.rem_euclid(std::f32::consts::TAU);
+
+        let (phase, mix) = (self.phase, self.mix.current());
+        let depth_ms = self.depth.current() * MILLISECONDS_PER_SECOND / self.sample_rate;
+        self.telemetry.close(buffer, view, |frame, _| {
+            [frame.curve, frame.trace] = chorus_cycle(depth_ms);
+            frame.curve_len = RESONANCE_CURVE;
+            frame.trace_len = RESONANCE_CURVE;
+            frame.values[..7].copy_from_slice(&[
+                phase / std::f32::consts::TAU,
+                swept_ms(depth_ms, phase, 0),
+                swept_ms(depth_ms, phase, 1),
+                rate_hz,
+                depth_ms,
+                mix,
+                chorus_detune_cents(rate_hz, depth_ms),
+            ]);
+        });
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 
     fn tail_frames(&self) -> usize {
@@ -210,6 +268,7 @@ impl Effect for Chorus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -330,5 +389,39 @@ mod tests {
         // (15 + 8) ms at 48 kHz.
         assert_eq!(plugin.tail_frames(), 1_104);
         assert_eq!(plugin.latency_frames(), 0);
+    }
+
+    #[test]
+    fn the_delays_it_shows_are_where_the_cycle_has_got_to() {
+        let mut plugin = wet(0.7, 3.0);
+        let monitor = watch(&plugin);
+        let mut buffer = AudioBuffer::stereo(90_000, SR);
+        plugin.process(&mut buffer, &context(90_000));
+
+        let frame = monitor.read().unwrap();
+        let [turns, left, right, rate_hz, depth_ms, ..] = frame.values;
+        let expected = (0.7_f32 * 90_000.0 / SR as f32).fract();
+        assert!((turns - expected).abs() < 2.0e-3, "{turns}, not {expected}");
+        assert_eq!(rate_hz, 0.7);
+        assert!((depth_ms - 3.0).abs() < 1.0e-3);
+        let nearest = (turns * (RESONANCE_CURVE - 1) as f32).round() as usize;
+        assert!((frame.curve[nearest][1] - left).abs() < 0.1);
+        assert!((frame.trace[nearest][1] - right).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_copy_held_back_by_more_and_more_is_out_of_tune_by_as_much() {
+        let [cycle, _] = chorus_cycle(4.0);
+        // The steepest the delay gets, in milliseconds a turn, and so in seconds a second.
+        let steepest = cycle
+            .windows(2)
+            .map(|pair| (pair[1][1] - pair[0][1]) / (pair[1][0] - pair[0][0]))
+            .fold(0.0, f32::max);
+        let cents = 1_200.0 * (1.0 + 2.0 * steepest / 1_000.0).log2();
+        assert!(
+            (chorus_detune_cents(2.0, 4.0) - cents).abs() < 0.2,
+            "{cents}"
+        );
+        assert_eq!(chorus_detune_cents(2.0, 0.0), 0.0);
     }
 }

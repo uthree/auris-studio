@@ -252,6 +252,7 @@ fn write_reaching(
             }));
         }
         notes.sort_by_key(|note| (note.start.raw(), note.pitch));
+        cut_break(&mut notes, recipe, length, meter);
         return notes;
     }
     // The reference grid: the meter at the default subdivision. It decides the bar and the drums,
@@ -294,7 +295,7 @@ fn write_reaching(
         Some((label, instance)) => (label, instance.max(1)),
         None => (recipe.preset.name(), 1),
     };
-    let frame = frame_over(
+    let mut frame = frame_over(
         grid,
         events,
         key,
@@ -305,6 +306,12 @@ fn write_reaching(
         recipe.style,
         mood_for(recipe),
     );
+    // What the clip leads into, which its own events cannot say: they stop at its edge, and the
+    // document's harmony does not.
+    let next_chord = harmony.chord_at(start + length);
+    for section in &mut frame.sections {
+        section.next_chord = next_chord;
+    }
 
     let settings = ScoreSettings {
         style: recipe.style,
@@ -376,6 +383,7 @@ fn write_reaching(
             part.low_root = recipe.low_root;
             part.strum = recipe.strum;
             part.voices = recipe.voices;
+            part.figure = recipe.figure.clone();
             // The recipe decides a chord part's centre, and the octave dial still moves it when
             // nobody has set one.
             if matches!(role, Role::Chords | Role::Pad) {
@@ -424,13 +432,38 @@ fn write_reaching(
         })
         .collect();
     notes.sort_by_key(|note| (note.start.raw(), note.pitch));
+    cut_break(&mut notes, recipe, length, meter);
     notes
+}
+
+/// Silences the end of a clip for the break its recipe asks for, if it asks for one.
+///
+/// Done to the notes a part has already written rather than by shortening what it writes over,
+/// so a break leaves everything before it exactly as the same take plays it without one. See
+/// [`ClipRecipe::break_beats`].
+fn cut_break(notes: &mut Vec<Note>, recipe: &ClipRecipe, length: Ticks, meter: TimeSignature) {
+    let Some(beats) = recipe.break_beats.filter(|beats| *beats > 0.0) else {
+        return;
+    };
+    let silence = Ticks((f64::from(beats) * meter.beat_ticks().raw() as f64).round() as i64);
+    if silence <= Ticks::ZERO || silence >= length {
+        return;
+    }
+    let cutoff = length - silence;
+    notes.retain_mut(|note| {
+        if note.start >= cutoff {
+            return false;
+        }
+        note.length = note.length.min(cutoff - note.start).max(Ticks(1));
+        true
+    });
 }
 
 /// The one-section frame a phrase is written against.
 ///
 /// `events` are positioned from the range's start, which is the frame of reference a
-/// [`SectionPlan`] uses and, conveniently, the one a clip uses too.
+/// [`SectionPlan`] uses and, conveniently, the one a clip uses too. What follows the range is
+/// not in them, so [`SectionPlan::next_chord`] is left for a caller that knows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn frame_over(
     grid: Grid,
@@ -463,6 +496,7 @@ pub(crate) fn frame_over(
             intensity: intensity.clamp(0.0, 1.0),
             events,
             skeleton,
+            next_chord: None,
         }],
         length,
         seed,
@@ -719,6 +753,96 @@ mod tests {
             (3..=13).contains(&travelled),
             "{travelled} of 16 split kits used the tom"
         );
+    }
+
+    #[test]
+    fn a_break_silences_the_end_of_every_part_and_leaves_the_rest_alone() {
+        let length = BAR * 4;
+        let write = |recipe: &ClipRecipe, meter: TimeSignature, length: Ticks| {
+            write_phrase(&axis(), Ticks::ZERO, length, meter, recipe, None)
+        };
+        for preset in ClipPreset::ALL {
+            let mut recipe = ClipRecipe::new(preset, 3);
+            // Busy, so that every part has something in the last bar to lose.
+            recipe.density = 0.9;
+            let whole = write(&recipe, four_four(), length);
+            recipe.break_beats = Some(2.0);
+            let stopped = write(&recipe, four_four(), length);
+            let cutoff = length - Ticks::QUARTER * 2;
+            let expected: Vec<Note> = whole
+                .iter()
+                .filter(|note| note.start < cutoff)
+                .cloned()
+                .map(|mut note| {
+                    note.length = note.length.min(cutoff - note.start);
+                    note
+                })
+                .collect();
+            assert!(!expected.is_empty(), "{}", preset.name());
+            assert_eq!(stopped, expected, "{}", preset.name());
+            assert_ne!(stopped, whole, "{} played into the break", preset.name());
+
+            // No break, one that rounds to nothing, and one that would leave no clip.
+            for beats in [0.0, -1.0, f32::NAN, 16.0, 40.0] {
+                recipe.break_beats = Some(beats);
+                assert_eq!(
+                    write(&recipe, four_four(), length),
+                    whole,
+                    "{} at {beats} beats",
+                    preset.name()
+                );
+            }
+        }
+
+        // In 6/8 a beat is a dotted quarter, so one of them is half of the last bar.
+        let six_eight = TimeSignature::new(6, 8);
+        let length = six_eight.ticks_per_bar() * 2;
+        let mut recipe = ClipRecipe::new(ClipPreset::Drums, 3);
+        recipe.groove = "six-eight".into();
+        recipe.break_beats = Some(1.0);
+        let notes = write(&recipe, six_eight, length);
+        let cutoff = length - six_eight.beat_ticks();
+        assert!(notes.iter().all(|note| note.start + note.length <= cutoff));
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.start >= six_eight.ticks_per_bar())
+        );
+    }
+
+    #[test]
+    fn a_break_stops_every_voice_of_a_split_kit() {
+        use auris_core::DrumVoiceRecipe;
+        use auris_core::project::DrumRole;
+        let mut kit = ClipRecipe::new(ClipPreset::Drums, 3);
+        kit.drum_voices.push(DrumVoiceRecipe {
+            name: "hat".into(),
+            role: DrumRole::ClosedHat,
+            note: 42,
+            recipe: Some(Box::new(ClipRecipe::new(ClipPreset::Hat, 3))),
+            fixed_notes: Vec::new(),
+        });
+        kit.drum_voices.push(DrumVoiceRecipe {
+            name: "crash".into(),
+            role: DrumRole::Crash,
+            note: 49,
+            recipe: None,
+            fixed_notes: vec![
+                Note::new(49, Ticks::ZERO, BAR * 2),
+                Note::new(49, BAR + Ticks::QUARTER * 3, Ticks(120)),
+            ],
+        });
+        kit.break_beats = Some(1.0);
+        let notes = write_phrase(&axis(), Ticks::ZERO, BAR * 2, four_four(), &kit, None);
+        let cutoff = BAR * 2 - Ticks::QUARTER;
+        assert!(notes.iter().all(|note| note.start + note.length <= cutoff));
+        assert!(notes.iter().any(|note| note.drum_voice == "hat"));
+        let crashes: Vec<_> = notes
+            .iter()
+            .filter(|note| note.drum_voice == "crash")
+            .map(|note| (note.start, note.length))
+            .collect();
+        assert_eq!(crashes, vec![(Ticks::ZERO, cutoff)]);
     }
 
     #[test]
@@ -1163,6 +1287,88 @@ mod tests {
             }
         }
         assert!(checked > 32, "only {checked} bass notes across eight takes");
+    }
+
+    /// Four bars of bass in `figure` over `| I | V | vi | IV |`, with `after` in the bars that
+    /// follow the clip, or nothing written there.
+    fn bass_into(after: Option<&str>, figure: &str, seed: u64) -> Vec<Note> {
+        let mut harmony = axis();
+        if let Some(after) = after {
+            harmony.stamp(&Chart::parse(after).unwrap(), BAR * 4, 1, four_four());
+        } else {
+            harmony.chords.clear_range(BAR * 4, BAR * 8);
+        }
+        let mut recipe = ClipRecipe::new(ClipPreset::Bass, seed);
+        recipe.figure = Some(figure.to_string());
+        recipe.syncopation = 0.0;
+        write_phrase(&harmony, Ticks::ZERO, BAR * 4, four_four(), &recipe, None)
+    }
+
+    #[test]
+    fn a_bass_clip_steps_into_the_chord_that_follows_it() {
+        use auris_core::theory::pitch::PitchClass;
+        // The last bar is IV, F major. Its line used to end on the fifth, C, whatever the next
+        // clip began on, because the clip's own events stop at its edge.
+        for (after, arriving) in [("| V |", 7), ("| ii |", 2), ("| vi |", 9)] {
+            for seed in 1..=8u64 {
+                let notes = bass_into(Some(after), "walk", seed);
+                let last = notes.last().expect("a walking bass writes notes");
+                assert!(last.start >= BAR * 3, "{after}, seed {seed}");
+                let class = PitchClass::new(i32::from(last.pitch));
+                let above = class.distance_up_to(PitchClass::new(arriving));
+                let below = PitchClass::new(arriving).distance_up_to(class);
+                assert!(
+                    (1..=2).contains(&above.min(below)),
+                    "{after}, seed {seed}: ended on {class}, which is not a step from the root"
+                );
+            }
+        }
+        // And the approach figure ends a scale step under the root it is going to.
+        let mut stepped = 0;
+        for seed in 1..=16u64 {
+            let notes = bass_into(Some("| V |"), "approach", seed);
+            let closing: Vec<_> = notes.iter().filter(|note| note.start >= BAR * 3).collect();
+            if closing.len() < 2 {
+                continue;
+            }
+            let class = PitchClass::new(i32::from(closing.last().unwrap().pitch));
+            assert_eq!(class, PitchClass::new(5), "seed {seed}: F goes up to G");
+            stepped += 1;
+        }
+        assert!(stepped > 0, "no take approached the chord after it");
+    }
+
+    #[test]
+    fn a_bass_clip_with_nothing_after_it_has_nothing_to_approach() {
+        use auris_core::theory::pitch::PitchClass;
+        for seed in 1..=16u64 {
+            let notes = bass_into(None, "approach", seed);
+            let closing: Vec<_> = notes.iter().filter(|note| note.start >= BAR * 3).collect();
+            if closing.len() < 2 {
+                continue;
+            }
+            let class = PitchClass::new(i32::from(closing.last().unwrap().pitch));
+            assert_eq!(class, PitchClass::new(0), "seed {seed}: the fifth of F");
+        }
+    }
+
+    #[test]
+    fn a_recipe_names_the_bass_figure() {
+        // Every bar of a walk is quarter notes; every bar of a held root is one note. Neither
+        // is something sixteen seeds would all draw.
+        for seed in 1..=16u64 {
+            let starts = |figure: &str| -> Vec<i64> {
+                bass_into(Some("| I |"), figure, seed)
+                    .iter()
+                    .map(|note| note.start.raw())
+                    .collect()
+            };
+            let beats: Vec<i64> = (0..16).map(|beat| beat * Ticks::QUARTER.raw()).collect();
+            let bars: Vec<i64> = (0..4).map(|bar| (BAR * bar).raw()).collect();
+            assert_eq!(starts("walk"), beats, "seed {seed}");
+            assert_eq!(starts("Walk"), beats, "seed {seed}: any case");
+            assert_eq!(starts("root"), bars, "seed {seed}");
+        }
     }
 
     #[test]

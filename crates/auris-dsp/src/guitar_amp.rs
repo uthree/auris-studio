@@ -3,14 +3,23 @@
 //! A tone stack precedes one soft-clipping stage. Eight-times oversampling
 //! suppresses folded distortion harmonics; the optional cabinet follows decimation.
 //! This is a playable generic model, not a circuit or measured-IR replica of a named amp.
+//!
+//! Watched, it publishes [`ResonanceKind::Shaper`]: the curve is [`guitar_amp_curve`], the trace
+//! recent samples on it as they reach the clipping, and so after the tone stack, and the response
+//! [`guitar_amp_response_db`]. The values are the parameters in their own order, the drive and the
+//! output where they have glided to.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
+use auris_core::param::{db_to_gain, gain_to_db};
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor, response_hz};
 use auris_core::{
     AudioBuffer, Effect, ParamDescriptor, ParamId, Parameterized, PluginCategory, PluginDescriptor,
     PrepareContext, ProcessContext,
 };
 
+use crate::telemetry::{Telemetry, TelemetryCurve, TelemetryResponse, curve, stride};
 use crate::{Biquad, BiquadCoefficients, SmoothedValue, bank::ParamBank, settled};
 
 const FACTOR: usize = 8;
@@ -72,6 +81,61 @@ fn saturate(input: f32, drive: f32) -> f32 {
     (input * drive).tanh()
 }
 
+/// What the preamp makes of every sample from -1 to 1, as `[in, out]`.
+pub fn guitar_amp_curve(drive_db: f32) -> TelemetryCurve {
+    let drive = db_to_gain(drive_db);
+    curve(|along| {
+        let sample = 2.0 * along - 1.0;
+        [sample, saturate(sample, drive)]
+    })
+}
+
+/// The colour of the amplifier: what the tone stack and the speaker do to each frequency, in
+/// decibels at [`response_hz`]. `cabinet` is the parameter's value, zero for no speaker.
+pub fn guitar_amp_response_db(
+    bass_db: f32,
+    middle_db: f32,
+    treble_db: f32,
+    cabinet: f32,
+    sample_rate: f64,
+) -> TelemetryResponse {
+    let tone = tone_stack(sample_rate, [bass_db, middle_db, treble_db]);
+    let speaker = if cabinet >= 0.5 {
+        speaker(sample_rate, cabinet)
+    } else {
+        [BiquadCoefficients::identity(); 6]
+    };
+    std::array::from_fn(|index| {
+        let hz = response_hz(index);
+        tone.iter()
+            .chain(&speaker)
+            .map(|filter| filter.magnitude_db(hz, sample_rate))
+            .sum()
+    })
+}
+
+/// The tone controls, in the order the signal meets them.
+fn tone_stack(rate: f64, [bass, middle, treble]: [f32; 3]) -> [BiquadCoefficients; 3] {
+    [
+        BiquadCoefficients::low_shelf(rate, 150.0, 0.707, bass),
+        BiquadCoefficients::peaking(rate, 750.0, 0.8, middle),
+        BiquadCoefficients::high_shelf(rate, 3000.0, 0.707, treble),
+    ]
+}
+
+/// The speaker in its box, open-backed or closed.
+fn speaker(rate: f64, cabinet: f32) -> [BiquadCoefficients; 6] {
+    let closed = cabinet >= 1.5;
+    [
+        BiquadCoefficients::highpass(rate, if closed { 85.0 } else { 65.0 }, 0.707),
+        BiquadCoefficients::peaking(rate, if closed { 140.0 } else { 110.0 }, 1.0, 3.0),
+        BiquadCoefficients::peaking(rate, 400.0, 0.9, -3.0),
+        BiquadCoefficients::peaking(rate, 1600.0, 0.7, 2.0),
+        BiquadCoefficients::lowpass(rate, if closed { 3800.0 } else { 4800.0 }, 0.707),
+        BiquadCoefficients::lowpass(rate, if closed { 3800.0 } else { 4800.0 }, 0.707),
+    ]
+}
+
 impl Channel {
     fn next(&mut self, input: f32, drive: f32, taps: &[f32; TAPS], cabinet: bool) -> f32 {
         let input = self.tone.iter_mut().fold(settled(input), |sample, filter| {
@@ -104,6 +168,11 @@ impl Channel {
         if cabinet { filtered } else { sample }
     }
 
+    /// The last sample to come out of the tone stack, which is the next to be clipped.
+    fn driven(&self) -> f32 {
+        self.input[(self.input_cursor + self.input.len() - 1) % self.input.len()]
+    }
+
     fn reset(&mut self) {
         self.input.fill(0.0);
         self.output.fill(0.0);
@@ -127,6 +196,9 @@ pub struct GuitarAmp {
     rate: f64,
     drive: SmoothedValue,
     output: SmoothedValue,
+    telemetry: Telemetry,
+    /// What was last published of the filters, until one of them changes.
+    response: Option<TelemetryResponse>,
 }
 
 impl Default for GuitarAmp {
@@ -162,24 +234,15 @@ impl GuitarAmp {
             rate: 48_000.0,
             drive: SmoothedValue::new(10.0_f32.powf(12.0 / 20.0), 0.02, 48_000.0),
             output: SmoothedValue::new(10.0_f32.powf(-6.0 / 20.0), 0.02, 48_000.0),
+            telemetry: Telemetry::new(ResonanceKind::Shaper),
+            response: None,
         }
     }
 
     fn configure(&mut self) {
-        let tone = [
-            BiquadCoefficients::low_shelf(self.rate, 150.0, 0.707, self.params.at(1)),
-            BiquadCoefficients::peaking(self.rate, 750.0, 0.8, self.params.at(2)),
-            BiquadCoefficients::high_shelf(self.rate, 3000.0, 0.707, self.params.at(3)),
-        ];
-        let closed = self.params.at(4) >= 1.5;
-        let cabinet = [
-            BiquadCoefficients::highpass(self.rate, if closed { 85.0 } else { 65.0 }, 0.707),
-            BiquadCoefficients::peaking(self.rate, if closed { 140.0 } else { 110.0 }, 1.0, 3.0),
-            BiquadCoefficients::peaking(self.rate, 400.0, 0.9, -3.0),
-            BiquadCoefficients::peaking(self.rate, 1600.0, 0.7, 2.0),
-            BiquadCoefficients::lowpass(self.rate, if closed { 3800.0 } else { 4800.0 }, 0.707),
-            BiquadCoefficients::lowpass(self.rate, if closed { 3800.0 } else { 4800.0 }, 0.707),
-        ];
+        let tone = tone_stack(self.rate, [1, 2, 3].map(|index| self.params.at(index)));
+        let cabinet = speaker(self.rate, self.params.at(4));
+        self.response = None;
         for channel in &mut self.channels {
             for (filter, coefficients) in channel.tone.iter_mut().zip(tone) {
                 filter.set_coefficients(coefficients);
@@ -234,10 +297,12 @@ impl Effect for GuitarAmp {
         self.channels = vec![Channel::default(); ctx.channel_count];
         self.drive.set_time(0.02, self.rate as f32);
         self.output.set_time(0.02, self.rate as f32);
+        self.telemetry.prepare(self.rate as f32);
         self.configure();
         self.reset();
     }
     fn reset(&mut self) {
+        self.telemetry.reset();
         for channel in &mut self.channels {
             channel.reset();
         }
@@ -245,15 +310,43 @@ impl Effect for GuitarAmp {
         self.output.snap_to(10.0_f32.powf(self.params.at(5) / 20.0));
     }
     fn process(&mut self, buffer: &mut AudioBuffer, ctx: &ProcessContext) {
+        let mut view = self.telemetry.open(buffer);
         let frames = buffer.frame_count().min(ctx.block_frames);
         let cabinet = self.params.at(4) >= 0.5;
+        let stride = stride(frames);
         for frame in 0..frames {
             let drive = self.drive.next_value();
             let output = self.output.next_value();
             for (state, samples) in self.channels.iter_mut().zip(buffer.channels_mut()) {
                 samples[frame] = state.next(samples[frame], drive, &self.taps, cabinet) * output;
             }
+            if let Some(view) = &mut view
+                && frame % stride == 0
+                && !self.channels.is_empty()
+            {
+                // The channels in turn, so that a sound on one side only is still seen.
+                let sample = self.channels[view.trace_len % self.channels.len()].driven();
+                view.trace[view.trace_len] = [sample, saturate(sample, drive)];
+                view.trace_len += 1;
+            }
         }
+
+        let rate = self.rate;
+        let [bass, middle, treble, cabinet] = [1, 2, 3, 4].map(|index| self.params.at(index));
+        let [drive_db, output_db] =
+            [self.drive, self.output].map(|gain| gain_to_db(gain.current()));
+        self.telemetry.close(buffer, view, |frame, _| {
+            frame.curve = guitar_amp_curve(drive_db);
+            frame.curve_len = RESONANCE_CURVE;
+            frame.response = *self
+                .response
+                .get_or_insert_with(|| guitar_amp_response_db(bass, middle, treble, cabinet, rate));
+            frame.values[..6]
+                .copy_from_slice(&[drive_db, bass, middle, treble, cabinet, output_db]);
+        });
+    }
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
     fn latency_frames(&self) -> usize {
         LATENCY

@@ -135,11 +135,30 @@ impl Bell {
         }
     }
 
+    /// The handbell between its two recorded ends, on E6 to F#6 of the same set. Through most of
+    /// the sixth octave the rim mode an octave and a sixth up is what a stroke is heard as,
+    /// and the fundamental only takes over in the last few small bells: a straight line from
+    /// one end to the other hands over far too soon, and leaves the middle of the set dull.
+    const HAND_MIDDLE: (f32, [Partial; 5]) = (
+        89.0,
+        [
+            (1.0, 0.2, 4.4, 2),
+            (3.37, 1.9, 0.95, 3),
+            (3.8, 0.13, 2.3, 4),
+            (4.62, 0.05, 1.3, 4),
+            (6.2, 0.2, 0.3, 5),
+        ],
+    );
+
     // Interpolate measured registers in semitones. Clamp outside the
     // recordings so that the modes stay ordered even at keyboard extremes.
     fn modes(self, pitch: f32, out: &mut [Partial; PARTIALS]) -> usize {
         let reference = self.partials();
         out[..reference.len()].copy_from_slice(reference);
+        let (middle, between) = &Self::HAND_MIDDLE;
+        if self == Self::Hand && pitch >= *middle {
+            out[..between.len()].copy_from_slice(between);
+        }
         let (mix, endpoint): (f32, &[(f32, f32, f32)]) = match self {
             // VSCO 2 CE tubular bells, C5 (velocity layer 4).
             Self::Tubular => (
@@ -159,14 +178,20 @@ impl Bell {
                     (12.6, 0.04, 0.06),
                 ],
             ),
-            // InspectorJ's single handbell strikes, low C to A.
+            // InspectorJ's single handbell strikes: low C to the middle of the set, and from
+            // there to A. The upper modes are listed against the ones they grow out of, so
+            // they come out of order here and are put back in it below.
+            Self::Hand if pitch < *middle => (
+                (pitch - 84.0) / (middle - 84.0),
+                &between.map(|(ratio, strength, decay, _)| (ratio, strength, decay)),
+            ),
             Self::Hand => (
-                (pitch - 84.0) / 9.0,
+                (pitch - middle) / (93.0 - middle),
                 &[
                     (1.0, 1.0, 6.2),
-                    (2.556, 0.42, 3.1),
-                    (3.598, 0.94, 0.55),
                     (3.875, 1.43, 1.1),
+                    (3.598, 0.94, 0.55),
+                    (2.556, 0.42, 3.1),
                     (5.2, 0.08, 0.15),
                 ],
             ),
@@ -209,6 +234,11 @@ impl Bell {
         // the upper rim resonance moves into the middle register.
         if self == Self::Hand {
             out[0].1 += 0.6 * ((84.0 - pitch) / 18.0).clamp(0.0, 1.0);
+            // The more lobes around the rim, the higher the mode, whichever it grew out of.
+            out[..reference.len()].sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for (partial, &(.., lobes)) in out.iter_mut().zip(reference) {
+                partial.3 = lobes;
+            }
         }
         reference.len()
     }

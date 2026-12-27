@@ -1,6 +1,7 @@
 //! Library timbre exploration with a background session job and explicit adoption.
 
 use crate::app::AurisApp;
+use crate::ui::map_tabs::MapTab;
 use atelier::plot::{LinePlot, Plot3d, PlotPoint, Series};
 use atelier::{
     Button, ButtonVariant, Card, ControlSize, Disclosure, EmptyState, IconName, Label, ListItem,
@@ -560,10 +561,10 @@ impl AurisApp {
             .selected_track
             .and_then(|id| self.project().track(id))
             .map(|track| &track.kind);
-        match kind {
-            Some(TrackKind::Singer(_)) => self.open_voice_map(cx),
-            Some(TrackKind::Drum(_)) => self.open_drum_map(cx),
-            _ => self.open_timbre_map(cx),
+        match MapTab::for_track(kind) {
+            MapTab::Voices => self.open_voice_map(cx),
+            MapTab::Drums => self.open_drum_map(cx),
+            MapTab::Sounds => self.open_timbre_map(cx),
         }
     }
 
@@ -577,22 +578,21 @@ impl AurisApp {
     /// Renders the shared tab switcher at the top-left of the unified sound map window.
     pub(crate) fn render_sound_map_tabs(
         &self,
-        selected: usize,
+        selected: MapTab,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use super::sound_scan::MapTab;
         SegmentedControl::new(
             "sound-map-tabs",
             MapTab::ALL.map(|tab| Segment::label(self.t(tab.label()))),
-            selected,
+            selected.index(),
         )
         .size(ControlSize::Small)
         .on_select(cx.listener(|this, tab: &usize, _, cx| {
-            match MapTab::ALL.get(*tab) {
+            match MapTab::from_index(*tab) {
                 Some(MapTab::Sounds) => this.open_timbre_map(cx),
                 Some(MapTab::Voices) => this.open_voice_map(cx),
                 Some(MapTab::Drums) => this.open_drum_map(cx),
-                None => return,
+                None => {}
             }
             cx.notify();
         }))
@@ -1953,7 +1953,7 @@ impl AurisApp {
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(self.render_sound_map_tabs(0, cx))
+                        .child(self.render_sound_map_tabs(MapTab::Sounds, cx))
                         .child(
                             div()
                                 .flex()

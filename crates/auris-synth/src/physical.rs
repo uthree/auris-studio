@@ -82,6 +82,7 @@ mod pedals;
 mod piano_radiation;
 mod piano_table;
 mod plucked;
+mod preload;
 mod reeds;
 pub(crate) mod rotors;
 mod sax;
@@ -602,7 +603,7 @@ impl Model {
             Self::Taiko => 0.610,
             Self::ElectricPiano => 0.564,
             Self::Harpsichord => 0.687,
-            Self::Koto => 1.058,
+            Self::Koto => 1.044,
             Self::Sitar => 1.0,
         }
     }
@@ -876,7 +877,7 @@ pub mod calibration {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     /// Number of dials.
-    pub const DIALS: usize = 160;
+    pub const DIALS: usize = 176;
     /// A bit pattern no finite value has.
     const UNSET: u32 = u32::MAX;
     static VALUES: [AtomicU32; DIALS] = [const { AtomicU32::new(UNSET) }; DIALS];
@@ -1162,7 +1163,7 @@ pub(crate) mod dials {
     pub(crate) const REED_OVER: usize = 122;
     pub(crate) const REED_LOSS: usize = 123;
     pub(crate) const REED_AIR_HZ: usize = 124;
-    /// How loud the tongue rings a cone at its note as a note starts.
+    /// How much of a cone's settled wave the tongue rings it with as a note starts.
     pub(crate) const REED_SEED: usize = 125;
     /// The power of the breath that how far over a reed's threshold it blows goes as.
     pub(crate) const REED_OVER_LAW: usize = 126;
@@ -1219,6 +1220,18 @@ pub(crate) mod dials {
     pub(crate) const BOW_SWAY: usize = 148;
     pub(crate) const BOW_SWAY_SECONDS: usize = 149;
     pub(crate) const BOW_FOLLOW: usize = 150;
+    /// The second plane of a unison: decibels added to how loud it starts, for each C.
+    pub(crate) const ACROSS_LEVEL: usize = 151;
+    /// What the bridge takes from that plane against what it takes from the first, how far a
+    /// partial of it may lie from the first's, in hertz, and how much louder it starts with
+    /// every octave above the fundamental, in decibels.
+    pub(crate) const ACROSS_BRIDGE: usize = 159;
+    pub(crate) const ACROSS_APART: usize = 160;
+    pub(crate) const ACROSS_TILT: usize = 161;
+    /// The most the strings of a unison stand apart at one partial by their scatter and their
+    /// stiffness, and how far the bridge's give there may draw one from its place, in hertz.
+    pub(crate) const SCATTER_BEAT: usize = 162;
+    pub(crate) const JITTER_BEAT: usize = 163;
 }
 
 /// A dial for each C from C1 to C8, read at a pitch between them along straight lines.
