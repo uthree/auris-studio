@@ -77,6 +77,120 @@ pub(super) struct Connection {
     relay: Profile,
     #[serde(default)]
     chatgpt: Profile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conversation_models: Vec<ConversationModel>,
+}
+
+// Device-local choices only. A project transcript is not trusted to select
+// a model, endpoint, paid tier or account.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+struct ConversationModel {
+    root: std::path::PathBuf,
+    id: String,
+    created_at: u64,
+    provider: Provider,
+    account: String,
+    model: String,
+    effort: auris_session::ReasoningEffort,
+}
+
+impl Connection {
+    pub(super) fn forget_conversation(&mut self, root: &std::path::Path, id: &str) -> bool {
+        let old_len = self.conversation_models.len();
+        self.conversation_models
+            .retain(|entry| entry.root != root || entry.id != id);
+        old_len != self.conversation_models.len()
+    }
+
+    pub(super) fn forget_provider_models(&mut self, provider: Provider) {
+        self.conversation_models
+            .retain(|entry| entry.provider != provider);
+    }
+
+    // Bound the history stored with the private connection settings. Endpoint
+    // edits invalidate all entries for that provider before persistence.
+    pub(super) fn conversation_model(
+        &mut self,
+        root: &std::path::Path,
+        info: &auris_session::conversations::ConversationInfo,
+        chat: Option<&ChatSession>,
+        restore: bool,
+    ) -> bool {
+        let account = if self.provider == Provider::ChatGpt {
+            let Some(session) = chat.filter(|s| s.status == "ready" && !s.account.is_empty())
+            else {
+                return false;
+            };
+            session.account.as_str()
+        } else {
+            ""
+        };
+        let index = self.conversation_models.iter().position(|entry| {
+            entry.root == root
+                && entry.id == info.id
+                && entry.created_at == info.created_at
+                && entry.provider == self.provider
+                && entry.account == account
+        });
+        if restore && let Some(index) = index {
+            let saved = &self.conversation_models[index];
+            let mut profile = self.profile().clone();
+            profile.model.clone_from(&saved.model);
+            profile.effort = saved.effort;
+            if self.provider == Provider::ChatGpt
+                && let Some(chat) = chat
+            {
+                if !chat.models.contains(&profile.model) {
+                    return false;
+                }
+                if !chat.supports_profile(&profile) {
+                    profile.effort = Default::default();
+                }
+            }
+            if self.profile() == &profile {
+                return false;
+            }
+            if self.profile().model != profile.model {
+                self.fast_mode = false;
+            }
+            *self.profile_mut() = profile;
+            return true;
+        }
+        let profile = self.profile();
+        if profile.model.is_empty() {
+            if let Some(index) = index {
+                self.conversation_models.remove(index);
+                return true;
+            }
+            return false;
+        }
+        if self.provider == Provider::ChatGpt
+            && chat.is_none_or(|s| !s.models.contains(&profile.model))
+        {
+            return false;
+        }
+        let entry = ConversationModel {
+            root: root.to_owned(),
+            id: info.id.clone(),
+            created_at: info.created_at,
+            provider: self.provider,
+            account: account.to_owned(),
+            model: profile.model.clone(),
+            effort: profile.effort,
+        };
+        if let Some(index) = index {
+            if self.conversation_models[index] == entry {
+                return false;
+            }
+            self.conversation_models.remove(index);
+        }
+        self.conversation_models.push(entry);
+        if self.conversation_models.len() > 256 {
+            self.conversation_models
+                .drain(..self.conversation_models.len() - 256);
+        }
+        true
+    }
 }
 
 impl Connection {
@@ -130,6 +244,7 @@ impl Default for Connection {
             },
             relay: Profile::default(),
             chatgpt: Profile::default(),
+            conversation_models: Vec::new(),
         }
     }
 }
@@ -457,6 +572,82 @@ pub(super) struct ChatAccount {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conversation_models_round_trip_by_store_thread_and_provider() {
+        use super::{Connection, Provider};
+        use auris_session::{ReasoningEffort, conversations::ConversationStore};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::at(dir.path().join("history"));
+        let a = store.create().unwrap().info;
+        let b = store.create().unwrap().info;
+        let mut settings = Connection::default();
+        settings.profile_mut().model = "first".into();
+        settings.profile_mut().effort = ReasoningEffort::High;
+        assert!(settings.conversation_model(store.root(), &a, None, true));
+        settings.profile_mut().model = "second".into();
+        settings.profile_mut().effort = ReasoningEffort::Low;
+        settings.conversation_model(store.root(), &b, None, false);
+        let file = dir.path().join("settings.json");
+        settings.persist(&file).unwrap();
+        let mut saved: Connection = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        saved.conversation_model(dir.path(), &a, None, true);
+        assert_eq!(saved.profile().model, "second");
+        saved.provider = Provider::Relay;
+        saved.conversation_model(store.root(), &a, None, true);
+        assert!(saved.profile().model.is_empty());
+        saved.provider = Provider::Ollama;
+        assert!(saved.conversation_model(store.root(), &a, None, true));
+        assert_eq!(saved.profile().model, "first");
+        assert_eq!(saved.profile().effort, ReasoningEffort::High);
+        assert!(saved.conversation_model(store.root(), &b, None, true));
+        assert_eq!(saved.profile().model, "second");
+        assert_eq!(saved.profile().effort, ReasoningEffort::Low);
+        assert!(saved.forget_conversation(store.root(), &b.id));
+        assert!(!saved.forget_conversation(store.root(), &b.id));
+        assert!(!saved.forget_conversation(dir.path(), &b.id));
+        assert_eq!(saved.conversation_models.len(), 2);
+        saved.forget_provider_models(Provider::Ollama);
+        saved.conversation_model(store.root(), &a, None, true);
+        assert_eq!(saved.profile().model, "second");
+    }
+
+    #[test]
+    fn conversation_models_require_the_ready_chat_account_and_current_catalog() {
+        use super::{ChatSession, Connection, Provider};
+        use auris_session::{ReasoningEffort, conversations::ConversationStore};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::at(dir.path().join("history"));
+        let a = store.create().unwrap().info;
+        let mut settings = Connection {
+            provider: Provider::ChatGpt,
+            ..Default::default()
+        };
+        let mut chat: ChatSession = serde_json::from_value(serde_json::json!({
+            "account":"one","status":"ready","token":"secret","models":["first","second"]
+        }))
+        .unwrap();
+        settings.profile_mut().model = "first".into();
+        settings.profile_mut().effort = ReasoningEffort::High;
+        settings.conversation_model(store.root(), &a, Some(&chat), false);
+        settings.profile_mut().model = "second".into();
+        chat.status = "busy".into();
+        assert!(!settings.conversation_model(store.root(), &a, Some(&chat), true));
+        chat.status = "ready".into();
+        chat.account = "two".into();
+        settings.conversation_model(store.root(), &a, Some(&chat), true);
+        assert_eq!(settings.profile().model, "second");
+        chat.account = "one".into();
+        chat.models.remove(0);
+        assert!(!settings.conversation_model(store.root(), &a, Some(&chat), true));
+        chat.models.push("first".into());
+        chat.model_efforts
+            .insert("first".into(), vec!["low".into()]);
+        assert!(settings.conversation_model(store.root(), &a, Some(&chat), true));
+        assert_eq!(settings.profile().model, "first");
+        assert_eq!(settings.profile().effort, ReasoningEffort::Default);
+        assert!(!serde_json::to_string(&settings).unwrap().contains("secret"));
+    }
+
     #[test]
     fn ollama_server_preserves_paths_and_rejects_private_url_parts() {
         let valid = "http://[::1]:11434/proxy";

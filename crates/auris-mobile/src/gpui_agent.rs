@@ -881,6 +881,7 @@ pub(super) struct AgentPanel {
     auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
     settings: Connection,
+    pending_model_restore: bool,
     chat_session: Option<connection::ChatSession>,
     chat_account_open: bool,
     choosing_provider: bool,
@@ -1068,6 +1069,7 @@ impl AgentPanel {
             job: None,
             auditions: Default::default(),
             pending_problem: None,
+            pending_model_restore: false,
             chat_session: None,
             chat_account_open: false,
             choosing_provider: false,
@@ -1410,6 +1412,10 @@ impl AgentPanel {
             return Ok(());
         }
         if matches!(input, Input::RelayToken) {
+            self.settings.forget_provider_models(Provider::Relay);
+            if let Some(path) = self.path.as_ref() {
+                self.settings.persist(path)?;
+            }
             self.settings.write_credential(value)?;
             self.pause_queue_for_connection_change();
             self.status = Some(
@@ -1469,6 +1475,25 @@ impl AgentPanel {
 
     fn save_connection(&mut self, mut settings: Connection) -> Result<(), String> {
         settings.check_fast_mode_change(&self.settings);
+        let same_provider = settings.provider == self.settings.provider;
+        let endpoint_changed =
+            same_provider && settings.profile().server != self.settings.profile().server;
+        if endpoint_changed {
+            settings.forget_provider_models(settings.provider);
+        }
+        if same_provider
+            && !endpoint_changed
+            && settings.profile() != self.settings.profile()
+            && let (Some(store), Some(active)) =
+                (self.history.store(), self.history.active.as_ref())
+        {
+            settings.conversation_model(
+                store.root(),
+                &active.info,
+                self.chat_session.as_ref(),
+                false,
+            );
+        }
         if self.settings == settings {
             return Ok(());
         }
@@ -1492,6 +1517,7 @@ impl AgentPanel {
             self.context_window = None;
         }
         if self.settings.provider != settings.provider {
+            self.pending_model_restore = false;
             self.chat_session = None;
             self.chat_account_open = false;
         }
@@ -1502,6 +1528,36 @@ impl AgentPanel {
             self.pause_queue_for_connection_change();
         }
         Ok(())
+    }
+
+    fn restore_conversation_model(&mut self) {
+        self.pending_model_restore =
+            self.settings.provider == Provider::ChatGpt && self.chat_waiting();
+        let (Some(store), Some(active)) = (self.history.store(), self.history.active.as_ref())
+        else {
+            return;
+        };
+        let previous = self.settings.profile().clone();
+        if !self.settings.conversation_model(
+            store.root(),
+            &active.info,
+            self.chat_session.as_ref(),
+            true,
+        ) {
+            return;
+        }
+        if self.settings.profile() != &previous {
+            self.pause_queue_for_connection_change();
+            if let Some(chat) = &self.chat_session {
+                self.context_window = chat.window_for(&self.settings.profile().model);
+                self.model_efforts = chat.efforts_for(&self.settings.profile().model);
+            }
+        }
+        if let Some(path) = self.path.as_ref()
+            && let Err(error) = self.settings.persist(path)
+        {
+            self.status = Some(error);
+        }
     }
 
     fn pause_queue_for_connection_change(&mut self) {
@@ -2533,6 +2589,14 @@ impl AgentPanel {
         }
         self.history.poll_preview();
         if let Some(result) = self.history.poll() {
+            if let Ok(HistoryUpdate::Deleted { id, .. }) = &result
+                && let Some(store) = self.history.store()
+                && self.settings.forget_conversation(store.root(), id)
+                && let Some(path) = self.path.as_ref()
+                && let Err(error) = self.settings.persist(path)
+            {
+                self.status = Some(error);
+            }
             match result {
                 Ok(HistoryUpdate::Compact(memory)) => {
                     if let Err(error) = self.summarize(*memory) {
@@ -2544,7 +2608,8 @@ impl AgentPanel {
                         self.fail_turn(editor, error);
                     }
                 }
-                Ok(HistoryUpdate::Opened) => {
+                Ok(HistoryUpdate::Opened | HistoryUpdate::Deleted { opened: true, .. }) => {
+                    self.restore_conversation_model();
                     self.draft_selection = None;
                     self.tokens_in = 0;
                     self.tokens_out = 0;
@@ -2582,7 +2647,11 @@ impl AgentPanel {
                     self.queue_paused = false;
                 }
                 Ok(HistoryUpdate::ShowLatest) => self.follow_reply(),
-                Ok(HistoryUpdate::KeepScroll | HistoryUpdate::Prioritized) => {}
+                Ok(
+                    HistoryUpdate::KeepScroll
+                    | HistoryUpdate::Prioritized
+                    | HistoryUpdate::Deleted { opened: false, .. },
+                ) => {}
                 Err(error) => {
                     self.pending_music_attachment = None;
                     self.pending_problem = None;
