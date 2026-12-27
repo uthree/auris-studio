@@ -489,22 +489,32 @@ pub(super) fn effect_editor(
     };
     match editor.insert_parameters(track, slot, super::ui_language()) {
         Ok((name, parameters)) => {
-            let filter = editor
-                .insert(track, slot)
-                .ok()
-                .filter(|effect| effect.effect_id.as_str() == "auris.fx.filter")
-                .and_then(|_| {
+            let graph = editor.insert(track, slot).ok().and_then(|effect| {
+                let id = effect.effect_id.as_str();
+                let target = |param| ParamTarget::Effect { track, slot, param };
+                let live = editor.effect_monitor.frame.as_ref();
+                if id == "auris.fx.filter" {
                     super::filter_ui::graph(
                         &parameters,
                         editor.session().sample_rate(),
-                        editor.effect_monitor.frame.as_ref(),
-                        |param| ParamTarget::Effect { track, slot, param },
+                        live,
+                        target,
                         preview,
                     )
-                });
+                } else {
+                    let kind = crate::editor::transfer_kind(id)?;
+                    Some(super::transfer_ui::graph(
+                        kind,
+                        &parameters,
+                        live,
+                        target,
+                        preview,
+                    ))
+                }
+            });
             let panel = panel
                 .child(name)
-                .children(filter)
+                .children(graph)
                 .children(super::envelope::graph(
                     &parameters,
                     |param| ParamTarget::Effect { track, slot, param },

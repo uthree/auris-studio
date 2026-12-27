@@ -38,7 +38,7 @@ use plot::{Axis, Graph, Place, hertz_text};
 const AUDIBLE: f32 = 1.0e-4;
 
 /// What the effects publish for the level of silence, in dBFS.
-const SILENT_DB: f32 = -84.0;
+use dynamics::transfer::SILENT_DB;
 
 /// Which picture an effect's window draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,9 +268,15 @@ impl EffectPicture {
             Self::Springs => springs_at_rest(&mut frame, knobs),
             Self::Body | Self::Plate | Self::Tape | Self::Valve | Self::Rotary => {}
             Self::Cabinet => cabinet::at_rest(&mut frame, knobs),
-            Self::Compressor => dynamics::compressor_at_rest(&mut frame, knobs),
-            Self::Limiter => dynamics::limiter_at_rest(&mut frame, knobs),
-            Self::Gate => dynamics::gate_at_rest(&mut frame, knobs),
+            Self::Compressor => {
+                dynamics::transfer::Transfer::Compressor.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Limiter => {
+                dynamics::transfer::Transfer::Limiter.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Gate => {
+                dynamics::transfer::Transfer::Gate.at_rest(&mut frame, |key| knobs.get(key))
+            }
             Self::TranceGate => dynamics::trance_gate_at_rest(&mut frame, knobs),
             Self::Transient => dynamics::transient_at_rest(&mut frame, knobs),
             Self::Delay => time::delay_at_rest(&mut frame, knobs),

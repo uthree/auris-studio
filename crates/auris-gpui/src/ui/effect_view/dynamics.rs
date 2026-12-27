@@ -14,45 +14,11 @@ use gpui::{AnyElement, Hsla, prelude::*};
 use super::plot::{Axis, Graph, Place};
 use super::{Knobs, SILENT_DB, Scene, change, history, level, number, places, steady};
 
-/// The quietest and the loudest level on a compressor's and a limiter's graphs, in dBFS.
-const LOUD: (f32, f32) = (-60.0, 6.0);
-/// The same for a gate, whose threshold goes where a compressor's stops.
-const QUIET: (f32, f32) = (-84.0, 6.0);
+#[path = "transfer.rs"]
+pub(super) mod transfer;
+use transfer::{LOUD, QUIET, Transfer};
 /// How far a transient shaper turns a hit up or down, in decibels.
 const SHAPED: (f32, f32) = (-24.0, 24.0);
-
-pub(super) fn compressor_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [threshold, ratio, knee, makeup] =
-        ["threshold_db", "ratio", "knee_db", "makeup_db"].map(|key| knobs.get(key));
-    frame.curve = compressor_curve_db(threshold, ratio, knee, makeup);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values = [
-        SILENT_DB,
-        0.0,
-        threshold,
-        ratio,
-        knee,
-        makeup,
-        knobs.get("mix"),
-        0.0,
-    ];
-}
-
-pub(super) fn limiter_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [input, ceiling] = ["input_db", "ceiling_db"].map(|key| knobs.get(key));
-    frame.curve = limiter_curve_db(input, ceiling);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values[..4].copy_from_slice(&[SILENT_DB, 0.0, ceiling, input]);
-}
-
-pub(super) fn gate_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [threshold, range] = ["threshold_db", "range_db"].map(|key| knobs.get(key));
-    frame.curve = gate_curve_db(threshold, range);
-    frame.curve_len = RESONANCE_CURVE;
-    // The bottom of the range is a gate that shuts altogether.
-    let closed = if range <= -80.0 { SILENT_DB } else { range };
-    frame.values[..4].copy_from_slice(&[SILENT_DB, closed, threshold, range]);
-}
 
 pub(super) fn trance_gate_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     let [pattern, rate, gate, swing, depth] =
@@ -70,16 +36,7 @@ pub(super) fn transient_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     ]);
 }
 
-/// What a gate is doing at one moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Door {
-    Open,
-    /// The level has gone, and the gate waits before it lets go.
-    Held,
-    /// On its way between open and closed.
-    Moving,
-    Closed,
-}
+use transfer::Door;
 
 impl Door {
     /// What a gate set like this was doing when it was hearing `level` and letting `gain`
@@ -97,25 +54,6 @@ impl Door {
             Self::Closed
         } else {
             Self::Moving
-        }
-    }
-
-    /// The reading a gate publishes for what it is doing now.
-    fn now(reading: f32) -> Self {
-        match reading.round() as i32 {
-            3 => Self::Open,
-            2 => Self::Held,
-            1 => Self::Moving,
-            _ => Self::Closed,
-        }
-    }
-
-    fn name(self) -> Key {
-        match self {
-            Self::Open => Key::EffectGateOpen,
-            Self::Held => Key::EffectGateHeld,
-            Self::Moving => Key::EffectGateMoving,
-            Self::Closed => Key::EffectGateClosed,
         }
     }
 }
@@ -196,13 +134,14 @@ impl Scene<'_> {
     }
 
     pub(super) fn compressor(&self) -> Vec<AnyElement> {
-        let [heard, gain, threshold, _, _, makeup, _, keyed] = self.frame.values;
+        let [heard, gain, threshold, _, _, _, _, keyed] = self.frame.values;
         let colors = self.colors();
         let limit = self.t(Key::EffectThreshold);
         let transfer = self
             .transfer(LOUD)
             .rule_up(threshold, limit, colors.text_muted);
-        let transfer = self.operating_point(transfer, heard, heard + gain + makeup);
+        let (from, to) = Transfer::Compressor.point(self.frame);
+        let transfer = self.operating_point(transfer, from, to);
         let history = self
             .level_history(LOUD)
             .rule_across(threshold, limit, colors.text_muted)
@@ -234,14 +173,14 @@ impl Scene<'_> {
     }
 
     pub(super) fn limiter(&self) -> Vec<AnyElement> {
-        let [heard, gain, ceiling, input, ..] = self.frame.values;
+        let [heard, gain, ceiling, ..] = self.frame.values;
         let colors = self.colors();
         let limit = self.t(Key::EffectCeiling);
         let transfer = self
             .transfer(LOUD)
             .rule_across(ceiling, limit, colors.text_muted);
-        // The level is read after the input gain, and the curve starts before it.
-        let transfer = self.operating_point(transfer, heard - input, heard + gain);
+        let (from, to) = Transfer::Limiter.point(self.frame);
+        let transfer = self.operating_point(transfer, from, to);
         let history = self
             .level_history(LOUD)
             .rule_across(ceiling, limit, colors.text_muted)
@@ -270,7 +209,8 @@ impl Scene<'_> {
         let transfer = self
             .transfer(QUIET)
             .rule_up(threshold, limit, colors.text_muted);
-        let transfer = self.operating_point(transfer, heard, heard + gain);
+        let (from, to) = Transfer::Gate.point(self.frame);
+        let transfer = self.operating_point(transfer, from, to);
         let closed = if range <= -80.0 { SILENT_DB } else { range };
         let color = |door: Door| match door {
             Door::Open => colors.success,

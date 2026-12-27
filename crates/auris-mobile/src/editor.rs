@@ -3379,10 +3379,12 @@ impl Editor {
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn monitor_filter(&mut self, insert: Option<(Option<TrackId>, EffectSlotId)>) {
+    pub(super) fn monitor_effect(&mut self, insert: Option<(Option<TrackId>, EffectSlotId)>) {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
-            (effect.effect_id.as_str() == "auris.fx.filter").then_some((slot, effect.enabled))
+            let id = effect.effect_id.as_str();
+            (id == "auris.fx.filter" || transfer_kind(id).is_some())
+                .then_some((slot, effect.enabled))
         });
         self.effect_monitor.poll(&mut self.session, effect, false);
     }
@@ -8617,20 +8619,23 @@ mod tests {
     }
 
     #[test]
-    fn filter_monitor_only_follows_the_visible_filter() {
+    fn effect_monitor_follows_only_supported_inserts() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
         editor.add_insert(None, "auris.fx.filter").unwrap();
         editor.add_insert(None, "auris.fx.gain").unwrap();
         let filter = editor.strip(None).unwrap().effects[0].id;
         let gain = editor.strip(None).unwrap().effects[1].id;
-        let revision = editor.session().revision();
-        editor.monitor_filter(Some((None, filter)));
+        editor.monitor_effect(Some((None, filter)));
         assert!(editor.effect_monitor.watching());
-        editor.monitor_filter(Some((None, gain)));
+        editor.monitor_effect(Some((None, gain)));
         assert!(!editor.effect_monitor.watching());
-        editor.monitor_filter(Some((None, filter)));
-        editor.monitor_filter(None);
+        editor.add_insert(None, "auris.fx.compressor").unwrap();
+        let compressor = editor.strip(None).unwrap().effects[2].id;
+        let revision = editor.session().revision();
+        editor.monitor_effect(Some((None, compressor)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(None);
         assert!(!editor.effect_monitor.watching());
         assert_eq!(editor.session().revision(), revision);
     }
@@ -8790,3 +8795,18 @@ mod tests {
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 #[path = "../../auris-gpui/src/ui/effect_monitor.rs"]
 mod effect_monitor;
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_view/transfer.rs"]
+pub(crate) mod transfer;
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn transfer_kind(id: &str) -> Option<transfer::Transfer> {
+    use transfer::Transfer::*;
+    match id {
+        "auris.fx.compressor" => Some(Compressor),
+        "auris.fx.limiter" => Some(Limiter),
+        "auris.fx.gate" => Some(Gate),
+        _ => None,
+    }
+}

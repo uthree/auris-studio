@@ -201,6 +201,8 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "gpui_transfer.rs"]
+mod transfer_ui;
 #[path = "gpui_tuning.rs"]
 mod tuning;
 #[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
@@ -1219,7 +1221,7 @@ impl Render for PianoRoll {
                 && !self.workshop.open
                 && self.settings_page.is_none()
                 && self.document_transfer.is_none();
-            editor.monitor_filter(self.effect_in_editor.filter(|_| visible));
+            editor.monitor_effect(self.effect_in_editor.filter(|_| visible));
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);
