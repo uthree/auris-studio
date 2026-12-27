@@ -9,14 +9,17 @@ use auris_session::{
 
 use crate::{
     editor::Result,
-    gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb},
+    gpui::{
+        Context, Div, ElementId, ScrollAnchor, ScrollHandle, SharedString, Stateful, div,
+        prelude::*, px, rgb,
+    },
     gpui_project_picker,
     projects::ProjectLibrary,
 };
 
 use super::{
     PianoRoll,
-    audio_export_ui::{self, AudioExportTarget},
+    audio_export_ui::{self, AudioExportTarget, ExportDialogControl as Control},
     button,
     export_progress::ExportProgress,
     silent_export_ui::silence_body,
@@ -35,7 +38,17 @@ enum ExportPrompt {
     SilentTracks(AudioExport, Vec<SilentTrack>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    Option(Control),
+    Cancel,
+    Confirm,
+}
+
 pub(super) struct AudioExportState {
+    focus: Option<Focus>,
+    scroll: ScrollHandle,
+    controls: Vec<(Control, ScrollAnchor)>,
     preferences: ExportPreferences,
     prompt: Option<ExportPrompt>,
     pub(super) credit_status: Option<String>,
@@ -54,11 +67,36 @@ impl AudioExportState {
         Self {
             preferences,
             prompt: None,
+            focus: None,
+            scroll: ScrollHandle::new(),
+            controls: Vec::new(),
             credit_status: None,
         }
     }
 
+    fn refresh_controls(&mut self, project: &auris_session::prelude::Project) {
+        let Some(ExportPrompt::Options(request)) = self.prompt.as_ref() else {
+            return;
+        };
+        self.controls = audio_export_ui::export_dialog_controls(
+            request.target,
+            request.settings,
+            intro_loop_possible(project).then_some(request.intro_loop),
+            project.sample_rate,
+        )
+        .into_iter()
+        .map(|control| (control, ScrollAnchor::for_handle(self.scroll.clone())))
+        .collect();
+    }
+
+    fn reset_navigation(&mut self) {
+        self.focus = None;
+        self.controls.clear();
+        self.scroll = ScrollHandle::new();
+    }
+
     pub(super) fn cancel(&mut self) {
+        self.reset_navigation();
         self.prompt = None;
     }
 }
@@ -126,11 +164,14 @@ impl PianoRoll {
             settings,
             intro_loop: false,
         }));
+        self.audio_export.reset_navigation();
+        self.audio_export.refresh_controls(editor.project());
         self.message = None;
         cx.notify();
     }
 
     fn confirm_audio_export(&mut self, cx: &mut Context<Self>) {
+        self.audio_export.reset_navigation();
         self.report_project_operation(cx, |view, cx| {
             match view.audio_export.prompt.take() {
                 Some(ExportPrompt::Options(request)) => {
@@ -299,6 +340,81 @@ impl PianoRoll {
         Ok(())
     }
 
+    fn change_export_option(&mut self, control: Control, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let state = &mut self.audio_export;
+        if !state
+            .controls
+            .iter()
+            .any(|(enabled, _)| *enabled == control)
+        {
+            return;
+        }
+        if let Some(ExportPrompt::Options(request)) = &mut state.prompt {
+            control.apply(
+                &mut request.settings,
+                Some(&mut request.intro_loop),
+                editor.project().sample_rate,
+            );
+            state.refresh_controls(editor.project());
+            cx.notify();
+        }
+    }
+
+    fn export_key(
+        &mut self,
+        event: &crate::gpui::KeyDownEvent,
+        window: &mut crate::gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if mods.number_of_modifiers() != u8::from(key == "tab" && mods.shift) {
+            return;
+        }
+        let state = &mut self.audio_export;
+        match key {
+            "escape" => state.cancel(),
+            "tab" => {
+                let order = state
+                    .controls
+                    .iter()
+                    .map(|(control, _)| Focus::Option(*control))
+                    .chain([Focus::Cancel, Focus::Confirm])
+                    .collect::<Vec<_>>();
+                let current = order
+                    .iter()
+                    .position(|focus| Some(*focus) == state.focus)
+                    .unwrap_or(order.len() - 1);
+                let next = if mods.shift {
+                    (current + order.len() - 1) % order.len()
+                } else {
+                    (current + 1) % order.len()
+                };
+                state.focus = Some(order[next]);
+                if let Some((_, anchor)) = state.controls.get(next) {
+                    anchor.scroll_to(window, cx);
+                    // The anchor updates the offset on the next frame. Paint that
+                    // offset even if the keyboard stops sending events now.
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+            }
+            "enter" | "space" | " " if !event.is_held => match state.focus {
+                Some(Focus::Option(control)) => self.change_export_option(control, cx),
+                Some(Focus::Cancel) => state.cancel(),
+                Some(Focus::Confirm) => self.confirm_audio_export(cx),
+                // Require an explicit selection before accepting a silent-track warning.
+                None if matches!(state.prompt, Some(ExportPrompt::Options(_))) => {
+                    self.confirm_audio_export(cx)
+                }
+                None => {}
+            },
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     pub(super) fn render_audio_export(&self, cx: &Context<Self>) -> Option<Div> {
         let (title, confirm, body) = match self.audio_export.prompt.as_ref()? {
             ExportPrompt::Options(request) => {
@@ -335,6 +451,8 @@ impl PianoRoll {
         Some(
             div()
                 .w_full()
+                .track_focus(&self.roll_focus)
+                .on_key_down(cx.listener(Self::export_key))
                 .max_w(px(520.))
                 .max_h_full()
                 .flex()
@@ -347,6 +465,7 @@ impl PianoRoll {
                 .child(
                     div()
                         .id("audio-export-scroll")
+                        .track_scroll(&self.audio_export.scroll)
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(body),
@@ -359,16 +478,17 @@ impl PianoRoll {
                         .justify_end()
                         .gap(px(6.))
                         .child(
-                            button("audio-export-cancel", Key::Cancel.get(ui_language())).on_click(
-                                cx.listener(|view, _, _, cx| {
+                            button("audio-export-cancel", Key::Cancel.get(ui_language()))
+                                .when(self.audio_export.focus == Some(Focus::Cancel), focus_ring)
+                                .on_click(cx.listener(|view, _, _, cx| {
                                     view.audio_export.cancel();
                                     cx.notify();
-                                }),
-                            ),
+                                })),
                         )
                         .child(
                             button("audio-export-confirm", confirm)
                                 .bg(rgb(palette().selected))
+                                .when(self.audio_export.focus == Some(Focus::Confirm), focus_ring)
                                 .on_click(
                                     cx.listener(|view, _, _, cx| view.confirm_audio_export(cx)),
                                 ),
@@ -386,11 +506,11 @@ impl PianoRoll {
         let settings = request.settings;
         let project_rate = project.sample_rate;
         let formats = audio_export_ui::FORMATS.map(|format| {
-            export_choice(
+            self.export_choice(
                 ("export-format", format as usize),
                 audio_export_ui::format_key(format).get(ui_language()),
                 settings.format == format,
-                move |settings| settings.format = format,
+                Control::Format(format),
                 cx,
             )
         });
@@ -398,22 +518,22 @@ impl PianoRoll {
             .iter()
             .copied()
             .map(|depth| {
-                export_choice(
+                self.export_choice(
                     ("export-depth", u64::from(depth.bits())),
                     audio_export_ui::depth_key(depth).get(ui_language()),
                     settings.bit_depth == depth,
-                    move |settings| settings.bit_depth = depth,
+                    Control::Depth(depth),
                     cx,
                 )
             });
         let rates = audio_export_ui::rates(settings, project_rate)
             .into_iter()
             .map(|rate| {
-                export_choice(
+                self.export_choice(
                     ("export-rate", u64::from(rate.unwrap_or(0))),
                     audio_export_ui::rate_label(ui_language(), rate, project_rate),
                     settings.sample_rate == rate,
-                    move |settings| settings.sample_rate = rate,
+                    Control::Rate(rate),
                     cx,
                 )
             });
@@ -429,29 +549,29 @@ impl PianoRoll {
             .child(export_group(Key::ExportRate, rates));
         let options = if mp3 {
             let bitrates = audio_export_ui::MP3_BITRATES.map(|bitrate| {
-                export_choice(
+                self.export_choice(
                     ("export-bitrate", u64::from(bitrate.kbps())),
                     format!("{} kbps", bitrate.kbps()),
                     settings.mp3_bitrate == bitrate,
-                    move |settings| settings.mp3_bitrate = bitrate,
+                    Control::Bitrate(bitrate),
                     cx,
                 )
             });
             options.child(export_group(Key::ExportBitrate, bitrates))
         } else if settings.format == AudioExportFormat::Ogg {
             let quality = audio_export_ui::VORBIS_QUALITIES.map(|quality| {
-                export_choice(
+                self.export_choice(
                     ("export-vorbis-quality", u64::from(quality.level())),
                     audio_export_ui::vorbis_quality_label(quality),
                     settings.vorbis_quality == quality,
-                    move |settings| settings.vorbis_quality = quality,
+                    Control::VorbisQuality(quality),
                     cx,
                 )
             });
             options.child(export_group(Key::ExportVorbisQuality, quality))
         } else {
             let dither = if settings.dither_applies() {
-                export_choice(
+                self.export_choice(
                     "export-dither",
                     if settings.dither {
                         Key::ValueOn
@@ -460,7 +580,7 @@ impl PianoRoll {
                     }
                     .get(ui_language()),
                     settings.dither,
-                    |settings| settings.dither = !settings.dither,
+                    Control::Dither,
                     cx,
                 )
             } else {
@@ -475,23 +595,22 @@ impl PianoRoll {
                 ),
             )
         };
-        if request.target == AudioExportTarget::Stems {
+        if !audio_export_ui::export_dialog_shapes(request.target) {
             return options;
         }
         let offers_loop = request.target.offers_intro_loop(settings.format);
         let loop_allowed = offers_loop && intro_loop_possible(project);
         let loops = loop_allowed && request.intro_loop;
-        let intro_loop = button("export-intro-loop", Key::ExportIntroLoop.get(ui_language()))
-            .when(loops, |button| button.bg(rgb(palette().selected)));
         let intro_loop = if loop_allowed {
-            intro_loop.on_click(cx.listener(|view, _, _, cx| {
-                if let Some(ExportPrompt::Options(request)) = &mut view.audio_export.prompt {
-                    request.intro_loop = !request.intro_loop;
-                    cx.notify();
-                }
-            }))
+            self.export_choice(
+                "export-intro-loop",
+                Key::ExportIntroLoop.get(ui_language()),
+                loops,
+                Control::IntroLoop,
+                cx,
+            )
         } else {
-            intro_loop.opacity(0.5)
+            button("export-intro-loop", Key::ExportIntroLoop.get(ui_language())).opacity(0.5)
         };
         let trim = if loops {
             button(
@@ -500,19 +619,19 @@ impl PianoRoll {
             )
             .opacity(0.5)
         } else {
-            export_choice(
+            self.export_choice(
                 "export-trim",
                 Key::ExportTrimSilence.get(ui_language()),
                 settings.trim_silence,
-                |settings| settings.trim_silence = !settings.trim_silence,
+                Control::TrimSilence,
                 cx,
             )
         };
-        let mono = export_choice(
+        let mono = self.export_choice(
             "export-mono",
             Key::ExportMono.get(ui_language()),
             settings.mono,
-            |settings| settings.mono = !settings.mono,
+            Control::Mono,
             cx,
         );
         let normalizations =
@@ -521,11 +640,11 @@ impl PianoRoll {
                 .enumerate()
                 .map(|(index, preset)| {
                     let key = audio_export_ui::normalize_key(preset);
-                    export_choice(
+                    self.export_choice(
                         ("export-normalize", index),
                         key.get(ui_language()),
                         settings.normalize == preset,
-                        move |settings| settings.normalize = preset,
+                        Control::Normalize(preset),
                         cx,
                     )
                 });
@@ -574,23 +693,32 @@ fn export_group(label: Key, buttons: impl IntoIterator<Item = Stateful<Div>>) ->
         .child(div().flex().flex_wrap().gap(px(6.)).children(buttons))
 }
 
-fn export_choice(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    selected: bool,
-    change: impl Fn(&mut ExportPreferences) + 'static,
-    cx: &Context<PianoRoll>,
-) -> Stateful<Div> {
-    button(id, label)
-        .when(selected, |choice| choice.bg(rgb(palette().selected)))
-        .on_click(cx.listener(move |view, _, _, cx| {
-            let Ok(editor) = &view.editor else { return };
-            if let Some(ExportPrompt::Options(request)) = &mut view.audio_export.prompt {
-                change(&mut request.settings);
-                request
-                    .settings
-                    .normalize_for_project_rate(editor.project().sample_rate);
-                cx.notify();
-            }
-        }))
+fn focus_ring(button: Stateful<Div>) -> Stateful<Div> {
+    button.border_2().border_color(rgb(palette().accent_text))
+}
+
+impl PianoRoll {
+    fn export_choice(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        selected: bool,
+        control: Control,
+        cx: &Context<PianoRoll>,
+    ) -> Stateful<Div> {
+        let state = &self.audio_export;
+        let anchor = state
+            .controls
+            .iter()
+            .find(|(item, _)| *item == control)
+            .map(|(_, anchor)| anchor.clone());
+        button(id, label)
+            .anchor_scroll(anchor)
+            .when(selected, |choice| choice.bg(rgb(palette().selected)))
+            .when(state.focus == Some(Focus::Option(control)), focus_ring)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.audio_export.focus = None;
+                view.change_export_option(control, cx);
+            }))
+    }
 }

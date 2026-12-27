@@ -22,28 +22,7 @@ use crate::ui::menu_bar;
 use crate::ui::music_analysis::AnalysisCommand;
 use crate::ui::widgets::{ButtonState, ButtonStyle, Latch, button_enabled, splitter};
 
-/// One keyboard-selectable choice in the audio export dialog, in visual Tab order.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum ExportDialogControl {
-    Format(AudioExportFormat),
-    Depth(WavBitDepth),
-    Rate(Option<u32>),
-    Bitrate(Mp3Bitrate),
-    VorbisQuality(VorbisQuality),
-    Dither,
-    IntroLoop,
-    TrimSilence,
-    Mono,
-    Normalize(auris_session::ExportNormalize),
-}
-
-/// Whether the export dialog offers trimming, the mono fold and normalisation for `target`.
-///
-/// Every target but stems: a stem trimmed or normalised on its own no longer lines up with, or
-/// balances against, the others, which is the whole of what stems are for.
-fn export_dialog_shapes(target: AudioExportTarget) -> bool {
-    !matches!(target, AudioExportTarget::Stems)
-}
+use audio_export_ui::{ExportDialogControl, export_dialog_shapes};
 
 /// The MIDI keyboard's octave after moving it by `by`, kept within reach.
 fn shifted_octave(octave: i8, by: i8) -> i8 {
@@ -113,47 +92,12 @@ mod step_input_target_tests {
 }
 
 fn export_dialog_controls(dialog: ExportDialog, project_rate: f64) -> Vec<ExportDialogControl> {
-    let settings = dialog.settings;
-    let mut controls = Vec::from(audio_export_ui::FORMATS.map(ExportDialogControl::Format));
-    controls.extend(
-        audio_export_ui::depths(settings.format)
-            .iter()
-            .copied()
-            .map(ExportDialogControl::Depth),
-    );
-    controls.extend(
-        audio_export_ui::rates(settings, project_rate)
-            .into_iter()
-            .map(ExportDialogControl::Rate),
-    );
-    match settings.format {
-        AudioExportFormat::Mp3 => {
-            controls.extend(audio_export_ui::MP3_BITRATES.map(ExportDialogControl::Bitrate));
-        }
-        AudioExportFormat::Ogg => {
-            controls
-                .extend(audio_export_ui::VORBIS_QUALITIES.map(ExportDialogControl::VorbisQuality));
-        }
-        _ if settings.dither_applies() => controls.push(ExportDialogControl::Dither),
-        _ => {}
-    }
-    if export_dialog_shapes(dialog.target) {
-        // Disabled buttons take no focus: the loop when the song does not loop, the trim when
-        // the loop is on.
-        if dialog.offers_intro_loop() && dialog.intro_loop.is_some() {
-            controls.push(ExportDialogControl::IntroLoop);
-        }
-        if !dialog.writes_intro_loop() {
-            controls.push(ExportDialogControl::TrimSilence);
-        }
-        controls.push(ExportDialogControl::Mono);
-        controls.extend(
-            auris_session::ExportNormalize::CHOICES
-                .into_iter()
-                .map(ExportDialogControl::Normalize),
-        );
-    }
-    controls
+    audio_export_ui::export_dialog_controls(
+        dialog.target,
+        dialog.settings,
+        dialog.intro_loop,
+        project_rate,
+    )
 }
 
 /// The sizes the three docks are drawn at, once the window has had its say.
@@ -2536,30 +2480,11 @@ impl AurisApp {
         let Some(dialog) = self.export_dialog.as_mut() else {
             return;
         };
-        match control {
-            ExportDialogControl::Format(format) => {
-                dialog.settings.format = format;
-                dialog.settings.normalize_for_project_rate(project_rate);
-            }
-            ExportDialogControl::Depth(depth) => dialog.settings.bit_depth = depth,
-            ExportDialogControl::Rate(rate) => dialog.settings.sample_rate = rate,
-            ExportDialogControl::Bitrate(bitrate) => dialog.settings.mp3_bitrate = bitrate,
-            ExportDialogControl::VorbisQuality(quality) => dialog.settings.vorbis_quality = quality,
-            ExportDialogControl::Dither if dialog.settings.dither_applies() => {
-                dialog.settings.dither = !dialog.settings.dither;
-            }
-            ExportDialogControl::Dither => {}
-            ExportDialogControl::IntroLoop => {
-                if let Some(on) = dialog.intro_loop.as_mut() {
-                    *on = !*on;
-                }
-            }
-            ExportDialogControl::TrimSilence => {
-                dialog.settings.trim_silence = !dialog.settings.trim_silence;
-            }
-            ExportDialogControl::Mono => dialog.settings.mono = !dialog.settings.mono,
-            ExportDialogControl::Normalize(normalize) => dialog.settings.normalize = normalize,
-        }
+        control.apply(
+            &mut dialog.settings,
+            dialog.intro_loop.as_mut(),
+            project_rate,
+        );
         cx.notify();
     }
 

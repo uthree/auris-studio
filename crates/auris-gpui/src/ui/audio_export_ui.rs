@@ -23,6 +23,112 @@ pub(crate) enum AudioExportTarget {
     Sections,
 }
 
+/// One keyboard-selectable choice in the audio export dialog, in visual Tab order.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum ExportDialogControl {
+    Format(AudioExportFormat),
+    Depth(WavBitDepth),
+    Rate(Option<u32>),
+    Bitrate(Mp3Bitrate),
+    VorbisQuality(VorbisQuality),
+    Dither,
+    IntroLoop,
+    TrimSilence,
+    Mono,
+    Normalize(auris_session::ExportNormalize),
+}
+
+/// Whether the export dialog offers trimming, the mono fold and normalisation for `target`.
+///
+/// Every target but stems: a stem trimmed or normalised on its own no longer lines up with, or
+/// balances against, the others, which is the whole of what stems are for.
+pub(super) fn export_dialog_shapes(target: AudioExportTarget) -> bool {
+    !matches!(target, AudioExportTarget::Stems)
+}
+
+pub(super) fn export_dialog_controls(
+    target: AudioExportTarget,
+    settings: ExportPreferences,
+    intro_loop: Option<bool>,
+    project_rate: f64,
+) -> Vec<ExportDialogControl> {
+    let offers_loop = target.offers_intro_loop(settings.format);
+    let mut controls = Vec::from(FORMATS.map(ExportDialogControl::Format));
+    controls.extend(
+        depths(settings.format)
+            .iter()
+            .copied()
+            .map(ExportDialogControl::Depth),
+    );
+    controls.extend(
+        rates(settings, project_rate)
+            .into_iter()
+            .map(ExportDialogControl::Rate),
+    );
+    match settings.format {
+        AudioExportFormat::Mp3 => {
+            controls.extend(MP3_BITRATES.map(ExportDialogControl::Bitrate));
+        }
+        AudioExportFormat::Ogg => {
+            controls.extend(VORBIS_QUALITIES.map(ExportDialogControl::VorbisQuality));
+        }
+        _ if settings.dither_applies() => controls.push(ExportDialogControl::Dither),
+        _ => {}
+    }
+    if export_dialog_shapes(target) {
+        // Disabled buttons take no focus: the loop when the song does not loop, the trim when
+        // the loop is on.
+        if offers_loop && intro_loop.is_some() {
+            controls.push(ExportDialogControl::IntroLoop);
+        }
+        if !(offers_loop && intro_loop == Some(true)) {
+            controls.push(ExportDialogControl::TrimSilence);
+        }
+        controls.push(ExportDialogControl::Mono);
+        controls.extend(
+            auris_session::ExportNormalize::CHOICES
+                .into_iter()
+                .map(ExportDialogControl::Normalize),
+        );
+    }
+    controls
+}
+
+impl ExportDialogControl {
+    /// Update the tentative settings only. The caller commits them on confirmation.
+    pub(super) fn apply(
+        self,
+        settings: &mut ExportPreferences,
+        intro_loop: Option<&mut bool>,
+        project_rate: f64,
+    ) {
+        match self {
+            ExportDialogControl::Format(format) => {
+                settings.format = format;
+                settings.normalize_for_project_rate(project_rate);
+            }
+            ExportDialogControl::Depth(depth) => settings.bit_depth = depth,
+            ExportDialogControl::Rate(rate) => settings.sample_rate = rate,
+            ExportDialogControl::Bitrate(bitrate) => settings.mp3_bitrate = bitrate,
+            ExportDialogControl::VorbisQuality(quality) => settings.vorbis_quality = quality,
+            ExportDialogControl::Dither if settings.dither_applies() => {
+                settings.dither = !settings.dither;
+            }
+            ExportDialogControl::Dither => {}
+            ExportDialogControl::IntroLoop => {
+                if let Some(on) = intro_loop {
+                    *on = !*on;
+                }
+            }
+            ExportDialogControl::TrimSilence => {
+                settings.trim_silence = !settings.trim_silence;
+            }
+            ExportDialogControl::Mono => settings.mono = !settings.mono,
+            ExportDialogControl::Normalize(normalize) => settings.normalize = normalize,
+        }
+    }
+}
+
 /// Write a mix or cycle to the destination chosen by the frontend.
 /// Stream plain exports and preserve the exact lead-in of looped deliveries.
 pub(super) fn render_audio_file(
@@ -738,6 +844,40 @@ mod tests {
     use super::{
         AudioExportTarget, Project, credit_tracks, rendered_voicevox_credit, voicevox_credit_name,
     };
+
+    #[test]
+    fn export_controls_follow_format_changes_and_remember_the_loop_choice() {
+        use super::{
+            AudioExportFormat as Format, ExportDialogControl as Control, ExportPreferences,
+            WavBitDepth, export_dialog_controls,
+        };
+        let mut settings = ExportPreferences {
+            format: Format::Wav,
+            bit_depth: WavBitDepth::Float32,
+            ..Default::default()
+        };
+        let mut looping = false;
+        let controls = |settings, looping| {
+            export_dialog_controls(
+                super::AudioExportTarget::Mix,
+                settings,
+                Some(looping),
+                96_000.,
+            )
+        };
+        assert!(!controls(settings, looping).contains(&Control::Dither));
+        Control::IntroLoop.apply(&mut settings, Some(&mut looping), 96_000.);
+        assert!(!controls(settings, looping).contains(&Control::TrimSilence));
+        Control::Format(Format::Flac).apply(&mut settings, Some(&mut looping), 96_000.);
+        assert_eq!(settings.bit_depth, WavBitDepth::Int24);
+        assert!(controls(settings, looping).contains(&Control::TrimSilence));
+        Control::Format(Format::Mp3).apply(&mut settings, Some(&mut looping), 96_000.);
+        assert_eq!(settings.sample_rate, Some(44_100));
+        assert!(!controls(settings, looping).contains(&Control::IntroLoop));
+        Control::Format(Format::Ogg).apply(&mut settings, Some(&mut looping), 96_000.);
+        assert!(looping);
+        assert!(!controls(settings, looping).contains(&Control::TrimSilence));
+    }
 
     #[test]
     fn intro_loop_is_only_available_for_wav_and_ogg_mixes() {
