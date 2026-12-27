@@ -1288,6 +1288,76 @@ mod tests {
     }
 
     #[test]
+    fn singer_tension_round_trips_through_the_mobile_roll_at_clip_local_ticks() {
+        use auris_session::prelude::{ClipCurve, CurvePoint, Note, Session, Ticks};
+        use std::sync::atomic::AtomicBool;
+
+        let desktop = tempfile::tempdir().unwrap();
+        let app = tempfile::tempdir().unwrap();
+        let export = tempfile::tempdir().unwrap();
+        let options = SessionOptions::headless();
+        let mut author = Session::new(options.clone()).unwrap();
+        let track = author.add_singer_track("Voice");
+        let clip = author
+            .add_midi_clip(track, "Verse", Ticks::from_beats(8.), Ticks::from_beats(4.))
+            .unwrap();
+        author
+            .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+            .unwrap();
+        author.set_note_lyric(clip, 0, "あ").unwrap();
+        let tension = ClipCurve::Tension;
+        let first = CurvePoint {
+            at: Ticks::ZERO,
+            value: -0.25,
+        };
+        let moved = CurvePoint {
+            at: Ticks(120),
+            value: 0.5,
+        };
+        let last = CurvePoint {
+            at: Ticks::QUARTER,
+            value: -0.5,
+        };
+        assert!(author.set_curve_point(clip, tension, first.at, first.value));
+        assert!(author.set_curve_point(clip, ClipCurve::Bend, first.at, 1.));
+        let path = author
+            .save_as(&desktop.path().join("Song.auris"))
+            .unwrap()
+            .document;
+        let library = ProjectLibrary::new(app.path().into(), options.clone());
+        let mut mobile = library.install_import(path.parent().unwrap()).unwrap();
+        assert_eq!(
+            mobile.session().midi_clip(clip).unwrap().curve(tension),
+            &[first]
+        );
+        mobile
+            .edit_roll_curve(clip, tension, Some(first.at), moved)
+            .unwrap();
+        mobile.undo();
+        assert_eq!(
+            mobile.session().midi_clip(clip).unwrap().curve(tension),
+            &[first]
+        );
+        mobile.redo();
+        mobile.edit_roll_curve(clip, tension, None, last).unwrap();
+        mobile.save().unwrap();
+        let mut mobile = Editor::open_document(mobile.document(), options.clone()).unwrap();
+        let copy = mobile
+            .prepare_project_copy(export.path())
+            .unwrap()
+            .write_copy(&AtomicBool::new(false))
+            .unwrap()
+            .unwrap();
+        let mut returned = Session::new(options).unwrap();
+        returned.open(&copy.document).unwrap();
+        let result = returned.midi_clip(clip).unwrap();
+        assert_eq!(result.curve(tension), &[moved, last]);
+        let mut expected = author.midi_clip(clip).unwrap().clone();
+        expected.tension = vec![moved, last];
+        assert_eq!(result, &expected);
+    }
+
+    #[test]
     fn mobile_copy_preserves_unavailable_plugins_automation_and_singing() {
         use auris_session::prelude::{
             AutomationCurve, EffectSlot, Note, ParamId, ParamTarget, Session, Ticks,
