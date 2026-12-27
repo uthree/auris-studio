@@ -1071,21 +1071,27 @@ impl PianoRoll {
             });
         let ruler_lines = lines.clone();
         let ruler_spans = signatures.spans();
+        let tempo = super::ruler_labels::TempoRow::new(
+            editor.tempo_map().points(),
+            (range.start, range.end),
+            window.rem_size(),
+        );
         let ruler = div()
             .id("arrangement-ruler")
             .relative()
             .flex_1()
-            .h(px(30.))
+            .h(px(30.) + tempo.height())
             .bg(rgb(palette().surface))
             .child(
                 canvas(
                     |_, _, _| {},
                     move |area, (), window, cx| {
                         paint_bars_and_loop(window, area, range, &ruler_lines, region, 0.30);
+                        let bars = tempo.paint(window, cx, area);
                         super::ruler_labels::paint_bars(
                             window,
                             cx,
-                            area,
+                            bars,
                             &ruler_spans,
                             range.start,
                             range.end,
