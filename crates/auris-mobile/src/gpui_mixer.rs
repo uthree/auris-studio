@@ -501,6 +501,15 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if matches!(id, "auris.fx.delay" | "auris.fx.reverb") {
+                    Some(super::echo_ui::graph(
+                        id,
+                        &parameters,
+                        editor.session(),
+                        live,
+                        target,
+                        preview,
+                    ))
                 } else if id == "auris.fx.gain" {
                     Some(super::stereo_ui::graph(&parameters, live, target, preview))
                 } else if id == "auris.fx.ring_mod" {

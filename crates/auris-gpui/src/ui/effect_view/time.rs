@@ -3,8 +3,10 @@
 
 use atelier::{Label, TextColor, TextSize};
 use auris_i18n::Key;
+#[cfg(test)]
+use auris_session::RESONANCE_RESPONSE;
 use auris_session::prelude::*;
-use auris_session::{RESONANCE_CURVE, RESONANCE_RESPONSE, ResonanceFrame};
+use auris_session::{RESONANCE_CURVE, ResonanceFrame};
 use gpui::{AnyElement, div, prelude::*, px, relative, rems};
 
 use super::plot::{Axis, Graph, Place};
@@ -12,40 +14,17 @@ use super::{
     Knobs, SILENT_DB, Scene, change, height, history, number, places, round_up, up_to, used,
 };
 
-/// The faintest echo that is drawn, against the sound it is an echo of.
-const FAINTEST_ECHO: f32 = 0.004;
-/// How many echoes a graph has room for, and how few it is not worth drawing for.
-const ECHOES: (f32, f32) = (12.5, 2.5);
-/// The longest comb of the reverb, rounded up, in milliseconds.
-const LONGEST_COMB_MS: f32 = 40.0;
+use super::echo::{self, LONGEST_COMB_MS, height_at, still_to_come};
 /// How far a grain is moved in pitch at most, in semitones.
 const GRAIN_PITCHES: (f32, f32) = (-12.0, 36.0);
 /// How much of the sound a cloud of grains keeps to play from, in seconds.
 const RECORDING: f32 = 2.5;
 
 pub(super) fn delay_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let ms = delay_time_ms(knobs.get("time_ms"), knobs.get("sync"), knobs.bpm);
-    let [feedback, damping, mix, ping_pong] =
-        ["feedback", "damping_hz", "mix", "ping_pong"].map(|key| knobs.get(key));
-    let seconds = ms / 1_000.0;
-    [
-        (frame.curve, frame.curve_len),
-        (frame.trace, frame.trace_len),
-    ] = echo_taps(seconds, feedback, ping_pong >= 0.5);
-    frame.values[..5].copy_from_slice(&[seconds, feedback, damping, mix, ping_pong]);
+    echo::delay(frame, knobs.bpm, |key| knobs.get(key));
 }
-
 pub(super) fn reverb_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [room, damping, width, mix, pre_delay] =
-        ["room_size", "damping", "width", "mix", "pre_delay_ms"].map(|key| knobs.get(key));
-    let combs = reverb_combs_ms(knobs.sample_rate);
-    frame.string_count = combs.len();
-    for (string, ms) in frame.strings.iter_mut().zip(combs) {
-        string.pitch = ms;
-    }
-    frame.curve = reverb_decay(room, damping, knobs.sample_rate);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values[..5].copy_from_slice(&[room, damping, width, mix, pre_delay]);
+    echo::reverb(frame, knobs.sample_rate, |key| knobs.get(key));
 }
 
 pub(super) fn chorus_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
@@ -104,37 +83,6 @@ pub(super) fn pitch_shift_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     ]);
 }
 
-/// How loud one side of a delay will be from now on with nothing more going into it, as
-/// `[seconds from now, level]`, as far as `end`.
-///
-/// `line` is a frame's response: what is on the left side's line and then on the right's, each
-/// from the newest to the one about to be heard. Once heard, a sound goes round again as the
-/// feedback has it, and with `ping_pong` it does so on the other side.
-fn still_to_come(
-    line: &[f32; RESONANCE_RESPONSE],
-    [seconds, feedback]: [f32; 2],
-    ping_pong: bool,
-    side: usize,
-    end: f32,
-) -> Vec<Place> {
-    let half = line.len() / 2;
-    let mut points = Vec::new();
-    let mut share = 1.0;
-    for trip in 0..ECHOES.0 as usize {
-        if !(trip as f32 * seconds < end && share > FAINTEST_ECHO) {
-            break;
-        }
-        let from = if ping_pong { (side + trip) % 2 } else { side };
-        let heard_first = line[from * half..][..half].iter().rev();
-        points.extend(heard_first.enumerate().map(|(index, level)| {
-            let along = (index as f32 + 0.5) / half as f32;
-            ((trip as f32 + along) * seconds, share * level)
-        }));
-        share *= feedback;
-    }
-    points
-}
-
 /// The pitches a grain of a cloud may be at, each once and with the part of all grains that are:
 /// the highest there is stands for everything that would be over it.
 fn cloud_pitches(mode: f32, pitch: f32, shimmer: f32) -> Vec<[f32; 2]> {
@@ -147,16 +95,6 @@ fn cloud_pitches(mode: f32, pitch: f32, shimmer: f32) -> Vec<[f32; 2]> {
     }
     found.retain(|[_, share]| *share > 0.005);
     found
-}
-
-/// How high a curve is at `x`, straight between its points and level beyond the last of them.
-fn height_at(points: &[[f32; 2]], x: f32) -> Option<f32> {
-    let after = points.iter().position(|point| point[0] >= x)?;
-    let [right, high] = points[after];
-    let Some([left, low]) = after.checked_sub(1).map(|before| points[before]) else {
-        return Some(high);
-    };
-    Some(low + (high - low) * (x - left) / (right - left).max(f32::MIN_POSITIVE))
 }
 
 /// How far a copy swept by an oscillator is out of tune at every place in its turn, in cents.
@@ -189,22 +127,12 @@ impl Scene<'_> {
         let frame = self.frame;
         let [seconds, feedback, _, _, ping_pong, ..] = frame.values;
         let ping_pong = ping_pong >= 0.5;
-        let taps = [
-            used(&frame.curve, frame.curve_len),
-            used(&frame.trace, frame.trace_len),
-        ];
-        let last = taps
-            .iter()
-            .filter_map(|side| side.last())
-            .map(|[when, _]| *when)
-            .fold(0.0, f32::max);
-        let echoes = if ping_pong {
-            taps[0].len() + taps[1].len()
-        } else {
-            taps[0].len()
-        };
-        let (most, fewest) = ECHOES;
-        let end = round_up(last.max(fewest * seconds).min(most * seconds));
+        let echo::Echoes {
+            taps,
+            last,
+            echoes,
+            end,
+        } = echo::echoes(frame);
         // One side up and the other down, each as loud as it is far from the middle.
         let up = Axis::named(
             -1.15,

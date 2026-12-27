@@ -100,6 +100,9 @@ mod gpui_microphone;
 mod gpui_project_picker;
 
 #[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/echo.rs"]
+mod echo;
+#[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/filter_plot.rs"]
 mod filter_plot;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]

@@ -173,6 +173,10 @@ mod colour_swatch;
 #[cfg(target_os = "android")]
 #[path = "gpui_drum_analysis.rs"]
 mod drum_analysis;
+#[path = "../../auris-gpui/src/ui/effect_view/echo.rs"]
+mod echo;
+#[path = "gpui_echo.rs"]
+mod echo_ui;
 #[path = "gpui_envelope.rs"]
 mod envelope;
 #[path = "../../auris-gpui/src/ui/envelope_ui.rs"]

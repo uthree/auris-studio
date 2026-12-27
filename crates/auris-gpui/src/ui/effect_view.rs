@@ -23,6 +23,7 @@ mod numbers;
 mod plot;
 mod shape;
 use numbers::{change, number};
+mod echo;
 mod stereo;
 mod stereo_field;
 mod time;
@@ -573,30 +574,7 @@ fn frequency(hz: f32) -> Option<String> {
     (hz.is_finite() && hz > 0.0).then(|| hertz_text(hz))
 }
 
-/// How tall a level is drawn where there is no axis to read it on: nought sixty decibels down,
-/// one at full scale.
-fn height(level: f32) -> f32 {
-    if level > 0.0 {
-        (1.0 + level.log10() / 3.0).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// The smallest of one, two and five times a power of ten that is no smaller than `wanted`: the
-/// end of an axis that has to move with a parameter, and does it in steps so that the parameter
-/// is seen to move.
-fn round_up(wanted: f32) -> f32 {
-    if !(wanted.is_finite() && wanted > 0.0) {
-        return 1.0;
-    }
-    let decade = 10f32.powf(wanted.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .map(|digit| digit * decade)
-        .into_iter()
-        .find(|round| *round >= wanted * 0.999)
-        .unwrap_or(10.0 * decade)
-}
+use echo::{height, round_up};
 
 /// An even axis from nought to at least `wanted`, with four or five lines across it.
 fn up_to(wanted: f32, unit: &str) -> Axis {

@@ -385,7 +385,11 @@ fn transient(frame: &ResonanceFrame, live: Option<&ResonanceFrame>) -> Div {
         ))
 }
 
-fn series((low, high): (f32, f32), lines: Vec<(u32, Vec<f32>)>, rules: Vec<(u32, f32)>) -> Div {
+pub(super) fn series(
+    (low, high): (f32, f32),
+    lines: Vec<(u32, Vec<f32>)>,
+    rules: Vec<(u32, f32)>,
+) -> Div {
     div()
         .flex()
         .flex_col()

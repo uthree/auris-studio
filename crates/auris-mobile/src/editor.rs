@@ -3385,7 +3385,11 @@ impl Editor {
             let id = effect.effect_id.as_str();
             (matches!(
                 id,
-                "auris.fx.filter" | "auris.fx.ring_mod" | "auris.fx.gain"
+                "auris.fx.filter"
+                    | "auris.fx.ring_mod"
+                    | "auris.fx.gain"
+                    | "auris.fx.delay"
+                    | "auris.fx.reverb"
             ) || dynamics_kind(id).is_some()
                 || shaper_kind(id).is_some())
             .then_some((slot, effect.enabled))
