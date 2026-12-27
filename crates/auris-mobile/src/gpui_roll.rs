@@ -1127,7 +1127,9 @@ impl ConversationLayout {
         let scroll_controls = height < px(640.) || body > px(18.);
         Self {
             scroll_controls,
-            side_controls: scroll_controls && width >= px(640.) && width > height,
+            // Width already excludes insets and padding. A 36% sidebar at 580 dp
+            // still leaves a phone-width conversation after the 8 dp gap.
+            side_controls: scroll_controls && width >= px(580.) && width > height,
             queue_height: (height - px(616.)).clamp(px(112.), px(202.)),
         }
     }
@@ -1205,6 +1207,10 @@ fn conversation_layout_reserves_room_for_the_composer() {
     let landscape = layout(850., 330., 16.);
     assert!(landscape.scroll_controls && landscape.side_controls);
     assert_eq!(landscape.queue_height, px(112.));
+    // 640 x 280 with the safe area and panel margins removed.
+    assert!(layout(620., 196., 24.).side_controls);
+    assert!(layout(580., 280., 24.).side_controls);
+    assert!(!layout(579., 280., 24.).side_controls);
     let split = layout(385., 360., 16.);
     assert!(split.scroll_controls && !split.side_controls);
     assert!(layout(412., 850., 24.).scroll_controls);

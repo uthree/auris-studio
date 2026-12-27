@@ -247,11 +247,10 @@ impl PianoRoll {
     pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
         let lang = ui_language();
         let settings = &self.agent.settings;
-        div()
+        let controls = div()
             .flex()
             .flex_col()
-            .min_h_0()
-            .flex_1()
+            .flex_shrink_0()
             .gap(px(6.))
             .child(
                 div()
@@ -292,7 +291,24 @@ impl PianoRoll {
                 Input::ModelSearch,
                 cx,
             ))
-            .children(self.agent.status_text())
+            .children(self.agent.status_text());
+
+        // Wrapped actions and connection messages must leave room for the catalog
+        // in landscape and split windows, including at large system font sizes.
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_1()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("model-controls")
+                    .max_h(crate::gpui::relative(0.55))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .child(controls),
+            )
             .child(self.model_results(picker, cx))
     }
 }
