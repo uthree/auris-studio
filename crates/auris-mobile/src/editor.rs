@@ -242,9 +242,9 @@ pub(super) struct Editor {
     pub(super) drum_mode: DrumRowsMode,
     session: Session,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) effect_monitor: effect_monitor::EffectMonitor,
-    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) effect_monitor: effect_monitor::EffectMonitor,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
     selected: TrackId,
@@ -371,10 +371,10 @@ impl Editor {
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             problems: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            effect_monitor: Default::default(),
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
-            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-            effect_monitor: Default::default(),
             selected,
             selected_clip: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
