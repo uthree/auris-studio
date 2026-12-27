@@ -195,6 +195,10 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 pub(crate) mod history_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
+mod motion;
+#[path = "gpui_motion.rs"]
+mod motion_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
 mod numbers;
 #[cfg(target_os = "android")]

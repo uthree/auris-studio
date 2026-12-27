@@ -63,7 +63,7 @@ fn t(key: Key) -> &'static str {
     key.get(ui_language())
 }
 
-fn legend(entries: [(Key, u32); 2]) -> Div {
+pub(super) fn legend(entries: [(Key, u32); 2]) -> Div {
     div()
         .flex()
         .flex_wrap()

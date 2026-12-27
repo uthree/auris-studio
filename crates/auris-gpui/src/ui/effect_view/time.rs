@@ -1,12 +1,13 @@
 //! The effects that play back what they have heard: delay, reverb, chorus, granular and pitch
 //! shifter.
 
+use super::motion::{self, detune};
 use atelier::{Label, TextColor, TextSize};
 use auris_i18n::Key;
 #[cfg(test)]
 use auris_session::RESONANCE_RESPONSE;
+use auris_session::ResonanceFrame;
 use auris_session::prelude::*;
-use auris_session::{RESONANCE_CURVE, ResonanceFrame};
 use gpui::{AnyElement, div, prelude::*, px, relative, rems};
 
 use super::plot::{Axis, Graph, Place};
@@ -28,19 +29,7 @@ pub(super) fn reverb_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
 }
 
 pub(super) fn chorus_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [rate, depth, mix] = ["rate_hz", "depth_ms", "mix"].map(|key| knobs.get(key));
-    [frame.curve, frame.trace] = chorus_cycle(depth);
-    (frame.curve_len, frame.trace_len) = (RESONANCE_CURVE, RESONANCE_CURVE);
-    let detune = chorus_detune_cents(rate, depth);
-    frame.values[..7].copy_from_slice(&[
-        0.0,
-        frame.curve[0][1],
-        frame.trace[0][1],
-        rate,
-        depth,
-        mix,
-        detune,
-    ]);
+    motion::chorus(frame, |key| knobs.get(key));
 }
 
 pub(super) fn granular_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
@@ -61,26 +50,7 @@ pub(super) fn granular_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
 }
 
 pub(super) fn pitch_shift_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let semitones = knobs.get("semitones") + knobs.get("cents") / 100.0;
-    let window = knobs.get("window_ms");
-    frame.curve = pitch_shift_fade();
-    frame.curve_len = RESONANCE_CURVE;
-    // Two heads at a standstill, half a window apart as they always are, and as loud as each
-    // other.
-    let heads = [0.25, 0.75];
-    for (point, place) in frame.trace.iter_mut().zip(heads) {
-        *point = [place, 0.5];
-    }
-    frame.trace_len = heads.len();
-    let [first, second] = heads.map(|place| place * window);
-    frame.values[..6].copy_from_slice(&[
-        semitones,
-        (semitones / 12.0).exp2(),
-        window,
-        knobs.get("mix"),
-        first,
-        second,
-    ]);
+    motion::pitch_shift(frame, |key| knobs.get(key));
 }
 
 /// The pitches a grain of a cloud may be at, each once and with the part of all grains that are:
@@ -95,22 +65,6 @@ fn cloud_pitches(mode: f32, pitch: f32, shimmer: f32) -> Vec<[f32; 2]> {
     }
     found.retain(|[_, share]| *share > 0.005);
     found
-}
-
-/// How far a copy swept by an oscillator is out of tune at every place in its turn, in cents.
-/// `most` is how far it gets, and `lead` how far ahead of the first copy it is, in turns.
-fn detune(most: f32, lead: f32) -> impl Iterator<Item = Place> {
-    // The delay grows by this part of a second every second where it grows fastest.
-    let slope = (most / 1_200.0).exp2() - 1.0;
-    (0..=96).map(move |step| {
-        let turns = step as f32 / 96.0;
-        let growing = slope * (std::f32::consts::TAU * (turns + lead)).cos();
-        // What grows is played slower, and so is flat.
-        (
-            turns,
-            1_200.0 * (1.0 - growing).max(f32::MIN_POSITIVE).log2(),
-        )
-    })
 }
 
 impl Scene<'_> {
@@ -289,19 +243,13 @@ impl Scene<'_> {
             .spot((turns, right_ms), right);
         let most = if most.is_finite() { most.max(0.0) } else { 0.0 };
         let end = round_up(most.max(5.0));
-        // The right side is a quarter of a turn ahead.
-        let now = |lead: f32| {
-            let place = turns.clamp(0.0, 1.0);
-            detune(most, lead)
-                .min_by(|one, other| (one.0 - place).abs().total_cmp(&(other.0 - place).abs()))
-                .unwrap_or_default()
-        };
+        let [now_left, now_right] = motion::markers(most, turns);
         let tuning = Graph::new(self.theme, turn(), Axis::even(-end, end, end / 2.0, "¢"))
             .rule_up(turns, "", colors.text_faint)
             .line(detune(most, 0.0), left)
             .line(detune(most, 0.25), right)
-            .spot(now(0.0), left)
-            .spot(now(0.25), right);
+            .spot(now_left, left)
+            .spot(now_right, right);
         let ms = |value: f32| value.is_finite().then(|| number(value, 1));
         vec![
             self.figures([
@@ -438,8 +386,7 @@ impl Scene<'_> {
             let at = (place * window, *loud);
             graph = graph.line([(at.0, 0.0), at], color).spot(at, color);
         }
-        // Each head jumps back once in the time the reading gains or loses a whole window.
-        let jumps = 2.0 * (ratio - 1.0).abs() * 1_000.0 / window;
+        let jumps = motion::jumps(ratio, window);
         let share = heads.first().map_or(0.5, |(_, loud)| *loud);
         vec![
             self.figures([
@@ -475,12 +422,7 @@ impl Scene<'_> {
     /// How much of what is heard is each head's, as the two parts of one bar.
     fn crossfade(&self, share: f32) -> AnyElement {
         let tokens = &self.theme.atelier;
-        let share = if share.is_finite() {
-            share.clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let shares = [share, 1.0 - share];
+        let shares = motion::shares(share);
         let bar = shares.into_iter().zip(self.sides()).map(|(share, color)| {
             div()
                 .h_full()

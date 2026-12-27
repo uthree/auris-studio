@@ -19,6 +19,7 @@
 mod cabinet;
 mod dynamics;
 mod frequency;
+mod motion;
 mod numbers;
 mod plot;
 mod shape;

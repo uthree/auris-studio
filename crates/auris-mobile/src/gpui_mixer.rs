@@ -501,6 +501,14 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if matches!(id, "auris.fx.chorus" | "auris.fx.pitch_shift") {
+                    Some(super::motion_ui::graph(
+                        id,
+                        &parameters,
+                        live,
+                        target,
+                        preview,
+                    ))
                 } else if matches!(id, "auris.fx.delay" | "auris.fx.reverb") {
                     Some(super::echo_ui::graph(
                         id,
