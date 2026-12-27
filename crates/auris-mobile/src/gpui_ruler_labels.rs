@@ -392,6 +392,93 @@ impl TempoRow {
     }
 }
 
+/// Use song positions across bars and beat numbers within a single bar.
+/// The right edge is exclusive, including when it lands on a meter change.
+pub(super) enum RollLabels {
+    Bars(Vec<SignatureSpan>),
+    Beats(Vec<(f32, u32, Option<TimeSignature>)>),
+}
+
+impl RollLabels {
+    pub(super) fn new(
+        map: &auris_session::prelude::SignatureMap,
+        (start, end): (Ticks, Ticks),
+        beats: impl Iterator<Item = (Ticks, u32)>,
+    ) -> Self {
+        if end > start && map.bar_floor(start) != map.bar_floor(end - Ticks(1)) {
+            return Self::Bars(map.spans());
+        }
+        let length = (end - start).raw().max(1) as f32;
+        let change = map.change_at(start);
+        Self::Beats(
+            beats
+                .map(|(at, number)| {
+                    let meter = (at == start && at == change && at > Ticks::ZERO)
+                        .then(|| map.signature_at(at));
+                    ((at - start).raw().max(0) as f32 / length, number, meter)
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+    pub(super) fn paint(
+        &self,
+        window: &mut crate::gpui::Window,
+        cx: &mut crate::gpui::App,
+        area: crate::gpui::Bounds<crate::gpui::Pixels>,
+        (start, end): (Ticks, Ticks),
+    ) {
+        match self {
+            Self::Bars(spans) => paint_bars(window, cx, area, spans, start, end),
+            Self::Beats(beats) => paint_marks(window, cx, area, beats, true),
+        }
+    }
+}
+
+#[test]
+fn roll_labels_keep_a_meter_at_the_bar_start_and_switch_to_song_positions() {
+    use auris_session::prelude::{SignatureMap, SignaturePoint};
+    let change = Ticks(3840);
+    let three = TimeSignature::new(3, 4);
+    let map = SignatureMap::from_points(vec![
+        SignaturePoint {
+            tick: Ticks::ZERO,
+            signature: TimeSignature::new(4, 4),
+        },
+        SignaturePoint {
+            tick: change,
+            signature: three,
+        },
+    ]);
+    let end = change + three.ticks_per_bar();
+    let beats = [
+        (change, 1),
+        (change + Ticks(960), 2),
+        (change + Ticks(1920), 3),
+    ];
+    let RollLabels::Beats(full) = RollLabels::new(&map, (change, end), beats.into_iter()) else {
+        panic!()
+    };
+    assert_eq!(full[0], (0., 1, Some(three)));
+    assert_eq!(full[2].1, 3);
+    let RollLabels::Beats(part) =
+        RollLabels::new(&map, (change + Ticks(480), end), beats.into_iter())
+    else {
+        panic!()
+    };
+    assert_eq!(part[0], (0., 1, None));
+    assert_eq!(part[1], (0.2, 2, None));
+    let RollLabels::Bars(spans) = RollLabels::new(&map, (Ticks::ZERO, end), beats.into_iter())
+    else {
+        panic!()
+    };
+    assert_eq!(
+        marks(&spans, Ticks::ZERO, end, 700.)[1],
+        (400., 2, Some(three))
+    );
+}
+
 #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
 pub(super) fn paint_bars(
     window: &mut crate::gpui::Window,
@@ -401,25 +488,41 @@ pub(super) fn paint_bars(
     start: Ticks,
     end: Ticks,
 ) {
+    let bars = marks(spans, start, end, f32::from(area.size.width));
+    paint_marks(window, cx, area, &bars, false);
+}
+
+#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+fn paint_marks(
+    window: &mut crate::gpui::Window,
+    cx: &mut crate::gpui::App,
+    area: crate::gpui::Bounds<crate::gpui::Pixels>,
+    bars: &[(f32, u32, Option<TimeSignature>)],
+    beat_cells: bool,
+) {
     use super::canvas_text::{LINE_HEIGHT, label, measure_label};
     use crate::gpui::{point, px, rgb};
     use crate::gpui_roll::palette;
     let font = (window.rem_size() * 0.75).min((area.size.height - px(2.)) * (1. / LINE_HEIGHT));
     let y = area.origin.y + (area.size.height - font * LINE_HEIGHT) * 0.5;
     let width = f32::from(area.size.width);
-    let bars = marks(spans, start, end, width);
+    let scale = if beat_cells { width } else { 1. };
     let mut changes = bars.iter().filter(|m| m.2.is_some()).peekable();
     let mut free = 0.;
     let color = window.text_style().color;
-    for &(left, bar, meter) in &bars {
+    for (index, &(left, bar, meter)) in bars.iter().enumerate() {
         if meter.is_some() {
             changes.next();
         }
-        let x = left + 4.;
+        let x = left * scale + 4.;
         if x < free {
             continue;
         }
-        let edge = changes.peek().map_or(width, |m| m.0);
+        let edge = if beat_cells && meter.is_none() {
+            bars.get(index + 1).map_or(width, |m| m.0 * scale)
+        } else {
+            changes.peek().map_or(width, |m| m.0 * scale)
+        };
         let number: crate::gpui::SharedString = bar.to_string().into();
         let size = f32::from(measure_label(window, number.clone(), font));
         let origin = point(area.origin.x + px(x), y);
@@ -453,41 +556,6 @@ pub(super) fn paint_bars(
 
 fn fits(start: f32, width: f32, next_free: f32, edge: f32) -> bool {
     start >= next_free && start + width + 4.0 <= edge
-}
-
-#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
-pub(super) fn paint(
-    window: &mut crate::gpui::Window,
-    cx: &mut crate::gpui::App,
-    area: crate::gpui::Bounds<crate::gpui::Pixels>,
-    labels: impl Iterator<Item = (f32, f32, u32)>,
-) {
-    use super::canvas_text::{LINE_HEIGHT, label, measure_label};
-    use crate::gpui::{point, px};
-    let font = (window.rem_size() * 0.75).min((area.size.height - px(2.)) * (1.0 / LINE_HEIGHT));
-    let y = area.origin.y + (area.size.height - font * LINE_HEIGHT) * 0.5;
-    let width = f32::from(area.size.width);
-    let mut next_free = 0.;
-    let color = window.text_style().color;
-    for (fraction, limit, number) in labels {
-        let x = fraction * width + 4.;
-        if fraction < 0. || x < next_free || fraction >= 1. {
-            continue;
-        }
-        let text: crate::gpui::SharedString = number.to_string().into();
-        let size = f32::from(measure_label(window, text.clone(), font));
-        if fits(x, size, next_free, width * limit.min(1.)) {
-            label(
-                window,
-                cx,
-                point(area.origin.x + px(x), y),
-                text,
-                font,
-                color,
-            );
-            next_free = x + size + 8.;
-        }
-    }
 }
 
 #[cfg(test)]

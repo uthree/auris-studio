@@ -3279,7 +3279,15 @@ impl PianoRoll {
             .ruler_gesture
             .preview(end_of_song, &signatures)
             .or(region);
-        let ruler = beat_ruler("loop-ruler", visible, &beats, shown, self.playhead, tempo);
+        let ruler = beat_ruler(
+            "loop-ruler",
+            visible,
+            &beats,
+            &signatures,
+            shown,
+            self.playhead,
+            tempo,
+        );
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
             let tick =
                 (visible.0 + tick_in_bar(area, position.x, length)).min(visible.1 - Ticks(1));
@@ -3320,6 +3328,7 @@ fn beat_ruler(
     id: &'static str,
     visible: (Ticks, Ticks),
     beats: &[Beat],
+    signatures: &SignatureMap,
     shown: Option<(Ticks, Ticks)>,
     playhead: Option<Ticks>,
     tempo: TempoRow,
@@ -3327,10 +3336,11 @@ fn beat_ruler(
     let length = (visible.1 - visible.0).max(Ticks(1));
     let fraction =
         |tick: Ticks| ((tick - visible.0).raw() as f32 / length.raw() as f32).clamp(0., 1.);
-    let labels: Vec<_> = beats
-        .iter()
-        .map(|beat| (fraction(beat.start), fraction(beat.end), beat.number))
-        .collect();
+    let labels = super::ruler_labels::RollLabels::new(
+        signatures,
+        visible,
+        beats.iter().map(|beat| (beat.start, beat.number)),
+    );
     div()
         .id(id)
         .relative()
@@ -3362,7 +3372,7 @@ fn beat_ruler(
                 |_, _, _| {},
                 move |area, (), window, cx| {
                     let beats = tempo.paint(window, cx, area);
-                    super::ruler_labels::paint(window, cx, beats, labels.into_iter());
+                    labels.paint(window, cx, beats, visible);
                 },
             )
             .absolute()
