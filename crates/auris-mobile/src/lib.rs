@@ -105,8 +105,15 @@ mod filter_plot;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
 #[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
+mod numbers;
+#[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
 mod ring;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
+mod stereo_field;
+
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
 #[path = "gpui_ruler_labels.rs"]
 mod ruler_labels;

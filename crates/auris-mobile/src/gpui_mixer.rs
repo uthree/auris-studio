@@ -501,6 +501,8 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if id == "auris.fx.gain" {
+                    Some(super::stereo_ui::graph(&parameters, live, target, preview))
                 } else if id == "auris.fx.ring_mod" {
                     Some(super::ring_ui::graph(&parameters, live, target, preview))
                 } else if let Some(kind) = crate::editor::shaper_kind(id) {

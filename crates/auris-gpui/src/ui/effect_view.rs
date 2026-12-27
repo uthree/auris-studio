@@ -19,9 +19,12 @@
 mod cabinet;
 mod dynamics;
 mod frequency;
+mod numbers;
 mod plot;
 mod shape;
+use numbers::{change, number};
 mod stereo;
+mod stereo_field;
 mod time;
 
 use std::borrow::Cow;
@@ -36,7 +39,7 @@ use crate::theme::Theme;
 use plot::{Axis, Graph, Place, hertz_text};
 
 /// Level under which an effect counts as hearing nothing.
-const AUDIBLE: f32 = 1.0e-4;
+use stereo_field::AUDIBLE;
 
 /// What the effects publish for the level of silence, in dBFS.
 use dynamics::transfer::SILENT_DB;
@@ -558,29 +561,6 @@ fn history(points: &[[f32; 2]], len: usize, reading: usize) -> impl Iterator<Ite
         .iter()
         .enumerate()
         .map(move |(index, point)| (history_seconds(index, points.len()), point[reading]))
-}
-
-/// A number with a minus that is as wide as a plus, to so many decimal places.
-fn number(value: f32, places: usize) -> String {
-    let text = format!("{value:.places$}");
-    // Nought is not negative, however little was rounded off to reach it.
-    match text.strip_prefix('-') {
-        Some(rest) if rest.chars().any(|digit| ('1'..='9').contains(&digit)) => {
-            format!("−{rest}")
-        }
-        Some(rest) => rest.into(),
-        None => text,
-    }
-}
-
-/// A change: a number that says which way it goes.
-fn change(value: f32, places: usize) -> String {
-    let text = number(value, places);
-    if text.starts_with('−') || !text.chars().any(|digit| ('1'..='9').contains(&digit)) {
-        text
-    } else {
-        format!("+{text}")
-    }
 }
 
 /// A level in decibels as a figure, and nothing for silence.

@@ -3383,8 +3383,10 @@ impl Editor {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
             let id = effect.effect_id.as_str();
-            (matches!(id, "auris.fx.filter" | "auris.fx.ring_mod")
-                || dynamics_kind(id).is_some()
+            (matches!(
+                id,
+                "auris.fx.filter" | "auris.fx.ring_mod" | "auris.fx.gain"
+            ) || dynamics_kind(id).is_some()
                 || shaper_kind(id).is_some())
             .then_some((slot, effect.enabled))
         });
@@ -8631,6 +8633,8 @@ mod tests {
         editor.monitor_effect(Some((None, filter)));
         assert!(editor.effect_monitor.watching());
         editor.monitor_effect(Some((None, gain)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(Some((Some(editor.track()), gain)));
         assert!(!editor.effect_monitor.watching());
         editor.add_insert(None, "auris.fx.compressor").unwrap();
         let compressor = editor.strip(None).unwrap().effects[2].id;

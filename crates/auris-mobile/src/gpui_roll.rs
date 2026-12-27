@@ -191,6 +191,8 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 pub(crate) mod history_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
+mod numbers;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_player.rs"]
 mod preview_player;
@@ -209,6 +211,10 @@ mod ring;
 mod ring_ui;
 #[path = "gpui_shaper.rs"]
 mod shaper_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
+mod stereo_field;
+#[path = "gpui_stereo.rs"]
+mod stereo_ui;
 #[path = "gpui_transfer.rs"]
 mod transfer_ui;
 #[path = "gpui_tuning.rs"]
