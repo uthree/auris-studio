@@ -501,6 +501,8 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if matches!(id, "auris.fx.tape" | "auris.fx.tube") {
+                    Some(super::resonance_ui::graph(id, live))
                 } else if id == "auris.fx.granular" {
                     let bpm = editor
                         .project()

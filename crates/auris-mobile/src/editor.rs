@@ -3393,6 +3393,8 @@ impl Editor {
                     | "auris.fx.chorus"
                     | "auris.fx.pitch_shift"
                     | "auris.fx.granular"
+                    | "auris.fx.tape"
+                    | "auris.fx.tube"
             ) || dynamics_kind(id).is_some()
                 || shaper_kind(id).is_some())
             .then_some((slot, effect.enabled))

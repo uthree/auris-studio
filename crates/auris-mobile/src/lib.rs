@@ -117,6 +117,9 @@ mod motion;
 #[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
 mod numbers;
 #[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/resonance_plot.rs"]
+mod resonance_plot;
+#[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
 mod ring;
 #[cfg(all(test, not(target_os = "android")))]

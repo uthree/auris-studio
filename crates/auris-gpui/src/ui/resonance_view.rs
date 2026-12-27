@@ -149,14 +149,9 @@ pub(crate) fn tuning_text(root: i32, classes: u16) -> Option<String> {
     ))
 }
 
-/// A frame's curve or trace as plot points, leaving out what is not a number.
-pub(crate) fn curve_points(points: &[[f32; 2]], len: usize) -> Vec<(f32, f32)> {
-    points[..len.min(points.len())]
-        .iter()
-        .filter(|[x, y]| x.is_finite() && y.is_finite())
-        .map(|[x, y]| (*x, *y))
-        .collect()
-}
+#[path = "resonance_plot.rs"]
+mod resonance_plot;
+use resonance_plot::{curve_points, number, span_of};
 
 /// A bank of strings nothing is ringing: as many as there are, each on the note it is tuned to.
 pub(super) fn strings_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
@@ -182,21 +177,6 @@ pub(super) fn springs_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     frame.curve_len = RESONANCE_CURVE;
     // The curve goes as far as the springs carry anything.
     frame.values[..2].copy_from_slice(&[frame.curve[RESONANCE_CURVE - 1][0], drive]);
-}
-
-/// The smallest range holding every `y`, and at least `floor` either side of the middle.
-pub(crate) fn span_of(points: &[(f32, f32)], floor: f32) -> (f32, f32) {
-    let (low, high) = points
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(low, high), (_, y)| {
-            (low.min(*y), high.max(*y))
-        });
-    if low > high {
-        return (-floor, floor);
-    }
-    let middle = 0.5 * (low + high);
-    let half = (0.5 * (high - low) * 1.1).max(floor);
-    (middle - half, middle + half)
 }
 
 /// The plate's sheet as a surface over [`RESONANCE_POINTS`] by [`RESONANCE_STRINGS`], row by
@@ -237,15 +217,6 @@ fn circle(radius: f32) -> Vec<(f32, f32)> {
             (radius * angle.cos(), radius * angle.sin())
         })
         .collect()
-}
-
-/// A number for a status line: one decimal place, and nothing if it is not a number.
-fn number(value: f32, places: usize) -> String {
-    if value.is_finite() {
-        format!("{value:.places$}")
-    } else {
-        "–".into()
-    }
 }
 
 impl AurisApp {
@@ -816,8 +787,15 @@ impl AurisApp {
 
     fn resonance_tape(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
-        let trace = curve_points(&frame.trace, frame.trace_len);
-        let field = trace.iter().map(|(h, _)| h.abs()).fold(0.5, f32::max) * 1.1;
+        let resonance_plot::Tape {
+            trace,
+            field,
+            head,
+            speed,
+            low,
+            high,
+            status,
+        } = resonance_plot::tape(frame, self.t(Key::ResonanceTapeStatus));
         let faint = tokens.colors.text_faint;
         let loop_plot = LinePlot::new()
             .x_range(-field, field)
@@ -829,21 +807,13 @@ impl AurisApp {
             )
             .series(Series::line(vec![(0., -1.), (0., 1.)]).color(faint).faint())
             .series(Series::line(trace).color(tokens.colors.accent))
-            .series(
-                Series::markers(vec![(frame.values[7], frame.values[6])])
-                    .color(tokens.colors.accent),
-            );
-        let speed = curve_points(&frame.curve, frame.curve_len);
-        let (low, high) = span_of(&speed, 0.2);
+            .series(Series::markers(vec![head]).color(tokens.colors.accent));
         let speed_plot = LinePlot::new()
             .x_range(-2., 0.)
             .y_range(low, high)
             .series(Series::line(vec![(-2., 0.), (0., 0.)]).color(faint).faint())
             .series(Series::line(speed).color(tokens.colors.accent));
-        let status = self
-            .t(Key::ResonanceTapeStatus)
-            .replace("{speed}", &number(frame.values[3], 1))
-            .replace("{offset}", &format!("{:+.2}", frame.values[0]));
+
         vec![
             Label::new(status)
                 .size(TextSize::Small)
@@ -858,14 +828,15 @@ impl AurisApp {
 
     fn resonance_tube(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
-        let curve = curve_points(&frame.curve, frame.curve_len);
-        let trace = curve_points(&frame.trace, frame.trace_len);
-        let supply = if frame.values[4] > 0. {
-            frame.values[4]
-        } else {
-            300.
-        };
-        let (bias, rest) = (frame.values[0], frame.values[1]);
+        let resonance_plot::Tube {
+            curve,
+            trace,
+            supply,
+            bias,
+            rest,
+            status,
+            conducting,
+        } = resonance_plot::tube(frame, self.t(Key::ResonanceTubeStatus));
         let plot = LinePlot::new()
             .x_range(-8., 2.)
             .y_range(0., supply)
@@ -877,14 +848,6 @@ impl AurisApp {
             .series(Series::line(curve).color(tokens.colors.text_muted))
             .series(Series::markers(trace).color(tokens.colors.accent))
             .series(Series::markers(vec![(bias, rest)]).color(tokens.colors.text_faint));
-        // Every number as wide as it gets, so that what is after them stays where it is.
-        let status = self
-            .t(Key::ResonanceTubeStatus)
-            .replace("{bias}", &format!("{:>5}", number(bias, 2)))
-            .replace("{plate}", &format!("{:>3}", number(rest, 0)))
-            .replace("{cathode}", &format!("{:>4}", number(frame.values[2], 2)));
-        // The grid conducts for parts of a cycle, so this lights up and goes out in its place.
-        let conducting = frame.values[6] > 0.5;
         let line = div()
             .flex()
             .flex_wrap()

@@ -217,6 +217,10 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "../../auris-gpui/src/ui/resonance_plot.rs"]
+mod resonance_plot;
+#[path = "gpui_resonance.rs"]
+mod resonance_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
 mod ring;
 #[path = "gpui_ring.rs"]
