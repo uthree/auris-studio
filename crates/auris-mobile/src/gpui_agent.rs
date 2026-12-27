@@ -881,6 +881,7 @@ pub(super) struct AgentPanel {
     auditions: agent_analysis::Auditions,
     pending_problem: Option<String>,
     settings: Connection,
+    workshop_model_thread: Option<String>,
     pending_model_restore: bool,
     chat_session: Option<connection::ChatSession>,
     chat_account_open: bool,
@@ -1069,6 +1070,7 @@ impl AgentPanel {
             job: None,
             auditions: Default::default(),
             pending_problem: None,
+            workshop_model_thread: None,
             pending_model_restore: false,
             chat_session: None,
             chat_account_open: false,
@@ -1484,15 +1486,9 @@ impl AgentPanel {
         if same_provider
             && !endpoint_changed
             && settings.profile() != self.settings.profile()
-            && let (Some(store), Some(active)) =
-                (self.history.store(), self.history.active.as_ref())
+            && let Some(owner) = self.model_owner()
         {
-            settings.conversation_model(
-                store.root(),
-                &active.info,
-                self.chat_session.as_ref(),
-                false,
-            );
+            settings.conversation_model(owner, self.chat_session.as_ref(), false);
         }
         if self.settings == settings {
             return Ok(());
@@ -1530,20 +1526,49 @@ impl AgentPanel {
         Ok(())
     }
 
+    fn model_owner(&self) -> Option<connection::ModelOwner> {
+        if let Some(thread) = &self.workshop_model_thread {
+            // While the first snapshot loads, never attribute a workshop edit to the project.
+            return (!thread.is_empty()).then(|| connection::ModelOwner::Workshop {
+                thread: thread.clone(),
+            });
+        }
+        Some(connection::ModelOwner::project(
+            self.history.store()?.root(),
+            &self.history.active.as_ref()?.info,
+        ))
+    }
+
+    pub(super) fn select_workshop_thread(&mut self, thread: Option<&str>) {
+        if self.workshop_model_thread.as_deref() != thread {
+            self.workshop_model_thread = thread.map(str::to_owned);
+            self.restore_conversation_model();
+        }
+    }
+
+    pub(super) fn forget_workshop_model(&mut self, thread: &str) {
+        if self.settings.forget_workshop_thread(thread)
+            && let Some(path) = &self.path
+            && let Err(error) = self.settings.persist(path)
+        {
+            self.status = Some(error);
+        }
+    }
+
     fn restore_conversation_model(&mut self) {
         self.pending_model_restore =
-            self.settings.provider == Provider::ChatGpt && self.chat_waiting();
-        let (Some(store), Some(active)) = (self.history.store(), self.history.active.as_ref())
-        else {
+            self.busy || (self.settings.provider == Provider::ChatGpt && self.chat_waiting());
+        if self.pending_model_restore {
+            return;
+        }
+        let Some(owner) = self.model_owner() else {
             return;
         };
         let previous = self.settings.profile().clone();
-        if !self.settings.conversation_model(
-            store.root(),
-            &active.info,
-            self.chat_session.as_ref(),
-            true,
-        ) {
+        if !self
+            .settings
+            .conversation_model(owner, self.chat_session.as_ref(), true)
+        {
             return;
         }
         if self.settings.profile() != &previous {
@@ -1693,6 +1718,9 @@ impl AgentPanel {
 
     pub(crate) fn workshop_profile_label(&self) -> String {
         let profile = self.settings.profile();
+        if profile.model.is_empty() {
+            return Key::AgentChooseModel.get(ui_language()).into();
+        }
         format!(
             "{} · {} · {}",
             self.selected_model_label(),
@@ -3054,6 +3082,12 @@ impl PianoRoll {
                         }
                         if view.agent.chat_waiting() {
                             view.agent.read_chat_session("status");
+                        }
+                        if view.agent.pending_model_restore
+                            && !view.agent.busy
+                            && !view.agent.chat_waiting()
+                        {
+                            view.agent.restore_conversation_model();
                         }
                         view.agent.finish_model_command();
                         cx.notify();

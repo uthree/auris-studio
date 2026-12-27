@@ -144,6 +144,7 @@ pub(super) struct State {
     confirm_forget: bool,
     menu: Option<String>,
     deleting: Option<String>,
+    pending_model_delete: Option<String>,
     worker: Option<Workshop>,
     scroll: crate::gpui::ScrollHandle,
     snapshot: Option<Snapshot>,
@@ -277,6 +278,12 @@ impl PianoRoll {
         self.close_agent_file_preview();
         let state = &mut self.workshop;
         state.open = true;
+        self.agent.select_workshop_thread(Some(
+            state
+                .snapshot
+                .as_ref()
+                .map_or("", |s| s.document.thread_id.as_str()),
+        ));
         if state.worker.is_none() {
             match self
                 .agent
@@ -353,6 +360,20 @@ impl PianoRoll {
                                     );
                                 }
                                 state.generation_failures = failures;
+                                if state.open {
+                                    view.agent
+                                        .select_workshop_thread(Some(&snapshot.document.thread_id));
+                                }
+                                if state
+                                    .worker
+                                    .as_ref()
+                                    .is_some_and(|worker| snapshot.handled >= worker.sent())
+                                    && let Some(id) = state.pending_model_delete.take()
+                                    && snapshot.error.is_none()
+                                    && !snapshot.threads.iter().any(|thread| thread.id == id)
+                                {
+                                    view.agent.forget_workshop_model(&id);
+                                }
                                 state.snapshot = Some(snapshot);
                                 state.sync_idle_audition();
                                 if state.open {
@@ -852,6 +873,7 @@ impl PianoRoll {
         self.workshop.show_memory = false;
         self.workshop.confirm_forget = false;
         self.workshop.open = false;
+        self.agent.select_workshop_thread(None);
         self.workshop.show_connection = false;
         // Keep draining snapshots while a composition runs behind another panel.
     }
@@ -1232,6 +1254,36 @@ impl PianoRoll {
             .gap(px(7.))
             .children(self.workshop_files(doc, pending, cx));
         let idle = !pending && !s.planning && s.progress.is_empty();
+        if idle && self.agent.can_switch_conversation() && !state.show_memory {
+            body = body.child(
+                button("workshop-model", self.agent.workshop_profile_label())
+                    .min_h(px(44.))
+                    .h_auto()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if view.workshop.pending()
+                            || !view.agent.can_switch_conversation()
+                            || view
+                                .workshop
+                                .snapshot
+                                .as_ref()
+                                .is_none_or(|s| s.planning || !s.progress.is_empty())
+                        {
+                            return;
+                        }
+                        match view.agent.workshop_control("/model") {
+                            Ok(_) => {
+                                view.workshop.choosing_model = view.agent.workshop_models_open();
+                                view.watch_agent_if_needed(cx);
+                            }
+                            Err(error) => view.workshop.error = Some(error),
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
         if s.planning {
             header = header.child(activity(Key::WorkshopPlanning));
         }
@@ -1517,6 +1569,7 @@ impl PianoRoll {
                                         {
                                             v.stop_workshop_audio();
                                             v.close_agent_file_preview();
+                                            v.workshop.pending_model_delete = Some(key.clone());
                                             v.workshop.send(Ok(Command::DeleteThread(key.clone())));
                                             cx.notify();
                                         }

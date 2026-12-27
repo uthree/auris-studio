@@ -84,10 +84,35 @@ pub(super) struct Connection {
 // Device-local choices only. A project transcript is not trusted to select
 // a model, endpoint, paid tier or account.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(super) enum ModelOwner {
+    Project {
+        root: std::path::PathBuf,
+        id: String,
+        created_at: u64,
+    },
+    Workshop {
+        thread: String,
+    },
+}
+
+impl ModelOwner {
+    pub(super) fn project(
+        root: &std::path::Path,
+        info: &auris_session::conversations::ConversationInfo,
+    ) -> Self {
+        Self::Project {
+            root: root.to_owned(),
+            id: info.id.clone(),
+            created_at: info.created_at,
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 struct ConversationModel {
-    root: std::path::PathBuf,
-    id: String,
-    created_at: u64,
+    #[serde(flatten)]
+    owner: ModelOwner,
     provider: Provider,
     account: String,
     model: String,
@@ -98,7 +123,14 @@ impl Connection {
     pub(super) fn forget_conversation(&mut self, root: &std::path::Path, id: &str) -> bool {
         let old_len = self.conversation_models.len();
         self.conversation_models
-            .retain(|entry| entry.root != root || entry.id != id);
+            .retain(|entry| !matches!(&entry.owner, ModelOwner::Project { root: folder, id: key, .. } if folder == root && key == id));
+        old_len != self.conversation_models.len()
+    }
+
+    pub(super) fn forget_workshop_thread(&mut self, id: &str) -> bool {
+        let old_len = self.conversation_models.len();
+        self.conversation_models
+            .retain(|entry| !matches!(&entry.owner, ModelOwner::Workshop {thread} if thread == id));
         old_len != self.conversation_models.len()
     }
 
@@ -111,8 +143,7 @@ impl Connection {
     // edits invalidate all entries for that provider before persistence.
     pub(super) fn conversation_model(
         &mut self,
-        root: &std::path::Path,
-        info: &auris_session::conversations::ConversationInfo,
+        owner: ModelOwner,
         chat: Option<&ChatSession>,
         restore: bool,
     ) -> bool {
@@ -126,11 +157,7 @@ impl Connection {
             ""
         };
         let index = self.conversation_models.iter().position(|entry| {
-            entry.root == root
-                && entry.id == info.id
-                && entry.created_at == info.created_at
-                && entry.provider == self.provider
-                && entry.account == account
+            entry.owner == owner && entry.provider == self.provider && entry.account == account
         });
         if restore && let Some(index) = index {
             let saved = &self.conversation_models[index];
@@ -170,9 +197,7 @@ impl Connection {
             return false;
         }
         let entry = ConversationModel {
-            root: root.to_owned(),
-            id: info.id.clone(),
-            created_at: info.created_at,
+            owner,
             provider: self.provider,
             account: account.to_owned(),
             model: profile.model.clone(),
@@ -573,6 +598,43 @@ pub(super) struct ChatAccount {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn workshop_models_survive_reopening_without_replacing_the_project_choice() {
+        use super::{Connection, ModelOwner};
+        use auris_session::{ReasoningEffort, conversations::ConversationStore};
+        let dir = tempfile::tempdir().unwrap();
+        let store = ConversationStore::at(dir.path().join("history"));
+        let info = store.create().unwrap().info;
+        let project = ModelOwner::project(store.root(), &info);
+        let first = ModelOwner::Workshop {
+            thread: info.id.clone(),
+        };
+        let second = ModelOwner::Workshop {
+            thread: "second".into(),
+        };
+        let mut settings = Connection::default();
+        for (owner, model, effort) in [
+            (project.clone(), "agent", ReasoningEffort::Default),
+            (first.clone(), "director-a", ReasoningEffort::High),
+            (second.clone(), "director-b", ReasoningEffort::Low),
+        ] {
+            settings.profile_mut().model = model.into();
+            settings.profile_mut().effort = effort;
+            assert!(settings.conversation_model(owner, None, false));
+        }
+        let mut saved: Connection =
+            serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
+        assert!(saved.conversation_model(first, None, true));
+        assert_eq!(saved.profile().model, "director-a");
+        assert_eq!(saved.profile().effort, ReasoningEffort::High);
+        assert!(saved.forget_workshop_thread(&info.id));
+        assert!(saved.conversation_model(project, None, true));
+        assert_eq!(saved.profile().model, "agent");
+        assert!(saved.conversation_model(second, None, true));
+        assert_eq!(saved.profile().model, "director-b");
+        assert_eq!(saved.profile().effort, ReasoningEffort::Low);
+    }
+
+    #[test]
     fn conversation_models_round_trip_by_store_thread_and_provider() {
         use super::{Connection, Provider};
         use auris_session::{ReasoningEffort, conversations::ConversationStore};
@@ -583,23 +645,27 @@ mod tests {
         let mut settings = Connection::default();
         settings.profile_mut().model = "first".into();
         settings.profile_mut().effort = ReasoningEffort::High;
-        assert!(settings.conversation_model(store.root(), &a, None, true));
+        assert!(settings.conversation_model(
+            super::ModelOwner::project(store.root(), &a),
+            None,
+            true
+        ));
         settings.profile_mut().model = "second".into();
         settings.profile_mut().effort = ReasoningEffort::Low;
-        settings.conversation_model(store.root(), &b, None, false);
+        settings.conversation_model(super::ModelOwner::project(store.root(), &b), None, false);
         let file = dir.path().join("settings.json");
         settings.persist(&file).unwrap();
         let mut saved: Connection = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        saved.conversation_model(dir.path(), &a, None, true);
+        saved.conversation_model(super::ModelOwner::project(dir.path(), &a), None, true);
         assert_eq!(saved.profile().model, "second");
         saved.provider = Provider::Relay;
-        saved.conversation_model(store.root(), &a, None, true);
+        saved.conversation_model(super::ModelOwner::project(store.root(), &a), None, true);
         assert!(saved.profile().model.is_empty());
         saved.provider = Provider::Ollama;
-        assert!(saved.conversation_model(store.root(), &a, None, true));
+        assert!(saved.conversation_model(super::ModelOwner::project(store.root(), &a), None, true));
         assert_eq!(saved.profile().model, "first");
         assert_eq!(saved.profile().effort, ReasoningEffort::High);
-        assert!(saved.conversation_model(store.root(), &b, None, true));
+        assert!(saved.conversation_model(super::ModelOwner::project(store.root(), &b), None, true));
         assert_eq!(saved.profile().model, "second");
         assert_eq!(saved.profile().effort, ReasoningEffort::Low);
         assert!(saved.forget_conversation(store.root(), &b.id));
@@ -607,7 +673,7 @@ mod tests {
         assert!(!saved.forget_conversation(dir.path(), &b.id));
         assert_eq!(saved.conversation_models.len(), 2);
         saved.forget_provider_models(Provider::Ollama);
-        saved.conversation_model(store.root(), &a, None, true);
+        saved.conversation_model(super::ModelOwner::project(store.root(), &a), None, true);
         assert_eq!(saved.profile().model, "second");
     }
 
@@ -628,21 +694,41 @@ mod tests {
         .unwrap();
         settings.profile_mut().model = "first".into();
         settings.profile_mut().effort = ReasoningEffort::High;
-        settings.conversation_model(store.root(), &a, Some(&chat), false);
+        settings.conversation_model(
+            super::ModelOwner::project(store.root(), &a),
+            Some(&chat),
+            false,
+        );
         settings.profile_mut().model = "second".into();
         chat.status = "busy".into();
-        assert!(!settings.conversation_model(store.root(), &a, Some(&chat), true));
+        assert!(!settings.conversation_model(
+            super::ModelOwner::project(store.root(), &a),
+            Some(&chat),
+            true
+        ));
         chat.status = "ready".into();
         chat.account = "two".into();
-        settings.conversation_model(store.root(), &a, Some(&chat), true);
+        settings.conversation_model(
+            super::ModelOwner::project(store.root(), &a),
+            Some(&chat),
+            true,
+        );
         assert_eq!(settings.profile().model, "second");
         chat.account = "one".into();
         chat.models.remove(0);
-        assert!(!settings.conversation_model(store.root(), &a, Some(&chat), true));
+        assert!(!settings.conversation_model(
+            super::ModelOwner::project(store.root(), &a),
+            Some(&chat),
+            true
+        ));
         chat.models.push("first".into());
         chat.model_efforts
             .insert("first".into(), vec!["low".into()]);
-        assert!(settings.conversation_model(store.root(), &a, Some(&chat), true));
+        assert!(settings.conversation_model(
+            super::ModelOwner::project(store.root(), &a),
+            Some(&chat),
+            true
+        ));
         assert_eq!(settings.profile().model, "first");
         assert_eq!(settings.profile().effort, ReasoningEffort::Default);
         assert!(!serde_json::to_string(&settings).unwrap().contains("secret"));
