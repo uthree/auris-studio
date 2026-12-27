@@ -1,5 +1,6 @@
 //! Compact input/output and gain history plots for the touch effect editor.
 use super::{graph_paint::polyline, palette, ui_language};
+use crate::editor::{Dynamics, transfer};
 use crate::{
     editor::transfer::{Door, LOUD, QUIET, SILENT_DB, Transfer},
     gpui::{Div, Hsla, canvas, div, point, prelude::*, px, rgb},
@@ -11,7 +12,7 @@ use auris_session::{
 };
 
 pub(super) fn graph(
-    kind: Transfer,
+    effect: Dynamics,
     parameters: &[(ParamDescriptor, f32)],
     live: Option<&ResonanceFrame>,
     target: impl Fn(ParamId) -> ParamTarget,
@@ -20,7 +21,7 @@ pub(super) fn graph(
     let live = live.filter(|f| f.kind == ResonanceKind::Dynamics);
     let mut resting = ResonanceFrame::default();
     let frame = live.filter(|_| preview.is_none()).unwrap_or_else(|| {
-        kind.at_rest(&mut resting, |key| {
+        let get = |key: &str| {
             parameters
                 .iter()
                 .find(|(d, _)| d.key == key)
@@ -29,33 +30,46 @@ pub(super) fn graph(
                         .filter(|(active, _)| *active == target(d.id))
                         .map_or(*value, |(_, v)| v)
                 })
-        });
+        };
+        match effect {
+            Dynamics::Level(kind) => kind.at_rest(&mut resting, get),
+            Dynamics::Pattern => transfer::trance_gate_at_rest(&mut resting, get),
+            Dynamics::Transient => transfer::transient_at_rest(&mut resting, get),
+        }
         &resting
     });
-    let range = if kind == Transfer::Gate { QUIET } else { LOUD };
-    let threshold = frame.values[2];
-    let limiter = kind == Transfer::Limiter;
-    let rule = if limiter {
-        Key::EffectCeiling
-    } else {
-        Key::EffectThreshold
-    };
     let t = |key: Key| key.get(ui_language());
-    let signal = live
-        .map(|f| kind.point(f))
-        .filter(|(x, y)| x.is_finite() && *x > SILENT_DB && y.is_finite());
-    let curve = frame.curve[..frame.curve_len.min(frame.curve.len())].to_vec();
-    let mut panel = div()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .gap(px(4.))
-        .child(t(Key::EffectTransfer))
-        .child(format!("{} {threshold:.1} dB", t(rule)))
-        .child(plot(range, Some((limiter, threshold)), signal, curve));
+    let (mut panel, range) = match effect {
+        Dynamics::Transient => return transient(frame, live),
+        Dynamics::Pattern => (pattern(frame, live), QUIET),
+        Dynamics::Level(kind) => {
+            let range = if kind == Transfer::Gate { QUIET } else { LOUD };
+            let threshold = frame.values[2];
+            let limiter = kind == Transfer::Limiter;
+            let rule = if limiter {
+                Key::EffectCeiling
+            } else {
+                Key::EffectThreshold
+            };
+
+            let signal = live
+                .map(|f| kind.point(f))
+                .filter(|(x, y)| x.is_finite() && *x > SILENT_DB && y.is_finite());
+            let curve = frame.curve[..frame.curve_len.min(frame.curve.len())].to_vec();
+            let panel = div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(4.))
+                .child(t(Key::EffectTransfer))
+                .child(format!("{} {threshold:.1} dB", t(rule)))
+                .child(plot(range, Some((limiter, threshold)), signal, curve));
+            (panel, range)
+        }
+    };
     if let Some(f) = live {
-        let status = match kind {
-            Transfer::Gate => {
+        let status = match effect {
+            Dynamics::Level(Transfer::Gate) => {
                 let door = Door::now(f.values[4]);
                 let name = t(door.name());
                 Some(if door == Door::Held {
@@ -64,7 +78,9 @@ pub(super) fn graph(
                     name.to_owned()
                 })
             }
-            Transfer::Compressor if f.values[7] > 0.5 => Some(t(Key::EffectKeyed).to_owned()),
+            Dynamics::Level(Transfer::Compressor) if f.values[7] > 0.5 => {
+                Some(t(Key::EffectKeyed).to_owned())
+            }
             _ => None,
         };
         let level = f.values[0];
@@ -225,5 +241,231 @@ fn plot(
                 .flex()
                 .justify_between()
                 .children(labels.map(|s| div().child(s))),
+        )
+}
+
+fn pattern(frame: &ResonanceFrame, live: Option<&ResonanceFrame>) -> Div {
+    let (step, number) = transfer::position(live.unwrap_or(frame).values[2]);
+    let samples = frame.curve[..frame.curve_len.min(frame.curve.len())].to_vec();
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(4.))
+        .child(Key::EffectPatternGraph.get(ui_language()))
+        .child(format!(
+            "{} {number} / 16",
+            Key::EffectStep.get(ui_language())
+        ))
+        .child(
+            div()
+                .w_full()
+                .h(px(128.))
+                .flex_none()
+                .bg(rgb(palette().sunken))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |area, _, window, _| {
+                            let accent: Hsla = rgb(palette().accent).into();
+                            let muted: Hsla = rgb(palette().muted).into();
+                            let x = |step: f32| {
+                                area.origin.x + area.size.width * (step / 16.).clamp(0., 1.)
+                            };
+                            let y = |gain: f32| {
+                                area.origin.y
+                                    + area.size.height * (1. - (gain / 1.05).clamp(0., 1.))
+                            };
+                            for i in 1..16 {
+                                let at = x(i as f32);
+                                polyline(
+                                    window,
+                                    &[point(at, y(0.)), point(at, y(1.05))],
+                                    px(1.),
+                                    muted.opacity(if i % 4 == 0 { 0.65 } else { 0.2 }),
+                                );
+                            }
+                            let points: Vec<_> = samples
+                                .iter()
+                                .filter(|p| p.iter().all(|v| v.is_finite()))
+                                .map(|p| point(x(p[0]), y(p[1])))
+                                .collect();
+                            if points.len() > 1 {
+                                super::graph_paint::area_under(
+                                    window,
+                                    &points,
+                                    y(0.),
+                                    accent.opacity(0.22),
+                                );
+                                polyline(window, &points, px(2.), accent);
+                            }
+                            polyline(
+                                window,
+                                &[point(x(step), y(0.)), point(x(step), y(1.05))],
+                                px(2.),
+                                rgb(palette().warning).into(),
+                            );
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .children(["0", "4", "8", "12", "16"].map(|label| div().child(label))),
+        )
+}
+
+fn transient(frame: &ResonanceFrame, live: Option<&ResonanceFrame>) -> Div {
+    let t = |key: Key| key.get(ui_language());
+    let [_, _, _, _, attack, sustain, ..] = frame.values;
+    let trace = |points: &[[f32; 2]], len: usize, index: usize| {
+        points
+            .iter()
+            .take(len)
+            .map(|p| p[index])
+            .collect::<Vec<_>>()
+    };
+    let mut followers = Vec::new();
+    let mut gains = Vec::new();
+    let colors = [palette().text, palette().accent, palette().muted];
+    let mut panel = div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(px(4.))
+        .child(t(Key::EffectFollowers));
+    if let Some(f) = live {
+        followers.push((colors[0], trace(&f.curve, f.curve_len, 0)));
+        followers.push((colors[1], trace(&f.curve, f.curve_len, 1)));
+        followers.push((colors[2], trace(&f.trace, f.trace_len, 0)));
+        gains.push((palette().warning, trace(&f.trace, f.trace_len, 1)));
+        let level = if f.values[0] > SILENT_DB {
+            format!("{:.1} dB", f.values[0])
+        } else {
+            "—".to_owned()
+        };
+        panel = panel.child(format!(
+            "{} {level}   {} {:+.1} dB",
+            t(Key::EffectLevel),
+            t(Key::EffectGain),
+            f.values[3]
+        ));
+    }
+    panel
+        .child(
+            div().flex().flex_wrap().gap(px(8.)).children(
+                [Key::EffectLevel, Key::EnvelopeAttack, Key::EnvelopeSustain]
+                    .into_iter()
+                    .zip(colors)
+                    .map(|(key, color)| div().text_color(rgb(color)).child(t(key))),
+            ),
+        )
+        .child(series(LOUD, followers, vec![]))
+        .child(t(Key::EffectShapedGain))
+        .child(
+            div().flex().flex_wrap().gap(px(8.)).children(
+                [
+                    (Key::EnvelopeAttack, attack, colors[1]),
+                    (Key::EnvelopeSustain, sustain, colors[2]),
+                ]
+                .map(|(key, value, color)| {
+                    div()
+                        .text_color(rgb(color))
+                        .child(format!("{} {value:+.1} dB", t(key)))
+                }),
+            ),
+        )
+        .child(series(
+            transfer::SHAPED,
+            gains,
+            vec![(colors[1], attack), (colors[2], sustain)],
+        ))
+}
+
+fn series((low, high): (f32, f32), lines: Vec<(u32, Vec<f32>)>, rules: Vec<(u32, f32)>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .child(
+            div()
+                .w_full()
+                .h(px(108.))
+                .flex_none()
+                .bg(rgb(palette().sunken))
+                .child(
+                    canvas(
+                        |_, _, _| {},
+                        move |area, _, window, _| {
+                            let x = |time: f32| {
+                                area.origin.x
+                                    + area.size.width
+                                        * (1. + time / RESONANCE_HISTORY_SECONDS).clamp(0., 1.)
+                            };
+                            let y = |db: f32| {
+                                area.origin.y
+                                    + area.size.height * ((high - db) / (high - low)).clamp(0., 1.)
+                            };
+                            let muted: Hsla = rgb(palette().muted).into();
+                            for i in 1..4 {
+                                let at = x(-(i as f32));
+                                polyline(
+                                    window,
+                                    &[point(at, y(low)), point(at, y(high))],
+                                    px(1.),
+                                    muted.opacity(0.25),
+                                );
+                            }
+                            let mut rule = |v, color| {
+                                polyline(
+                                    window,
+                                    &[
+                                        point(x(-RESONANCE_HISTORY_SECONDS), y(v)),
+                                        point(x(0.), y(v)),
+                                    ],
+                                    px(1.),
+                                    color,
+                                )
+                            };
+                            rule(0., muted.opacity(0.5));
+                            for &(color, v) in &rules {
+                                rule(v, rgb(color).into());
+                            }
+                            for (color, samples) in lines.iter().rev() {
+                                let points: Vec<_> = samples
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, v)| v.is_finite())
+                                    .map(|(i, v)| {
+                                        point(x(history_seconds(i, samples.len())), y(*v))
+                                    })
+                                    .collect();
+                                if points.len() > 1 {
+                                    let ink: Hsla = rgb(*color).into();
+                                    if !rules.is_empty() {
+                                        super::graph_paint::area_under(
+                                            window,
+                                            &points,
+                                            y(0.),
+                                            ink.opacity(0.22),
+                                        );
+                                    }
+                                    polyline(window, &points, px(2.), ink);
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .child(format!("-{RESONANCE_HISTORY_SECONDS} s"))
+                .child("0 s"),
         )
 }

@@ -3383,7 +3383,7 @@ impl Editor {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
             let id = effect.effect_id.as_str();
-            (id == "auris.fx.filter" || transfer_kind(id).is_some())
+            (id == "auris.fx.filter" || dynamics_kind(id).is_some())
                 .then_some((slot, effect.enabled))
         });
         self.effect_monitor.poll(&mut self.session, effect, false);
@@ -8633,6 +8633,10 @@ mod tests {
         editor.add_insert(None, "auris.fx.compressor").unwrap();
         let compressor = editor.strip(None).unwrap().effects[2].id;
         let revision = editor.session().revision();
+        assert!(matches!(
+            dynamics_kind("auris.fx.compressor"),
+            Some(Dynamics::Level(transfer::Transfer::Compressor))
+        ));
         editor.monitor_effect(Some((None, compressor)));
         assert!(editor.effect_monitor.watching());
         editor.monitor_effect(None);
@@ -8801,12 +8805,22 @@ mod effect_monitor;
 pub(crate) mod transfer;
 
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-pub(crate) fn transfer_kind(id: &str) -> Option<transfer::Transfer> {
+#[derive(Clone, Copy)]
+pub(crate) enum Dynamics {
+    Level(transfer::Transfer),
+    Pattern,
+    Transient,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn dynamics_kind(id: &str) -> Option<Dynamics> {
     use transfer::Transfer::*;
     match id {
-        "auris.fx.compressor" => Some(Compressor),
-        "auris.fx.limiter" => Some(Limiter),
-        "auris.fx.gate" => Some(Gate),
+        "auris.fx.compressor" => Some(Dynamics::Level(Compressor)),
+        "auris.fx.limiter" => Some(Dynamics::Level(Limiter)),
+        "auris.fx.gate" => Some(Dynamics::Level(Gate)),
+        "auris.fx.trance_gate" => Some(Dynamics::Pattern),
+        "auris.fx.transient" => Some(Dynamics::Transient),
         _ => None,
     }
 }

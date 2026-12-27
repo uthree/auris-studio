@@ -7,36 +7,18 @@
 
 use atelier::{Badge, Tone};
 use auris_i18n::Key;
+#[cfg(test)]
 use auris_session::prelude::*;
-use auris_session::{RESONANCE_CURVE, ResonanceFrame};
 use gpui::{AnyElement, Hsla, prelude::*};
 
 use super::plot::{Axis, Graph, Place};
-use super::{Knobs, SILENT_DB, Scene, change, history, level, number, places, steady};
+use super::{SILENT_DB, Scene, change, history, level, number, places, steady};
 
 #[path = "transfer.rs"]
 pub(super) mod transfer;
-use transfer::{LOUD, QUIET, Transfer};
-/// How far a transient shaper turns a hit up or down, in decibels.
-const SHAPED: (f32, f32) = (-24.0, 24.0);
-
-pub(super) fn trance_gate_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [pattern, rate, gate, swing, depth] =
-        ["pattern", "rate", "gate", "swing", "depth"].map(|key| knobs.get(key));
-    frame.curve = trance_gate_cycle(pattern, gate, swing, depth);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values = [SILENT_DB, 0.0, 0.0, pattern, rate, gate, swing, depth];
-}
-
-pub(super) fn transient_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [attack, sustain, output] =
-        ["attack_db", "sustain_db", "output_db"].map(|key| knobs.get(key));
-    frame.values[..7].copy_from_slice(&[
-        SILENT_DB, SILENT_DB, SILENT_DB, 0.0, attack, sustain, output,
-    ]);
-}
-
 use transfer::Door;
+use transfer::SHAPED;
+use transfer::{LOUD, QUIET, Transfer};
 
 impl Door {
     /// What a gate set like this was doing when it was hearing `level` and letting `gain`
@@ -274,12 +256,7 @@ impl Scene<'_> {
     pub(super) fn trance_gate(&self) -> Vec<AnyElement> {
         let [heard, gain, step, ..] = self.frame.values;
         let colors = self.colors();
-        let step_now = if step.is_finite() {
-            step.rem_euclid(16.0)
-        } else {
-            0.0
-        };
-        let step_number = (step_now.floor() as usize % 16) + 1;
+        let (step_now, step_number) = transfer::position(step);
         let pattern = Graph::new(
             self.theme,
             Axis::even(0.0, 16.0, 4.0, ""),

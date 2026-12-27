@@ -502,7 +502,7 @@ pub(super) fn effect_editor(
                         preview,
                     )
                 } else {
-                    let kind = crate::editor::transfer_kind(id)?;
+                    let kind = crate::editor::dynamics_kind(id)?;
                     Some(super::transfer_ui::graph(
                         kind,
                         &parameters,

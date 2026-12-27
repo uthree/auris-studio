@@ -277,8 +277,12 @@ impl EffectPicture {
             Self::Gate => {
                 dynamics::transfer::Transfer::Gate.at_rest(&mut frame, |key| knobs.get(key))
             }
-            Self::TranceGate => dynamics::trance_gate_at_rest(&mut frame, knobs),
-            Self::Transient => dynamics::transient_at_rest(&mut frame, knobs),
+            Self::TranceGate => {
+                dynamics::transfer::trance_gate_at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Transient => {
+                dynamics::transfer::transient_at_rest(&mut frame, |key| knobs.get(key))
+            }
             Self::Delay => time::delay_at_rest(&mut frame, knobs),
             Self::Reverb => time::reverb_at_rest(&mut frame, knobs),
             Self::Chorus => time::chorus_at_rest(&mut frame, knobs),

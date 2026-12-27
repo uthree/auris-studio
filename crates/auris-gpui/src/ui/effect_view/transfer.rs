@@ -98,9 +98,68 @@ impl Door {
     }
 }
 
+/// How far a transient shaper turns a hit up or down, in decibels.
+pub(crate) const SHAPED: (f32, f32) = (-24.0, 24.0);
+
+pub(crate) fn trance_gate_at_rest(frame: &mut ResonanceFrame, get: impl Fn(&str) -> f32) {
+    let [pattern, rate, gate, swing, depth] =
+        ["pattern", "rate", "gate", "swing", "depth"].map(get);
+    frame.curve = trance_gate_cycle(pattern, gate, swing, depth);
+    frame.curve_len = RESONANCE_CURVE;
+    frame.values = [SILENT_DB, 0.0, 0.0, pattern, rate, gate, swing, depth];
+}
+
+pub(crate) fn transient_at_rest(frame: &mut ResonanceFrame, get: impl Fn(&str) -> f32) {
+    let [attack, sustain, output] = ["attack_db", "sustain_db", "output_db"].map(get);
+    frame.values[..7].copy_from_slice(&[
+        SILENT_DB, SILENT_DB, SILENT_DB, 0.0, attack, sustain, output,
+    ]);
+}
+
+pub(crate) fn position(step: f32) -> (f32, usize) {
+    let step_now = if step.is_finite() {
+        step.rem_euclid(16.0)
+    } else {
+        0.0
+    };
+    let step_number = (step_now.floor() as usize % 16) + 1;
+    (step_now, step_number)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pattern_wraps_and_uses_one_based_labels() {
+        assert_eq!(position(15.75), (15.75, 16));
+        assert_eq!(position(16.), (0., 1));
+        assert_eq!(position(-0.25), (15.75, 16));
+        assert_eq!(position(f32::NAN), (0., 1));
+        let mut frame = ResonanceFrame::default();
+        trance_gate_at_rest(&mut frame, |key| match key {
+            "gate" => 0.5,
+            "depth" => 1.,
+            _ => 0.,
+        });
+        assert_eq!(frame.curve_len, RESONANCE_CURVE);
+        assert_eq!(frame.curve[0][0], 0.);
+        assert_eq!(frame.curve[frame.curve_len - 1][0], 16.);
+        assert!(frame.curve.iter().any(|p| p[1] == 0.));
+        assert!(frame.curve.iter().any(|p| p[1] == 1.));
+    }
+
+    #[test]
+    fn transient_preview_keeps_attack_and_sustain_separate() {
+        let mut frame = ResonanceFrame::default();
+        transient_at_rest(&mut frame, |key| match key {
+            "attack_db" => 12.,
+            "sustain_db" => -6.,
+            _ => 2.,
+        });
+        assert_eq!(&frame.values[3..7], &[0., 12., -6., 2.]);
+        assert!(frame.values[4] <= SHAPED.1 && frame.values[5] >= SHAPED.0);
+    }
+
     #[test]
     fn gate_readings_select_the_same_labels_on_both_platforms() {
         for (reading, key) in [
