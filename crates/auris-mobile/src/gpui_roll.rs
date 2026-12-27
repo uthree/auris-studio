@@ -1210,6 +1210,16 @@ impl Render for PianoRoll {
         window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();
+            let visible = self.panel == Panel::EffectParameters && self.audio.active();
+            #[cfg(target_os = "android")]
+            let visible = visible
+                && !self.startup_open
+                && !self.project_browser.open
+                && self.project_browser.about.is_none()
+                && !self.workshop.open
+                && self.settings_page.is_none()
+                && self.document_transfer.is_none();
+            editor.monitor_filter(self.effect_in_editor.filter(|_| visible));
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);

@@ -497,6 +497,7 @@ pub(super) fn effect_editor(
                     super::filter_ui::graph(
                         &parameters,
                         editor.session().sample_rate(),
+                        editor.effect_monitor.frame.as_ref(),
                         |param| ParamTarget::Effect { track, slot, param },
                         preview,
                     )

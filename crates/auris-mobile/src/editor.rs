@@ -242,6 +242,8 @@ pub(super) struct Editor {
     pub(super) drum_mode: DrumRowsMode,
     session: Session,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) effect_monitor: effect_monitor::EffectMonitor,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
@@ -371,6 +373,8 @@ impl Editor {
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            effect_monitor: Default::default(),
             selected,
             selected_clip: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -3372,6 +3376,15 @@ impl Editor {
             self.session.add_effect(owner, id)?;
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn monitor_filter(&mut self, insert: Option<(Option<TrackId>, EffectSlotId)>) {
+        let effect = insert.and_then(|(owner, slot)| {
+            let effect = self.insert(owner, slot).ok()?;
+            (effect.effect_id.as_str() == "auris.fx.filter").then_some((slot, effect.enabled))
+        });
+        self.effect_monitor.poll(&mut self.session, effect, false);
     }
 
     pub(super) fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
@@ -8604,6 +8617,25 @@ mod tests {
     }
 
     #[test]
+    fn filter_monitor_only_follows_the_visible_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_insert(None, "auris.fx.filter").unwrap();
+        editor.add_insert(None, "auris.fx.gain").unwrap();
+        let filter = editor.strip(None).unwrap().effects[0].id;
+        let gain = editor.strip(None).unwrap().effects[1].id;
+        let revision = editor.session().revision();
+        editor.monitor_filter(Some((None, filter)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_filter(Some((None, gain)));
+        assert!(!editor.effect_monitor.watching());
+        editor.monitor_filter(Some((None, filter)));
+        editor.monitor_filter(None);
+        assert!(!editor.effect_monitor.watching());
+        assert_eq!(editor.session().revision(), revision);
+    }
+
+    #[test]
     fn master_insert_parameters_keep_their_slot_when_reordered_and_saved() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -8754,3 +8786,7 @@ mod tests {
         assert!(editor.add_effect("auris.fx.gain").is_err());
     }
 }
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_monitor.rs"]
+mod effect_monitor;

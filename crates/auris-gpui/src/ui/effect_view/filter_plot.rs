@@ -23,9 +23,33 @@ pub(crate) fn at_cutoff(points: &[[f32; 2]], cutoff: f32) -> Option<&[f32; 2]> {
         })
 }
 
+/// Measured and requested cutoffs, in seconds relative to the newest sample.
+pub(crate) fn history(
+    frame: &ResonanceFrame,
+    reading: usize,
+) -> impl Iterator<Item = (f32, f32)> + '_ {
+    let points = &frame.trace[..frame.trace_len.min(frame.trace.len())];
+    points.iter().enumerate().filter_map(move |(index, point)| {
+        let hz = *point.get(reading)?;
+        (hz.is_finite() && hz > 0.)
+            .then(|| (auris_session::history_seconds(index, points.len()), hz))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn history_keeps_both_readings_on_the_same_clock() {
+        let mut frame = ResonanceFrame::default();
+        frame.trace[..3].copy_from_slice(&[[200., 300.], [f32::NAN, 400.], [500., 600.]]);
+        frame.trace_len = 3;
+        let measured: Vec<_> = history(&frame, 0).collect();
+        let target: Vec<_> = history(&frame, 1).collect();
+        assert_eq!(measured, [(target[0].0, 200.), (0., 500.)]);
+        assert!(target[0].0 < target[1].0 && target[1].0 < 0.);
+        assert_eq!(target[2], (0., 600.));
+    }
     #[test]
     fn moving_cutoff_moves_the_marker_and_output_moves_the_curve() {
         let mut frame = ResonanceFrame::default();

@@ -23,6 +23,7 @@
 //! going through it is doing to it. Everything a picture decides is a free function, because the
 //! view cannot be asserted on and those can.
 
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use atelier::plot::{LinePlot, Plot3d, Series, Shading};
@@ -50,22 +51,16 @@ const FLOOR_DB: f32 = -72.0;
 /// How far above and below the body's average its response curve is drawn, in decibels.
 const RESPONSE_RANGE: (f32, f32) = (-30.0, 18.0);
 
-/// How long an effect may publish nothing before the last thing it published is not what it is
-/// doing any more. It publishes thirty times a second, and a graph being rebuilt around it is
-/// quiet for less than this.
-const STILL: Duration = Duration::from_millis(500);
+#[path = "effect_monitor.rs"]
+mod effect_monitor;
+use effect_monitor::EffectMonitor;
 
 /// What the window is showing of an effect.
 #[derive(Debug)]
 pub(crate) struct ResonanceView {
     /// The effect being drawn and its picture, if the open window holds one that has a picture.
     pub(crate) shown: Option<(EffectSlotId, EffectPicture)>,
-    /// What it is doing now, or `None` while nothing is running it.
-    pub(crate) frame: Option<ResonanceFrame>,
-    /// How many frames it had published when last looked at.
-    published: u32,
-    /// When it was last found to have published another.
-    heard: Option<Instant>,
+    monitor: EffectMonitor,
     /// How much the motion is enlarged to be seen.
     pub(crate) gain: f32,
     /// The angle the body is seen from: azimuth and elevation, in degrees.
@@ -76,43 +71,10 @@ impl Default for ResonanceView {
     fn default() -> Self {
         Self {
             shown: None,
-            frame: None,
-            published: 0,
-            heard: None,
+            monitor: EffectMonitor::default(),
             gain: 24.0,
             orbit: (-32., 34.),
         }
-    }
-}
-
-impl ResonanceView {
-    /// Takes in how many frames the effect has published by `now`, and the newest of them.
-    ///
-    /// A frame is what the effect is doing for as long as others keep coming after it. Once none
-    /// has come for [`STILL`] nothing runs the effect, and what it was doing when it was last run
-    /// is over however loud it was.
-    fn follow(&mut self, published: u32, newest: Option<ResonanceFrame>, now: Instant) {
-        if published != self.published {
-            self.published = published;
-            // A rebuilt effect starts counting again, and has nothing to say at first.
-            if newest.is_some() {
-                self.frame = newest;
-                self.heard = Some(now);
-            }
-        }
-        if self
-            .heard
-            .is_none_or(|heard| now.duration_since(heard) >= STILL)
-        {
-            self.frame = None;
-        }
-    }
-
-    /// Lets go of what is shown, and leaves out the frames `published` up to now.
-    fn forget(&mut self, published: u32) {
-        self.published = published;
-        self.frame = None;
-        self.heard = None;
     }
 }
 
@@ -308,23 +270,12 @@ impl AurisApp {
             .and_then(|window| self.effect_picture(window.subject));
         let shown = effect.map(|(slot, picture, _)| (slot, picture));
         let changed = shown != self.resonance_view.shown;
-        if changed {
-            self.resonance_view.shown = shown;
-            self.session
-                .watch_effect_resonance(shown.map(|(slot, _)| slot));
-        }
-        let Some((slot, _, enabled)) = effect else {
-            self.resonance_view.forget(0);
-            return;
-        };
-        let published = self.session.effect_resonance_count(slot);
-        if changed || !enabled {
-            self.resonance_view.forget(published);
-        } else {
-            let newest = self.session.effect_resonance(slot);
-            self.resonance_view
-                .follow(published, newest, Instant::now());
-        }
+        self.resonance_view.shown = shown;
+        self.resonance_view.monitor.poll(
+            &mut self.session,
+            effect.map(|(slot, _, enabled)| (slot, enabled)),
+            changed,
+        );
     }
 
     /// Where the parameters of the effect in `slot` are, for a picture drawn while nothing runs
@@ -366,6 +317,7 @@ impl AurisApp {
         let knobs = self.effect_knobs(subject, slot, picture);
         let live = self
             .resonance_view
+            .monitor
             .frame
             .filter(|frame| frame.kind == picture.kind());
         let activity = Activity::of(enabled, live.as_ref());
@@ -1110,8 +1062,8 @@ mod tests {
     fn take_in(app: &Entity<AurisApp>, cx: &mut VisualTestContext) {
         app.update(cx, |app, _| {
             app.poll_resonance_view();
-            assert!(app.resonance_view.frame.is_some());
-            app.resonance_view.heard = Some(Instant::now() + Duration::from_secs(600));
+            assert!(app.resonance_view.monitor.frame.is_some());
+            app.resonance_view.monitor.heard = Some(Instant::now() + Duration::from_secs(600));
         });
         harness::paint(app, cx);
     }
@@ -1218,7 +1170,9 @@ mod tests {
             assert_eq!(place(cx, rows), waiting, "{effect}");
             harness::click("pw-fx-bypass", cx);
             harness::paint(&app, cx);
-            app.read_with(cx, |app, _| assert!(app.resonance_view.frame.is_none()));
+            app.read_with(cx, |app, _| {
+                assert!(app.resonance_view.monitor.frame.is_none())
+            });
             assert_eq!(place(cx, rows), waiting, "{effect}");
         }
     }
@@ -1431,7 +1385,7 @@ mod tests {
             harness::paint(&app, cx);
             app.read_with(cx, |app, _| {
                 assert_eq!(app.session.effect_enabled(None, slot), Some(false));
-                assert!(app.resonance_view.frame.is_none(), "{effect}");
+                assert!(app.resonance_view.monitor.frame.is_none(), "{effect}");
             });
             assert_eq!(says(&app, cx), [Activity::Bypassed], "{effect}");
 
@@ -1439,42 +1393,6 @@ mod tests {
             harness::paint(&app, cx);
             assert_eq!(says(&app, cx), [Activity::Waiting], "{effect}");
         }
-    }
-
-    /// A muted track runs none of its effects, and nothing is rebuilt when it is muted.
-    #[test]
-    fn what_an_effect_did_last_is_over_once_nothing_runs_it() {
-        let loud = |input| {
-            Some(ResonanceFrame {
-                input,
-                ..ResonanceFrame::default()
-            })
-        };
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let shown = |view: &ResonanceView| view.frame.map(|frame| frame.input);
-        let mut view = ResonanceView::default();
-        view.follow(0, None, at(0));
-        assert_eq!(shown(&view), None);
-        view.follow(1, loud(0.2), at(33));
-        view.follow(2, loud(0.5), at(66));
-        assert_eq!(shown(&view), Some(0.5));
-        // The graph is rebuilt around it: the count starts again, with nothing to read yet.
-        view.follow(0, None, at(100));
-        assert_eq!(shown(&view), Some(0.5));
-        view.follow(1, loud(0.3), at(133));
-        assert_eq!(shown(&view), Some(0.3));
-        // Then nothing more comes, and the last of it stays where it was to be read.
-        view.follow(1, loud(0.3), at(400));
-        assert_eq!(shown(&view), Some(0.3));
-        view.follow(1, loud(0.3), at(633));
-        assert_eq!(shown(&view), None);
-        view.follow(2, loud(0.1), at(700));
-        assert_eq!(shown(&view), Some(0.1));
-        // What it had published by the time it was switched off is no news afterwards.
-        view.forget(2);
-        view.follow(2, loud(0.1), at(710));
-        assert_eq!(shown(&view), None);
     }
 
     #[test]

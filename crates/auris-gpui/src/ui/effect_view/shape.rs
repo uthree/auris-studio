@@ -332,7 +332,7 @@ impl Scene<'_> {
         if let Some([_, db]) = there {
             response = response.spot((cutoff, *db), colors.accent);
         }
-        let reading = |reading| super::history(&frame.trace, frame.trace_len, reading);
+        let reading = |reading| filter_plot::history(frame, reading);
         let travelled = self
             .over_time(Axis::hertz(filter_plot::HZ.0, filter_plot::HZ.1))
             .thin_line(reading(1), colors.text_muted)
