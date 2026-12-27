@@ -885,6 +885,8 @@ pub(super) struct AgentPanel {
     chat_account_open: bool,
     choosing_provider: bool,
     models: Option<model_picker::Picker>,
+    // A connection check must never open the picker or complete a /model command.
+    provider_check: Option<model_picker::Picker>,
     choosing_mode: bool,
     choosing_effort: bool,
     showing_help: bool,
@@ -1072,6 +1074,7 @@ impl AgentPanel {
             chat_account_open: false,
             choosing_provider: false,
             models: None,
+            provider_check: None,
             choosing_mode: false,
             choosing_effort: false,
             showing_help: false,
@@ -1495,6 +1498,11 @@ impl AgentPanel {
             self.chat_session = None;
             self.chat_account_open = false;
         }
+        if self.settings.provider != settings.provider
+            || self.settings.profile().server != settings.profile().server
+        {
+            self.provider_check = None;
+        }
         self.settings = settings;
         if policy_changed || effort_changed || limits_changed {
             self.queue_paused = !self.history.queued().is_empty();
@@ -1505,6 +1513,7 @@ impl AgentPanel {
     }
 
     fn pause_queue_for_connection_change(&mut self) {
+        self.provider_check = None;
         self.model_efforts = None;
         self.tokens_in = 0;
         self.tokens_out = 0;
@@ -2986,6 +2995,9 @@ impl PianoRoll {
                         if view.agent.chat_waiting() {
                             view.agent.read_chat_session("status");
                         }
+                        if let Some(check) = &mut view.agent.provider_check {
+                            check.poll();
+                        }
                         view.agent.finish_model_command();
                         cx.notify();
                         if view
@@ -2993,6 +3005,11 @@ impl PianoRoll {
                             .models
                             .as_ref()
                             .is_some_and(|picker| picker.loading())
+                            || view
+                                .agent
+                                .provider_check
+                                .as_ref()
+                                .is_some_and(model_picker::Picker::loading)
                             || view.agent.chat_waiting()
                             || view.agent.input.is_some()
                             || view.agent.attachment_picker.is_some()
@@ -3074,6 +3091,7 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(6.))
+            .child(self.provider_check_row(cx))
             .child(
                 div()
                     .text_sm()

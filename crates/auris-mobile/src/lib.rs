@@ -22,6 +22,9 @@ mod agent_midi;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_modes;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_provider_ui.rs"]
+mod agent_provider_ui;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_reply;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[path = "../../auris-gpui/src/ui/agent_selection.rs"]

@@ -11,7 +11,9 @@ mod provider_status;
 pub mod tool_calls;
 mod tool_failures;
 pub use backends::codex::launch_cli_paths;
-pub use discovery::{ModelConnection, discover_models_background, list_selected_models};
+pub use discovery::{
+    ModelConnection, check_selected_provider, discover_models_background, list_selected_models,
+};
 pub use provider_status::{
     ProviderStatus, ProviderUpdate, UpdateCommand, check_providers_background,
     update_provider_background,
@@ -958,12 +960,13 @@ const MODEL_DETAIL_PATIENCE: std::time::Duration = std::time::Duration::from_sec
 /// fills its model picker from it; the context length rides along because the panel's context
 /// gauge has no other way to know how big the window it is filling is.
 async fn list_models(options: &Options) -> Result<String, String> {
-    list_models_with_client(options, reqwest::Client::new()).await
+    list_models_with_client(options, reqwest::Client::new(), true).await
 }
 
 async fn list_models_with_client(
     options: &Options,
     http: reqwest::Client,
+    fetch_details: bool,
 ) -> Result<String, String> {
     let key = options.key.clone().unwrap_or_default();
     let models: Vec<serde_json::Value> = match options.provider {
@@ -982,10 +985,14 @@ async fn list_models_with_client(
                         true => request,
                         false => request.bearer_auth(key.expose()),
                     };
-                    request
-                        .send()
-                        .await
-                        .map_err(|error| error.to_string())?
+                    let response = request.send().await.map_err(|error| error.to_string())?;
+                    if !response.status().is_success() {
+                        return Err(format!(
+                            "Ollama model listing returned HTTP {}",
+                            response.status().as_u16()
+                        ));
+                    }
+                    response
                         .json::<serde_json::Value>()
                         .await
                         .map_err(|error| error.to_string())
@@ -1009,7 +1016,7 @@ async fn list_models_with_client(
                     .get("details")
                     .and_then(|details| details.get("context_length"))
                     .and_then(|window| window.as_u64());
-                if window.is_none() {
+                if fetch_details && window.is_none() {
                     let http = http.clone();
                     let base = base.to_string();
                     let name = name.to_string();
@@ -1072,15 +1079,15 @@ async fn list_models_with_client(
             if !key.is_empty() {
                 request = request.bearer_auth(key.expose());
             }
-            let list: serde_json::Value = request
-                .send()
-                .await
-                .map_err(|error| error.to_string())?
-                .error_for_status()
-                .map_err(|error| error.to_string())?
-                .json()
-                .await
-                .map_err(|error| error.to_string())?;
+            let response = request.send().await.map_err(|error| error.to_string())?;
+            if !response.status().is_success() {
+                return Err(format!(
+                    "OpenAI model listing returned HTTP {}",
+                    response.status().as_u16()
+                ));
+            }
+            let list: serde_json::Value =
+                response.json().await.map_err(|error| error.to_string())?;
             list.get("data")
                 .and_then(serde_json::Value::as_array)
                 .ok_or("no models in OpenAI's answer")?

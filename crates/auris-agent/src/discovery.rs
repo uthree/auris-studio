@@ -224,6 +224,23 @@ pub fn list_selected_models(
     prefs: AgentPreferences,
     credential: Option<String>,
 ) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String> {
+    selected_catalog(prefs, credential, true)
+}
+
+/// Check the selected endpoint with only the catalog request. No per-model
+/// inspection is needed to count entries in the settings panel.
+pub fn check_selected_provider(
+    prefs: AgentPreferences,
+    credential: Option<String>,
+) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String> {
+    selected_catalog(prefs, credential, false)
+}
+
+fn selected_catalog(
+    prefs: AgentPreferences,
+    credential: Option<String>,
+    fetch_details: bool,
+) -> Result<std::sync::mpsc::Receiver<Result<String, String>>, String> {
     if prefs.url.trim().is_empty() {
         return Err("Choose a server before listing models.".into());
     }
@@ -256,6 +273,7 @@ pub fn list_selected_models(
                                     .redirect(reqwest::redirect::Policy::none())
                                     .build()
                                     .map_err(|error| error.to_string())?,
+                                fetch_details,
                             ),
                         )
                         .await
@@ -297,6 +315,34 @@ pub fn discover_models_background(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_model_checks_reject_error_catalogs() {
+        use std::io::{Read, Write};
+        for (provider, status) in [("ollama", 503), ("openai", 302)] {
+            let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let prefs = AgentPreferences {
+                provider: provider.into(),
+                url: format!("http://{}", server.local_addr().unwrap()),
+                ..Default::default()
+            };
+            let result = check_selected_provider(prefs, None).unwrap();
+            let responder = std::thread::spawn(move || {
+                let (mut client, _) = server.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = client.read(&mut buf).unwrap();
+                assert!(buf[..n].starts_with(b"GET "));
+                let body = r#"{"models":[],"data":[]}"#;
+                write!(client,"HTTP/1.1 {status} Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let error = result
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap_err();
+            responder.join().unwrap();
+            assert!(error.contains(&format!("HTTP {status}")));
+        }
+    }
 
     #[test]
     fn selected_model_lists_need_no_model_or_inference() {

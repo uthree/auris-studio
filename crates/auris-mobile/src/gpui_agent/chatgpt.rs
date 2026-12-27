@@ -35,6 +35,19 @@ impl AgentPanel {
         if let Some(picker) = &mut self.models {
             picker.accept_chat_catalog(&next);
         }
+        if self.settings.provider == Provider::ChatGpt
+            && let Some(check) = &mut self.provider_check
+        {
+            if check.loading() {
+                check.accept_chat_catalog(&next);
+            } else if self.chat_session.as_ref().is_some_and(|old| {
+                old.account != next.account
+                    || old.status != next.status
+                    || old.models != next.models
+            }) {
+                self.provider_check = None;
+            }
+        }
         self.chat_session = Some(next);
     }
 }
