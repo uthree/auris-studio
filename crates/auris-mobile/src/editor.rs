@@ -3374,7 +3374,7 @@ impl Editor {
         Ok(())
     }
 
-    fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
+    pub(super) fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
         self.strip(owner)
             .and_then(|strip| strip.effects.iter().find(|effect| effect.id == slot))
             .ok_or_else(|| "That effect is no longer on this strip".into())

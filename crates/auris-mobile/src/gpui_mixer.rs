@@ -489,13 +489,28 @@ pub(super) fn effect_editor(
     };
     match editor.insert_parameters(track, slot, super::ui_language()) {
         Ok((name, parameters)) => {
-            let panel = panel.child(name).children(super::envelope::graph(
-                &parameters,
-                |param| ParamTarget::Effect { track, slot, param },
-                editor.session().revision(),
-                envelope_drag,
-                cx,
-            ));
+            let filter = editor
+                .insert(track, slot)
+                .ok()
+                .filter(|effect| effect.effect_id.as_str() == "auris.fx.filter")
+                .and_then(|_| {
+                    super::filter_ui::graph(
+                        &parameters,
+                        editor.session().sample_rate(),
+                        |param| ParamTarget::Effect { track, slot, param },
+                        preview,
+                    )
+                });
+            let panel = panel
+                .child(name)
+                .children(filter)
+                .children(super::envelope::graph(
+                    &parameters,
+                    |param| ParamTarget::Effect { track, slot, param },
+                    editor.session().revision(),
+                    envelope_drag,
+                    cx,
+                ));
             #[cfg(target_os = "android")]
             let panel = panel.children(super::routing::sidechain_button(editor, track, slot, cx));
             panel

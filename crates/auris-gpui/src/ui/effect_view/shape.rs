@@ -1,6 +1,8 @@
 //! The effects that change what a sound is made of: ring modulator, distortion, guitar amplifier
 //! and filter.
 
+#[path = "filter_plot.rs"]
+mod filter_plot;
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use auris_session::{
@@ -51,11 +53,7 @@ pub(super) fn guitar_amp_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
 }
 
 pub(super) fn filter_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [mode, cutoff, resonance, output] =
-        ["mode", "cutoff", "resonance", "output_db"].map(|key| knobs.get(key));
-    frame.curve = filter_response_db(mode, cutoff, resonance, output, knobs.sample_rate);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values[..5].copy_from_slice(&[cutoff, cutoff, resonance, mode, output]);
+    filter_plot::response(frame, knobs.sample_rate, |key| knobs.get(key));
 }
 
 /// What a waveshaper makes of one sample: its curve, straight between the points of it.
@@ -312,21 +310,13 @@ impl Scene<'_> {
         let frame = self.frame;
         let [cutoff, target, _, _, output, ..] = frame.values;
         let colors = self.colors();
-        let (low, high) = (-48.0, 24.0);
+        let (low, high) = filter_plot::DB;
         let points = used(&frame.curve, frame.curve_len);
-        // One of the points of the curve is on the cutoff, so that the marker is on the curve.
-        let there = points
-            .iter()
-            .filter(|[hz, db]| hz.is_finite() && db.is_finite())
-            .min_by(|one, other| {
-                (one[0] - cutoff)
-                    .abs()
-                    .total_cmp(&(other[0] - cutoff).abs())
-            });
+        let there = filter_plot::at_cutoff(points, cutoff);
         let moving = (target / cutoff).log2().abs() > 0.02;
         let mut response = Graph::new(
             self.theme,
-            Axis::hertz(20.0, 20_000.0),
+            Axis::hertz(filter_plot::HZ.0, filter_plot::HZ.1),
             Axis::even(low, high, 12.0, "dB"),
         )
         .area(
@@ -344,7 +334,7 @@ impl Scene<'_> {
         }
         let reading = |reading| super::history(&frame.trace, frame.trace_len, reading);
         let travelled = self
-            .over_time(Axis::hertz(20.0, 20_000.0))
+            .over_time(Axis::hertz(filter_plot::HZ.0, filter_plot::HZ.1))
             .thin_line(reading(1), colors.text_muted)
             .line(reading(0), colors.accent);
         let at_cutoff = there.map(|[_, db]| change(db.max(SILENT_DB) - output, 1));

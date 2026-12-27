@@ -177,6 +177,10 @@ mod drum_analysis;
 mod envelope;
 #[path = "../../auris-gpui/src/ui/envelope_ui.rs"]
 mod envelope_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/filter_plot.rs"]
+mod filter_plot;
+#[path = "gpui_filter.rs"]
+mod filter_ui;
 #[path = "../../auris-gpui/src/ui/graph_paint.rs"]
 mod graph_paint;
 #[path = "gpui_harmony.rs"]
