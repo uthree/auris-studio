@@ -26,6 +26,7 @@ mod plot;
 mod shape;
 use numbers::{change, number};
 mod echo;
+mod spatial;
 mod stereo;
 mod stereo_field;
 mod time;
@@ -72,12 +73,13 @@ pub(crate) enum EffectPicture {
     Distortion,
     GuitarAmp,
     Filter,
+    Spatial,
     Stereo,
 }
 
 impl EffectPicture {
     /// Every effect with a picture, by its id.
-    const ALL: [(&'static str, Self); 23] = [
+    const ALL: [(&'static str, Self); 24] = [
         ("auris.fx.sympathetic", Self::Strings),
         ("auris.fx.body", Self::Body),
         ("auris.fx.plate", Self::Plate),
@@ -100,6 +102,7 @@ impl EffectPicture {
         ("auris.fx.distortion", Self::Distortion),
         ("auris.fx.guitar_amp", Self::GuitarAmp),
         ("auris.fx.filter", Self::Filter),
+        ("auris.fx.spatial", Self::Spatial),
         ("auris.fx.gain", Self::Stereo),
     ];
 
@@ -133,7 +136,7 @@ impl EffectPicture {
             Self::RingMod => ResonanceKind::Carrier,
             Self::Distortion | Self::GuitarAmp => ResonanceKind::Shaper,
             Self::Filter => ResonanceKind::Filter,
-            Self::Stereo => ResonanceKind::Stereo,
+            Self::Spatial | Self::Stereo => ResonanceKind::Stereo,
         }
     }
 
@@ -250,6 +253,11 @@ impl EffectPicture {
                 Key::EffectFilter,
                 Key::EffectFilterHint,
             ),
+            Self::Spatial => (
+                "effect-spatial-card",
+                Key::EffectSpatial,
+                Key::EffectSpatialHint,
+            ),
             Self::Stereo => (
                 "effect-stereo-card",
                 Key::EffectStereo,
@@ -299,6 +307,7 @@ impl EffectPicture {
             Self::Distortion => shape::distortion_at_rest(&mut frame, knobs),
             Self::GuitarAmp => shape::guitar_amp_at_rest(&mut frame, knobs),
             Self::Filter => shape::filter_at_rest(&mut frame, knobs),
+            Self::Spatial => spatial::at_rest(&mut frame, knobs),
             Self::Stereo => stereo::at_rest(&mut frame, knobs),
         }
         frame
@@ -329,6 +338,7 @@ impl EffectPicture {
             Self::Distortion => scene.distortion(),
             Self::GuitarAmp => scene.guitar_amp(),
             Self::Filter => scene.filter(),
+            Self::Spatial => scene.spatial(),
             Self::Stereo => scene.stereo(),
         }
     }
