@@ -187,31 +187,25 @@ impl PianoRoll {
         let provider = self.agent.settings.provider;
         let check = self.agent.provider_check.as_ref();
         let mut row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(6.))
-                .child(div().text_sm().child(provider.label()))
-                .child(
-                    button("agent-check-provider", Key::AgentProviderCheck.get(lang))
-                        .min_h(px(44.))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            let agent = &mut view.agent;
-                            if agent.settings.provider != provider
-                                || agent.busy
-                                || agent.chat_waiting()
-                                || agent.provider_check.as_ref().is_some_and(Picker::loading)
-                            {
-                                return;
-                            }
-                            let mut check = Picker::default();
-                            check.fetch(agent, Discovery::Check);
-                            agent.provider_check = Some(check);
-                            view.watch_agent_if_needed(cx);
-                            cx.notify();
-                        })),
-                ),
+            div().flex().flex_wrap().items_center().gap(px(6.)).child(
+                button("agent-check-provider", Key::AgentProviderCheck.get(lang))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let agent = &mut view.agent;
+                        if agent.settings.provider != provider
+                            || agent.busy
+                            || agent.chat_waiting()
+                            || agent.provider_check.as_ref().is_some_and(Picker::loading)
+                        {
+                            return;
+                        }
+                        let mut check = Picker::default();
+                        check.fetch(agent, Discovery::Check);
+                        agent.provider_check = Some(check);
+                        view.watch_agent_if_needed(cx);
+                        cx.notify();
+                    })),
+            ),
         );
         if let Some(check) = check {
             let message = if check.loading() {
@@ -323,14 +317,21 @@ impl PianoRoll {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(
-                        button("model-back", Key::AgentBackToConversation.get(lang)).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.agent.models = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
+                    .children((!self.in_agent_settings()).then(|| {
+                        button(
+                            "model-back",
+                            if self.agent.showing_rules {
+                                Key::WorkshopBack
+                            } else {
+                                Key::AgentBackToConversation
+                            }
+                            .get(lang),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.agent.models = None;
+                            cx.notify();
+                        }))
+                    }))
                     .child(
                         button("model-refresh", Key::AgentModelsFetch.get(lang)).on_click(
                             cx.listener(|view, _, _, cx| {

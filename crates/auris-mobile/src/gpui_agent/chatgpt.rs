@@ -94,14 +94,21 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(10.))
-            .child(
-                button("chatgpt-back", Key::AgentBackToConversation.get(lang)).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.agent.chat_account_open = false;
-                        cx.notify();
-                    }),
-                ),
-            )
+            .children((!self.in_agent_settings()).then(|| {
+                button(
+                    "chatgpt-back",
+                    if self.agent.showing_rules {
+                        Key::WorkshopBack
+                    } else {
+                        Key::AgentBackToConversation
+                    }
+                    .get(lang),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.agent.chat_account_open = false;
+                    cx.notify();
+                }))
+            }))
             .child(Key::ChatGptAccount.get(lang))
             .child(div().text_sm().child(Key::ChatGptUsage.get(lang)))
             .child(session.message.clone());

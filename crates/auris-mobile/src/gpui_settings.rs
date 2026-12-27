@@ -38,6 +38,7 @@ impl PianoRoll {
     pub(super) fn leave_settings(&mut self, page: Page, cx: &mut Context<Self>) {
         self.settings_page = match page {
             Page::General => None,
+            Page::Agent if self.close_connection_overlay() => Some(Page::Agent),
             Page::Singing if self.singing_back() => Some(Page::Singing),
             Page::Singing | Page::Agent => Some(Page::General),
         };
@@ -75,6 +76,12 @@ impl PianoRoll {
             .gap(px(12.))
             .child(header);
         if page == Page::Agent {
+            if let Some(results) = self.live_search_results(cx) {
+                return frame.child(results);
+            }
+            if let Some(overlay) = self.connection_overlay(cx) {
+                return frame.child(overlay);
+            }
             return frame
                 .children(self.agent.status_text())
                 .child(self.agent_settings_rows(cx));
