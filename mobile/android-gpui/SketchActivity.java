@@ -1634,12 +1634,30 @@ public final class SketchActivity extends NativeActivity {
         minimumTouchTarget(accept);
         actions.addView(cancel);
         actions.addView(accept);
+        android.widget.HorizontalScrollView actionStrip = new android.widget.HorizontalScrollView(context);
+        actionStrip.setFillViewport(true);
+        actionStrip.setScrollbarFadingEnabled(false);
+        actionStrip.addView(actions);
         LinearLayout panel = new LinearLayout(context) {
             @Override
             protected void onMeasure(int widthSpec, int heightSpec) {
                 int height = MeasureSpec.getSize(heightSpec);
                 boolean compact = MeasureSpec.getMode(heightSpec) != MeasureSpec.UNSPECIFIED
                     && height < 240 * density && MeasureSpec.getSize(widthSpec) >= 400 * density;
+                // Measure translated labels at the current font scale. Stack only if both
+                // touch targets fit above the keyboard, otherwise allow horizontal scrolling.
+                int available = Math.max(0, MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight());
+                int limit = compact ? available / 2 : available;
+                boolean stack = false;
+                if (MeasureSpec.getMode(widthSpec) != MeasureSpec.UNSPECIFIED) {
+                    int natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                    cancel.measure(natural, natural);
+                    accept.measure(natural, natural);
+                    int rows = cancel.getMeasuredHeight() + accept.getMeasuredHeight();
+                    stack = (compact || cancel.getMeasuredWidth() + accept.getMeasuredWidth() > limit)
+                        && rows + (compact ? 0 : input.getMinimumHeight() + height / 3) <= height;
+                }
+                actions.setOrientation(stack ? VERTICAL : HORIZONTAL);
                 setOrientation(compact ? HORIZONTAL : VERTICAL);
                 setGravity(android.view.Gravity.CENTER_VERTICAL);
                 LinearLayout.LayoutParams label = (LinearLayout.LayoutParams) help.getLayoutParams();
@@ -1654,8 +1672,13 @@ public final class SketchActivity extends NativeActivity {
                 field.width = compact ? 0 : LayoutParams.MATCH_PARENT;
                 // Let long drafts shrink and scroll before pushing the actions off screen.
                 field.weight = compact ? 3 : 1;
-                LinearLayout.LayoutParams buttons = (LinearLayout.LayoutParams) actions.getLayoutParams();
-                buttons.width = compact ? LayoutParams.WRAP_CONTENT : LayoutParams.MATCH_PARENT;
+                LinearLayout.LayoutParams buttons = (LinearLayout.LayoutParams) actionStrip.getLayoutParams();
+                buttons.width = LayoutParams.MATCH_PARENT;
+                if (compact) {
+                    int naturalWidth = stack ? Math.max(cancel.getMeasuredWidth(), accept.getMeasuredWidth())
+                        : cancel.getMeasuredWidth() + accept.getMeasuredWidth();
+                    buttons.width = Math.min(naturalWidth, limit);
+                }
                 field.height = LayoutParams.WRAP_CONTENT;
                 int lines = compact ? 3 : 8;
                 if (input.getMaxLines() != lines) input.setMaxLines(lines);
@@ -1665,7 +1688,7 @@ public final class SketchActivity extends NativeActivity {
         panel.setPadding(gap, 0, gap, 0);
         panel.addView(help);
         panel.addView(input);
-        panel.addView(actions, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        panel.addView(actionStrip, LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         AlertDialog dialog = builder.setView(panel).create();
         cancel.setOnClickListener(v -> dialog.cancel());
         accept.setOnClickListener(v -> {
