@@ -1257,12 +1257,7 @@ impl PianoRoll {
         let idle = !pending && !s.planning && s.progress.is_empty();
         if idle && self.agent.can_switch_conversation() && !state.show_memory {
             body = body.child(
-                button("workshop-model", self.agent.workshop_profile_label())
-                    .min_h(px(44.))
-                    .h_auto()
-                    .w_full()
-                    .min_w_0()
-                    .flex_shrink_0()
+                crate::gpui_agent::model_row("workshop-model", self.agent.workshop_profile_label())
                     .on_click(cx.listener(|view, _, _, cx| {
                         if view.workshop.pending()
                             || !view.agent.can_switch_conversation()
@@ -2260,8 +2255,8 @@ impl PianoRoll {
         frame
             .when(!pending || state.composer.is_some(), |frame| {
                 frame.child(crate::gpui_agent::inline_composer(
-                    state.composer.is_some(),
-                    &doc.draft,
+                    layout,
+                    state.composer.is_none().then_some(doc.draft.as_str()),
                     state.examples.placeholder(),
                     t(state.submit_label()),
                     cx,

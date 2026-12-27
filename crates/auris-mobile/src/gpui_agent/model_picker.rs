@@ -228,12 +228,7 @@ impl PianoRoll {
                 label.push_str(&format!(" · {tokens}"));
             }
             list = list.child(
-                button(("agent-model-choice", index), label)
-                    .min_h(px(44.))
-                    .h_auto()
-                    .block()
-                    .py_2()
-                    .flex_shrink_0()
+                model_row(("agent-model-choice", index), label)
                     .when(active, |b| b.bg(rgb(palette().selected)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.choose_listed_model(index, &name);

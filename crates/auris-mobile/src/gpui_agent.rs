@@ -4302,8 +4302,9 @@ impl PianoRoll {
                 self.agent.can_compose() || matches!(self.agent.input, Some((Input::Prompt, _))),
                 |frame| {
                     frame.child(inline_composer(
-                        matches!(self.agent.input, Some((Input::Prompt, _))),
-                        self.agent.composer_text(),
+                        layout,
+                        (!matches!(self.agent.input, Some((Input::Prompt, _))))
+                            .then(|| self.agent.composer_text()),
                         Key::WorkshopMessage,
                         self.agent.send_label().get(ui_language()),
                         cx,
@@ -4317,6 +4318,23 @@ impl PianoRoll {
                 },
             )
     }
+}
+
+// Give model identifiers and translated reasoning labels the available width.
+// A flex row sizes bare text to its intrinsic width and clips the trailing effort.
+pub(crate) fn model_row(
+    id: impl Into<crate::gpui::ElementId>,
+    label: String,
+) -> crate::gpui::Stateful<crate::gpui::Div> {
+    button(id, label)
+        .block()
+        .w_full()
+        .min_w_0()
+        .min_h(px(44.))
+        .h_auto()
+        .py_2()
+        .rounded(px(16.))
+        .flex_shrink_0()
 }
 
 fn search_field(
@@ -4364,20 +4382,20 @@ fn search_field(
 }
 
 pub(crate) fn inline_composer(
-    focused: bool,
-    text: &str,
+    layout: crate::gpui_roll::ConversationLayout,
+    preview: Option<&str>,
     placeholder: Key,
     action: &'static str,
     cx: &Context<PianoRoll>,
     focus: fn(&mut PianoRoll, &mut Context<PianoRoll>),
     send: fn(&mut PianoRoll, &mut Context<PianoRoll>),
 ) -> crate::gpui::Div {
-    if focused {
+    let Some(text) = preview else {
         let height = crate::gpui_text_input::composer_height();
         return div()
             .flex_shrink_0()
             .h(px(if height > 0 { height as f32 } else { 58. }));
-    }
+    };
     let colors = crate::gpui_android::palette();
     div()
         .bg(rgb(colors.background))
@@ -4391,7 +4409,7 @@ pub(crate) fn inline_composer(
                 .flex_1()
                 .min_w_0()
                 .min_h(px(58.))
-                .max_h(px(104.))
+                .max_h(layout.composer_limit)
                 .overflow_y_scroll()
                 .rounded(px(14.))
                 .p(px(10.))
