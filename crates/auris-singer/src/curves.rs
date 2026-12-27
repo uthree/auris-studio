@@ -111,6 +111,9 @@ pub struct PreparedCurves<C> {
     /// predicts energy to apply to its decoded audio. All ones where the host owns energy,
     /// whose curve already carries those dynamics.
     pub gain: Vec<f64>,
+    /// Resolved vocal tension per frame (-3 to +3), including context frames, when the track
+    /// authored a tension curve. `None` when no tension curve was written.
+    pub tension: Option<Vec<f64>>,
     /// Frames to remove from the start of the decoded audio.
     pub leading_frames: usize,
     /// Frames to remove from the end of the decoded audio.
@@ -206,6 +209,7 @@ impl<C> CurvePrediction<C> {
         let mut pitch = resolve(self.pitch_hz, &frames.f0_hz, sources.pitch)?;
         let energy = resolve(self.energy, &frames.energy, sources.energy)?;
         let mut gain = vec![1.0; count];
+        let mut tension = (!frames.tension.is_empty()).then(|| vec![0.0; count]);
         let mut controls = vec![None; count];
         let mut offset = self.leading_frames;
         for note in &score.notes {
@@ -219,7 +223,11 @@ impl<C> CurvePrediction<C> {
                     } else {
                         1.0
                     };
-                    *control = Some((ratio, f64::from(frames.energy[source])));
+                    *control = Some((
+                        ratio,
+                        f64::from(frames.energy[source]),
+                        f64::from(frames.tension_at(source)),
+                    ));
                 }
             }
             offset = end;
@@ -254,21 +262,26 @@ impl<C> CurvePrediction<C> {
                 *control = next;
             }
         }
-        let mut previous = (1.0, 0.0);
+        let tension_limit = f64::from(auris_core::project::TENSION_LIMIT);
+        let mut previous = (1.0, 0.0, 0.0);
         for (index, control) in controls.into_iter().enumerate() {
-            let (ratio, control_gain) = control.unwrap_or(previous);
-            previous = (ratio, control_gain);
+            let (ratio, control_gain, control_tension) = control.unwrap_or(previous);
+            previous = (ratio, control_gain, control_tension);
             if sources.pitch == CurveSource::Backend {
                 pitch[index] *= ratio;
             }
             if sources.energy == CurveSource::Backend {
                 gain[index] = control_gain;
             }
+            if let Some(values) = tension.as_mut() {
+                values[index] = control_tension.clamp(-tension_limit, tension_limit);
+            }
         }
         if pitch
             .iter()
             .chain(&energy)
             .chain(&gain)
+            .chain(tension.iter().flatten())
             .any(|v| !v.is_finite())
         {
             return Err(invalid("expression produced nonfinite acoustic values"));
@@ -277,6 +290,7 @@ impl<C> CurvePrediction<C> {
             pitch_hz: pitch,
             energy,
             gain,
+            tension,
             leading_frames: self.leading_frames,
             trailing_frames: self.trailing_frames,
             context: self.context,
@@ -331,6 +345,7 @@ mod tests {
             phonemes: vec![0, 1, 1, 1, 0],
             f0_hz: vec![0.0, 880.0, 440.0, 440.0, 0.0],
             energy: vec![0.0, 0.5, 0.25, 0.0, 0.0],
+            tension: Vec::new(),
         };
         let score = SingerScore {
             notes: vec![
@@ -398,6 +413,7 @@ mod tests {
             phonemes: vec![0; 7],
             f0_hz: vec![880.0, 880.0, 880.0, 880.0, 220.0, 220.0, 220.0],
             energy: vec![0.0, 0.0, 0.0, 0.0, 0.8, 0.8, 0.8],
+            tension: Vec::new(),
         };
         let score = SingerScore {
             notes: vec![
@@ -599,5 +615,35 @@ mod tests {
             .unwrap();
         assert_eq!(prepared.energy[6], 0.1);
         assert_eq!(prepared.gain[6], 0.5);
+    }
+
+    #[test]
+    fn tension_follows_expression_spans_and_context_frames() {
+        let (mut frames, score) = input();
+        frames.tension = vec![0.0, 1.5, 2.0, -1.0, 0.0];
+        let mut prediction = Predictor::<true, true>
+            .generate_curves(&frames, &score, 0, 0)
+            .unwrap();
+        prediction.expression_spans = vec![ExpressionSpan {
+            frames: 1..2,
+            control_frame: 2,
+        }];
+        let prepared = prediction
+            .apply_expression(&frames, &score, Predictor::<true, true>::SOURCES)
+            .unwrap();
+        let tension = prepared.tension.expect("authored tension is resolved");
+        assert_eq!(tension.len(), 8);
+        // Leading frame 0 takes the next known control (from span at frame 1 -> host frame 2).
+        assert_eq!(tension[0], 2.0);
+        // Expression span at frame 1 carries host frame 2's tension.
+        assert_eq!(tension[1], 2.0);
+        // Sung host frames 1..4 sit at prediction frames 2..5.
+        assert_eq!(tension[2], 1.5);
+        assert_eq!(tension[3], 2.0);
+        assert_eq!(tension[4], -1.0);
+        // Trailing context holds the last sung frame's tension.
+        assert_eq!(tension[5], -1.0);
+        assert_eq!(tension[6], -1.0);
+        assert_eq!(tension[7], -1.0);
     }
 }

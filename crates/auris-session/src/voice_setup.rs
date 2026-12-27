@@ -421,6 +421,7 @@ pub(crate) fn check_leapsinger_model(
         phonemes: vec![0; count],
         f0_hz: vec![0.0; count],
         energy: vec![0.0; count],
+        tension: Vec::new(),
     };
     frames.phonemes[pad..pad + vowel].fill(1);
     frames.f0_hz[pad..pad + vowel].fill(261.625_55);

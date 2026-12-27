@@ -1221,6 +1221,14 @@ impl Theme {
         colors.meter = [self.meter_low, self.meter_mid, self.meter_high];
         colors.agent = self.accent_text;
         colors.agent_wash = Self::translucent(colors.agent, 0.10);
+        colors.terminal.background = if self.background.l < 0.5 {
+            self.surface_sunken
+        } else {
+            self.surface
+        };
+        colors.terminal.foreground = self.text;
+        colors.terminal.cursor = self.accent;
+        colors.terminal.selection = Self::translucent(self.accent, 0.28);
         // A secondary `Button` lies flat under Glass (only Studio sets `shape.bezel_controls`),
         // and under the translucent material its fill is Atelier's see-through `control` tone so
         // the glass shows through. An opaque window has no glass to show: there it is the raised

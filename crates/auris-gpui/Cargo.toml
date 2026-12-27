@@ -28,11 +28,11 @@ log.workspace = true
 # The build-time path shells out to `xcrun metal`, which lives inside Xcode and is unreachable
 # while `xcode-select -p` points at the Command Line Tools.
 gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
-# Atelier's adopted Glass language, pinned to its main after v0.4.0 for the selection that runs
-# across a conversation's messages and blocks (atelier#56); back to a tag at the next
+# Atelier's adopted Glass language, pinned to `t3/terminal-url-click` after v0.4.0 for the
+# embedded terminal's Ctrl/Cmd+click URL & OSC 8 hyperlink opening; back to a tag at the next
 # release.
-atelier = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c" }
-atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "f5d3aac70ab259b29d2a27c4cb09b81a6335727c" }
+atelier = { git = "https://github.com/uthree/atelier", rev = "dd376bbd181f6022a66c17bfbba8841dc0c4ccee", features = ["terminal"] }
+atelier-bridge = { git = "https://github.com/uthree/atelier", rev = "dd376bbd181f6022a66c17bfbba8841dc0c4ccee" }
 gpui-flow = { path = "../../vendor/gpui-flow" }
 # Menus, the rhythm grid and a few setup surfaces still draw with it; the agent transcript's
 # Markdown is Atelier's now. It shares gpui's version and stays wholly inside this crate.
@@ -53,9 +53,6 @@ tempfile.workspace = true
 # Decodes the file URLs macOS hands over when a project is double-clicked in Finder.
 url.workspace = true
 jsonc-parser = { version = "0.34", features = ["serde"] }
-# Embedded terminal emulator for running external coding-agent CLIs inside the desktop Agent panel.
-alacritty_terminal = "0.25.1"
-portable-pty = "0.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true

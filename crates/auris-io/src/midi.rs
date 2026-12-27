@@ -1234,6 +1234,9 @@ fn build_tracks(
             // the wire carries — fourteen bits of bend, seven of controller — is this file's
             // business and stops here; the document works in semitones and in a fraction.
             for which in clip.performance_curves() {
+                if which == ClipCurve::Tension {
+                    continue;
+                }
                 let curve_events = clip.sounding_performance_curve_events(
                     which,
                     CURVE_STEP,
@@ -1244,6 +1247,7 @@ fn build_tracks(
                 for (at, value) in curve_events {
                     let message = match which {
                         ClipCurve::Bend => bend_message(channel, value, bend_range),
+                        ClipCurve::Tension => unreachable!(),
                         ClipCurve::Controller(number) => controller_message(channel, number, value),
                     };
                     events.push((clip.start + at, message));
