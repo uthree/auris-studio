@@ -91,6 +91,16 @@ fn windowed(samples: &[f32], rate: f64, hz: f64) -> f64 {
     goertzel(&shaped, rate, hz)
 }
 
+/// Where a stiff string's `n`th partial stands, in hertz.
+fn partial_hz(samples: &[f32], fundamental: f64, n: f64) -> f64 {
+    (-3..=14)
+        .map(|step| fundamental * n * (1.0 + f64::from(step) * 0.002))
+        .map(|hz| (windowed(samples, 48_000.0, hz), hz))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
+        .1
+}
+
 /// A note in each model's range whose own frequency is one of its partials.
 fn home(model: Model) -> u8 {
     match model {
@@ -660,6 +670,33 @@ fn a_piano_note_falls_fast_and_then_slow_and_longest_in_the_bass() {
 }
 
 #[test]
+fn the_middle_of_a_piano_rings_on_after_its_first_second() {
+    // Around one second and three, in tenths of a second averaged by power so that a beat's
+    // own silence is not taken for the end of the note.
+    let power = |audio: &[f32], hz: f64, from: usize| {
+        (0..11)
+            .map(|step| from + step * 2_400)
+            .map(|start| windowed(&audio[start..start + 4_800], 48_000.0, hz).powi(2))
+            .sum::<f64>()
+    };
+    let mut piano = whole(Model::Piano);
+    let mut falls = Vec::new();
+    for key in [60, 64, 67] {
+        piano.instrument.reset();
+        let audio = piano.render(160_000, &[on(key, 0.65)]);
+        for n in 1..=10 {
+            let hz = partial_hz(&audio[4_800..24_000], hz(key), f64::from(n));
+            falls.push(10.0 * (power(&audio, hz, 33_600) / power(&audio, hz, 129_600)).log10());
+        }
+    }
+    // With the strings moving in one plane alone the partials of C4, E4 and G4 lost 21 dB in
+    // those two seconds.
+    falls.sort_by(f64::total_cmp);
+    let median = (falls[14] + falls[15]) / 2.0;
+    assert!(median < 19.0, "C4, E4 and G4 lost {median:.1} dB");
+}
+
+#[test]
 fn a_harder_blow_is_brighter_as_well_as_louder() {
     let mut piano = rig(Model::Piano, 48_000.0);
     let mut take = |velocity| {
@@ -729,6 +766,18 @@ fn dampers_stop_a_released_key_and_the_top_of_the_piano_has_none() {
         fall(&free)
     );
     assert_eq!(piano.instrument.active_voices(), 1);
+}
+
+#[test]
+fn a_control_moved_under_a_fallen_damper_leaves_it_on_the_strings() {
+    let mut piano = rig(Model::Piano, 48_000.0);
+    piano.set_param("sympathetic", 0.0);
+    let struck = piano.render(7_200, &[on(60, 0.65), off(4_800, 60)]);
+    // Turning the decay lays out the strings of a sounding note afresh.
+    piano.set_param("decay", 9.0);
+    let after = piano.render(14_400, &[]);
+    let fell = level_db(&struck[..4_800]) - level_db(&after[9_600..]);
+    assert!(fell > 50.0, "middle C fell only {fell:.1} dB");
 }
 
 #[test]
@@ -901,6 +950,39 @@ fn a_honky_tonk_beats_and_a_tuned_piano_does_not() {
     assert!(loose > 4.0, "nine cents apart ripples only {loose} dB");
 }
 
+#[test]
+fn the_partials_of_c5_do_not_fall_silent_one_after_another() {
+    // Strings a fixed share of their pitch apart beat sooner at each partial than at the one
+    // below it. The second partial of this note fell silent at 0.46 seconds, the third at
+    // 0.34, the fourth at 0.25 and the fifth at 0.24: a curve sweeping down the spectrum.
+    const HOP: usize = 480;
+    const WINDOW: usize = 2_400;
+    let mut piano = whole(Model::Piano);
+    for velocity in [0.65, 0.95] {
+        piano.instrument.reset();
+        let audio = piano.render(60_000, &[on(72, velocity)]);
+        for n in 1..=5 {
+            let hz = partial_hz(&audio[4_800..24_000], hz(72), f64::from(n));
+            let levels: Vec<f64> = (0..=(audio.len() - WINDOW) / HOP)
+                .map(|step| windowed(&audio[step * HOP..step * HOP + WINDOW], 48_000.0, hz))
+                .map(|level| 20.0 * level.log10())
+                .collect();
+            let loudest = |levels: &[f64]| levels.iter().copied().fold(f64::MIN, f64::max);
+            // How far each moment of the first second lies under the loudest of the eighth of
+            // a second on either side of it.
+            for at in 12..=97 {
+                let sides = loudest(&levels[at - 12..at]).min(loudest(&levels[at + 1..=at + 12]));
+                let depth = sides - levels[at];
+                assert!(
+                    depth < 5.0,
+                    "partial {n} at velocity {velocity} dips {depth:.1} dB at {:.2} s",
+                    (at * HOP + WINDOW / 2) as f64 / 48_000.0
+                );
+            }
+        }
+    }
+}
+
 // --- Hammered dulcimer -------------------------------------------------------------------
 
 #[test]
@@ -1067,11 +1149,15 @@ fn a_bass_string_rings_for_long_and_a_stopped_one_for_less() {
     );
 }
 
-/// How far each key's first third of a second is from the keys around it, in decibels.
-fn apart_from_neighbours(model: Model, keys: std::ops::RangeInclusive<u8>) -> Vec<(u8, f64)> {
+/// How far each key's first third of a second is from the keys around it, in decibels, on the
+/// instrument `rig` sets up.
+fn apart_from_neighbours(
+    rig: impl Fn() -> Rig,
+    keys: std::ops::RangeInclusive<u8>,
+) -> Vec<(u8, f64)> {
     let levels: Vec<f64> = keys
         .clone()
-        .map(|key| level_db(&whole(model).render(16_800, &[on(key, 0.8)])[960..]))
+        .map(|key| level_db(&rig().render(16_800, &[on(key, 0.8)])[960..]))
         .collect();
     keys.zip(0_usize..)
         .map(|(key, index)| {
@@ -1088,7 +1174,7 @@ fn apart_from_neighbours(model: Model, keys: std::ops::RangeInclusive<u8>) -> Ve
 
 #[test]
 fn no_key_of_a_piano_is_louder_or_quieter_than_the_keys_around_it() {
-    for (key, apart) in apart_from_neighbours(Model::Piano, 28..=100) {
+    for (key, apart) in apart_from_neighbours(|| whole(Model::Piano), 28..=100) {
         assert!(
             apart.abs() < 3.0,
             "key {key} is {apart:+.1} dB from the keys around it"
@@ -1100,14 +1186,36 @@ fn no_key_of_a_piano_is_louder_or_quieter_than_the_keys_around_it() {
 fn a_guitar_and_the_strings_are_evened_out_by_those_who_play_them() {
     // A box has resonances a soundboard has not, and a note on one would be twice as loud as
     // the next: the hand and the bow make up most of it.
-    for (model, keys) in [(Model::Guitar, 40..=84), (Model::Violin, 43..=96)] {
-        for (key, apart) in apart_from_neighbours(model, keys) {
-            assert!(
-                apart.abs() < 5.0,
-                "{model:?}: key {key} is {apart:+.1} dB from the keys around it"
-            );
-        }
+    for (key, apart) in apart_from_neighbours(|| whole(Model::Guitar), 40..=84) {
+        assert!(
+            apart.abs() < 5.0,
+            "Guitar: key {key} is {apart:+.1} dB from the keys around it"
+        );
     }
+    // One player to a note, whose bow it is that does the evening.
+    let solo = || {
+        let mut violin = whole(Model::Violin);
+        violin.set_param("players", 1.0);
+        violin
+    };
+    for (key, apart) in apart_from_neighbours(solo, 43..=96) {
+        assert!(
+            apart.abs() < 4.5,
+            "Violin: key {key} is {apart:+.1} dB from the keys around it"
+        );
+    }
+    // A section's first third of a second is also how its players' strings happened to fall in
+    // with one another. Three of them at nearly one pitch, started a few hundredths of a second
+    // apart, add up or cancel for as long as they take to drift apart, and the same key a
+    // hundredth harder was measured five decibels and more the other way. No one key of a
+    // section says how well it is evened, then; all of them together do.
+    let section = apart_from_neighbours(|| whole(Model::Violin), 43..=96);
+    let spread =
+        (section.iter().map(|(_, apart)| apart * apart).sum::<f64>() / section.len() as f64).sqrt();
+    assert!(
+        spread < 3.0,
+        "a section's keys are {spread:.1} dB from the keys around them"
+    );
 }
 
 #[test]
@@ -1365,18 +1473,29 @@ fn where_and_how_hard_a_string_is_bowed_is_heard() {
     // comes up and the bottom stays where it was. A harmonic is read as the power a third of a
     // semitone either side of it: the thirtieth of a note a few cents from its key is several
     // hertz from where a single bin would look, and a reading there swings by ten decibels
-    // with where the player's ear happened to settle.
+    // with where the player's ear happened to settle. Each reading is taken over stretches
+    // short enough to be as wide as the step to the next one, two cents: over the whole note
+    // a reading is a hertz wide, a harmonic that high lies between two of them more often
+    // than on one, and half a cent's difference in where the ear settled was worth five
+    // decibels of this.
     let pitches = [50_u8, 55, 60, 62, 67, 69, 74];
     let (brighter, level): (Vec<f64>, Vec<f64>) = pitches
         .iter()
         .map(|&pitch| {
             let at = |audio: &[f32], n: f64| {
+                let centre = hz(pitch) * n;
+                let two_cents = centre * (2.0 / 1200.0) * std::f64::consts::LN_2;
+                let stretch = ((48_000.0 / two_cents) as usize).clamp(256, audio.len());
                 (-15..=15)
                     .map(|cents| {
-                        let f = hz(pitch) * n * (f64::from(cents) * 2.0 / 1200.0).exp2();
-                        goertzel(audio, 48_000.0, f).powi(2)
+                        let f = centre * (f64::from(cents) * 2.0 / 1200.0).exp2();
+                        audio
+                            .chunks_exact(stretch)
+                            .map(|chunk| goertzel(chunk, 48_000.0, f).powi(2))
+                            .sum::<f64>()
                     })
                     .sum::<f64>()
+                    / (audio.len() / stretch) as f64
             };
             let top = |audio: &[f32]| {
                 let upper: f64 = (14..=34).map(|n| at(audio, f64::from(n))).sum();
@@ -1391,7 +1510,7 @@ fn where_and_how_hard_a_string_is_bowed_is_heard() {
         })
         .unzip();
     let (brighter, level) = (median(brighter), median(level));
-    assert!(brighter > 3.0, "heavier by {brighter} dB at the top");
+    assert!(brighter > 6.0, "heavier by {brighter} dB at the top");
     assert!(level.abs() < 2.0, "heavier by {level} dB in all");
 }
 
@@ -2048,6 +2167,95 @@ fn open_guitar_strings_answer_a_note_that_shares_their_partials() {
         between < shared - 15.0,
         "B♭3 leaves {between} dB, against A3's {shared} dB"
     );
+}
+
+/// Power of `samples` from `from` to `to` hertz, read through a Blackman-Harris window. Its
+/// skirts are 92 dB down, so a band a note's partials stay out of reads as empty as it is.
+fn band_power(samples: &[f32], rate: f64, from: f64, to: f64) -> f64 {
+    let turn = std::f64::consts::TAU / samples.len() as f64;
+    let shaped: Vec<f32> = samples
+        .iter()
+        .enumerate()
+        .map(|(n, sample)| {
+            let at = turn * n as f64;
+            let window = 0.358_75 - 0.488_29 * at.cos() + 0.141_28 * (2.0 * at).cos()
+                - 0.011_68 * (3.0 * at).cos();
+            (f64::from(*sample) * window) as f32
+        })
+        .collect();
+    // Four readings to each bin of a transform as long as the stretch itself.
+    let step = rate / samples.len() as f64 / 4.0;
+    (0..((to - from) / step) as usize)
+        .map(|bin| goertzel(&shaped, rate, from + bin as f64 * step).powi(2))
+        .sum()
+}
+
+/// Where a note starts, found the way it is in a recording: the first 8 ms, looked for every
+/// 2 ms, to hold a fiftieth of the power the loudest 8 ms holds.
+fn onset(audio: &[f32], rate: f64) -> usize {
+    let hop = (0.002 * rate) as usize;
+    let power = |from: usize| -> f64 {
+        audio[from..from + 4 * hop]
+            .iter()
+            .map(|sample| f64::from(*sample).powi(2))
+            .sum()
+    };
+    let frames = || (0..audio.len() - 4 * hop).step_by(hop);
+    let loudest = frames().map(power).fold(0.0, f64::max);
+    frames()
+        .find(|from| power(*from) > 0.02 * loudest)
+        .unwrap_or(0)
+}
+
+#[test]
+fn a_guitars_box_thumps_as_the_string_is_let_go_and_a_pickup_hears_no_thump() {
+    let pluck = |instrument: Physical| {
+        Rig::new(Box::new(instrument), 48_000.0, 256, 2)
+            .render(28_800, &[NoteEvent::note_on(4_800, 69, 0.65)])
+    };
+    // What lies under A4, from 70 Hz to 0.72 of its fundamental, over the note's first 80 ms
+    // and over the 80 ms that start 300 ms on: each against the note itself, from 0.85 of
+    // the fundamental to 8 kHz, over its first 80 ms.
+    let under = |audio: &[f32]| {
+        let start = onset(audio, 48_000.0);
+        let low =
+            |from: usize| band_power(&audio[from..from + 3_840], 48_000.0, 70.0, 0.72 * hz(69));
+        let note = band_power(
+            &audio[start..start + 3_840],
+            48_000.0,
+            0.85 * hz(69),
+            8_000.0,
+        );
+        let db = |power: f64| 10.0 * (power / note).max(1e-30).log10();
+        (db(low(start)), db(low(start + 14_400)))
+    };
+    // A string held aside pushes on the bridge, and the push is gone as the string is let
+    // go: the box answers at its air and its top plate, both far under this note. On the
+    // recorded guitar that band holds 11 dB less than the note at a middling pluck; with
+    // nothing but the string's partials to move the box, this one held 29 dB less.
+    let (first, later) = under(&pluck(Physical::new(Model::Guitar)));
+    assert!(
+        (-16.0..-8.0).contains(&first),
+        "the band under the note holds {first} dB against it"
+    );
+    assert!(
+        later < first - 15.0,
+        "{later} dB 300 ms on, from {first} dB"
+    );
+    // A magnetic pickup reads how fast the string moves over it, and a push that was only
+    // ever held is nothing to it.
+    let (first, _) = under(&pluck(Physical::new(Model::ElectricGuitar)));
+    assert!(first < -60.0, "a magnetic pickup hears {first} dB");
+    // A pickup under the saddle does read the push, and nothing that stands still: it hears
+    // the edge of the push leaving and is left holding none of it.
+    let mut saddle = Physical::new(Model::Guitar);
+    saddle.set_param_by_key("pickup", 1.0);
+    let audio = pluck(saddle);
+    let (first, _) = under(&audio);
+    assert!(first < -45.0, "a saddle pickup hears {first} dB");
+    let settled = &audio[9_600..14_400];
+    let held = windowed(settled, 48_000.0, 0.0) / windowed(settled, 48_000.0, hz(69));
+    assert!(held < 1.0e-4, "{held} of the note is left standing");
 }
 
 #[test]
@@ -5376,4 +5584,156 @@ fn brass_mutes_high_oversampling_rubbed_singing_bowl_and_restrike_damping_work()
         energy_ratio < 2.2,
         "pedalled same-key restrikes should absorb prior swing rather than piling up unboundedly: ratio={energy_ratio:.2}"
     );
+}
+
+/// Milliseconds until one period of the note is half as loud as the note is once settled.
+fn speaks_in(audio: &[f32], pitch: u8) -> f32 {
+    let settled = rms(&audio[43_200..57_600]);
+    let period = (48_000.0 / hz(pitch)).round() as usize;
+    audio
+        .windows(period)
+        .step_by(48)
+        .position(|window| rms(window) > 0.5 * settled)
+        .map_or(f32::INFINITY, |step| step as f32)
+}
+
+#[test]
+fn a_bassoon_speaks_at_once_down_to_its_bottom_notes() {
+    // The Iowa bassoon is at half its level 12 to 35 ms after it starts. Rung with nothing but
+    // its fundamental the model took 200 ms at the median here and 450 at the bottom.
+    let mut taken = Vec::new();
+    for pitch in [34, 38, 43, 48, 55, 62] {
+        for velocity in [0.35, 0.65, 1.0] {
+            let mut bassoon = woodwind(Model::Clarinet, 3.0);
+            let audio = bassoon.render(57_600, &[on(pitch, velocity)]);
+            taken.push(speaks_in(&audio, pitch));
+            // Rung, not struck: it never passes the level it settles at by much.
+            let settled = rms(&audio[43_200..57_600]);
+            let loudest = audio[..28_800].chunks(1_440).map(rms).fold(0.0, f32::max);
+            assert!(
+                loudest < 1.25 * settled,
+                "{pitch} at {velocity}: {loudest} over {settled}"
+            );
+        }
+    }
+    taken.sort_by(f32::total_cmp);
+    let (median, slowest) = (taken[taken.len() / 2], taken[taken.len() - 1]);
+    assert!(median < 150.0, "median {median} ms: {taken:?}");
+    assert!(slowest < 420.0, "slowest {slowest} ms: {taken:?}");
+}
+
+#[test]
+fn a_soft_high_reed_holds_its_level() {
+    // The breath's roughness around the note used to play the reed: these notes came and went
+    // by 5 to 20 dB. A level is read over four periods, so the wave itself is not in it.
+    for (model, instrument, pitch) in [
+        (Model::Bagpipe, 2.0, 78),
+        (Model::Bagpipe, 2.0, 84),
+        (Model::Saxophone, 2.0, 85),
+        (Model::Saxophone, 2.0, 87),
+        (Model::Saxophone, 0.0, 80),
+        (Model::Saxophone, 1.0, 75),
+        (Model::Saxophone, 3.0, 68),
+    ] {
+        let mut player = woodwind(model, instrument);
+        if model == Model::Bagpipe {
+            player.set_param("drone", 0.0);
+        }
+        let audio = player.render(96_000, &[on(pitch, 0.2)]);
+        let window = (4.0 * 48_000.0 / hz(pitch)).round() as usize;
+        let levels: Vec<f32> = audio[38_400..].chunks_exact(window).map(rms).collect();
+        let swing = 20.0
+            * (levels.iter().copied().fold(0.0, f32::max)
+                / levels.iter().copied().fold(f32::INFINITY, f32::min))
+            .log10();
+        assert!(swing < 5.0, "{model:?} {instrument} at {pitch}: {swing} dB");
+    }
+}
+
+/// The spectral centroid of `samples` up to 16 kHz, read every 20 Hz.
+fn centroid(samples: &[f32]) -> f64 {
+    let (moment, total) = (2..800).map(|step| f64::from(step) * 20.0).fold(
+        (0.0, 0.0),
+        |(moment, total), frequency| {
+            let level = windowed(samples, 48_000.0, frequency);
+            (moment + frequency * level, total + level)
+        },
+    );
+    moment / total.max(1.0e-12)
+}
+
+#[test]
+fn a_handbells_rim_leads_through_the_middle_of_the_set() {
+    // The recorded E6 to F#6 strike the mode an octave and a sixth up, 5 to 12 dB over the
+    // fundamental, and it falls at 50 dB/s and more against the fundamental's 10 to 16. The
+    // fundamental leads from A6.
+    let strike = |pitch: u8| {
+        let mut bell = whole(Model::Bell);
+        bell.set_param("bell", 2.0);
+        bell.set_param("decay", 4.0);
+        bell.set_param("warble", 0.0);
+        bell.render(48_000, &[on(pitch, 0.8)])
+    };
+    let mode = |audio: &[f32], pitch: u8, from: usize, ratios: [f64; 2]| {
+        (0..=40)
+            .map(|step| ratios[0] + (ratios[1] - ratios[0]) * f64::from(step) / 40.0)
+            .map(|ratio| windowed(&audio[from..from + 9_600], 48_000.0, hz(pitch) * ratio))
+            .fold(0.0, f64::max)
+    };
+    let lead = |pitch: u8| {
+        let audio = strike(pitch);
+        20.0 * (mode(&audio, pitch, 0, [3.2, 3.6]) / mode(&audio, pitch, 0, [0.99, 1.01])).log10()
+    };
+    for (pitch, range) in [(86, 6.0..20.0), (88, 5.0..15.0), (89, 5.0..18.0)] {
+        let lead = lead(pitch);
+        assert!(range.contains(&lead), "{pitch}: the rim leads by {lead} dB");
+    }
+    let last = strike(93);
+    assert!(mode(&last, 93, 0, [0.99, 1.01]) > mode(&last, 93, 0, [3.2, 4.0]));
+    let audio = strike(89);
+    let fall = |ratios| {
+        20.0 * (mode(&audio, 89, 0, ratios) / mode(&audio, 89, 19_200, ratios)).log10() / 0.4
+    };
+    let (rim, fundamental) = (fall([3.2, 3.6]), fall([0.99, 1.01]));
+    assert!((40.0..80.0).contains(&rim), "the rim falls {rim} dB/s");
+    assert!(rim > 1.5 * fundamental, "the fundamental {fundamental}");
+}
+
+#[test]
+fn a_low_glockenspiel_bar_is_brilliant_struck_hard_and_plain_struck_softly() {
+    // The Iowa bells in the octave from C5: at the strike the modes near seven and eleven times
+    // the note stand level with it or over it at ff, and at pp both are far under it. The mode
+    // at 2.76 times, struck on its node, is 36 dB down and more throughout. Read over 150 ms,
+    // in which the upper two have half died away.
+    for pitch in [72, 74, 76] {
+        let strike = |velocity: f32| {
+            let mut bars = whole(Model::Mallet);
+            bars.set_param("bar", 3.0);
+            bars.set_param("hardness", 0.8);
+            let audio = bars.render(14_400, &[on(pitch, velocity)]);
+            let over = |low: f64, high: f64| {
+                let peak = |from: f64, to: f64| {
+                    (0..=180)
+                        .map(|step| from + (to - from) * f64::from(step) / 180.0)
+                        .map(|ratio| windowed(&audio[..7_200], 48_000.0, hz(pitch) * ratio))
+                        .fold(0.0, f64::max)
+                };
+                20.0 * (peak(low, high) / peak(0.99, 1.01)).log10()
+            };
+            (
+                over(2.7, 2.8),
+                over(6.4, 7.4),
+                over(9.8, 11.6),
+                centroid(&audio[..7_200]),
+            )
+        };
+        let (node, second, third, bright) = strike(1.0);
+        let (_, soft_second, soft_third, plain) = strike(0.35);
+        assert!(node < -28.0, "{pitch}: 2.76x at {node} dB");
+        assert!(second > -4.0, "{pitch}: 7x at {second} dB");
+        assert!(third > -6.0, "{pitch}: 11x at {third} dB");
+        assert!(soft_second < second - 8.0, "{pitch}: 7x soft {soft_second}");
+        assert!(soft_third < third - 18.0, "{pitch}: 11x soft {soft_third}");
+        assert!(bright > 1.6 * plain, "{pitch}: {bright} Hz against {plain}");
+    }
 }

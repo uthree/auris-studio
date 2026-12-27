@@ -14,6 +14,11 @@
 //! * A **ukulele** has soft nylon strings that lose their upper partials within a few
 //!   hundredths of a second, plucked by the flesh of a finger far from the bridge.
 //!
+//! Held aside on its pick, a string pushes on its bridge, and the body is relieved of that push
+//! as the string leaves: a step, which rings a board or a skin at its lowest resonances under
+//! any note, and is in `preload`. A pick that lands on the body as well does so as the string
+//! leaves it, which is when neither can take away from what the other rings.
+//!
 //! The buzz is *sawari*. Beside the nut the string passes a hair above a shallow ridge, and
 //! each time it swings down it grazes it. The ridge can only push, so it is not linear and
 //! cannot be put into the partials: it is solved against them sample by sample, for as long as
@@ -34,6 +39,7 @@ use auris_core::{ParamDescriptor, ParamUnit};
 
 use super::bars::Impact;
 use super::body::{self, BodySpec, Radiator, seeded};
+use super::preload::Preload;
 use super::rotors::{Point, Rotor, Rotors, decay_rate, pole};
 use super::strings::{Losses, fretted, material, partial_ratio, pluck_share, release_rolloff};
 use super::{
@@ -245,7 +251,7 @@ const BUILDS: [Build; KINDS] = [
         thump: (0.75, 0.002_2),
         glide: 7.0,
         press: 0.010,
-        gain: 1.315,
+        gain: 1.317,
     },
     Build {
         body: &body::UKULELE,
@@ -268,7 +274,7 @@ const BUILDS: [Build; KINDS] = [
         thump: (0.14, 0.003_5),
         glide: 3.0,
         press: 0.010,
-        gain: 1.181,
+        gain: 1.188,
     },
 ];
 
@@ -511,6 +517,20 @@ impl Thump {
     }
 }
 
+/// Samples a string stays on its pick after the blow on the body has begun, for a blow that
+/// takes `seconds` and a string that takes `leaving` samples to leave: it is half gone as the
+/// blow is at its hardest.
+///
+/// The blow rings a mode of the body as a cosine from its own middle, and the bridge relieved
+/// of the string's push rings it as a sine from the moment that happens. Together, the two
+/// are a quarter of a turn apart in every mode whatever its frequency, and neither can take
+/// away from what the other rings. A millisecond apart they cancel in the lowest mode of a
+/// shamisen's skin, which then barks 9 dB less with the bachi than it did before the string's
+/// push was let go of at all.
+pub(super) fn dwell(seconds: f32, leaving: f32, rate: f32) -> u32 {
+    (0.5 * (seconds * rate - leaving)).max(0.0).round() as u32
+}
+
 /// One stroke of a pick or a finger.
 #[derive(Clone, Copy, Debug)]
 struct Stroke {
@@ -550,9 +570,15 @@ struct Voice {
     held: bool,
     pan: f32,
     pan_now: f32,
+    /// Samples the string still stays on the pick: it leaves as the blow is at its hardest.
+    hold: u32,
     /// How far the string has left the pick, from zero to one.
     attack: f32,
     attack_step: f32,
+    /// The steady push the string had on the bridge while the pick held it aside, and how much
+    /// of it the pick had let go of by the last sample, from none to all.
+    preload: f32,
+    released: f32,
     declick: Declick,
     /// Takes up the step a tremolo's stroke makes in a string already sounding.
     taken: Declick,
@@ -756,6 +782,8 @@ pub(super) struct Folk {
     /// A body for each instrument, so that moving the control under a ringing note neither
     /// allocates nor moves the note to another box.
     bodies: [Radiator; KINDS],
+    /// The push the strings let go of have taken off each one's bridge.
+    preloads: [Preload; KINDS],
     pan_step: f32,
     /// How far a bend moves toward its target each control tick, on each instrument.
     press_step: [f32; KINDS],
@@ -769,6 +797,7 @@ impl Folk {
             performance: Performance::default(),
             voices: Vec::new(),
             bodies: Default::default(),
+            preloads: Default::default(),
             pan_step: 1.0,
             press_step: [1.0; KINDS],
         }
@@ -876,6 +905,9 @@ impl Engine for Folk {
             body.prepare(build.body, 1.0, rate);
             *step = 1.0 - (-(TICK as f32) / (build.press * rate)).exp();
         }
+        for preload in &mut self.preloads {
+            preload.prepare(rate, 1.0);
+        }
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -898,6 +930,9 @@ impl Engine for Folk {
         }
         for body in &mut self.bodies {
             body.reset();
+        }
+        for preload in &mut self.preloads {
+            preload.reset();
         }
     }
 
@@ -1007,8 +1042,9 @@ impl Engine for Folk {
             0
         };
         voice.attack = 0.0;
-        voice.attack_step =
-            1.0 / ((0.000_15 + build.leave * (1.0 - hardness).powi(2)) * rate).max(1.0);
+        let leaving = ((0.000_15 + build.leave * (1.0 - hardness).powi(2)) * rate).max(1.0);
+        voice.attack_step = 1.0 / leaving;
+        voice.hold = dwell(build.thump.1, leaving, rate);
         voice.next_stroke = voice.stroke_gap(rate);
         let mut partials = 0;
         while partials < budget
@@ -1050,7 +1086,9 @@ impl Engine for Folk {
         }
         voice.rotors.set_len(voice.count());
         voice.sawari.fit(fundamental, rate);
-        voice.pluck(
+        // The step a pluck makes in a string at rest is the push the pick was holding it aside
+        // with, and that leaves the bridge as the string leaves the pick.
+        voice.preload = voice.pluck(
             &Stroke {
                 strength: note.velocity,
                 hardness,
@@ -1061,6 +1099,7 @@ impl Engine for Folk {
             },
             rate,
         );
+        voice.released = 0.0;
         voice.energy = voice.low_energy().max(1.0e-12);
         voice.glide = build.glide * note.velocity * note.velocity;
         voice.bent = bend;
@@ -1152,27 +1191,42 @@ impl Engine for Folk {
             }
         }
         let mut buses = [[[0.0_f32; TICK]; 2]; KINDS];
+        // The steady push that comes off each bridge in each sample, as strings are let go.
+        let mut lifted = [[[0.0_f32; TICK]; 2]; KINDS];
         let mut string = [0.0_f32; TICK];
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let string = &mut string[..frames];
             string.fill(0.0);
+            // A string still on the pick does not move.
+            let waits = (voice.hold as usize).min(frames);
+            voice.hold -= waits as u32;
+            let free = &mut string[waits..];
             if voice.sawari.armed {
-                for sample in string.iter_mut() {
+                for sample in free.iter_mut() {
                     voice.rotors.ring(std::slice::from_mut(sample));
                     voice.sawari.graze(&mut voice.rotors);
                 }
             } else {
-                voice.rotors.ring(string);
+                voice.rotors.ring(free);
             }
             voice.since = voice.since.saturating_add(frames as u32);
             let gain = BUILDS[voice.kind].gain;
             let target = voice.pan * width;
             let [to_mid, to_side] = &mut buses[voice.kind];
-            for ((sample, to_mid), to_side) in
-                string.iter().zip(to_mid.iter_mut()).zip(to_side.iter_mut())
+            let [off_mid, off_side] = &mut lifted[voice.kind];
+            for (frame, ((sample, to_mid), to_side)) in string
+                .iter()
+                .zip(to_mid.iter_mut())
+                .zip(to_side.iter_mut())
+                .enumerate()
             {
-                voice.attack = (voice.attack + voice.attack_step).min(1.0);
+                if frame >= waits {
+                    voice.attack = (voice.attack + voice.attack_step).min(1.0);
+                }
                 let let_go = 0.5 - 0.5 * (PI * voice.attack).cos();
+                // The push the pick held the string aside with leaves the bridge as it lets go.
+                let leaving = voice.preload * (let_go - voice.released);
+                voice.released = let_go;
                 let contact = (voice.scrape.next() + voice.thump.next()) * gain;
                 let heard = (sample * let_go + voice.taken.next() + contact) * voice.mute.next()
                     + voice.declick.next();
@@ -1180,11 +1234,16 @@ impl Engine for Folk {
                 voice.last = heard;
                 *to_mid += heard;
                 *to_side += heard * voice.pan_now;
+                off_mid[frame] += leaving;
+                off_side[frame] += leaving * voice.pan_now;
             }
         }
-        for (body, [bus_mid, bus_side]) in self.bodies.iter_mut().zip(buses.iter_mut()) {
+        let bridges = self.bodies.iter_mut().zip(self.preloads.iter_mut());
+        for ((body, preload), ([bus_mid, bus_side], lifted)) in
+            bridges.zip(buses.iter_mut().zip(&lifted))
+        {
             let (bus_mid, bus_side) = (&mut bus_mid[..frames], &mut bus_side[..frames]);
-            body.process(bus_mid, bus_side, self.settings.body, width);
+            preload.radiate(body, lifted, bus_mid, bus_side, self.settings.body, width);
             for (out, bus) in [(&mut *mid, bus_mid), (&mut *side, bus_side)] {
                 for (sample, bus) in out.iter_mut().zip(bus.iter()) {
                     *sample += bus;
@@ -1465,13 +1524,42 @@ mod tests {
 
     #[test]
     fn a_bachi_strikes_the_skin_as_hard_as_it_is_asked_to() {
-        // The skin's own lowest modes, under every partial of a high note.
-        let bark = |kind: usize, noise: f32| {
-            let audio = rig(kind, &[("pick_noise", noise)]).render(2_400, &[on(0, 84, 0.9)]);
-            crate::test_support::band_amplitude(&audio, RATE, 375.0)
+        let note = |kind: usize, noise: f32| {
+            rig(kind, &[("pick_noise", noise)]).render(2_400, &[on(0, 84, 0.9)])
         };
-        assert!(bark(SHAMISEN, 0.35) > bark(SHAMISEN, 0.0) * 2.0);
-        assert!(bark(SHAMISEN, 1.0) > bark(SHAMISEN, 0.35) * 1.5);
+        // The skin's own lowest modes, under every partial of a high note.
+        for hz in [215.0, 375.0] {
+            let bark = |audio: &[f32]| crate::test_support::band_amplitude(audio, RATE, hz);
+            // The string leaving the bachi rings the skin by itself, and what the bachi adds
+            // is whatever differs from that.
+            let plain = note(SHAMISEN, 0.0);
+            let blow = |noise: f32| {
+                let added: Vec<f32> = note(SHAMISEN, noise)
+                    .iter()
+                    .zip(&plain)
+                    .map(|(with, without)| with - without)
+                    .collect();
+                bark(&added)
+            };
+            let (alone, struck, hard) = (
+                bark(&plain),
+                bark(&note(SHAMISEN, 0.35)),
+                bark(&note(SHAMISEN, 1.0)),
+            );
+            // It adds as much again as the control is turned up, ...
+            let ratio = blow(1.0) / blow(0.35);
+            assert!((ratio - 1.0 / 0.35).abs() < 0.05, "{hz}: {ratio}");
+            // ... about as much, where the control stands, as the string does by leaving, ...
+            assert!(blow(0.35) > alone * 0.6, "{hz}: {} {alone}", blow(0.35));
+            // ... and it never takes away from that: the two are never against each other.
+            assert!(struck > alone * 1.05, "{hz}: {struck} {alone}");
+            assert!(hard > struck * 1.5, "{hz}: {hard} {struck}");
+        }
+        // A koto's board answers neither as a skin does.
+        let bark = |kind: usize, noise: f32| {
+            crate::test_support::band_amplitude(&note(kind, noise), RATE, 375.0)
+        };
+        assert!(bark(SHAMISEN, 0.0) > bark(0, 0.0) * 2.0);
         assert!(bark(SHAMISEN, 0.35) > bark(0, 0.35) * 2.0);
     }
 

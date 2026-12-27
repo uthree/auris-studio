@@ -237,8 +237,8 @@ pub(super) fn lift_before(grid: Grid, here: usize, next: usize) -> Option<usize>
     (boundary > here).then_some(boundary)
 }
 
-/// Where a note lets go when the note after it is on a backbeat, as a step of the bar: half
-/// a beat before it, or `None` to hold into it.
+/// Where a note lets go when the note after it is on a backbeat, as a step of the bar: an
+/// offbeat before it (see [`Grid::sub_beat_steps`]), or `None` to hold into it.
 ///
 /// [`lift_before`] makes room before a syncopated hit, and a line on the beats has none: every
 /// note of it ran into the next. In the corpus a bass note a beat from the next is followed by
@@ -247,8 +247,7 @@ pub(super) fn lift_before(grid: Grid, here: usize, next: usize) -> Option<usize>
 /// attack. The comp breathes by the same rule, for the same reason.
 pub(super) fn breath_before(grid: Grid, here: usize, next: usize) -> Option<usize> {
     let beat = grid.steps_per_beat().max(1);
-    let half = (beat / 2).max(1);
-    (grid.weight(next) == 2 && next >= here + beat).then(|| next - half)
+    (grid.weight(next) == 2 && next >= here + beat).then(|| next - grid.sub_beat_steps())
 }
 
 /// Picks the onsets of one bar, either from a written rhythm or by rolling one.
@@ -292,10 +291,12 @@ pub(super) fn bar_onsets(
 
 #[cfg(test)]
 mod tests {
+    use super::breath_before;
     use crate::fixture::{Song, part};
     use crate::parts::PartDraft;
+    use crate::rhythm::Grid;
     use crate::spec::{PartSpec, Role};
-    use auris_core::Subdivision;
+    use auris_core::{Subdivision, TimeSignature};
 
     /// The lead alone over the axis progression, for `bars` bars at `seed`.
     fn lead(bars: usize, seed: u64) -> Song {
@@ -304,6 +305,15 @@ mod tests {
             seed,
             ..Song::with_parts([PartSpec::of_role("lead", Role::Melody)])
         }
+    }
+
+    #[test]
+    fn a_breath_before_a_backbeat_is_an_eighth_in_every_meter() {
+        assert_eq!(breath_before(Grid::default(), 0, 4), Some(2));
+        // The second dotted beat of 12/8 is six sixteenths in; its last eighth starts at four,
+        // where half of the beat would have let go on a dotted eighth at three.
+        let twelve_eight = Grid::new(TimeSignature::new(12, 8), 4);
+        assert_eq!(breath_before(twelve_eight, 0, 6), Some(4));
     }
 
     #[test]

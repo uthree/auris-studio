@@ -42,6 +42,14 @@ with separate membrane and plate geometry. Use Previous drum / Next drum to choo
 then Play to strike it repeatedly. Display gain and Freeze affect only observation.
 Closing the editor disables spatial reconstruction; audio rendering is unchanged.
 
+A cymbal rings out whatever its note's length. **Cymbal Choke** makes the end of a crash or ride
+note a hand closing on that cymbal: the wash stops in about a tenth of a second, its top first,
+from wherever it had fallen to. Each crash (49, 52, 55, 57) is its own cymbal; the ride's bow,
+bell and edge (51, 53, 59) are one, which stays open while any of its keys is held. How fast the
+fingers stop it is an estimate, not a
+measurement. It is off by
+default, and hats and drums ignore it.
+
 ## Editing and generation
 
 Opening a drum clip shows the drum editor. Its rows use the track's authored assignments and

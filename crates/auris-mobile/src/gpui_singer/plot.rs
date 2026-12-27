@@ -5,6 +5,7 @@ use crate::gpui_roll::timbre_finder::surface::SoundPlot;
 use std::collections::BTreeSet;
 
 pub(super) fn render(
+    window: &crate::gpui::Window,
     map: &VoiceMap,
     finder: &Finder,
     highlighted: BTreeSet<usize>,
@@ -22,6 +23,7 @@ pub(super) fn render(
         })
         .collect();
     finder.plot.render(
+        window,
         SoundPlot {
             positions: &coordinates,
             clusters: map.clusters(),

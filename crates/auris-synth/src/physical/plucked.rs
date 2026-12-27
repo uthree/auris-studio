@@ -18,6 +18,12 @@
 //! velocity there and so a comb of the partials that have a node elsewhere, through the
 //! resonant low-pass its coil and cable make.
 //!
+//! Held aside, a string also pushes on its bridge, and letting it go takes the push away. The
+//! partials start out as that push and no more, so a body hears nothing new at the moment of
+//! the pluck but the push leaving it: a step, which rings a box at its air and its top plate
+//! under a note far above either. That is the thump at the front of a plucked note, and it is
+//! in `preload`. A magnet hears none of it, since a string that is held is not moving.
+//!
 //! Any of the three can play a harmonic: a finger of the other hand lies lightly on the middle
 //! of the string while it is plucked, and comes off. Every partial that moves there is
 //! stopped by it within a few hundredths of a second, and those are the odd ones, so what
@@ -51,6 +57,7 @@ use super::calibration::dial;
 use super::dials;
 use super::keywork::{HARP_HAND, HARP_PEDALS, Keywork};
 use super::pedals::{Pedals, right_foot};
+use super::preload::Preload;
 use super::rotors::{Rotor, Rotors, decay_rate, pole};
 use super::slap::{self, BASS_NECK, Blow, GUITAR_NECK, Slap, Stroke, Technique};
 use super::squeak::{Drag, Squeak};
@@ -181,6 +188,18 @@ const EVENING: f32 = 0.6;
 
 /// The velocity at which `Build::snap` is its first number: a middling pluck.
 const SNAP_AT: f32 = 0.65;
+
+/// How many times over a guitar's body is handed the push that leaves its bridge.
+///
+/// The body's two lowest modes are levelled on what they do to a note that is ringing, and
+/// they make less of a step than the box they were read off does. That box's A3 to B3, which
+/// sit on its top plate's resonance, are a dozen decibels louder over their first 80 ms than
+/// its D3 and D♯3; this body's are as loud as each other. Handed the push as it is, the band
+/// from 70 Hz to 0.72 of the fundamental holds 23 dB less than the note over the first 80 ms
+/// of a first-string note, E4 to B4, where the recording's holds 10 dB less, and 29 dB
+/// against 25 on the fourth string, D3 to B3. This is the fit to both at a middling pluck:
+/// the first string is left 4 dB under the recording and the fourth 3 dB over it.
+const GUITAR_THUMP: f32 = 2.5;
 
 /// The harp's decay control by default, in seconds at C3, and how much faster each octave up
 /// dies, as the power of frequency. Set on the 23 single notes of the VSCO-2 harp, E1 to F7,
@@ -705,6 +724,10 @@ struct Voice {
     /// Phase of the finger letting go, from zero to one.
     attack: f32,
     attack_step: f32,
+    /// The steady push the string had on the bridge while it was held aside, and how much of
+    /// it the finger had let go of by the last sample, from none to all.
+    preload: f32,
+    released: f32,
     declick: Declick,
     mute: Mute,
     last: f32,
@@ -789,6 +812,8 @@ pub(super) struct Plucked {
     performance: Performance,
     voices: Vec<Voice>,
     body: Radiator,
+    /// The push the strings let go of have taken off the bridge.
+    preload: Preload,
     /// The acoustic guitar's strings that are not being played.
     open: OpenStrings,
     /// The pickup's coil and cable: a resonant low-pass, on the mid and the side signal.
@@ -830,6 +855,7 @@ impl Plucked {
             performance: Performance::default(),
             voices: Vec::new(),
             body: Radiator::default(),
+            preload: Preload::default(),
             open: OpenStrings::default(),
             electronics: Default::default(),
             pan_step: 1.0,
@@ -1216,6 +1242,13 @@ impl Engine for Plucked {
         if !self.is_electric() {
             self.body.prepare(self.body_spec(), self.body_scale(), rate);
         }
+        // Only the guitar's body has a recording to say what it makes of a step.
+        let thump = if self.model == Model::Guitar {
+            GUITAR_THUMP
+        } else {
+            1.0
+        };
+        self.preload.prepare(rate, thump);
         if self.has_open_strings() {
             const HARP_SYMPATHETIC_LOWEST: [u8; 14] =
                 [35, 37, 39, 40, 42, 44, 46, 47, 49, 51, 52, 54, 56, 58];
@@ -1259,6 +1292,7 @@ impl Engine for Plucked {
             ..Slide::default()
         };
         self.body.reset();
+        self.preload.reset();
         self.open.reset();
         for filter in &mut self.electronics {
             filter.reset();
@@ -1488,6 +1522,7 @@ impl Engine for Plucked {
         voice.glide = glide;
         // Nothing is let go under a thumb: the string starts from rest and is heard at once.
         voice.attack = if stroke == Stroke::Thumb { 1.0 } else { 0.0 };
+        voice.released = voice.attack;
         voice.attack_step = 1.0 / ((0.000_2 + 0.002_5 * (1.0 - hardness).powi(2)) * rate).max(1.0);
         voice.touching = if stroke == Stroke::Harmonic {
             let duration = if has_fretting_hand(self.model) {
@@ -1619,6 +1654,11 @@ impl Engine for Plucked {
             }
         }
         voice.rotors.set_len(voice.count);
+        // Held aside, the string leant on the bridge with what its partials add up to as they
+        // are let go: nothing where only a magnet listens, which feels no steady force.
+        voice.preload = (0..voice.count)
+            .map(|index| voice.rotors.heard(index, 0.0, 1.0))
+            .sum();
         voice.energy = voice.low_energy().max(1.0e-12);
         voice.plucked = 0.0;
         self.set_rates(index);
@@ -1780,6 +1820,8 @@ impl Engine for Plucked {
             }
         }
         let (mut bus_mid, mut bus_side) = ([0.0_f32; TICK], [0.0_f32; TICK]);
+        // The steady push that comes off the bridge in each sample, as strings are let go.
+        let mut lifted = [[0.0_f32; TICK]; 2];
         let mut string = [0.0_f32; TICK];
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let string = &mut string[..frames];
@@ -1790,14 +1832,18 @@ impl Engine for Plucked {
                 voice.rotors.ring(string);
             }
             let target = voice.pan * width;
-            for ((sample, to_mid), to_side) in string
+            for (frame, ((sample, to_mid), to_side)) in string
                 .iter()
                 .zip(bus_mid.iter_mut())
                 .zip(bus_side.iter_mut())
+                .enumerate()
             {
                 // The finger letting go: the force at the bridge arrives over a moment.
                 voice.attack = (voice.attack + voice.attack_step).min(1.0);
                 let let_go = 0.5 - 0.5 * (PI * voice.attack).cos();
+                // And the push it held the string aside with leaves the bridge as it does.
+                let leaving = voice.preload * (let_go - voice.released);
+                voice.released = let_go;
                 let click = voice.pick.next();
                 let grip = if voice.choked {
                     let residual = if self.model == Model::Bass {
@@ -1816,6 +1862,8 @@ impl Engine for Plucked {
                 voice.last = heard;
                 *to_mid += heard;
                 *to_side += heard * voice.pan_now;
+                lifted[0][frame] += leaving;
+                lifted[1][frame] += leaving * voice.pan_now;
             }
         }
         if self.squeak.is_sounding() {
@@ -1852,7 +1900,9 @@ impl Engine for Plucked {
                 wired_side[..frames].copy_from_slice(bus_side);
                 self.electronics[0].process_block(&mut wired_mid[..frames]);
                 self.electronics[1].process_block(&mut wired_side[..frames]);
-                self.body.process(bus_mid, bus_side, 1.0, width);
+                // The magnet has heard the string; only the body hears what left the bridge.
+                self.preload
+                    .radiate(&mut self.body, &lifted, bus_mid, bus_side, 1.0, width);
                 for frame in 0..frames {
                     bus_mid[frame] =
                         acoustic * bus_mid[frame] + (1.0 - acoustic) * wired_mid[frame];
@@ -1866,7 +1916,8 @@ impl Engine for Plucked {
                 }
                 // A saddle pickup hears the bridge itself, before the body has had its say.
                 let amount = self.settings.body * (1.0 - self.settings.saddle);
-                self.body.process(bus_mid, bus_side, amount, width);
+                self.preload
+                    .radiate(&mut self.body, &lifted, bus_mid, bus_side, amount, width);
             }
         }
         // The pedals knock the base, which is heard beside the soundboard, not through it.

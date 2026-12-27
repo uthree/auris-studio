@@ -1,6 +1,13 @@
 //! `auris.fx.delay` — a feedback delay with damping, tempo sync and a ping-pong mode.
+//!
+//! Watched, it publishes [`ResonanceKind::Echo`]. The response is not in decibels but the
+//! loudness of what is in the two lines, half of the points to each: from the sample written
+//! last to the one about to be heard, so a sound is seen travelling along it. The values are the
+//! time of one repeat in seconds as it glides, then the feedback, the damping frequency, the mix,
+//! and whether the repeats change sides.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{ParamDescriptor, ParamId, ParamUnit, ParamValueCurve};
@@ -8,11 +15,13 @@ use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
     TailContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, RESONANCE_RESPONSE, ResonanceKind, ResonanceMonitor};
 
 use crate::MILLISECONDS_PER_SECOND;
 use crate::bank::ParamBank;
 use crate::delay_line::DelayLine;
 use crate::smooth::SmoothedValue;
+use crate::telemetry::{Telemetry, TelemetryCurve, outline};
 
 const P_TIME_MS: u32 = 0;
 const P_FEEDBACK: u32 = 1;
@@ -70,6 +79,47 @@ const MIX_SMOOTHING_SECONDS: f32 = 0.020;
 /// appended to an export.
 const MAX_TAIL_SECONDS: f32 = 10.0;
 
+/// The quietest echo [`echo_taps`] lists, 48 dB under the first.
+const FAINTEST_TAP: f32 = 0.004;
+
+/// The time between repeats, in milliseconds: the `sync` choice's note length at `bpm`, or
+/// `time_ms` when the choice is to run free.
+///
+/// Clamped to the range the time knob offers, because the lines are that long and a whole note
+/// at a crawl does not get to read past them.
+pub fn delay_time_ms(time_ms: f32, sync: f32, bpm: f64) -> f32 {
+    match sync_beats(sync.round() as usize) {
+        Some(beats) => {
+            (beats * 60.0 * MILLISECONDS_PER_SECOND / bpm as f32).clamp(MIN_TIME_MS, MAX_TIME_MS)
+        }
+        None => time_ms,
+    }
+}
+
+/// What a delay makes of one click in the middle of the stereo field: the left channel's echoes
+/// and the right's, each as `[seconds, level]` with the click at zero, and how many each has.
+///
+/// The levels are those of the lows, which the damping lets by. It ends where an echo is 48 dB
+/// under the first.
+pub fn echo_taps(seconds: f32, feedback: f32, ping_pong: bool) -> [(TelemetryCurve, usize); 2] {
+    let mut sides = [([[0.0; 2]; RESONANCE_CURVE], 0); 2];
+    let mut level = 1.0;
+    for repeat in 0..2 * RESONANCE_CURVE {
+        if level < FAINTEST_TAP {
+            break;
+        }
+        for (side, (points, len)) in sides.iter_mut().enumerate() {
+            // The first repeat is on the left, and each after it on the other side.
+            if (!ping_pong || repeat % 2 == side) && *len < RESONANCE_CURVE {
+                points[*len] = [(repeat + 1) as f32 * seconds, level];
+                *len += 1;
+            }
+        }
+        level *= feedback;
+    }
+    sides
+}
+
 /// A stereo feedback delay.
 ///
 /// The damping filter sits **inside** the feedback loop only, so the first repeat is a bit-exact
@@ -89,6 +139,7 @@ pub struct Delay {
     /// length rather than gliding to it: no audio has passed, so there is nothing to slide,
     /// and a render at any tempo but the default would otherwise open with a pitch swoop.
     tempo_heard: bool,
+    telemetry: Telemetry,
 }
 
 impl Default for Delay {
@@ -143,26 +194,20 @@ impl Delay {
             mix: SmoothedValue::new(0.0, MIX_SMOOTHING_SECONDS, sample_rate),
             bpm: 120.0,
             tempo_heard: false,
+            telemetry: Telemetry::new(ResonanceKind::Echo),
         };
         plugin.snap_to_params();
         plugin
     }
 
-    /// The current delay length, whichever authority is speaking.
-    ///
-    /// Synced positions convert beats through the last block's tempo and are clamped to the
-    /// range the time knob offers — the delay lines are sized for [`MAX_TIME_MS`] and a whole
-    /// note at a crawl does not get to read past them.
+    /// The current delay length, whichever authority is speaking. A synced one goes by the last
+    /// block's tempo.
     fn delay_in_samples(&self) -> f32 {
         self.delay_in_samples_at_bpm(self.bpm)
     }
 
     fn delay_in_samples_at_bpm(&self, bpm: f64) -> f32 {
-        let milliseconds = match sync_beats(self.params.at(P_SYNC).round() as usize) {
-            Some(beats) => (beats * 60.0 * MILLISECONDS_PER_SECOND / bpm as f32)
-                .clamp(MIN_TIME_MS, MAX_TIME_MS),
-            None => self.params.at(P_TIME_MS),
-        };
+        let milliseconds = delay_time_ms(self.params.at(P_TIME_MS), self.params.at(P_SYNC), bpm);
         milliseconds * self.sample_rate / MILLISECONDS_PER_SECOND
     }
 
@@ -239,6 +284,7 @@ impl Effect for Delay {
         self.time.set_time(TIME_SMOOTHING_SECONDS, self.sample_rate);
         self.mix.set_time(MIX_SMOOTHING_SECONDS, self.sample_rate);
         self.tempo_heard = false;
+        self.telemetry.prepare(self.sample_rate);
         self.snap_to_params();
     }
 
@@ -249,6 +295,7 @@ impl Effect for Delay {
         self.damping_state.fill(0.0);
         // A fresh pass must snap to its own first tempo rather than glide from the last pass.
         self.tempo_heard = false;
+        self.telemetry.reset();
         self.snap_to_params();
     }
 
@@ -258,6 +305,7 @@ impl Effect for Delay {
         if frames == 0 || channels == 0 {
             return;
         }
+        let view = self.telemetry.open(buffer);
 
         // Remembered rather than merely used: `tail_frames` has no context to ask, and a synced
         // delay's tail is as long as the tempo says. A tempo that is not a tempo changes nothing.
@@ -337,6 +385,36 @@ impl Effect for Delay {
             self.time = time;
             self.mix = mix;
         }
+
+        let (delay, mix) = (self.time.current(), self.mix.current());
+        let seconds = delay / self.sample_rate;
+        let damping_hz = self.params.at(P_DAMPING_HZ);
+        self.telemetry.close(buffer, view, |frame, _| {
+            [
+                (frame.curve, frame.curve_len),
+                (frame.trace, frame.trace_len),
+            ] = echo_taps(seconds, feedback, ping_pong);
+            for (side, into) in frame
+                .response
+                .chunks_mut(RESONANCE_RESPONSE / 2)
+                .enumerate()
+            {
+                // One channel of sound is on both sides.
+                let line = &self.lines[side.min(channels - 1)];
+                outline(delay as usize, into, |ago| line.read(1.0 + ago as f32));
+            }
+            frame.values[..5].copy_from_slice(&[
+                seconds,
+                feedback,
+                damping_hz,
+                mix,
+                f32::from(u8::from(ping_pong)),
+            ]);
+        });
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 
     fn tail_frames(&self) -> usize {
@@ -357,6 +435,7 @@ impl Effect for Delay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -721,5 +800,68 @@ mod tests {
             "the echo never came back: {}",
             channel[480]
         );
+    }
+
+    #[test]
+    fn the_taps_are_where_the_echoes_come_out_and_how_loud() {
+        for ping_pong in [false, true] {
+            let mut plugin = Delay::new();
+            plugin.set_param_by_key("time_ms", 100.0);
+            plugin.set_param_by_key("feedback", 0.5);
+            plugin.set_param_by_key("damping_hz", 20_000.0);
+            plugin.set_param_by_key("mix", 1.0);
+            plugin.set_param_by_key("ping_pong", f32::from(u8::from(ping_pong)));
+            plugin.prepare(&PrepareContext::new(SR, 48_000, 2));
+            // Twenty milliseconds held at one, so that the middle of an echo has no edge in it.
+            let mut buffer = AudioBuffer::stereo(48_000, SR);
+            for channel in buffer.channels_mut() {
+                channel[..960].fill(1.0);
+            }
+            plugin.process(&mut buffer, &context(48_000));
+
+            for (side, (points, len)) in echo_taps(0.1, 0.5, ping_pong).iter().enumerate() {
+                let mut expected = vec![0.0; 9];
+                for [seconds, level] in &points[..*len] {
+                    expected[(seconds * 10.0).round() as usize - 1] = *level;
+                }
+                for (repeat, level) in expected.into_iter().enumerate() {
+                    let heard = buffer.channel(side)[(repeat + 1) * 4_800 + 480];
+                    assert!(
+                        (heard - level).abs() < 0.005,
+                        "ping-pong {ping_pong}, side {side}, repeat {repeat}: {heard}, not {level}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_click_is_seen_travelling_along_the_line() {
+        let mut plugin = dry_tap(100.0);
+        let monitor = watch(&plugin);
+        let mut places = Vec::new();
+        for block in 0..3 {
+            let mut buffer = AudioBuffer::stereo(1_600, SR);
+            if block == 0 {
+                buffer.channel_mut(1)[..100].fill(1.0);
+            }
+            plugin.process(&mut buffer, &context(1_600));
+            let frame = monitor.read().unwrap();
+            let (left, right) = frame.response.split_at(RESONANCE_RESPONSE / 2);
+            assert!(left.iter().all(|level| *level == 0.0), "it is on the right");
+            places.push(right.iter().position(|level| *level == 1.0).unwrap());
+            assert_eq!(frame.values[0], 0.1);
+        }
+        // A step of the outline is a hundred samples of the line, and a block sixteen of them.
+        assert_eq!(places, [15, 31, 47]);
+    }
+
+    #[test]
+    fn a_synced_time_goes_by_the_tempo_and_a_free_one_does_not() {
+        assert_eq!(delay_time_ms(350.0, 0.0, 90.0), 350.0);
+        assert_eq!(delay_time_ms(350.0, 5.0, 120.0), 500.0);
+        assert_eq!(delay_time_ms(350.0, 6.0, 120.0), 375.0);
+        // Four beats at thirty are eight seconds, which is more than the line holds.
+        assert_eq!(delay_time_ms(350.0, 1.0, 30.0), MAX_TIME_MS);
     }
 }

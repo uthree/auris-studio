@@ -272,6 +272,7 @@ pub(crate) fn approval_summary(operation: &Operation, command: &serde_json::Valu
         "cli_command" => Some(Key::AgentApprovalRunCommand),
         "cli_file_change" => Some(Key::AgentApprovalChangeFiles),
         "cli_file_read" => Some(Key::AgentApprovalReadOutside),
+        "external_mcp" => Some(Key::AgentApprovalExternalMcp),
         "search_internet" => Some(Key::AgentApprovalInternet),
         "read_web_page" => Some(Key::AgentApprovalReadWebPage),
         "edit_project.ignore_lint" => Some(Key::AgentApprovalIgnoreLint),

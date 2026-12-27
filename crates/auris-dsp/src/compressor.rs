@@ -1,4 +1,12 @@
 //! `auris.fx.compressor` — a soft-knee feed-forward compressor.
+//!
+//! Watched, it publishes [`ResonanceKind::Dynamics`]. The level in the trace is the one the
+//! detector hears, which is the key's when there is one, and the gain is the reduction alone,
+//! without the makeup. The values are the level now, the reduction now, then the threshold, the
+//! ratio, the knee, the makeup and the mix as they are being applied, and whether a key is what
+//! is being listened to.
+
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{
@@ -7,10 +15,12 @@ use auris_core::param::{
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor};
 
 use crate::MILLISECONDS_PER_SECOND;
 use crate::bank::ParamBank;
 use crate::smooth::{SmoothedValue, one_pole_coefficient};
+use crate::telemetry::{LOW_DB, Telemetry, TelemetryCurve, level_curve, level_db};
 
 const P_THRESHOLD_DB: u32 = 0;
 const P_RATIO: u32 = 1;
@@ -48,6 +58,29 @@ pub struct Compressor {
     gain_db: f32,
     makeup_db: SmoothedValue,
     mix: SmoothedValue,
+    telemetry: Telemetry,
+}
+
+/// Where a compressor settles for every steady level, as `[in, out]` in dBFS.
+///
+/// The wet side of the mix alone, makeup included: what the knobs that shape the curve say, and
+/// the line a signal is on once the attack or the release has caught up with it.
+pub fn compressor_curve_db(
+    threshold_db: f32,
+    ratio: f32,
+    knee_db: f32,
+    makeup_db: f32,
+) -> TelemetryCurve {
+    let slope = slope(ratio);
+    level_curve(|level| {
+        level + Compressor::static_gain_db(level - threshold_db, slope, knee_db) + makeup_db
+    })
+}
+
+/// How much of the excess above the threshold is taken away, as a negative number.
+#[inline]
+fn slope(ratio: f32) -> f32 {
+    1.0 / ratio.max(1.0) - 1.0
 }
 
 impl Default for Compressor {
@@ -100,6 +133,7 @@ impl Compressor {
             gain_db: 0.0,
             makeup_db: SmoothedValue::new(0.0, MAKEUP_SMOOTHING_SECONDS, sample_rate),
             mix: SmoothedValue::new(1.0, MIX_SMOOTHING_SECONDS, sample_rate),
+            telemetry: Telemetry::with_history(ResonanceKind::Dynamics, [LOW_DB, 0.0, 0.0, 0.0]),
         };
         plugin.recompute_coefficients();
         plugin
@@ -130,7 +164,7 @@ impl Compressor {
     /// Above the knee this is the textbook `over * (1/ratio - 1)`. Inside the knee it is the
     /// quadratic that matches both the value and the slope at each end, which is the standard
     /// interpolation from Giannoulis, Massberg & Reiss, *Digital Dynamic Range Compressor
-    /// Design* (JAES 2012).
+    /// Design* (JAES 2012). A knee of zero has no inside.
     #[inline]
     fn static_gain_db(over: f32, slope: f32, knee_db: f32) -> f32 {
         let half_knee = knee_db * 0.5;
@@ -177,10 +211,12 @@ impl Effect for Compressor {
         self.makeup_db
             .set_time(MAKEUP_SMOOTHING_SECONDS, self.sample_rate);
         self.mix.set_time(MIX_SMOOTHING_SECONDS, self.sample_rate);
+        self.telemetry.prepare(self.sample_rate);
         self.reset();
     }
 
     fn reset(&mut self) {
+        self.telemetry.reset();
         self.gain_db = 0.0;
         self.makeup_db.snap_to(self.params.at(P_MAKEUP_DB));
         self.mix.snap_to(self.params.at(P_MIX));
@@ -202,6 +238,10 @@ impl Effect for Compressor {
     ) {
         self.run(buffer, Some(sidechain));
     }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
+    }
 }
 
 impl Compressor {
@@ -218,11 +258,14 @@ impl Compressor {
             return;
         }
 
+        // Here rather than in either of the two ways in, so that a keyed one is seen as well.
+        let view = self.telemetry.open(buffer);
+        let watching = self.telemetry.watching();
+
         let threshold_db = self.params.at(P_THRESHOLD_DB);
-        let ratio = self.params.at(P_RATIO).max(1.0);
+        let ratio = self.params.at(P_RATIO);
         let knee_db = self.params.at(P_KNEE_DB);
-        // Negative: how much of the excess above threshold is removed.
-        let slope = 1.0 / ratio - 1.0;
+        let slope = slope(ratio);
         self.makeup_db.set_target(self.params.at(P_MAKEUP_DB));
         self.mix.set_target(self.params.at(P_MIX));
 
@@ -235,13 +278,7 @@ impl Compressor {
             };
 
             let over = gain_to_db(level) - threshold_db;
-            let target_db = if knee_db > 0.0 {
-                Self::static_gain_db(over, slope, knee_db)
-            } else if over > 0.0 {
-                slope * over
-            } else {
-                0.0
-            };
+            let target_db = Self::static_gain_db(over, slope, knee_db);
 
             // Moving further down is an attack, coming back up is a release.
             let coefficient = if target_db < self.gain_db {
@@ -252,6 +289,10 @@ impl Compressor {
             // Settled because the gain recirculates: `peak_at` keeps the level finite, but a
             // NaN that found any other way in would otherwise sit in this line for ever.
             self.gain_db = crate::settled(target_db + (self.gain_db - target_db) * coefficient);
+            if watching {
+                self.telemetry
+                    .record([level_db(level), self.gain_db, 0.0, 0.0]);
+            }
 
             let gain = db_to_gain(self.gain_db + self.makeup_db.next_value());
             // One scalar per frame: `dry * (1 - mix) + dry * gain * mix`, factored so the dry
@@ -261,6 +302,25 @@ impl Compressor {
                 channel[frame] *= blend;
             }
         }
+
+        let (makeup_db, mix) = (self.makeup_db.current(), self.mix.current());
+        self.telemetry.close(buffer, view, |frame, history| {
+            frame.curve = compressor_curve_db(threshold_db, ratio, knee_db, makeup_db);
+            frame.curve_len = RESONANCE_CURVE;
+            frame.trace_len = history.write([0, 1], &mut frame.trace);
+            let [level, reduction, ..] = history.now();
+            let keyed = f32::from(u8::from(key.is_some()));
+            frame.values = [
+                level,
+                reduction,
+                threshold_db,
+                ratio,
+                knee_db,
+                makeup_db,
+                mix,
+                keyed,
+            ];
+        });
     }
 }
 
@@ -285,6 +345,7 @@ fn peak_at(buffer: &AudioBuffer, frame: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -613,5 +674,69 @@ mod tests {
         assert!(buffer.channel(0).iter().all(|s| s.is_finite()));
         let out_db = gain_to_db(buffer.slice(frames - 1_000, 1_000).peak());
         assert!((out_db + 30.0).abs() < 0.1, "output settled at {out_db} dB");
+    }
+
+    #[test]
+    fn the_curve_is_where_a_steady_level_settles() {
+        for [threshold_db, ratio, knee_db, makeup_db] in [
+            [-20.0, 4.0, 0.0, 0.0],
+            [-24.0, 2.0, 12.0, 6.0],
+            [-30.0, 20.0, 24.0, -3.0],
+        ] {
+            let curve = compressor_curve_db(threshold_db, ratio, knee_db, makeup_db);
+            let audible = curve.into_iter().filter(|[level, _]| *level > -60.0);
+            for [level, expected] in audible.step_by(9) {
+                let mut plugin = prepared();
+                plugin.set_param_by_key("threshold_db", threshold_db);
+                plugin.set_param_by_key("ratio", ratio);
+                plugin.set_param_by_key("knee_db", knee_db);
+                plugin.set_param_by_key("makeup_db", makeup_db);
+                let mut buffer = constant(24_000, db_to_gain(level));
+                plugin.process(&mut buffer, &context(24_000));
+                let settled = gain_to_db(buffer.slice(23_000, 1_000).peak());
+                assert!(
+                    (settled - expected).abs() < 0.05,
+                    "{level} dB came out at {settled} dB, not {expected} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_keyed_compressor_is_seen_listening_to_its_key() {
+        let mut plugin = keyed();
+        let monitor = watch(&plugin);
+        let frames = 24_000;
+        let audio = db_to_gain(-30.0);
+        let key = constant(frames, db_to_gain(-8.0));
+        for _ in 0..2 {
+            let mut buffer = constant(frames, audio);
+            plugin.process_with_sidechain(&mut buffer, &key, &context(frames));
+        }
+
+        // Nine decibels of reduction, for a level that is the key's: the audio on its own is
+        // under the threshold, and a picture of its level would show no reason for any.
+        let frame = monitor.read().unwrap();
+        let [level, reduction, threshold_db, ratio, .., keyed] = frame.values;
+        assert!((level + 8.0).abs() < 0.01, "it was listening to {level} dB");
+        assert!((reduction + 9.0).abs() < 0.05, "it was at {reduction} dB");
+        assert_eq!((threshold_db, ratio, keyed), (-20.0, 4.0, 1.0));
+        let [heard, turned_down] = frame.trace[frame.trace_len - 1];
+        assert_eq!([heard, turned_down], [level, reduction]);
+        // The meters are the audio's.
+        assert!((gain_to_db(frame.input) + 30.0).abs() < 0.01);
+        assert!((gain_to_db(frame.output) + 39.0).abs() < 0.05);
+
+        // The same block with nothing keying it, once it has let go.
+        for _ in 0..3 {
+            plugin.process(&mut constant(frames, audio), &context(frames));
+        }
+        let [level, reduction, .., keyed] = monitor.read().unwrap().values;
+        assert!(
+            (level + 30.0).abs() < 0.01,
+            "it was listening to {level} dB"
+        );
+        assert!(reduction.abs() < 0.05, "it was still at {reduction} dB");
+        assert_eq!(keyed, 0.0);
     }
 }

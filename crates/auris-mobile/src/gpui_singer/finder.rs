@@ -87,6 +87,16 @@ impl PianoRoll {
         (editor.track() == finder.track && editor.is_singer()).then_some(finder)
     }
 
+    pub(in crate::gpui_roll) fn browse_voice_map(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        if self.singer.busy() || editor.session().is_recording() {
+            return;
+        }
+        let track = editor.track();
+        self.show_panel(crate::gpui_roll::Panel::Sound, cx);
+        self.open_voice_finder(track, false, cx);
+    }
+
     pub(super) fn open_voice_finder(
         &mut self,
         track: TrackId,
@@ -511,6 +521,7 @@ impl PianoRoll {
     }
     pub(in crate::gpui_roll) fn render_voice_finder(
         &self,
+        window: &gpui::Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let Menu::Finder(f) = &self.singer.menu else {
@@ -650,7 +661,7 @@ impl PianoRoll {
                 }
                 page = page
                     .child(section(
-                        plot::render(map, f, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), cx).into_any_element(),
+                        plot::render(window, map, f, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), cx).into_any_element(),
                     ))
                     .child(c.text(t(Key::VoiceMapGeometry).to_owned(),VoiceFinderText::Caption))
                     .child(div().flex().flex_wrap().flex_shrink_0().gap(gap).children(map.cluster_summaries().iter().map(|group| {
@@ -705,6 +716,7 @@ impl PianoRoll {
                 .min_h_0()
                 .gap(gap)
                 .child(header)
+                .child(self.sound_map_tabs(crate::map_tabs::MapTab::Voices, cx))
                 .child(page)
                 .into_any_element(),
         )

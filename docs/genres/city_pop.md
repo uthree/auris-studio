@@ -12,7 +12,7 @@ Sevenths and ninths as the plain harmony, ii–V motion and passing chords, a si
 ## Arrangement
 
 - Electric piano voicings (`electric_piano_soul`) in rootless four-note shapes, a clean guitar cutting short chords on sixteenths (`rock_rhythm_guitar` with a short gate), a busy, melodic bass on sixteenths (`finger_bass`) with octave jumps and passing notes.
-- Drums: tight sixteenth hats with accents, snare on two and four, a light kick pattern that leaves room for the bass. A straight sixteenth feel, or a slight swing (52 to 55 on the sixteenth grid) for every part alike.
+- Drums: tight sixteenth hats with accents, snare on two and four, a light kick pattern that leaves room for the bass (e.g. `generate_phrases` with `sixteen-beat` or `eight-beat`, then refine). A straight sixteenth feel, or a slight swing (52 to 55 on the sixteenth grid) for every part alike.
 - Brass stabs (`brass_section`) or a string line answer the melody in the gaps; a synth or saxophone-like lead can take the hook in the intro.
 - The clean guitar is `auris.physical.electric_guitar` through `auris.fx.guitar_amp` at `drive_db` 0 to 6, then `auris.fx.chorus` (`mix` 0.3 to 0.5). The electric piano may take a light `auris.fx.chorus` too; the bass stays dry.
 - Look up Sounds that need an insert.

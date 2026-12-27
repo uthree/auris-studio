@@ -5,18 +5,26 @@
 //! directly from [`ProcessContext::playhead_samples`] and [`ProcessContext::bpm`], so the pattern
 //! locks to the timeline regardless of block size. Short linear attack and release ramps keep
 //! transitions click-free while still reaching full silence when closed.
+//!
+//! Watched, it publishes [`ResonanceKind::Dynamics`]. The curve is one 16-step cycle of the
+//! pattern as `[step, gain]`, the trace is a history of `[level, gain]` in dBFS, and the values
+//! are the level now, the gain now, the current step position in `0..16`, then pattern, rate,
+//! gate, swing and depth.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{ParamDescriptor, ParamId, ParamUnit};
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor};
 
 use crate::MILLISECONDS_PER_SECOND;
 use crate::bank::ParamBank;
 use crate::smooth::SmoothedValue;
+use crate::telemetry::{LOW_DB, Telemetry, TelemetryCurve, curve, level_db};
 
 const P_PATTERN: u32 = 0;
 const P_RATE: u32 = 1;
@@ -162,6 +170,22 @@ fn step_position(total_steps: f64, swing: f64) -> (usize, f64) {
     }
 }
 
+/// Gain across one 16-step cycle of a trance gate, as `[step, gain]`.
+pub fn trance_gate_cycle(pattern: f32, gate: f32, swing: f32, depth: f32) -> TelemetryCurve {
+    let steps = GatePattern::from_index(pattern.round().max(0.0) as usize).steps();
+    let duty = f64::from(gate.clamp(0.05, 1.0));
+    let swing = f64::from(swing.clamp(0.0, 0.75));
+    let depth = depth.clamp(0.0, 1.0);
+    curve(|along| {
+        let x = along * PATTERN_STEPS as f32;
+        let pos = f64::from(x).min(PATTERN_STEPS as f64 - 1.0e-6);
+        let (step_idx, phase_in_step) = step_position(pos, swing);
+        let open = steps[step_idx] && phase_in_step < duty;
+        let gain = if open { 1.0 } else { 1.0 - depth };
+        [x, gain]
+    })
+}
+
 /// Tempo-synced rhythmic step gate with preset patterns, gate length, swing and envelope smoothing.
 pub struct TranceGate {
     params: ParamBank,
@@ -169,6 +193,7 @@ pub struct TranceGate {
     /// Current gate envelope in `0.0..=1.0`, shared across all channels to preserve stereo imaging.
     envelope: f32,
     depth: SmoothedValue,
+    telemetry: Telemetry,
 }
 
 impl Default for TranceGate {
@@ -208,6 +233,7 @@ impl TranceGate {
             sample_rate,
             envelope: 0.0,
             depth: SmoothedValue::new(1.0, DEPTH_SMOOTHING_SECONDS, sample_rate),
+            telemetry: Telemetry::with_history(ResonanceKind::Dynamics, [LOW_DB, 0.0, 0.0, 0.0]),
         };
         plugin.snap_to_params();
         plugin
@@ -246,12 +272,18 @@ impl Effect for TranceGate {
         self.sample_rate = ctx.sample_rate as f32;
         self.depth
             .set_time(DEPTH_SMOOTHING_SECONDS, self.sample_rate);
+        self.telemetry.prepare(self.sample_rate);
         self.reset();
     }
 
     fn reset(&mut self) {
         self.envelope = 0.0;
+        self.telemetry.reset();
         self.snap_to_params();
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 
     fn process(&mut self, buffer: &mut AudioBuffer, ctx: &ProcessContext) {
@@ -260,11 +292,19 @@ impl Effect for TranceGate {
         if frames == 0 || channels == 0 {
             return;
         }
+        let view = self.telemetry.open(buffer);
+        let watching = self.telemetry.watching();
 
-        let pattern = GatePattern::from_index(self.params.at(P_PATTERN).round() as usize).steps();
-        let step_beats = rate_beats(self.params.at(P_RATE).round() as usize);
-        let gate_duty = f64::from(self.params.at(P_GATE));
-        let swing = f64::from(self.params.at(P_SWING));
+        let pattern_param = self.params.at(P_PATTERN);
+        let rate_param = self.params.at(P_RATE);
+        let gate_param = self.params.at(P_GATE);
+        let swing_param = self.params.at(P_SWING);
+        let depth_param = self.params.at(P_DEPTH);
+
+        let pattern = GatePattern::from_index(pattern_param.round() as usize).steps();
+        let step_beats = rate_beats(rate_param.round() as usize);
+        let gate_duty = f64::from(gate_param);
+        let swing = f64::from(swing_param);
 
         let sample_rate = if self.sample_rate.is_finite() && self.sample_rate > 0.0 {
             self.sample_rate
@@ -284,12 +324,23 @@ impl Effect for TranceGate {
         let release_step =
             1.0 / (self.params.at(P_RELEASE_MS) / MILLISECONDS_PER_SECOND * sample_rate).max(1.0);
 
-        self.depth.set_target(self.params.at(P_DEPTH));
+        self.depth.set_target(depth_param);
+        let mut last_step_pos = 0.0f32;
+        let mut last_gain = 1.0f32;
 
         for frame in 0..frames {
+            let level = if watching {
+                (0..channels)
+                    .map(|channel| buffer.channel(channel)[frame].abs())
+                    .fold(0.0f32, f32::max)
+            } else {
+                0.0
+            };
+
             let target = if ctx.is_playing {
                 let sample_pos = ctx.playhead_samples + frame as u64;
                 let total_steps = sample_pos as f64 * inv_samples_per_step;
+                last_step_pos = total_steps.rem_euclid(PATTERN_STEPS as f64) as f32;
                 let (step_idx, phase_in_step) = step_position(total_steps, swing);
                 if pattern[step_idx] && phase_in_step < gate_duty {
                     1.0
@@ -298,6 +349,7 @@ impl Effect for TranceGate {
                 }
             } else {
                 // Leave the gate open when the transport is stopped so auditioning and tails pass through.
+                last_step_pos = 0.0;
                 1.0
             };
 
@@ -309,10 +361,32 @@ impl Effect for TranceGate {
 
             let depth = self.depth.next_value();
             let gain = 1.0 - depth * (1.0 - self.envelope);
+            last_gain = gain;
             for channel in 0..channels {
                 buffer.channel_mut(channel)[frame] *= gain;
             }
+            if watching {
+                self.telemetry
+                    .record([level_db(level), level_db(gain), 0.0, 0.0]);
+            }
         }
+
+        self.telemetry.close(buffer, view, |frame, history| {
+            frame.curve = trance_gate_cycle(pattern_param, gate_param, swing_param, depth_param);
+            frame.curve_len = RESONANCE_CURVE;
+            frame.trace_len = history.write([0, 1], &mut frame.trace);
+            let [heard, ..] = history.now();
+            frame.values = [
+                heard,
+                level_db(last_gain),
+                last_step_pos,
+                pattern_param,
+                rate_param,
+                gate_param,
+                swing_param,
+                depth_param,
+            ];
+        });
     }
 }
 

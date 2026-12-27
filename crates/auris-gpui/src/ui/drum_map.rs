@@ -848,7 +848,7 @@ impl AurisApp {
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(self.render_sound_map_tabs(2, cx))
+                        .child(self.render_sound_map_tabs(super::map_tabs::MapTab::Drums, cx))
                         .child(
                             div()
                                 .flex()

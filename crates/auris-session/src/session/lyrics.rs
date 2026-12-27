@@ -5,6 +5,7 @@
 
 use auris_compose::vocal::{VocalRhythm, vocal_rhythm, vocal_rhythm_in_bars};
 use auris_core::theory::contour::Contour;
+use auris_core::theory::pitch::PitchClass;
 use auris_core::time::{TICKS_PER_QUARTER, Ticks, TimeSignature};
 use auris_core::{ClipId, ClipPreset, Note};
 use auris_vocal::{SungMora, kana_accent_phrase};
@@ -73,11 +74,7 @@ pub(super) fn arrange_generated_backing(
     notes: &mut Vec<Note>,
 ) {
     // Keep the automatic writer's fast path: these parts need no foreground scan.
-    if !matches!(recipe.preset, ClipPreset::Chords | ClipPreset::Arp)
-        || recipe.rhythm.is_some()
-        || (recipe.preset == ClipPreset::Chords
-            && auris_compose::arrangement::chord_subdivision_fill(recipe.density) > 0.0)
-    {
+    if !matches!(recipe.preset, ClipPreset::Chords | ClipPreset::Arp) || recipe.rhythm.is_some() {
         return;
     }
     let end = start + length;
@@ -137,6 +134,9 @@ pub(super) fn arrange_generated_backing(
 }
 
 /// Applies the same arrangement pass to explicitly selected, clip-relative foreground notes.
+///
+/// Chords dense enough to drive keep every strike and are only moved out of the foreground's
+/// register. A figure asked for by name is never filled in, so it is arranged like any other.
 pub(super) fn arrange_backing_around_notes(
     project: &auris_core::Project,
     start: Ticks,
@@ -149,8 +149,15 @@ pub(super) fn arrange_backing_around_notes(
         return "explicit_rhythm";
     }
     if recipe.preset == ClipPreset::Chords
+        && recipe.figure.is_none()
         && auris_compose::arrangement::chord_subdivision_fill(recipe.density) > 0.0
     {
+        auris_compose::arrangement::avoid_foreground_register(
+            notes,
+            foreground,
+            auris_compose::Role::Chords,
+            recipe.style,
+        );
         return "driving_chord_density";
     }
     let role = match recipe.preset {
@@ -179,11 +186,14 @@ pub(super) fn arrange_backing_around_notes(
         &phrase_ends,
         |at, pitch, desired| {
             let onset = start + at;
+            // A slash bass belongs to the chord although it is no tone of its quality. Judged a
+            // stranger, one low root made every strike look like a change of harmony, and a
+            // comp over C/D was never thinned at all.
             let valid = |tick| {
-                project
-                    .harmony
-                    .chord_at(tick)
-                    .is_some_and(|chord| chord.contains_midi(i32::from(pitch)))
+                project.harmony.chord_at(tick).is_some_and(|chord| {
+                    let midi = i32::from(pitch);
+                    chord.contains_midi(midi) || chord.bass == Some(PitchClass::new(midi))
+                })
             };
             if !valid(onset) {
                 return Ticks::ZERO;
@@ -466,6 +476,113 @@ mod tests {
             &mut reordered,
         );
         assert_eq!(reordered, expected);
+    }
+
+    #[test]
+    fn a_slash_bass_under_the_voicing_does_not_defeat_thinning() {
+        let mut session = session();
+        let bar = TimeSignature::default().ticks_per_bar();
+        // C over D: the bass is no tone of the triad above it.
+        session
+            .project
+            .harmony
+            .chords
+            .set_point(Ticks::ZERO, Numeral::parse("I/2"));
+        let chord = session.project.harmony.chord_at(Ticks::ZERO).unwrap();
+        assert!(chord.bass.is_some() && !chord.contains_midi(38));
+        let foreground: Vec<_> = (0..8)
+            .map(|at| Note::new(72, Ticks(at * 480), Ticks(480)))
+            .collect();
+        let thinned = |pitches: &[u8]| {
+            let mut notes: Vec<_> = (0..8)
+                .flat_map(|at| {
+                    pitches
+                        .iter()
+                        .map(move |pitch| Note::new(*pitch, Ticks(at * 480), Ticks(480)))
+                })
+                .collect();
+            let status = arrange_backing_around_notes(
+                &session.project,
+                Ticks::ZERO,
+                bar,
+                &auris_core::ClipRecipe::new(ClipPreset::Chords, 1),
+                &foreground,
+                &mut notes,
+            );
+            assert_eq!(status, "evaluated");
+            let mut onsets: Vec<_> = notes.iter().map(|note| note.start).collect();
+            onsets.dedup();
+            onsets
+        };
+        let rootless = thinned(&[60, 64, 67]);
+        assert!(rootless.len() < 8, "{rootless:?}");
+        assert_eq!(thinned(&[38, 60, 64, 67]), rootless);
+        // A note of neither the chord nor its bass still marks the harmony as changed.
+        assert_eq!(thinned(&[42, 60, 64, 67]).len(), 8);
+    }
+
+    #[test]
+    fn driving_chords_leave_the_register_and_a_named_figure_is_thinned() {
+        let mut session = session();
+        let bar = TimeSignature::default().ticks_per_bar();
+        session
+            .project
+            .harmony
+            .chords
+            .set_point(Ticks::ZERO, Numeral::parse("I"));
+        // The line sits on the comp's top voice.
+        let foreground: Vec<_> = (0..8)
+            .map(|at| Note::new(67, Ticks(at * 480), Ticks(480)))
+            .collect();
+        let original: Vec<_> = (0..16)
+            .flat_map(|at| [60, 64, 67].map(|pitch| Note::new(pitch, Ticks(at * 240), Ticks(240))))
+            .collect();
+        let mut recipe = auris_core::ClipRecipe::new(ClipPreset::Chords, 1);
+        recipe.density = 0.95;
+        let arranged = |recipe: &auris_core::ClipRecipe| {
+            let mut notes = original.clone();
+            let status = arrange_backing_around_notes(
+                &session.project,
+                Ticks::ZERO,
+                bar,
+                recipe,
+                &foreground,
+                &mut notes,
+            );
+            assert!(notes.iter().all(|note| note.pitch <= 64), "{notes:?}");
+            let mut onsets: Vec<_> = notes.iter().map(|note| note.start).collect();
+            onsets.dedup();
+            (status, onsets.len(), notes)
+        };
+        let (status, strikes, driving) = arranged(&recipe);
+        assert_eq!((status, strikes), ("driving_chord_density", 16));
+        assert_eq!(driving.len(), original.len());
+
+        recipe.figure = Some("beats".into());
+        let (status, strikes, _) = arranged(&recipe);
+        assert_eq!(status, "evaluated");
+        assert!(strikes < 16, "{strikes} strikes under a busy line");
+
+        // The automatic pass finds the same line for itself.
+        recipe.figure = None;
+        let lead = session.project.add_instrument_track("Lead", "test-piano");
+        let clip = session
+            .project
+            .add_midi_clip(lead, "lead", Ticks::ZERO, bar)
+            .unwrap();
+        let clip = session.project.midi_clip_mut(clip).unwrap();
+        clip.recipe = Some(auris_core::ClipRecipe::new(ClipPreset::Lead, 1));
+        clip.notes = foreground.clone();
+        let mut notes = original.clone();
+        arrange_generated_backing(
+            &session.project,
+            Ticks::ZERO,
+            bar,
+            &recipe,
+            None,
+            &mut notes,
+        );
+        assert_eq!(notes, driving);
     }
 
     #[test]

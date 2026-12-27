@@ -1,4 +1,10 @@
 //! `auris.fx.limiter` — a look-ahead brickwall limiter.
+//!
+//! Watched, it publishes [`ResonanceKind::Dynamics`]. The level in the trace is the peak it
+//! detects between samples, after the input gain, which is what the ceiling is held against. The
+//! values are that level now, the reduction now, the ceiling and the input gain.
+
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{
@@ -7,11 +13,13 @@ use auris_core::param::{
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor};
 
 use crate::MILLISECONDS_PER_SECOND;
 use crate::bank::ParamBank;
 use crate::delay_line::DelayLine;
 use crate::smooth::one_pole_coefficient;
+use crate::telemetry::{LOW_DB, Telemetry, TelemetryCurve, level_curve, level_db};
 use crate::true_peak::{self, DETECTION_DELAY, TAPS};
 
 const P_INPUT_DB: u32 = 0;
@@ -86,6 +94,13 @@ pub struct Limiter {
     /// began on an older peak carries through a change of ceiling instead of snapping back to 1.
     history: Vec<(f32, f32)>,
     next_peak: usize,
+    telemetry: Telemetry,
+}
+
+/// What a limiter lets out for every steady peak, as `[in, out]` in dBFS: the input gain, up to
+/// the ceiling.
+pub fn limiter_curve_db(input_db: f32, ceiling_db: f32) -> TelemetryCurve {
+    level_curve(|level| (level + input_db).min(ceiling_db))
 }
 
 impl Default for Limiter {
@@ -120,6 +135,7 @@ impl Limiter {
             ceiling: f32::NAN,
             history: Vec::new(),
             next_peak: 0,
+            telemetry: Telemetry::with_history(ResonanceKind::Dynamics, [LOW_DB, 0.0, 0.0, 0.0]),
         }
     }
 
@@ -223,6 +239,7 @@ impl Effect for Limiter {
         self.history.resize(2 * self.lookahead + 2, (0.0, 1.0));
         self.next_peak = 0;
         self.ceiling = f32::NAN;
+        self.telemetry.prepare(self.sample_rate);
     }
 
     fn reset(&mut self) {
@@ -237,6 +254,7 @@ impl Effect for Limiter {
         self.history.fill((0.0, 1.0));
         self.next_peak = 0;
         self.ceiling = f32::NAN;
+        self.telemetry.reset();
     }
 
     fn process(&mut self, buffer: &mut AudioBuffer, _ctx: &ProcessContext) {
@@ -246,8 +264,12 @@ impl Effect for Limiter {
             return;
         }
 
-        let input_gain = db_to_gain(self.params.at(P_INPUT_DB));
-        let ceiling = db_to_gain(self.params.at(P_CEILING_DB) - TRUE_PEAK_HEADROOM_DB);
+        let view = self.telemetry.open(buffer);
+        let watching = self.telemetry.watching();
+
+        let (input_db, ceiling_db) = (self.params.at(P_INPUT_DB), self.params.at(P_CEILING_DB));
+        let input_gain = db_to_gain(input_db);
+        let ceiling = db_to_gain(ceiling_db - TRUE_PEAK_HEADROOM_DB);
         let release = one_pole_coefficient(
             self.params.at(P_RELEASE_MS) / MILLISECONDS_PER_SECOND,
             self.sample_rate,
@@ -285,6 +307,10 @@ impl Effect for Limiter {
                 self.history[self.next_peak] = (peak, self.hold);
                 self.next_peak = (self.next_peak + 1) % self.history.len();
             }
+            if watching {
+                let reduction = self.gain_reduction_db();
+                self.telemetry.record([level_db(peak), reduction, 0.0, 0.0]);
+            }
 
             for (channel, line) in buffer
                 .channels_mut()
@@ -300,6 +326,14 @@ impl Effect for Limiter {
                 channel[frame] = (delayed * gain).clamp(-ceiling, ceiling);
             }
         }
+
+        self.telemetry.close(buffer, view, |frame, history| {
+            frame.curve = limiter_curve_db(input_db, ceiling_db);
+            frame.curve_len = RESONANCE_CURVE;
+            frame.trace_len = history.write([0, 1], &mut frame.trace);
+            let [level, reduction, ..] = history.now();
+            frame.values[..4].copy_from_slice(&[level, reduction, ceiling_db, input_db]);
+        });
     }
 
     fn tail_frames(&self) -> usize {
@@ -308,6 +342,10 @@ impl Effect for Limiter {
 
     fn latency_frames(&self) -> usize {
         self.lookahead + DETECTION_DELAY
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 }
 
@@ -423,6 +461,7 @@ impl MovingAverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
     use auris_core::param::gain_to_db;
 
     const SR: f64 = 48_000.0;
@@ -807,5 +846,31 @@ mod tests {
         assert_eq!(average.push(2.0), 2.0);
         // The first 1.0 drops out: (3 + 2 + 2 + 5) / 4.
         assert_eq!(average.push(5.0), 3.0);
+    }
+
+    #[test]
+    fn the_curve_and_the_readings_are_what_it_does_to_a_loud_sine() {
+        let mut plugin = prepared();
+        plugin.set_param_by_key("input_db", 6.0);
+        plugin.set_param_by_key("ceiling_db", -3.0);
+        let monitor = watch(&plugin);
+        let mut buffer = sine(48_000, 220.0, 1.0);
+        plugin.process(&mut buffer, &context(48_000));
+
+        let [level, reduction, ceiling_db, input_db, ..] = monitor.read().unwrap().values;
+        assert!((level - 6.0).abs() < 0.1, "it heard {level} dB");
+        assert!((reduction + 9.0).abs() < 0.3, "it was at {reduction} dB");
+        assert_eq!((ceiling_db, input_db), (-3.0, 6.0));
+
+        let settled = gain_to_db(buffer.slice(24_000, 24_000).peak());
+        let [_, expected] = *limiter_curve_db(6.0, -3.0)
+            .iter()
+            .find(|[level, _]| *level >= 0.0)
+            .unwrap();
+        assert_eq!(expected, -3.0);
+        assert!((settled - expected).abs() < 0.3, "it settled at {settled}");
+        // Under the ceiling only the input gain is left.
+        let [level, quiet] = limiter_curve_db(6.0, -3.0)[64];
+        assert!((quiet - level - 6.0).abs() < 1.0e-4);
     }
 }
