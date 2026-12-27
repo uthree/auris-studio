@@ -62,6 +62,11 @@ pub enum ClipEventKind {
         /// Semitones either side of the note.
         semitones: f32,
     },
+    /// A point on the vocal tension curve.
+    Tension {
+        /// Vocal tension from -3 (relaxed) to +3 (tense), centred at 0.
+        value: f32,
+    },
 }
 
 /// One row of the event list.
@@ -109,7 +114,12 @@ fn controller_midi(value: f32) -> u8 {
 /// then notes from low to high — because that is the order they have to reach an instrument in:
 /// a controller written on the downbeat is meant to be in force when the downbeat's note sounds.
 pub fn clip_events(clip: &MidiClip) -> Vec<ClipEvent> {
-    let curves = std::iter::once((ClipCurve::Bend, clip.bend.as_slice())).chain(
+    let curves = [
+        (ClipCurve::Bend, clip.bend.as_slice()),
+        (ClipCurve::Tension, clip.tension.as_slice()),
+    ]
+    .into_iter()
+    .chain(
         clip.controllers
             .iter()
             .map(|(number, points)| (ClipCurve::Controller(*number), points.as_slice())),
@@ -121,6 +131,7 @@ pub fn clip_events(clip: &MidiClip) -> Vec<ClipEvent> {
                 ClipCurve::Bend => ClipEventKind::Bend {
                     semitones: point.value,
                 },
+                ClipCurve::Tension => ClipEventKind::Tension { value: point.value },
                 ClipCurve::Controller(number) => ClipEventKind::Controller {
                     number,
                     value: controller_midi(point.value),
@@ -253,7 +264,7 @@ impl Session {
                 let wanted = match edit {
                     EventEdit::Position(to) => Some((to, value)),
                     EventEdit::Value(written) => Some(match curve {
-                        ClipCurve::Bend => (at, written),
+                        ClipCurve::Bend | ClipCurve::Tension => (at, written),
                         ClipCurve::Controller(_) => (at, controller_unit(written.round())),
                     }),
                     // Refused before the transaction began; kept total rather than panicking.

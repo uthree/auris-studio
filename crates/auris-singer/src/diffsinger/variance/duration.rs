@@ -279,6 +279,7 @@ mod tests {
             phonemes: vec![0, 0, 0, 0, 0, 1, 1, 2, 2, 2],
             energy: vec![0., 0., 0., 0., 0., 0.2, 0.4, 0.7, 0.8, 0.9],
             f0_hz: vec![0., 0., 0., 0., 0., 440., 440., 440., 440., 440.],
+            tension: Vec::new(),
         };
         let notes = SingerScore {
             notes: vec![

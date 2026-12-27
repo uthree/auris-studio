@@ -54,6 +54,7 @@ fn a_running_voicevox_engine_sings_a_long_score_in_bounded_windows() {
         phonemes: vec![1; count],
         f0_hz: vec![261.625_55; count],
         energy: vec![0.8; count],
+        tension: Vec::new(),
     };
     let original = score.clone();
     let mut steps = Vec::new();
@@ -129,6 +130,7 @@ fn a_running_voicevox_engine_sings_a_score() {
                 .collect(),
             f0_hz,
             energy,
+            tension: Vec::new(),
         };
         let rest = SingerNote {
             timing_pinned: false,

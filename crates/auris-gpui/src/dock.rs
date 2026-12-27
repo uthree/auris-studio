@@ -323,6 +323,8 @@ pub struct PanelLayout {
     /// Off until asked for. A bend is a thing a few parts do and most do not, and a strip that is
     /// always there takes seventy pixels off the notes of every clip that never bends.
     pub bend_lane: bool,
+    /// Whether the piano roll draws its vocal tension strip.
+    pub tension_lane: bool,
     /// Which controllers the piano roll draws a strip for, in number order.
     ///
     /// A set rather than a flag each, on the same terms as the bend: a lane is opened when it is
@@ -348,6 +350,7 @@ impl PanelLayout {
     pub fn curve_lane(&self, which: ClipCurve) -> bool {
         match which {
             ClipCurve::Bend => self.bend_lane,
+            ClipCurve::Tension => self.tension_lane,
             ClipCurve::Controller(number) => self.controller_lanes.contains(&number),
         }
     }
@@ -356,6 +359,7 @@ impl PanelLayout {
     pub fn set_curve_lane(&mut self, which: ClipCurve, shown: bool) {
         match which {
             ClipCurve::Bend => self.bend_lane = shown,
+            ClipCurve::Tension => self.tension_lane = shown,
             ClipCurve::Controller(number) => match shown {
                 // In number order, because that is the order the strips are stacked in and the
                 // order the menu lists them in — a lane that appeared wherever it was asked for
@@ -370,10 +374,12 @@ impl PanelLayout {
         }
     }
 
-    /// Every strip the roll draws, the bend first and the controllers in number order.
+    /// Every strip the roll draws: bend, tension, and the controllers in number order.
     pub fn curve_lanes(&self) -> Vec<ClipCurve> {
         let bend = self.bend_lane.then_some(ClipCurve::Bend);
+        let tension = self.tension_lane.then_some(ClipCurve::Tension);
         bend.into_iter()
+            .chain(tension)
             .chain(
                 self.controller_lanes
                     .iter()
@@ -425,6 +431,7 @@ impl Default for PanelLayout {
             header_width: Metrics::TRACK_HEADER_WIDTH,
             lanes: TimelineLanes::default(),
             bend_lane: false,
+            tension_lane: false,
             controller_lanes: Vec::new(),
             event_list: false,
             sung_pitch: true,
@@ -621,6 +628,8 @@ struct StoredLayout {
     lanes: TimelineLanes,
     /// Whether the piano roll draws its pitch bend strip.
     bend_lane: bool,
+    /// Whether the piano roll draws its vocal tension strip.
+    tension_lane: bool,
     /// Which controllers it draws a strip for.
     controller_lanes: Vec<u8>,
     /// Whether it shows its event list.
@@ -653,6 +662,7 @@ impl From<&PanelLayout> for StoredLayout {
             header_width: Some(f32::from(layout.header_width)),
             lanes: layout.lanes,
             bend_lane: layout.bend_lane,
+            tension_lane: layout.tension_lane,
             controller_lanes: layout.controller_lanes.clone(),
             event_list: layout.event_list,
             hide_sung_pitch: !layout.sung_pitch,
@@ -681,6 +691,7 @@ impl From<StoredLayout> for PanelLayout {
         }
         layout.lanes = stored.lanes;
         layout.bend_lane = stored.bend_lane;
+        layout.tension_lane = stored.tension_lane;
         layout.event_list = stored.event_list;
         layout.sung_pitch = !stored.hide_sung_pitch;
         // Through the setter, so a file naming the same controller twice, or naming them out of
@@ -760,11 +771,13 @@ mod tests {
         layout.set_curve_lane(ClipCurve::Controller(64), true);
         layout.set_curve_lane(ClipCurve::MODULATION, true);
         layout.set_curve_lane(ClipCurve::Bend, true);
+        layout.set_curve_lane(ClipCurve::Tension, true);
         layout.set_curve_lane(ClipCurve::Controller(11), true);
         assert_eq!(
             layout.curve_lanes(),
             vec![
                 ClipCurve::Bend,
+                ClipCurve::Tension,
                 ClipCurve::Controller(1),
                 ClipCurve::Controller(11),
                 ClipCurve::Controller(64),
@@ -774,7 +787,7 @@ mod tests {
         // Opening one that is already open changes nothing: two strips on one controller would
         // draw the same curve twice and share an element id.
         layout.set_curve_lane(ClipCurve::Controller(11), true);
-        assert_eq!(layout.curve_lanes().len(), 4);
+        assert_eq!(layout.curve_lanes().len(), 5);
 
         layout.set_curve_lane(ClipCurve::Controller(11), false);
         assert!(!layout.curve_lane(ClipCurve::Controller(11)));

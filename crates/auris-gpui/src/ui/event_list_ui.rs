@@ -88,6 +88,10 @@ impl EventColumn {
                     curve: ClipCurve::Bend,
                     ..
                 } => Key::HintEventBend,
+                EventRef::Curve {
+                    curve: ClipCurve::Tension,
+                    ..
+                } => Key::HintEventTension,
                 EventRef::Curve { .. } => Key::HintEventController,
             },
         }
@@ -119,6 +123,7 @@ fn event_name(kind: ClipEventKind, language: Language) -> String {
             None => format!("CC#{number}"),
         },
         ClipEventKind::Bend { .. } => Key::CmdShowBendLane.get(language).to_string(),
+        ClipEventKind::Tension { .. } => Key::TensionLane.get(language).to_string(),
     }
 }
 
@@ -142,6 +147,7 @@ pub(super) fn row_cells(
         }
         ClipEventKind::Controller { value, .. } => (String::new(), value.to_string()),
         ClipEventKind::Bend { semitones } => (String::new(), format!("{semitones:+.2}")),
+        ClipEventKind::Tension { value } => (String::new(), format!("{value:+.2}")),
     };
     [
         bar.to_string(),
@@ -224,6 +230,7 @@ pub(super) fn parse_cell(
                 ClipEventKind::Note { .. } => (1.0, 127.0),
                 ClipEventKind::Controller { .. } => (0.0, 127.0),
                 ClipEventKind::Bend { .. } => (-BEND_LIMIT, BEND_LIMIT),
+                ClipEventKind::Tension { .. } => (-TENSION_LIMIT, TENSION_LIMIT),
             };
             EventEdit::Value((low..=high).contains(&value).then_some(value)?)
         }

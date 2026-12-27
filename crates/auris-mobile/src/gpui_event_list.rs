@@ -206,7 +206,9 @@ impl PianoRoll {
                         let color = match event.kind {
                             ClipEventKind::Note { .. } => palette().text,
                             ClipEventKind::Controller { .. } => palette().accent_text,
-                            ClipEventKind::Bend { .. } => palette().warning,
+                            ClipEventKind::Bend { .. } | ClipEventKind::Tension { .. } => {
+                                palette().warning
+                            }
                         };
                         let background = if selections[index] {
                             palette().selected
