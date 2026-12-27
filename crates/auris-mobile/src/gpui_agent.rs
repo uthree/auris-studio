@@ -3078,6 +3078,111 @@ impl PianoRoll {
             )
     }
 
+    fn effort_button(&self, cx: &Context<Self>) -> crate::gpui::Stateful<crate::gpui::Div> {
+        let settings = &self.agent.settings;
+        let profile = settings.profile();
+        button(
+            "agent-effort",
+            format!(
+                "{}{} · {}",
+                if settings.fast_mode && settings.supports_fast_mode() {
+                    "⚡ "
+                } else {
+                    ""
+                },
+                Key::AgentEffort.get(ui_language()),
+                reasoning_options::short_key(profile.effort).get(ui_language())
+            ),
+        )
+        .when(
+            self.in_agent_settings() || self.agent.showing_rules,
+            |button| button.min_h(px(44.)).flex_shrink_0(),
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            if view.agent.can_switch_conversation() {
+                view.agent.choosing_mode = false;
+                view.agent.choosing_provider = false;
+                view.agent.choosing_effort = !view.agent.choosing_effort;
+                cx.notify();
+            }
+        }))
+    }
+
+    fn effort_panel(&self, cx: &Context<Self>) -> Option<crate::gpui::Div> {
+        let settings = &self.agent.settings;
+        let profile = settings.profile();
+        (self.agent.choosing_effort && !self.agent.busy).then(|| {
+            let provider = settings.provider;
+            let choices = div().flex().flex_wrap().gap(px(6.)).children(
+                self.agent
+                    .effort_choices()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, effort)| {
+                        button(
+                            ("agent-effort-option", index),
+                            reasoning_options::effort_key(effort).get(ui_language()),
+                        )
+                        .min_h(px(44.))
+                        .when(profile.effort == effort, |b| b.bg(rgb(palette().selected)))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            if view.agent.can_switch_conversation()
+                                && view.agent.settings.provider == provider
+                            {
+                                view.agent.status = view.agent.change_effort(effort.as_str()).err();
+                                view.agent.choosing_effort = false;
+                                cx.notify();
+                            }
+                        }))
+                    }),
+            );
+            div()
+                .flex()
+                .flex_col()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .child(choices)
+                .when(settings.supports_fast_mode(), |panel| {
+                    let enabled = settings.fast_mode;
+                    let model = profile.model.clone();
+                    let server = profile.server.clone();
+                    panel
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(Key::AgentFastModeHelp.get(ui_language())),
+                        )
+                        .child(
+                            button(
+                                "agent-fast-mode",
+                                format!(
+                                    "{} {}",
+                                    if enabled { "☑" } else { "☐" },
+                                    Key::AgentFastMode.get(ui_language())
+                                ),
+                            )
+                            .min_h(px(44.))
+                            .when(enabled, |b| b.bg(rgb(palette().selected)))
+                            .on_click(cx.listener(
+                                move |view, _, _, cx| {
+                                    if view.agent.can_switch_conversation()
+                                        && view.agent.settings.supports_fast_mode()
+                                        && view.agent.settings.profile().model == model
+                                        && view.agent.settings.profile().server == server
+                                        && view.agent.settings.fast_mode == enabled
+                                    {
+                                        let mut next = view.agent.settings.clone();
+                                        next.fast_mode = !enabled;
+                                        view.agent.status = view.agent.save_connection(next).err();
+                                        cx.notify();
+                                    }
+                                },
+                            )),
+                        )
+                })
+        })
+    }
+
     fn connection_controls(&self, row: crate::gpui::Div, cx: &Context<Self>) -> crate::gpui::Div {
         let settings = &self.agent.settings;
         let profile = settings.profile();
@@ -3213,6 +3318,8 @@ impl PianoRoll {
             .children(self.provider_choices(cx))
             .children(self.agent.cloud_notice())
             .child(self.provider_check_row(cx))
+            .child(self.effort_button(cx))
+            .children(self.effort_panel(cx))
             .child(
                 button(
                     "agent-auto-compact",
@@ -3652,29 +3759,7 @@ impl PianoRoll {
                         .when(!self.startup_open, |row| {
                             row.child(super::gpui_roll::workshop_button(cx))
                         })
-                        .child(
-                            button(
-                                "agent-effort",
-                                format!(
-                                    "{}{} · {}",
-                                    if settings.fast_mode && settings.supports_fast_mode() {
-                                        "⚡ "
-                                    } else {
-                                        ""
-                                    },
-                                    Key::AgentEffort.get(ui_language()),
-                                    reasoning_options::short_key(profile.effort).get(ui_language())
-                                ),
-                            )
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                if view.agent.can_switch_conversation() {
-                                    view.agent.choosing_mode = false;
-                                    view.agent.choosing_provider = false;
-                                    view.agent.choosing_effort = !view.agent.choosing_effort;
-                                    cx.notify();
-                                }
-                            })),
-                        )
+                        .child(self.effort_button(cx))
                         .child(
                             button("agent-permissions", Key::Settings.get(ui_language())).on_click(
                                 cx.listener(|view, _, _, cx| {
@@ -3713,71 +3798,7 @@ impl PianoRoll {
                 ),
             )
             .children(self.agent.cloud_notice())
-            .children((self.agent.choosing_effort && !self.agent.busy).then(|| {
-                let provider = settings.provider;
-                let choices =
-                    div().flex().flex_wrap().gap(px(6.)).children(
-                        self.agent.effort_choices().into_iter().enumerate().map(
-                            |(index, effort)| {
-                                button(
-                                    ("agent-effort-option", index),
-                                    reasoning_options::effort_key(effort).get(ui_language()),
-                                )
-                                .min_h(px(44.))
-                                .when(profile.effort == effort, |b| b.bg(rgb(palette().selected)))
-                                .on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        if view.agent.can_switch_conversation()
-                                            && view.agent.settings.provider == provider
-                                        {
-                                            view.agent.status =
-                                                view.agent.change_effort(effort.as_str()).err();
-                                            view.agent.choosing_effort = false;
-                                            cx.notify();
-                                        }
-                                    },
-                                ))
-                            },
-                        ),
-                    );
-                div().flex().flex_col().gap(px(6.)).child(choices).when(
-                    settings.supports_fast_mode(),
-                    |panel| {
-                        let enabled = settings.fast_mode;
-                        panel
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .child(Key::AgentFastModeHelp.get(ui_language())),
-                            )
-                            .child(
-                                button(
-                                    "agent-fast-mode",
-                                    format!(
-                                        "{} {}",
-                                        if enabled { "☑" } else { "☐" },
-                                        Key::AgentFastMode.get(ui_language())
-                                    ),
-                                )
-                                .min_h(px(44.))
-                                .when(enabled, |b| b.bg(rgb(palette().selected)))
-                                .on_click(cx.listener(
-                                    move |view, _, _, cx| {
-                                        if view.agent.can_switch_conversation()
-                                            && view.agent.settings.supports_fast_mode()
-                                        {
-                                            let mut next = view.agent.settings.clone();
-                                            next.fast_mode = !enabled;
-                                            view.agent.status =
-                                                view.agent.save_connection(next).err();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            )
-                    },
-                )
-            }))
+            .children(self.effort_panel(cx))
             .children(
                 (self.agent.choosing_mode && !self.agent.busy).then(|| self.agent_mode_buttons(cx)),
             )
