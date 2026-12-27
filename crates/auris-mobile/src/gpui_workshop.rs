@@ -1026,7 +1026,8 @@ impl PianoRoll {
         if state.choosing_model
             && let Some(picker) = self.workshop_model_picker(cx)
         {
-            return frame.child(header).child(picker);
+            // The shared picker already provides navigation back to this conversation.
+            return frame.child(picker);
         }
         if state.show_connection {
             return frame.child(header).child(self.render_agent(layout, cx));
@@ -2646,7 +2647,7 @@ impl PianoRoll {
         let state = &mut self.workshop;
         if state.choosing_model && !self.agent.workshop_models_open() {
             state.choosing_model = false;
-            state.help = Some(self.agent.workshop_profile_label());
+            state.scroll.set_offset(Default::default());
             cx.notify();
         }
         let Some((thread, receiver)) = &state.composer else {
@@ -2693,8 +2694,11 @@ impl PianoRoll {
             };
             match result {
                 Ok(help) => {
-                    if help.is_some() {
-                        self.workshop.scroll.set_offset(Default::default());
+                    self.workshop.scroll.set_offset(Default::default());
+                    if help.is_none() {
+                        // Model and effort commands report the result in the profile button.
+                        self.workshop.show_memory = false;
+                        self.workshop.confirm_forget = false;
                     }
                     self.workshop.help = help;
                     self.workshop.choosing_model = self.agent.workshop_models_open();

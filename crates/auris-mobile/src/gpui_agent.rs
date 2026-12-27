@@ -1685,7 +1685,6 @@ impl AgentPanel {
             self.start_model_command(arg);
         } else {
             self.change_effort(arg)?;
-            return Ok(Some(self.workshop_profile_label()));
         }
         Ok(None)
     }
