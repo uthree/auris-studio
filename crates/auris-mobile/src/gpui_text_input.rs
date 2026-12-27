@@ -61,33 +61,7 @@ enum Entry {
     Lyric { has_next: bool },
 }
 
-/// A prompt translated against the same selection for every supported locale.
-#[derive(Clone)]
-pub(super) struct DialogTitle(String);
-
-impl DialogTitle {
-    pub(super) fn new(render: impl Fn(Language) -> String) -> Self {
-        let labels: serde_json::Map<_, _> = Language::ALL
-            .into_iter()
-            .map(|lang| {
-                (
-                    lang.code().to_owned(),
-                    serde_json::Value::from(render(lang)),
-                )
-            })
-            .collect();
-        Self(
-            serde_json::json!({"labels": labels, "fallback": Language::default().code()})
-                .to_string(),
-        )
-    }
-}
-
-impl From<Key> for DialogTitle {
-    fn from(key: Key) -> Self {
-        Self::new(|lang| key.get(lang).to_owned())
-    }
-}
+pub(super) use crate::dialog_title::DialogTitle;
 
 pub(super) fn request_text(
     title: impl Into<DialogTitle>,
