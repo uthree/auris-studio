@@ -230,13 +230,6 @@ pub(super) enum ClipAction {
     Delete,
 }
 
-#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-struct ClipDraft {
-    revision: u64,
-    ids: Vec<ClipId>,
-    joining: bool,
-}
-
 #[cfg(any(
     feature = "gpui-desktop-probe",
     all(target_os = "android", feature = "gpui-experiment")
@@ -258,6 +251,13 @@ impl Default for VibrationView {
             last: None,
         }
     }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+struct ClipDraft {
+    revision: u64,
+    ids: Vec<ClipId>,
+    joining: bool,
 }
 
 pub(super) struct Editor {
