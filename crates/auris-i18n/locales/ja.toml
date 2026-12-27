@@ -2,6 +2,10 @@ _language = { variant = "Japanese", endonym = "日本語" }
 
 # Compact labels for the touch editor.
 MobileDeleteProject = "プロジェクトを削除"
+MobileProjectNameEmpty = "プロジェクト名を入力してください。"
+MobileProjectNameTaken = "同じ名前のプロジェクトがあります。別の名前を入力してください。"
+MobileProjectNameLong = "プロジェクト名をUTF-8で180バイト以内に短くしてください。"
+MobileProjectNameInvalid = "先頭と末尾のピリオド、予約済みのデバイス名、次の記号は使えません。 / \\ : * ? \" < > |"
 MobileRenameProject = "プロジェクト名を変更"
 mobile_confirm_project_removal = "「{name}」を最近削除した項目に移動しますか？"
 MobileImportClap = "CLAPを読み込む…"

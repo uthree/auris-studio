@@ -497,7 +497,7 @@ impl ProjectLibrary {
             return editor.rename_document(&destination);
         }
         if destination.try_exists()? {
-            return Err("That project name is already in use".into());
+            return Err(NameIssue::Taken.into());
         }
         fs::rename(&entry.document, destination)?;
         Ok(())
@@ -592,7 +592,11 @@ impl ProjectLibrary {
         Ok(())
     }
 
-    fn available_name<'a>(&self, name: &'a str, except: Option<&str>) -> Result<&'a str> {
+    pub(super) fn available_name<'a>(
+        &self,
+        name: &'a str,
+        except: Option<&str>,
+    ) -> Result<&'a str> {
         let name = project_name(name)?;
         let folded = name.to_lowercase();
         if self
@@ -600,7 +604,7 @@ impl ProjectLibrary {
             .iter()
             .any(|entry| Some(entry.id.as_str()) != except && entry.name().to_lowercase() == folded)
         {
-            return Err("That project name is already in use".into());
+            return Err(NameIssue::Taken.into());
         }
         Ok(name)
     }
@@ -744,6 +748,34 @@ pub(super) fn singer_frames_name(title: &str) -> String {
 }
 
 /// Keep names usable on the desktop as well as on the Android filesystem.
+/// Only name validation errors should return to the editor with the draft intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NameIssue {
+    Empty,
+    Taken,
+    Long,
+    Invalid,
+}
+
+impl NameIssue {
+    pub(super) fn key(self) -> auris_i18n::Key {
+        use auris_i18n::Key;
+        match self {
+            Self::Empty => Key::MobileProjectNameEmpty,
+            Self::Taken => Key::MobileProjectNameTaken,
+            Self::Long => Key::MobileProjectNameLong,
+            Self::Invalid => Key::MobileProjectNameInvalid,
+        }
+    }
+}
+
+impl std::fmt::Display for NameIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key().get(auris_i18n::Language::English))
+    }
+}
+impl std::error::Error for NameIssue {}
+
 fn project_name(name: &str) -> Result<&str> {
     let name = name.trim();
     let stem = name
@@ -756,16 +788,20 @@ fn project_name(name: &str) -> Result<&str> {
         || (["COM", "LPT"].iter().any(|prefix| stem.starts_with(prefix))
             && stem.len() == 4
             && stem.as_bytes()[3].is_ascii_digit());
-    if name.is_empty()
-        || name.len() > 180
-        || name.starts_with('.')
+    if name.is_empty() {
+        return Err(NameIssue::Empty.into());
+    }
+    if name.len() > 180 {
+        return Err(NameIssue::Long.into());
+    }
+    if name.starts_with('.')
         || name.ends_with('.')
         || reserved
         || name
             .chars()
             .any(|ch| ch.is_control() || "/\\:*?\"<>|".contains(ch))
     {
-        return Err("Enter a project name that can be used as a file name".into());
+        return Err(NameIssue::Invalid.into());
     }
     Ok(name)
 }
@@ -1688,6 +1724,33 @@ mod tests {
         assert_eq!(super::singer_frames_name(" 歌 / A "), "歌 _ A.frames.json");
         assert_eq!(super::singer_frames_name(".."), "Singer.frames.json");
         assert!(super::singer_frames_name(&"🎼".repeat(200)).len() < 256);
+    }
+
+    #[test]
+    fn name_retry_distinguishes_invalid_and_taken_without_creating_a_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().to_owned(), SessionOptions::headless());
+        let editor = library.create("Song").unwrap();
+        let entries = library.entries(false).unwrap();
+        let id = &entries[0].id;
+        for (input, expected) in [
+            ("  ".to_owned(), NameIssue::Empty),
+            ("song ".to_owned(), NameIssue::Taken),
+            ("曲".repeat(61), NameIssue::Long),
+            ("AUX.wav".to_owned(), NameIssue::Invalid),
+            ("A/B".to_owned(), NameIssue::Invalid),
+        ] {
+            let error = library.available_name(&input, None).unwrap_err();
+            assert_eq!(error.downcast_ref::<NameIssue>(), Some(&expected));
+            assert_ne!(
+                expected.key().get(auris_i18n::Language::Japanese),
+                error.to_string()
+            );
+        }
+        assert_eq!(library.available_name(" Song ", Some(id)).unwrap(), "Song");
+        assert!(library.available_name(&"曲".repeat(60), None).is_ok());
+        assert_eq!(library.entries(false).unwrap().len(), 1);
+        assert!(library.find(id, false).unwrap().is_open(&editor));
     }
 
     #[test]
