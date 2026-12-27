@@ -642,19 +642,9 @@ impl SingerPanel {
         let is_voicevox = info.backend == BackendKind::Voicevox;
         content
             .children(
-                singer_labels::tension_hint(session, track, &info.capabilities).map(|hint| {
-                    div()
-                        .text_sm()
-                        .text_color(gpui::rgb(palette().muted))
-                        .child(hint.get(lang))
-                }),
+                singer_labels::capability_rows(session, track, &info.capabilities, lang)
+                    .map(|row| row.text_sm().text_color(gpui::rgb(palette().muted))),
             )
-            .children(singer_labels::phoneme_hint(&info.capabilities).map(|hint| {
-                div()
-                    .text_sm()
-                    .text_color(gpui::rgb(palette().muted))
-                    .child(hint.get(lang))
-            }))
             .children((info.backend == BackendKind::LeapSinger).then(|| {
                 button("leap-check", Key::VoiceSetupTestSynthesis.get(lang))
                     .h_auto()

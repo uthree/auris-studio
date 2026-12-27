@@ -105,7 +105,7 @@ impl TakeStatus {
 }
 
 /// Check the whole track because one take can cover multiple clips.
-pub(crate) fn tension_hint(
+fn tension_hint(
     session: &auris_session::Session,
     track: auris_session::prelude::TrackId,
     capabilities: &auris_session::VoiceCapabilities,
@@ -149,9 +149,34 @@ fn tension_hint_follows_the_tracks_clips_and_voice() {
     assert!(tension_hint(&session, singer, &voicevox).is_none());
 }
 
-pub(crate) fn phoneme_hint(capabilities: &auris_session::VoiceCapabilities) -> Option<Key> {
-    (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
-        .then_some(Key::VoicevoxPhonemesHint)
+/// Keep the two inspectors in sync while inheriting each panel's type and colour.
+pub(crate) fn capability_rows(
+    session: &auris_session::Session,
+    track: auris_session::prelude::TrackId,
+    capabilities: &auris_session::VoiceCapabilities,
+    lang: auris_i18n::Language,
+) -> impl Iterator<Item = gpui::Div> + use<> {
+    use gpui::prelude::*;
+    let phonemes = (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
+        .then_some(Key::VoicevoxPhonemesHint);
+    [
+        (
+            "singer-tension-limits",
+            tension_hint(session, track, capabilities),
+        ),
+        ("singer-phoneme-limits", phonemes),
+    ]
+    .into_iter()
+    .filter_map(move |(selector, hint)| {
+        Some(
+            gpui::div()
+                .debug_selector(|| selector.into())
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .child(hint?.get(lang)),
+        )
+    })
 }
 
 use auris_session::{LeapSingerManifest, LeapSingerVariant};
