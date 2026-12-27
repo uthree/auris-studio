@@ -303,6 +303,96 @@ fn tempo_ruler_follows_the_visible_range_and_keeps_ramp_context() {
 }
 
 #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+#[derive(Default)]
+pub(super) struct TempoRow {
+    height: crate::gpui::Pixels,
+    labels: Vec<(Ticks, String)>,
+    visible: (Ticks, Ticks),
+}
+
+#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+impl TempoRow {
+    pub(super) fn new(
+        points: &[auris_session::prelude::TempoPoint],
+        visible: (Ticks, Ticks),
+        rem: crate::gpui::Pixels,
+    ) -> Self {
+        Self {
+            height: crate::gpui::px(tempo_row_height(points.len(), f32::from(rem))),
+            labels: tempo_labels(points, visible.0, visible.1),
+            visible,
+        }
+    }
+
+    pub(super) fn height(&self) -> crate::gpui::Pixels {
+        self.height
+    }
+
+    /// Paint below the bar or beat labels and return the space left for them.
+    pub(super) fn paint(
+        &self,
+        window: &mut crate::gpui::Window,
+        cx: &mut crate::gpui::App,
+        area: crate::gpui::Bounds<crate::gpui::Pixels>,
+    ) -> crate::gpui::Bounds<crate::gpui::Pixels> {
+        use crate::gpui::{self, Bounds, fill, point, px, rgb, size};
+        use crate::gpui_roll::palette;
+        let tempo_height = self.height;
+        let mut bars = area;
+        bars.size.height -= tempo_height;
+        let (start, end) = self.visible;
+        let x_at = |tick: Ticks| {
+            area.origin.x
+                + area.size.width * ((tick - start).raw() as f32 / (end - start).raw() as f32)
+        };
+        if !self.labels.is_empty() {
+            use super::canvas_text::{LINE_HEIGHT, label, measure_label};
+            let top = area.origin.y + bars.size.height;
+            let font = (tempo_height - px(2.)) * (1. / LINE_HEIGHT);
+            let color = rgb(palette().accent_text);
+            let right = area.origin.x + area.size.width;
+            for (index, (tick, text)) in self.labels.iter().enumerate() {
+                let x = x_at(*tick);
+                let edge = self
+                    .labels
+                    .get(index + 1)
+                    .map_or(right, |(next, _)| x_at(*next));
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(x, top),
+                        size: size(px(2.).min(right - x), tempo_height),
+                    },
+                    color,
+                ));
+                // Keep the tick even if its BPM cannot fit before the next change.
+                let mut text: gpui::SharedString = text.clone().into();
+                let available = edge - x - px(6.);
+                if available <= px(0.) {
+                    continue;
+                }
+                let mut width = measure_label(window, text.clone(), font);
+                if width > available && text.contains(' ') {
+                    text = text.replace(' ', "").into();
+                    width = measure_label(window, text.clone(), font);
+                }
+                // Leave at least ten scaled pixels for legibility.
+                let small = (window.rem_size() * 0.625).min(font);
+                let font = if width <= available {
+                    font
+                } else if measure_label(window, text.clone(), small) <= available {
+                    small
+                } else {
+                    continue;
+                };
+                let y = top + (tempo_height - font * LINE_HEIGHT) * 0.5;
+                label(window, cx, point(x + px(4.), y), text, font, color.into());
+            }
+        }
+        bars
+    }
+}
+
+#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
 pub(super) fn paint_bars(
     window: &mut crate::gpui::Window,
     cx: &mut crate::gpui::App,

@@ -116,6 +116,7 @@ impl PianoRoll {
             &beats,
             None,
             None,
+            TempoRow::default(),
         );
         let ruler = reference_pan(ruler, false, cx);
         let surface = div()

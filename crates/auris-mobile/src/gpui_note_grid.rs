@@ -1,5 +1,5 @@
 use super::SelectionAction;
-use super::ruler_labels::{DrumZoom, PitchPage, RowWindow};
+use super::ruler_labels::{DrumZoom, PitchPage, RowWindow, TempoRow};
 use crate::gpui_roll::palette;
 #[cfg(target_os = "android")]
 #[path = "gpui_reference_grid.rs"]
@@ -2039,7 +2039,7 @@ impl PianoRoll {
                 beats,
                 signatures,
                 key_width,
-                editor.loop_region().filter(|_| editor.cycle_enabled()),
+                TempoRow::new(editor.tempo_map().points(), (start, end), rem),
                 cx,
             ))
             .child(if drum && row_count == 0 {
@@ -3265,20 +3265,21 @@ impl PianoRoll {
         beats: Rc<[Beat]>,
         signatures: Rc<SignatureMap>,
         key_width: Pixels,
-        region: Option<(Ticks, Ticks)>,
+        tempo: TempoRow,
         cx: &Context<Self>,
     ) -> Div {
-        let end_of_song = self
-            .editor
-            .as_ref()
-            .map_or(Ticks::ZERO, |editor| editor.timeline_end());
+        let Ok(editor) = &self.editor else {
+            return div();
+        };
+        let end_of_song = editor.timeline_end();
+        let region = editor.loop_region().filter(|_| editor.cycle_enabled());
         let length = (visible.1 - visible.0).max(Ticks(1));
         let shown = self
             .grid
             .ruler_gesture
             .preview(end_of_song, &signatures)
             .or(region);
-        let ruler = beat_ruler("loop-ruler", visible, &beats, shown, self.playhead);
+        let ruler = beat_ruler("loop-ruler", visible, &beats, shown, self.playhead, tempo);
         let ruler = pointer_input(ruler, cx, move |view, area, phase, position, cx| {
             let tick =
                 (visible.0 + tick_in_bar(area, position.x, length)).min(visible.1 - Ticks(1));
@@ -3321,6 +3322,7 @@ fn beat_ruler(
     beats: &[Beat],
     shown: Option<(Ticks, Ticks)>,
     playhead: Option<Ticks>,
+    tempo: TempoRow,
 ) -> crate::gpui::Stateful<Div> {
     let length = (visible.1 - visible.0).max(Ticks(1));
     let fraction =
@@ -3333,7 +3335,7 @@ fn beat_ruler(
         .id(id)
         .relative()
         .flex_1()
-        .h(px(30.))
+        .h(px(30.) + tempo.height())
         .overflow_hidden()
         .bg(rgb(palette().surface))
         .children(beats.iter().map(|beat| {
@@ -3359,7 +3361,8 @@ fn beat_ruler(
             canvas(
                 |_, _, _| {},
                 move |area, (), window, cx| {
-                    super::ruler_labels::paint(window, cx, area, labels.into_iter());
+                    let beats = tempo.paint(window, cx, area);
+                    super::ruler_labels::paint(window, cx, beats, labels.into_iter());
                 },
             )
             .absolute()
