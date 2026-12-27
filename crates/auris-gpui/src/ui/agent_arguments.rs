@@ -206,6 +206,29 @@ mod tests {
     }
 
     #[test]
+    fn one_bar_harmony_card_follows_the_live_command_schema() {
+        use auris_session::live_agent::Command;
+        let command: Command = serde_json::from_value(serde_json::json!({
+            "action": "suggest_harmony",
+            "request": {"start_bar": 8, "bars": 1, "melody_clips": [42]}
+        }))
+        .unwrap();
+        assert!(!command.is_mutating());
+        let args = serde_json::to_value(command).unwrap();
+        for (lang, range, count) in [
+            (Language::Japanese, "8小節", "1件"),
+            (Language::English, "bar 8", "read: 1"),
+        ] {
+            let text = details(&args, lang).unwrap();
+            assert!(
+                text.contains(range) && text.contains(count) && text.contains("#42"),
+                "{text}"
+            );
+            assert!(!text.contains('{'), "{text}");
+        }
+    }
+
+    #[test]
     fn backing_approval_includes_each_target_and_harmony_change() {
         let parts: Vec<_> = (1..=5)
             .map(|track| {
