@@ -489,13 +489,81 @@ pub(super) fn effect_editor(
     };
     match editor.insert_parameters(track, slot, super::ui_language()) {
         Ok((name, parameters)) => {
-            let panel = panel.child(name).children(super::envelope::graph(
-                &parameters,
-                |param| ParamTarget::Effect { track, slot, param },
-                editor.session().revision(),
-                envelope_drag,
-                cx,
-            ));
+            let graph = editor.insert(track, slot).ok().and_then(|effect| {
+                let id = effect.effect_id.as_str();
+                let target = |param| ParamTarget::Effect { track, slot, param };
+                let live = editor.effect_monitor.frame.as_ref();
+                if id == "auris.fx.filter" {
+                    super::filter_ui::graph(
+                        &parameters,
+                        editor.session().sample_rate(),
+                        live,
+                        target,
+                        preview,
+                    )
+                } else if id == "auris.fx.granular" {
+                    let bpm = editor
+                        .project()
+                        .tempo_map
+                        .bpm_at(editor.session().playhead());
+                    Some(super::grains_ui::graph(
+                        &parameters,
+                        bpm,
+                        live,
+                        target,
+                        preview,
+                    ))
+                } else if matches!(id, "auris.fx.chorus" | "auris.fx.pitch_shift") {
+                    Some(super::motion_ui::graph(
+                        id,
+                        &parameters,
+                        live,
+                        target,
+                        preview,
+                    ))
+                } else if matches!(id, "auris.fx.delay" | "auris.fx.reverb") {
+                    Some(super::echo_ui::graph(
+                        id,
+                        &parameters,
+                        editor.session(),
+                        live,
+                        target,
+                        preview,
+                    ))
+                } else if id == "auris.fx.gain" {
+                    Some(super::stereo_ui::graph(&parameters, live, target, preview))
+                } else if id == "auris.fx.ring_mod" {
+                    Some(super::ring_ui::graph(&parameters, live, target, preview))
+                } else if let Some(kind) = crate::editor::shaper_kind(id) {
+                    Some(super::shaper_ui::graph(
+                        kind,
+                        &parameters,
+                        editor.session().sample_rate(),
+                        live,
+                        target,
+                        preview,
+                    ))
+                } else {
+                    let kind = crate::editor::dynamics_kind(id)?;
+                    Some(super::transfer_ui::graph(
+                        kind,
+                        &parameters,
+                        live,
+                        target,
+                        preview,
+                    ))
+                }
+            });
+            let panel = panel
+                .child(name)
+                .children(graph)
+                .children(super::envelope::graph(
+                    &parameters,
+                    |param| ParamTarget::Effect { track, slot, param },
+                    editor.session().revision(),
+                    envelope_drag,
+                    cx,
+                ));
             #[cfg(target_os = "android")]
             let panel = panel.children(super::routing::sidechain_button(editor, track, slot, cx));
             panel

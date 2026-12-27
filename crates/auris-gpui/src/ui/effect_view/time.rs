@@ -1,10 +1,14 @@
 //! The effects that play back what they have heard: delay, reverb, chorus, granular and pitch
 //! shifter.
 
+use super::motion::{self, detune};
 use atelier::{Label, TextColor, TextSize};
 use auris_i18n::Key;
+#[cfg(test)]
+use auris_session::RESONANCE_RESPONSE;
+use auris_session::ResonanceFrame;
+#[cfg(test)]
 use auris_session::prelude::*;
-use auris_session::{RESONANCE_CURVE, RESONANCE_RESPONSE, ResonanceFrame};
 use gpui::{AnyElement, div, prelude::*, px, relative, rems};
 
 use super::plot::{Axis, Graph, Place};
@@ -12,167 +16,24 @@ use super::{
     Knobs, SILENT_DB, Scene, change, height, history, number, places, round_up, up_to, used,
 };
 
-/// The faintest echo that is drawn, against the sound it is an echo of.
-const FAINTEST_ECHO: f32 = 0.004;
-/// How many echoes a graph has room for, and how few it is not worth drawing for.
-const ECHOES: (f32, f32) = (12.5, 2.5);
-/// The longest comb of the reverb, rounded up, in milliseconds.
-const LONGEST_COMB_MS: f32 = 40.0;
-/// How far a grain is moved in pitch at most, in semitones.
-const GRAIN_PITCHES: (f32, f32) = (-12.0, 36.0);
-/// How much of the sound a cloud of grains keeps to play from, in seconds.
-const RECORDING: f32 = 2.5;
-
+use super::echo::{self, LONGEST_COMB_MS, height_at, still_to_come};
+use super::grains::{self, GRAIN_PITCHES, cloud_pitches};
 pub(super) fn delay_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let ms = delay_time_ms(knobs.get("time_ms"), knobs.get("sync"), knobs.bpm);
-    let [feedback, damping, mix, ping_pong] =
-        ["feedback", "damping_hz", "mix", "ping_pong"].map(|key| knobs.get(key));
-    let seconds = ms / 1_000.0;
-    [
-        (frame.curve, frame.curve_len),
-        (frame.trace, frame.trace_len),
-    ] = echo_taps(seconds, feedback, ping_pong >= 0.5);
-    frame.values[..5].copy_from_slice(&[seconds, feedback, damping, mix, ping_pong]);
+    echo::delay(frame, knobs.bpm, |key| knobs.get(key));
 }
-
 pub(super) fn reverb_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [room, damping, width, mix, pre_delay] =
-        ["room_size", "damping", "width", "mix", "pre_delay_ms"].map(|key| knobs.get(key));
-    let combs = reverb_combs_ms(knobs.sample_rate);
-    frame.string_count = combs.len();
-    for (string, ms) in frame.strings.iter_mut().zip(combs) {
-        string.pitch = ms;
-    }
-    frame.curve = reverb_decay(room, damping, knobs.sample_rate);
-    frame.curve_len = RESONANCE_CURVE;
-    frame.values[..5].copy_from_slice(&[room, damping, width, mix, pre_delay]);
+    echo::reverb(frame, knobs.sample_rate, |key| knobs.get(key));
 }
 
 pub(super) fn chorus_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [rate, depth, mix] = ["rate_hz", "depth_ms", "mix"].map(|key| knobs.get(key));
-    [frame.curve, frame.trace] = chorus_cycle(depth);
-    (frame.curve_len, frame.trace_len) = (RESONANCE_CURVE, RESONANCE_CURVE);
-    let detune = chorus_detune_cents(rate, depth);
-    frame.values[..7].copy_from_slice(&[
-        0.0,
-        frame.curve[0][1],
-        frame.trace[0][1],
-        rate,
-        depth,
-        mix,
-        detune,
-    ]);
+    motion::chorus(frame, |key| knobs.get(key));
 }
 
 pub(super) fn granular_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [mode, grain, density, sync, spray, pitch, shimmer] = [
-        "mode", "grain_ms", "density", "sync", "spray", "pitch", "shimmer",
-    ]
-    .map(|key| knobs.get(key));
-    frame.values = [
-        grain / 1_000.0,
-        grain_rate(mode, grain, density, sync, knobs.bpm),
-        RECORDING,
-        mode,
-        0.0,
-        spray / 1_000.0,
-        pitch,
-        shimmer,
-    ];
+    grains::preview(frame, knobs.bpm, |key| knobs.get(key));
 }
-
 pub(super) fn pitch_shift_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let semitones = knobs.get("semitones") + knobs.get("cents") / 100.0;
-    let window = knobs.get("window_ms");
-    frame.curve = pitch_shift_fade();
-    frame.curve_len = RESONANCE_CURVE;
-    // Two heads at a standstill, half a window apart as they always are, and as loud as each
-    // other.
-    let heads = [0.25, 0.75];
-    for (point, place) in frame.trace.iter_mut().zip(heads) {
-        *point = [place, 0.5];
-    }
-    frame.trace_len = heads.len();
-    let [first, second] = heads.map(|place| place * window);
-    frame.values[..6].copy_from_slice(&[
-        semitones,
-        (semitones / 12.0).exp2(),
-        window,
-        knobs.get("mix"),
-        first,
-        second,
-    ]);
-}
-
-/// How loud one side of a delay will be from now on with nothing more going into it, as
-/// `[seconds from now, level]`, as far as `end`.
-///
-/// `line` is a frame's response: what is on the left side's line and then on the right's, each
-/// from the newest to the one about to be heard. Once heard, a sound goes round again as the
-/// feedback has it, and with `ping_pong` it does so on the other side.
-fn still_to_come(
-    line: &[f32; RESONANCE_RESPONSE],
-    [seconds, feedback]: [f32; 2],
-    ping_pong: bool,
-    side: usize,
-    end: f32,
-) -> Vec<Place> {
-    let half = line.len() / 2;
-    let mut points = Vec::new();
-    let mut share = 1.0;
-    for trip in 0..ECHOES.0 as usize {
-        if !(trip as f32 * seconds < end && share > FAINTEST_ECHO) {
-            break;
-        }
-        let from = if ping_pong { (side + trip) % 2 } else { side };
-        let heard_first = line[from * half..][..half].iter().rev();
-        points.extend(heard_first.enumerate().map(|(index, level)| {
-            let along = (index as f32 + 0.5) / half as f32;
-            ((trip as f32 + along) * seconds, share * level)
-        }));
-        share *= feedback;
-    }
-    points
-}
-
-/// The pitches a grain of a cloud may be at, each once and with the part of all grains that are:
-/// the highest there is stands for everything that would be over it.
-fn cloud_pitches(mode: f32, pitch: f32, shimmer: f32) -> Vec<[f32; 2]> {
-    let mut found: Vec<[f32; 2]> = Vec::new();
-    for [semitones, share] in grain_pitches(mode, pitch, shimmer) {
-        match found.iter_mut().find(|[there, _]| *there == semitones) {
-            Some([_, all]) => *all += share,
-            None => found.push([semitones, share]),
-        }
-    }
-    found.retain(|[_, share]| *share > 0.005);
-    found
-}
-
-/// How high a curve is at `x`, straight between its points and level beyond the last of them.
-fn height_at(points: &[[f32; 2]], x: f32) -> Option<f32> {
-    let after = points.iter().position(|point| point[0] >= x)?;
-    let [right, high] = points[after];
-    let Some([left, low]) = after.checked_sub(1).map(|before| points[before]) else {
-        return Some(high);
-    };
-    Some(low + (high - low) * (x - left) / (right - left).max(f32::MIN_POSITIVE))
-}
-
-/// How far a copy swept by an oscillator is out of tune at every place in its turn, in cents.
-/// `most` is how far it gets, and `lead` how far ahead of the first copy it is, in turns.
-fn detune(most: f32, lead: f32) -> impl Iterator<Item = Place> {
-    // The delay grows by this part of a second every second where it grows fastest.
-    let slope = (most / 1_200.0).exp2() - 1.0;
-    (0..=96).map(move |step| {
-        let turns = step as f32 / 96.0;
-        let growing = slope * (std::f32::consts::TAU * (turns + lead)).cos();
-        // What grows is played slower, and so is flat.
-        (
-            turns,
-            1_200.0 * (1.0 - growing).max(f32::MIN_POSITIVE).log2(),
-        )
-    })
+    motion::pitch_shift(frame, |key| knobs.get(key));
 }
 
 impl Scene<'_> {
@@ -189,22 +50,12 @@ impl Scene<'_> {
         let frame = self.frame;
         let [seconds, feedback, _, _, ping_pong, ..] = frame.values;
         let ping_pong = ping_pong >= 0.5;
-        let taps = [
-            used(&frame.curve, frame.curve_len),
-            used(&frame.trace, frame.trace_len),
-        ];
-        let last = taps
-            .iter()
-            .filter_map(|side| side.last())
-            .map(|[when, _]| *when)
-            .fold(0.0, f32::max);
-        let echoes = if ping_pong {
-            taps[0].len() + taps[1].len()
-        } else {
-            taps[0].len()
-        };
-        let (most, fewest) = ECHOES;
-        let end = round_up(last.max(fewest * seconds).min(most * seconds));
+        let echo::Echoes {
+            taps,
+            last,
+            echoes,
+            end,
+        } = echo::echoes(frame);
         // One side up and the other down, each as loud as it is far from the middle.
         let up = Axis::named(
             -1.15,
@@ -361,19 +212,13 @@ impl Scene<'_> {
             .spot((turns, right_ms), right);
         let most = if most.is_finite() { most.max(0.0) } else { 0.0 };
         let end = round_up(most.max(5.0));
-        // The right side is a quarter of a turn ahead.
-        let now = |lead: f32| {
-            let place = turns.clamp(0.0, 1.0);
-            detune(most, lead)
-                .min_by(|one, other| (one.0 - place).abs().total_cmp(&(other.0 - place).abs()))
-                .unwrap_or_default()
-        };
+        let [now_left, now_right] = motion::markers(most, turns);
         let tuning = Graph::new(self.theme, turn(), Axis::even(-end, end, end / 2.0, "¢"))
             .rule_up(turns, "", colors.text_faint)
             .line(detune(most, 0.0), left)
             .line(detune(most, 0.25), right)
-            .spot(now(0.0), left)
-            .spot(now(0.25), right);
+            .spot(now_left, left)
+            .spot(now_right, right);
         let ms = |value: f32| value.is_finite().then(|| number(value, 1));
         vec![
             self.figures([
@@ -396,23 +241,12 @@ impl Scene<'_> {
         let frame = self.frame;
         let [grain, rate, recording, mode, sounding, _, pitch, shimmer] = frame.values;
         let colors = self.colors();
-        let long = if recording.is_finite() && recording > 0.0 {
-            recording
-        } else {
-            RECORDING
-        };
+        let long = grains::duration(recording);
         let margin = self.theme.atelier.typography.size_xs * 4.0;
         let ago = || Axis::even(-long, 0.0, 0.5, "s");
-        // A dot to a grain, as wide as it is loud, and a ring where it is played backwards.
-        let grains = places(&frame.curve, frame.curve_len)
-            .zip(places(&frame.trace, frame.trace_len))
-            .filter(|(_, (loudness, _))| loudness.is_finite())
-            .map(|((behind, pitch), (loudness, pan))| {
-                let radius = 2.0 + 6.0 * loudness.abs().min(1.0).sqrt();
-                (((-behind, pitch), radius), (pan, loudness))
-            });
-        let (forwards, backwards): (Vec<_>, Vec<_>) =
-            grains.partition(|(_, (_, loudness))| *loudness >= 0.0);
+        let (forwards, backwards): (Vec<_>, Vec<_>) = grains::points(frame)
+            .map(|g| (((g.time, g.pitch), g.radius), (g.pan, g.level)))
+            .partition(|(_, (_, level))| *level >= 0.);
         // The pitches a grain may be at, and how many of a hundred are.
         let cloud = cloud_pitches(mode, pitch, shimmer)
             .into_iter()
@@ -433,14 +267,7 @@ impl Scene<'_> {
                 colors.accent.opacity(0.75),
             )
             .sized_rings(backwards.iter().map(|(dot, _)| *dot), colors.series[1]);
-        let steps = frame.response.len() as f32;
-        let heard = || {
-            frame
-                .response
-                .iter()
-                .enumerate()
-                .map(move |(step, level)| (-(step as f32 + 0.5) / steps * long, height(*level)))
-        };
+        let heard = || grains::recorded(frame);
         let recorded = Graph::new(self.theme, ago(), Axis::named::<&str>(0.0, 1.05, []))
             .margin(margin)
             .area(heard(), 0.0, colors.text_muted.opacity(0.35))
@@ -510,8 +337,7 @@ impl Scene<'_> {
             let at = (place * window, *loud);
             graph = graph.line([(at.0, 0.0), at], color).spot(at, color);
         }
-        // Each head jumps back once in the time the reading gains or loses a whole window.
-        let jumps = 2.0 * (ratio - 1.0).abs() * 1_000.0 / window;
+        let jumps = motion::jumps(ratio, window);
         let share = heads.first().map_or(0.5, |(_, loud)| *loud);
         vec![
             self.figures([
@@ -547,12 +373,7 @@ impl Scene<'_> {
     /// How much of what is heard is each head's, as the two parts of one bar.
     fn crossfade(&self, share: f32) -> AnyElement {
         let tokens = &self.theme.atelier;
-        let share = if share.is_finite() {
-            share.clamp(0.0, 1.0)
-        } else {
-            0.5
-        };
-        let shares = [share, 1.0 - share];
+        let shares = motion::shares(share);
         let bar = shares.into_iter().zip(self.sides()).map(|(share, color)| {
             div()
                 .h_full()
@@ -667,24 +488,6 @@ mod tests {
         let [first, last] = coming(RIGHT);
         assert!((first - 0.65).abs() < 0.05, "from {first} s");
         assert!((last - 0.75).abs() < 0.05, "to {last} s");
-    }
-
-    #[test]
-    fn every_pitch_of_a_cloud_is_listed_once() {
-        for mode in [0.0, 1.0, 2.0, 3.0] {
-            for pitch in [-12.0, 0.0, 20.0, 24.0] {
-                let pitches = cloud_pitches(mode, pitch, 0.6);
-                let all: f32 = pitches.iter().map(|[_, share]| share).sum();
-                assert!((all - 1.0).abs() < 1.0e-5, "{all} of the grains are listed");
-                for (index, [semitones, _]) in pitches.iter().enumerate() {
-                    assert!(pitches[..index].iter().all(|[there, _]| there != semitones));
-                }
-            }
-        }
-        // Two octaves up, three of the four are as high as a grain can go.
-        assert_eq!(cloud_pitches(1.0, 24.0, 0.6).len(), 2);
-        // Without shimmer there is the one pitch.
-        assert_eq!(cloud_pitches(1.0, 7.0, 0.0), [[7.0, 1.0]]);
     }
 
     #[test]

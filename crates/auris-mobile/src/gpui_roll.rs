@@ -173,10 +173,24 @@ mod colour_swatch;
 #[cfg(target_os = "android")]
 #[path = "gpui_drum_analysis.rs"]
 mod drum_analysis;
+#[path = "../../auris-gpui/src/ui/effect_view/echo.rs"]
+mod echo;
+#[path = "gpui_echo.rs"]
+mod echo_ui;
 #[path = "gpui_envelope.rs"]
 mod envelope;
 #[path = "../../auris-gpui/src/ui/envelope_ui.rs"]
 mod envelope_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/filter_plot.rs"]
+mod filter_plot;
+#[path = "gpui_filter.rs"]
+mod filter_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/frequency.rs"]
+mod frequency;
+#[path = "../../auris-gpui/src/ui/effect_view/grains.rs"]
+mod grains;
+#[path = "gpui_grains.rs"]
+mod grains_ui;
 #[path = "../../auris-gpui/src/ui/graph_paint.rs"]
 mod graph_paint;
 #[path = "gpui_harmony.rs"]
@@ -185,6 +199,12 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 pub(crate) mod history_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
+mod motion;
+#[path = "gpui_motion.rs"]
+mod motion_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
+mod numbers;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_player.rs"]
 mod preview_player;
@@ -197,6 +217,18 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
+mod ring;
+#[path = "gpui_ring.rs"]
+mod ring_ui;
+#[path = "gpui_shaper.rs"]
+mod shaper_ui;
+#[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
+mod stereo_field;
+#[path = "gpui_stereo.rs"]
+mod stereo_ui;
+#[path = "gpui_transfer.rs"]
+mod transfer_ui;
 #[path = "gpui_tuning.rs"]
 mod tuning;
 #[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
@@ -1206,6 +1238,16 @@ impl Render for PianoRoll {
         window.set_rem_size(px(crate::gpui_android::body_size()));
         if let Ok(editor) = &mut self.editor {
             editor.cancel_stale_check();
+            let visible = self.panel == Panel::EffectParameters && self.audio.active();
+            #[cfg(target_os = "android")]
+            let visible = visible
+                && !self.startup_open
+                && !self.project_browser.open
+                && self.project_browser.about.is_none()
+                && !self.workshop.open
+                && self.settings_page.is_none()
+                && self.document_transfer.is_none();
+            editor.monitor_effect(self.effect_in_editor.filter(|_| visible));
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);

@@ -277,6 +277,8 @@ pub(super) struct Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) effect_monitor: effect_monitor::EffectMonitor,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
     selected: TrackId,
     selected_clip: Option<ClipId>,
@@ -405,6 +407,8 @@ impl Editor {
         Self {
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             problems: None,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            effect_monitor: Default::default(),
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
@@ -3434,7 +3438,29 @@ impl Editor {
         Ok(())
     }
 
-    fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn monitor_effect(&mut self, insert: Option<(Option<TrackId>, EffectSlotId)>) {
+        let effect = insert.and_then(|(owner, slot)| {
+            let effect = self.insert(owner, slot).ok()?;
+            let id = effect.effect_id.as_str();
+            (matches!(
+                id,
+                "auris.fx.filter"
+                    | "auris.fx.ring_mod"
+                    | "auris.fx.gain"
+                    | "auris.fx.delay"
+                    | "auris.fx.reverb"
+                    | "auris.fx.chorus"
+                    | "auris.fx.pitch_shift"
+                    | "auris.fx.granular"
+            ) || dynamics_kind(id).is_some()
+                || shaper_kind(id).is_some())
+            .then_some((slot, effect.enabled))
+        });
+        self.effect_monitor.poll(&mut self.session, effect, false);
+    }
+
+    pub(super) fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
         self.strip(owner)
             .and_then(|strip| strip.effects.iter().find(|effect| effect.id == slot))
             .ok_or_else(|| editor_text(EditorKey::MobileEditorEffectMissing).into())
@@ -8664,6 +8690,34 @@ mod tests {
     }
 
     #[test]
+    fn effect_monitor_follows_only_supported_inserts() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_insert(None, "auris.fx.filter").unwrap();
+        editor.add_insert(None, "auris.fx.gain").unwrap();
+        let filter = editor.strip(None).unwrap().effects[0].id;
+        let gain = editor.strip(None).unwrap().effects[1].id;
+        editor.monitor_effect(Some((None, filter)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(Some((None, gain)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(Some((Some(editor.track()), gain)));
+        assert!(!editor.effect_monitor.watching());
+        editor.add_insert(None, "auris.fx.compressor").unwrap();
+        let compressor = editor.strip(None).unwrap().effects[2].id;
+        let revision = editor.session().revision();
+        assert!(matches!(
+            dynamics_kind("auris.fx.compressor"),
+            Some(Dynamics::Level(transfer::Transfer::Compressor))
+        ));
+        editor.monitor_effect(Some((None, compressor)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(None);
+        assert!(!editor.effect_monitor.watching());
+        assert_eq!(editor.session().revision(), revision);
+    }
+
+    #[test]
     fn master_insert_parameters_keep_their_slot_when_reordered_and_saved() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -8837,5 +8891,46 @@ mod tests {
             editor.add_effect("auris.fx.gain").unwrap();
         }
         assert!(editor.add_effect("auris.fx.gain").is_err());
+    }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_monitor.rs"]
+mod effect_monitor;
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_view/transfer.rs"]
+pub(crate) mod transfer;
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
+pub(crate) enum Dynamics {
+    Level(transfer::Transfer),
+    Pattern,
+    Transient,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn dynamics_kind(id: &str) -> Option<Dynamics> {
+    use transfer::Transfer::*;
+    match id {
+        "auris.fx.compressor" => Some(Dynamics::Level(Compressor)),
+        "auris.fx.limiter" => Some(Dynamics::Level(Limiter)),
+        "auris.fx.gate" => Some(Dynamics::Level(Gate)),
+        "auris.fx.trance_gate" => Some(Dynamics::Pattern),
+        "auris.fx.transient" => Some(Dynamics::Transient),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_view/shaper.rs"]
+pub(crate) mod shaper;
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn shaper_kind(id: &str) -> Option<shaper::Shaper> {
+    match id {
+        "auris.fx.distortion" => Some(shaper::Shaper::Distortion),
+        "auris.fx.guitar_amp" => Some(shaper::Shaper::Amp),
+        _ => None,
     }
 }

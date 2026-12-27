@@ -576,6 +576,7 @@ impl PianoRoll {
         }
         // Input monitoring and live MIDI can change peaks with a stationary playhead.
         let mut repaint = self.panel == Panel::Mixer
+            || editor.effect_monitor.watching()
             || (self.panel == Panel::Tracks && !self.arrangement.track_list);
         #[cfg(target_os = "android")]
         {

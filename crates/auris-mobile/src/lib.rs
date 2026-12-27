@@ -99,8 +99,30 @@ mod gpui_microphone;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_project_picker;
 
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/echo.rs"]
+mod echo;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/filter_plot.rs"]
+mod filter_plot;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/grains.rs"]
+mod grains;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
+mod motion;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
+mod numbers;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
+mod ring;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
+mod stereo_field;
+
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
 #[path = "gpui_ruler_labels.rs"]
 mod ruler_labels;

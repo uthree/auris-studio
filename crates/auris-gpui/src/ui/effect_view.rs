@@ -18,9 +18,16 @@
 
 mod cabinet;
 mod dynamics;
+mod frequency;
+mod grains;
+mod motion;
+mod numbers;
 mod plot;
 mod shape;
+use numbers::{change, number};
+mod echo;
 mod stereo;
+mod stereo_field;
 mod time;
 
 use std::borrow::Cow;
@@ -35,10 +42,10 @@ use crate::theme::Theme;
 use plot::{Axis, Graph, Place, hertz_text};
 
 /// Level under which an effect counts as hearing nothing.
-const AUDIBLE: f32 = 1.0e-4;
+use stereo_field::AUDIBLE;
 
 /// What the effects publish for the level of silence, in dBFS.
-const SILENT_DB: f32 = -84.0;
+use dynamics::transfer::SILENT_DB;
 
 /// Which picture an effect's window draws.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,11 +275,21 @@ impl EffectPicture {
             Self::Springs => springs_at_rest(&mut frame, knobs),
             Self::Body | Self::Plate | Self::Tape | Self::Valve | Self::Rotary => {}
             Self::Cabinet => cabinet::at_rest(&mut frame, knobs),
-            Self::Compressor => dynamics::compressor_at_rest(&mut frame, knobs),
-            Self::Limiter => dynamics::limiter_at_rest(&mut frame, knobs),
-            Self::Gate => dynamics::gate_at_rest(&mut frame, knobs),
-            Self::TranceGate => dynamics::trance_gate_at_rest(&mut frame, knobs),
-            Self::Transient => dynamics::transient_at_rest(&mut frame, knobs),
+            Self::Compressor => {
+                dynamics::transfer::Transfer::Compressor.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Limiter => {
+                dynamics::transfer::Transfer::Limiter.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Gate => {
+                dynamics::transfer::Transfer::Gate.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::TranceGate => {
+                dynamics::transfer::trance_gate_at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Transient => {
+                dynamics::transfer::transient_at_rest(&mut frame, |key| knobs.get(key))
+            }
             Self::Delay => time::delay_at_rest(&mut frame, knobs),
             Self::Reverb => time::reverb_at_rest(&mut frame, knobs),
             Self::Chorus => time::chorus_at_rest(&mut frame, knobs),
@@ -549,29 +566,6 @@ fn history(points: &[[f32; 2]], len: usize, reading: usize) -> impl Iterator<Ite
         .map(move |(index, point)| (history_seconds(index, points.len()), point[reading]))
 }
 
-/// A number with a minus that is as wide as a plus, to so many decimal places.
-fn number(value: f32, places: usize) -> String {
-    let text = format!("{value:.places$}");
-    // Nought is not negative, however little was rounded off to reach it.
-    match text.strip_prefix('-') {
-        Some(rest) if rest.chars().any(|digit| ('1'..='9').contains(&digit)) => {
-            format!("−{rest}")
-        }
-        Some(rest) => rest.into(),
-        None => text,
-    }
-}
-
-/// A change: a number that says which way it goes.
-fn change(value: f32, places: usize) -> String {
-    let text = number(value, places);
-    if text.starts_with('−') || !text.chars().any(|digit| ('1'..='9').contains(&digit)) {
-        text
-    } else {
-        format!("+{text}")
-    }
-}
-
 /// A level in decibels as a figure, and nothing for silence.
 fn level(db: f32) -> Option<String> {
     (db.is_finite() && db > SILENT_DB).then(|| number(db, 1))
@@ -582,30 +576,7 @@ fn frequency(hz: f32) -> Option<String> {
     (hz.is_finite() && hz > 0.0).then(|| hertz_text(hz))
 }
 
-/// How tall a level is drawn where there is no axis to read it on: nought sixty decibels down,
-/// one at full scale.
-fn height(level: f32) -> f32 {
-    if level > 0.0 {
-        (1.0 + level.log10() / 3.0).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// The smallest of one, two and five times a power of ten that is no smaller than `wanted`: the
-/// end of an axis that has to move with a parameter, and does it in steps so that the parameter
-/// is seen to move.
-fn round_up(wanted: f32) -> f32 {
-    if !(wanted.is_finite() && wanted > 0.0) {
-        return 1.0;
-    }
-    let decade = 10f32.powf(wanted.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .map(|digit| digit * decade)
-        .into_iter()
-        .find(|round| *round >= wanted * 0.999)
-        .unwrap_or(10.0 * decade)
-}
+use echo::{height, round_up};
 
 /// An even axis from nought to at least `wanted`, with four or five lines across it.
 fn up_to(wanted: f32, unit: &str) -> Axis {
