@@ -84,7 +84,8 @@ pub use clip::{
     validated_loop_pass_count,
 };
 pub use curve::{
-    BEND_LIMIT, CONTROLLER_LIMIT, CURVE_STEP, ClipCurve, CurvePoint, curve_at, curve_events,
+    BEND_LIMIT, CONTROLLER_LIMIT, CURVE_STEP, ClipCurve, CurvePoint, TENSION_LIMIT, curve_at,
+    curve_events,
 };
 pub use drum::{DrumLane, DrumMap, DrumRole};
 pub use ornament::{Fall, Scoop, Vibrato};

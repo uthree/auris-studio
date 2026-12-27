@@ -95,6 +95,7 @@ fn phrase() -> SingerFrames {
         phonemes: vec![1, 1, 2, 2, 1, 1],
         f0_hz: vec![220.0; 6],
         energy: vec![1.0; 6],
+        tension: Vec::new(),
     }
 }
 

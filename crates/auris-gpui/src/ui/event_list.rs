@@ -113,7 +113,7 @@ impl EventTint {
     pub(crate) fn of(kind: ClipEventKind) -> Self {
         match kind {
             ClipEventKind::Note { .. } => EventTint::Note,
-            ClipEventKind::Bend { .. } => EventTint::Bend,
+            ClipEventKind::Bend { .. } | ClipEventKind::Tension { .. } => EventTint::Bend,
             ClipEventKind::Controller { number: 7 | 11, .. } => EventTint::Level,
             ClipEventKind::Controller {
                 number: 64..=69, ..

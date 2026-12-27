@@ -427,7 +427,7 @@ pub mod prelude {
     pub use auris_core::plugin::{CC_MODULATION, CONTROLLER_MAX};
     pub use auris_core::project::{
         BEND_LIMIT, CONTROLLER_LIMIT, CURVE_STEP, ClipCurve, CurvePoint, MixerGraphView,
-        MixerNodePosition, curve_at,
+        MixerNodePosition, TENSION_LIMIT, curve_at,
     };
 
     /// Every chord progression the composer knows by name.
