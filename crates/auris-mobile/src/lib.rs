@@ -108,6 +108,9 @@ mod filter_plot;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
 #[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/grains.rs"]
+mod grains;
+#[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
 mod motion;
 #[cfg(all(test, not(target_os = "android")))]

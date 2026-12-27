@@ -187,6 +187,10 @@ mod filter_plot;
 mod filter_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/frequency.rs"]
 mod frequency;
+#[path = "../../auris-gpui/src/ui/effect_view/grains.rs"]
+mod grains;
+#[path = "gpui_grains.rs"]
+mod grains_ui;
 #[path = "../../auris-gpui/src/ui/graph_paint.rs"]
 mod graph_paint;
 #[path = "gpui_harmony.rs"]

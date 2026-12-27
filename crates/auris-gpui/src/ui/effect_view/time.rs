@@ -7,6 +7,7 @@ use auris_i18n::Key;
 #[cfg(test)]
 use auris_session::RESONANCE_RESPONSE;
 use auris_session::ResonanceFrame;
+#[cfg(test)]
 use auris_session::prelude::*;
 use gpui::{AnyElement, div, prelude::*, px, relative, rems};
 
@@ -16,11 +17,7 @@ use super::{
 };
 
 use super::echo::{self, LONGEST_COMB_MS, height_at, still_to_come};
-/// How far a grain is moved in pitch at most, in semitones.
-const GRAIN_PITCHES: (f32, f32) = (-12.0, 36.0);
-/// How much of the sound a cloud of grains keeps to play from, in seconds.
-const RECORDING: f32 = 2.5;
-
+use super::grains::{self, GRAIN_PITCHES, cloud_pitches};
 pub(super) fn delay_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     echo::delay(frame, knobs.bpm, |key| knobs.get(key));
 }
@@ -33,38 +30,10 @@ pub(super) fn chorus_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
 }
 
 pub(super) fn granular_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [mode, grain, density, sync, spray, pitch, shimmer] = [
-        "mode", "grain_ms", "density", "sync", "spray", "pitch", "shimmer",
-    ]
-    .map(|key| knobs.get(key));
-    frame.values = [
-        grain / 1_000.0,
-        grain_rate(mode, grain, density, sync, knobs.bpm),
-        RECORDING,
-        mode,
-        0.0,
-        spray / 1_000.0,
-        pitch,
-        shimmer,
-    ];
+    grains::preview(frame, knobs.bpm, |key| knobs.get(key));
 }
-
 pub(super) fn pitch_shift_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
     motion::pitch_shift(frame, |key| knobs.get(key));
-}
-
-/// The pitches a grain of a cloud may be at, each once and with the part of all grains that are:
-/// the highest there is stands for everything that would be over it.
-fn cloud_pitches(mode: f32, pitch: f32, shimmer: f32) -> Vec<[f32; 2]> {
-    let mut found: Vec<[f32; 2]> = Vec::new();
-    for [semitones, share] in grain_pitches(mode, pitch, shimmer) {
-        match found.iter_mut().find(|[there, _]| *there == semitones) {
-            Some([_, all]) => *all += share,
-            None => found.push([semitones, share]),
-        }
-    }
-    found.retain(|[_, share]| *share > 0.005);
-    found
 }
 
 impl Scene<'_> {
@@ -272,23 +241,12 @@ impl Scene<'_> {
         let frame = self.frame;
         let [grain, rate, recording, mode, sounding, _, pitch, shimmer] = frame.values;
         let colors = self.colors();
-        let long = if recording.is_finite() && recording > 0.0 {
-            recording
-        } else {
-            RECORDING
-        };
+        let long = grains::duration(recording);
         let margin = self.theme.atelier.typography.size_xs * 4.0;
         let ago = || Axis::even(-long, 0.0, 0.5, "s");
-        // A dot to a grain, as wide as it is loud, and a ring where it is played backwards.
-        let grains = places(&frame.curve, frame.curve_len)
-            .zip(places(&frame.trace, frame.trace_len))
-            .filter(|(_, (loudness, _))| loudness.is_finite())
-            .map(|((behind, pitch), (loudness, pan))| {
-                let radius = 2.0 + 6.0 * loudness.abs().min(1.0).sqrt();
-                (((-behind, pitch), radius), (pan, loudness))
-            });
-        let (forwards, backwards): (Vec<_>, Vec<_>) =
-            grains.partition(|(_, (_, loudness))| *loudness >= 0.0);
+        let (forwards, backwards): (Vec<_>, Vec<_>) = grains::points(frame)
+            .map(|g| (((g.time, g.pitch), g.radius), (g.pan, g.level)))
+            .partition(|(_, (_, level))| *level >= 0.);
         // The pitches a grain may be at, and how many of a hundred are.
         let cloud = cloud_pitches(mode, pitch, shimmer)
             .into_iter()
@@ -309,14 +267,7 @@ impl Scene<'_> {
                 colors.accent.opacity(0.75),
             )
             .sized_rings(backwards.iter().map(|(dot, _)| *dot), colors.series[1]);
-        let steps = frame.response.len() as f32;
-        let heard = || {
-            frame
-                .response
-                .iter()
-                .enumerate()
-                .map(move |(step, level)| (-(step as f32 + 0.5) / steps * long, height(*level)))
-        };
+        let heard = || grains::recorded(frame);
         let recorded = Graph::new(self.theme, ago(), Axis::named::<&str>(0.0, 1.05, []))
             .margin(margin)
             .area(heard(), 0.0, colors.text_muted.opacity(0.35))
@@ -537,24 +488,6 @@ mod tests {
         let [first, last] = coming(RIGHT);
         assert!((first - 0.65).abs() < 0.05, "from {first} s");
         assert!((last - 0.75).abs() < 0.05, "to {last} s");
-    }
-
-    #[test]
-    fn every_pitch_of_a_cloud_is_listed_once() {
-        for mode in [0.0, 1.0, 2.0, 3.0] {
-            for pitch in [-12.0, 0.0, 20.0, 24.0] {
-                let pitches = cloud_pitches(mode, pitch, 0.6);
-                let all: f32 = pitches.iter().map(|[_, share]| share).sum();
-                assert!((all - 1.0).abs() < 1.0e-5, "{all} of the grains are listed");
-                for (index, [semitones, _]) in pitches.iter().enumerate() {
-                    assert!(pitches[..index].iter().all(|[there, _]| there != semitones));
-                }
-            }
-        }
-        // Two octaves up, three of the four are as high as a grain can go.
-        assert_eq!(cloud_pitches(1.0, 24.0, 0.6).len(), 2);
-        // Without shimmer there is the one pitch.
-        assert_eq!(cloud_pitches(1.0, 7.0, 0.0), [[7.0, 1.0]]);
     }
 
     #[test]

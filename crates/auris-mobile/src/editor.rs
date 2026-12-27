@@ -3392,6 +3392,7 @@ impl Editor {
                     | "auris.fx.reverb"
                     | "auris.fx.chorus"
                     | "auris.fx.pitch_shift"
+                    | "auris.fx.granular"
             ) || dynamics_kind(id).is_some()
                 || shaper_kind(id).is_some())
             .then_some((slot, effect.enabled))

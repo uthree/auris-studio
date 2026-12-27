@@ -501,6 +501,18 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if id == "auris.fx.granular" {
+                    let bpm = editor
+                        .project()
+                        .tempo_map
+                        .bpm_at(editor.session().playhead());
+                    Some(super::grains_ui::graph(
+                        &parameters,
+                        bpm,
+                        live,
+                        target,
+                        preview,
+                    ))
                 } else if matches!(id, "auris.fx.chorus" | "auris.fx.pitch_shift") {
                     Some(super::motion_ui::graph(
                         id,
