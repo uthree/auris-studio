@@ -71,6 +71,9 @@ public final class SketchActivity extends NativeActivity {
     private static final int GENERATION_PERMISSION = 6174;
     private boolean requestingMicrophone;
     private boolean microphoneGrantedOnFocus;
+    private AlertDialog planDialog;
+    private Runnable refreshPlanLanguage;
+    private static native String planLabels(String tag);
     private AlertDialog textDialog;
     private AlertDialog actionDialog;
     private Runnable refreshActionLanguage;
@@ -213,6 +216,7 @@ public final class SketchActivity extends NativeActivity {
         android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
         boolean dark = isDarkMode(this);
         refreshComposerColors(dark);
+        if (refreshPlanLanguage != null) refreshPlanLanguage.run();
         if (refreshComposerLanguage != null) refreshComposerLanguage.run();
         if (refreshDialogLanguage != null) refreshDialogLanguage.run();
         if (refreshActionLanguage != null) refreshActionLanguage.run();
@@ -1018,6 +1022,77 @@ public final class SketchActivity extends NativeActivity {
     }
 
     /** Starts ChatGPT account operations and returns the current nonblocking session snapshot. */
+    // The same notice is available after first sign-in from the account settings.
+    public void showChatGptPlan(boolean automatic) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed() || planDialog != null) return;
+            android.content.SharedPreferences preferences = getSharedPreferences("chatgpt-ui", MODE_PRIVATE);
+            if (automatic && preferences.getBoolean("welcome_shown", false)) return;
+
+            AlertDialog.Builder builder = systemDialog(this);
+            Context context = builder.getContext();
+            ScrollView scroll = new ScrollView(context);
+            LinearLayout content = new LinearLayout(context);
+            content.setOrientation(LinearLayout.VERTICAL);
+            int gap = Math.round(16 * getResources().getDisplayMetrics().density);
+            content.setPadding(gap, gap, gap, gap);
+            TextView title = new TextView(context);
+            title.setAccessibilityHeading(true);
+            title.setTextSize(20);
+            TextView message = new TextView(context);
+            message.setTextSize(16);
+            message.setPadding(0, gap, 0, gap);
+            Button manage = new Button(context);
+            Button dismiss = new Button(context, null, android.R.attr.borderlessButtonStyle);
+            content.addView(title);
+            content.addView(message);
+            for (Button button : new Button[]{manage, dismiss}) {
+                button.setSingleLine(false);
+                button.setAllCaps(false);
+                button.setMinHeight(3 * gap);
+                content.addView(button);
+            }
+            scroll.addView(content);
+            AlertDialog target = builder.setView(scroll).create();
+            planDialog = target;
+            refreshPlanLanguage = () -> {
+                try {
+                    String tag = getResources().getConfiguration().getLocales().get(0).toLanguageTag();
+                    org.json.JSONObject labels = new org.json.JSONObject(planLabels(tag));
+                    title.setText(labels.getString("title"));
+                    message.setText(labels.getString("message"));
+                    manage.setText(labels.getString("manage"));
+                    dismiss.setText(labels.getString("dismiss"));
+                    String failure = labels.getString("failure");
+                    manage.setOnClickListener(v -> {
+                        if (openWebPage(ChatGptAuth.USAGE)) {
+                            target.dismiss();
+                        } else {
+                            android.widget.Toast.makeText(this, failure, android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (org.json.JSONException invalid) {
+                    Log.w("Auris", "Invalid plan dialog labels");
+                    if (target.isShowing()) target.dismiss();
+                    planDialog = null;
+                    refreshPlanLanguage = null;
+                }
+            };
+            dismiss.setOnClickListener(v -> target.dismiss());
+            target.setOnDismissListener(dialog -> {
+                if (planDialog == dialog) {
+                    planDialog = null;
+                    refreshPlanLanguage = null;
+                }
+            });
+            if (automatic) {
+                target.setOnShowListener(dialog -> preferences.edit().putBoolean("welcome_shown", true).apply());
+            }
+            refreshPlanLanguage.run();
+            if (planDialog == target) target.show();
+        });
+    }
+
     public String chatGpt(String action) {
         return ChatGptAuth.run(this, action);
     }
@@ -1867,6 +1942,7 @@ public final class SketchActivity extends NativeActivity {
         GenerationService.clearApproval(this);
         signInStatus = agentGeneration = workshopGeneration = null;
         refreshGeneration();
+        if (planDialog != null) planDialog.dismiss();
         if (composer != null) composer.dismiss();
         updateBackTarget(0);
         synchronized (this) {

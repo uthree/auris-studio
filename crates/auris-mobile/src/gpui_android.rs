@@ -533,3 +533,39 @@ pub(crate) fn body_size() -> f32 {
 pub(crate) fn text_changes() -> async_channel::Receiver<()> {
     TEXT_CHANGES.1.clone()
 }
+
+// Read the Activity locale directly, including changes received before GPUI redraws.
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_planLabels<'local>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    tag: JString<'local>,
+) -> ::jni::sys::jstring {
+    use auris_i18n::{Key, Language};
+    env.with_env(|env| -> ::jni::errors::Result<_> {
+        let lang = Language::from_locale(&tag.try_to_string(env)?).unwrap_or_default();
+        let labels = serde_json::json!({
+        "title": Key::ChatGptPlanTitle.get(lang),
+        "message":Key::ChatGptUsage.get(lang),
+        "manage": Key::ChatGptManageUsage.get(lang),
+        "dismiss":Key::ChatGptPlanDismiss.get(lang),
+        "failure":Key::ChatGptBrowserUnavailable.get(lang),
+        });
+        Ok(env.new_string(labels.to_string())?.into_raw())
+    })
+    .resolve::<::jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+pub(crate) fn show_chatgpt_plan() -> std::result::Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            jni_str!("showChatGptPlan"),
+            jni_sig!("(Z)V"),
+            &[::jni::objects::JValue::Bool(false.into())],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
