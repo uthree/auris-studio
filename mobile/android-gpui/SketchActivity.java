@@ -1403,14 +1403,13 @@ public final class SketchActivity extends NativeActivity {
                     return true;
                 });
             }
-            if (!search) {
-                panel.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
-                    if (composer == bar) {
-                        float scale = v.getResources().getDisplayMetrics().density;
-                        composerHeight((int)Math.ceil((b - t) / scale));
-                    }
-                });
-            }
+            // Search results also need to clear the native bar above the IME.
+            panel.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                if (composer == bar) {
+                    float scale = v.getResources().getDisplayMetrics().density;
+                    composerHeight((int)Math.ceil((b - t) / scale));
+                }
+            });
             composer = bar;
             // Keep the same EditText, selection and IME session across configuration changes.
             refreshComposerMetrics = () -> {
