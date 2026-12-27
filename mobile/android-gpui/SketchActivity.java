@@ -72,7 +72,8 @@ public final class SketchActivity extends NativeActivity {
     private boolean requestingMicrophone;
     private boolean microphoneGrantedOnFocus;
     private AlertDialog textDialog;
-    private AlertDialog transcriptDialog;
+    private AlertDialog actionDialog;
+    private Runnable refreshActionLanguage;
     private DocumentRequest documentRequest;
     private String projectDirectory;
     private static final int EXPORT_PROJECT = 1;
@@ -214,6 +215,7 @@ public final class SketchActivity extends NativeActivity {
         refreshComposerColors(dark);
         if (refreshComposerLanguage != null) refreshComposerLanguage.run();
         if (refreshDialogLanguage != null) refreshDialogLanguage.run();
+        if (refreshActionLanguage != null) refreshActionLanguage.run();
         updateTextConfiguration(android.util.TypedValue.applyDimension(
             android.util.TypedValue.COMPLEX_UNIT_SP, 16f, metrics) / metrics.density,
             getResources().getConfiguration().getLocales().get(0).toLanguageTag(), dark, themeChoice(this));
@@ -252,13 +254,40 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
-    public void markdownAction(String value, boolean open, String label, String failure) {
+    // Keep the URL, transcript, scroll position and selection intact during locale changes.
+    private void showActionDialog(AlertDialog target, java.util.function.Supplier<String> title,
+                                  java.util.function.Supplier<String> positive) {
+        actionDialog = target;
+        refreshActionLanguage = () -> {
+            if (!target.isShowing()) return;
+            target.setTitle(title.get());
+            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(positive.get());
+            Button cancel = target.getButton(AlertDialog.BUTTON_NEGATIVE);
+            if (cancel != null) cancel.setText(getString(android.R.string.cancel));
+        };
+        target.setOnDismissListener(dialog -> {
+            if (actionDialog == dialog) {
+                actionDialog = null;
+                refreshActionLanguage = null;
+            }
+        });
+        target.show();
+    }
+
+    public void markdownAction(String value, boolean open, String labelData, String failureData) {
+        final java.util.function.Supplier<String> label, failure;
+        try {
+            label = dialogLabel(labelData);
+            failure = dialogLabel(failureData);
+        } catch (org.json.JSONException invalid) {
+            return;
+        }
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (!open) {
                 boolean copied = copyPrivateText(value);
                 if (!copied || android.os.Build.VERSION.SDK_INT < 33) {
-                    android.widget.Toast.makeText(this, copied ? label : failure,
+                    android.widget.Toast.makeText(this, copied ? label.get() : failure.get(),
                             android.widget.Toast.LENGTH_SHORT).show();
                 }
                 return;
@@ -266,14 +295,16 @@ public final class SketchActivity extends NativeActivity {
             Uri uri = Uri.parse(value);
             if (!("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))
                     || uri.getHost() == null || uri.getUserInfo() != null) return;
-            systemDialog(this).setTitle(label).setMessage(value)
+            if (actionDialog != null) return;
+            AlertDialog confirm = systemDialog(this).setTitle(label.get()).setMessage(value)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(label, (dialog, which) -> {
+                    .setPositiveButton(label.get(), (dialog, which) -> {
                         if (!openWebPage(value)) {
-                            android.widget.Toast.makeText(this, failure,
+                            android.widget.Toast.makeText(this, failure.get(),
                                     android.widget.Toast.LENGTH_SHORT).show();
                         }
-                    }).show();
+                    }).create();
+            showActionDialog(confirm, label, label);
         });
     }
 
@@ -1029,9 +1060,17 @@ public final class SketchActivity extends NativeActivity {
         return new AlertDialog.Builder(context, theme);
     }
 
-    public void selectTranscript(String value, String title, String close, String failure) {
+    public void selectTranscript(String value, String titleData, String closeData, String failureData) {
+        final java.util.function.Supplier<String> title, close, failure;
+        try {
+            title = dialogLabel(titleData);
+            close = dialogLabel(closeData);
+            failure = dialogLabel(failureData);
+        } catch (org.json.JSONException invalid) {
+            return;
+        }
         runOnUiThread(() -> {
-            if (isFinishing() || isDestroyed() || transcriptDialog != null) return;
+            if (isFinishing() || isDestroyed() || actionDialog != null) return;
             AlertDialog.Builder builder = systemDialog(this);
             android.widget.TextView text = new android.widget.TextView(builder.getContext()) {
                 @Override
@@ -1042,7 +1081,7 @@ public final class SketchActivity extends NativeActivity {
                     if (a < 0 || b < 0 || a == b) return false;
                     String selected = getText().subSequence(Math.min(a, b), Math.max(a, b)).toString();
                     if (!copyPrivateText(selected)) {
-                        android.widget.Toast.makeText(SketchActivity.this, failure,
+                        android.widget.Toast.makeText(SketchActivity.this, failure.get(),
                                 android.widget.Toast.LENGTH_SHORT).show();
                     } else {
                         clearFocus();
@@ -1057,15 +1096,12 @@ public final class SketchActivity extends NativeActivity {
             text.setText(value);
             android.widget.ScrollView scroll = new android.widget.ScrollView(builder.getContext());
             scroll.addView(text);
-            transcriptDialog = builder
-                    .setTitle(title)
+            AlertDialog transcript = builder
+                    .setTitle(title.get())
                     .setView(scroll)
-                    .setPositiveButton(close, null)
+                    .setPositiveButton(close.get(), null)
                     .create();
-            transcriptDialog.setOnDismissListener(dialog -> {
-                if (transcriptDialog == dialog) transcriptDialog = null;
-            });
-            transcriptDialog.show();
+            showActionDialog(transcript, title, close);
         });
     }
 
@@ -1847,8 +1883,8 @@ public final class SketchActivity extends NativeActivity {
             finishDocumentPick(documentRequest.location, "", "");
             documentRequest = null;
         }
-        if (transcriptDialog != null) {
-            transcriptDialog.dismiss();
+        if (actionDialog != null) {
+            actionDialog.dismiss();
         }
         if (textDialog != null) {
             textDialog.dismiss();

@@ -218,9 +218,9 @@ pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> 
 
 /// Dispatch only a tapped Markdown action. Android owns URL confirmation and clipboard feedback.
 pub(crate) fn markdown_action(value: &str, open: bool) {
+    use crate::dialog_title::DialogTitle;
     use ::jni::objects::JValue;
     use auris_i18n::Key;
-    let language = crate::gpui_roll::ui_language();
     let label = if open {
         Key::AgentOpenLink
     } else {
@@ -230,10 +230,10 @@ pub(crate) fn markdown_action(value: &str, open: bool) {
         let activity = jni::activity(env)?;
         let text = env.new_string(value).map_err(|e| e.to_string())?;
         let title = env
-            .new_string(label.get(language))
+            .new_string(&DialogTitle::from(label).0)
             .map_err(|e| e.to_string())?;
         let failure = env
-            .new_string(Key::AgentActionFailed.get(language))
+            .new_string(&DialogTitle::from(Key::AgentActionFailed).0)
             .map_err(|e| e.to_string())?;
         env.call_method(
             &activity,
@@ -256,16 +256,16 @@ pub(crate) fn markdown_action(value: &str, open: bool) {
 
 /// Present one read-only snapshot so selection handles can span multiple messages.
 pub(crate) fn select_text(value: &str) -> std::result::Result<(), String> {
+    use crate::dialog_title::DialogTitle;
     use ::jni::objects::JValue;
     use auris_i18n::Key;
-    let language = crate::gpui_roll::ui_language();
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
         let mut string = |value: &str| env.new_string(value).map_err(|e| e.to_string());
         let text = string(value)?;
-        let title = string(Key::AgentSelectText.get(language))?;
-        let close = string(Key::Close.get(language))?;
-        let failure = string(Key::AgentActionFailed.get(language))?;
+        let title = string(&DialogTitle::from(Key::AgentSelectText).0)?;
+        let close = string(&DialogTitle::from(Key::Close).0)?;
+        let failure = string(&DialogTitle::from(Key::AgentActionFailed).0)?;
         env.call_method(
             &activity,
             jni_str!("selectTranscript"),
