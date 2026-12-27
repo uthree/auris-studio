@@ -3395,6 +3395,8 @@ impl Editor {
                     | "auris.fx.granular"
                     | "auris.fx.tape"
                     | "auris.fx.tube"
+                    | "auris.fx.rotary"
+                    | "auris.fx.cabinet"
             ) || dynamics_kind(id).is_some()
                 || shaper_kind(id).is_some())
             .then_some((slot, effect.enabled))

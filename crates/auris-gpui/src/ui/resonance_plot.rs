@@ -92,8 +92,83 @@ pub(super) fn tube(frame: &ResonanceFrame, template: &str) -> Tube {
     }
 }
 
+/// The rotary cabinet from above, listener at the bottom: the horn as a line through the
+/// centre, the drum as a shorter one with its opening at one end, and the two microphones.
+/// An angle of zero faces the listener.
+pub(crate) fn rotary_top(values: &[f32]) -> [Vec<(f32, f32)>; 3] {
+    let at = |angle: f32, radius: f32| (radius * angle.sin(), -radius * angle.cos());
+    let (horn, drum) = (values[0], values[1]);
+    let spread = values[6].to_radians();
+    let horn_line = vec![
+        at(horn + std::f32::consts::PI, 0.75),
+        (0., 0.),
+        at(horn, 1.),
+    ];
+    let drum_line = vec![(0., 0.), at(drum, 0.6)];
+    let mics = vec![at(-0.5 * spread, 1.45), at(0.5 * spread, 1.45)];
+    [horn_line, drum_line, mics]
+}
+
+/// The outline of a circle of `radius` about the centre, as a closed line.
+pub(super) fn circle(radius: f32) -> Vec<(f32, f32)> {
+    (0..=48)
+        .map(|step| {
+            let angle = std::f32::consts::TAU * step as f32 / 48.;
+            (radius * angle.cos(), radius * angle.sin())
+        })
+        .collect()
+}
+
+pub(super) struct Rotary {
+    pub(super) horn: Vec<(f32, f32)>,
+    pub(super) drum: Vec<(f32, f32)>,
+    pub(super) mics: Vec<(f32, f32)>,
+    pub(super) horn_speeds: Vec<(f32, f32)>,
+    pub(super) drum_speeds: Vec<(f32, f32)>,
+    pub(super) start: f32,
+    pub(super) status: String,
+}
+pub(super) fn rotary(frame: &ResonanceFrame, template: &str) -> Rotary {
+    let [horn, drum, mics] = rotary_top(&frame.values);
+    let horn_speeds = curve_points(&frame.curve, frame.curve_len);
+    let drum_speeds = curve_points(&frame.trace, frame.trace_len);
+    let start = horn_speeds.first().map_or(-6., |(time, _)| *time);
+    let status = template
+        .replace("{horn}", &number(frame.values[2], 2))
+        .replace("{horn_target}", &number(frame.values[4], 2))
+        .replace("{drum}", &number(frame.values[3], 2))
+        .replace("{drum_target}", &number(frame.values[5], 2));
+    Rotary {
+        horn,
+        drum,
+        mics,
+        horn_speeds,
+        drum_speeds,
+        start,
+        status,
+    }
+}
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rotary_keeps_two_histories_and_the_listener_orientation() {
+        let mut f = ResonanceFrame::default();
+        f.values[6] = 90.;
+        f.curve[0] = [-3., 4.];
+        f.curve_len = 1;
+        f.trace[0] = [-3., 2.];
+        f.trace_len = 1;
+        let r = rotary(&f, "{horn}");
+        assert_eq!(r.start, -3.);
+        assert_eq!(r.status, "0.00");
+        assert_eq!(r.horn[2], (0., -1.));
+        assert_eq!(r.drum[1], (0., -0.6));
+        assert!(r.mics[0].0 < 0. && r.mics[1].0 > 0.);
+        assert_eq!(r.horn_speeds[0].1, 4.);
+        assert_eq!(r.drum_speeds[0].1, 2.);
+        assert_eq!(circle(1.).len(), 49);
+    }
+
     use super::*;
     #[test]
     fn tape_tracks_both_extremes_and_skips_invalid_points() {

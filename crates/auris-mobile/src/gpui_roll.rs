@@ -167,6 +167,10 @@ mod audio;
 mod automation;
 #[path = "../../auris-gpui/src/ui/automation_geometry.rs"]
 mod automation_geometry;
+#[path = "../../auris-gpui/src/ui/effect_view/cabinet_shape.rs"]
+mod cabinet_shape;
+#[path = "gpui_cabinet.rs"]
+mod cabinet_ui;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/colour_swatch.rs"]
 mod colour_swatch;

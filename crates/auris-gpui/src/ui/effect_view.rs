@@ -17,6 +17,7 @@
 //! [`super::resonance_view`]; so is the card every picture sits in.
 
 mod cabinet;
+mod cabinet_shape;
 mod dynamics;
 mod frequency;
 mod grains;

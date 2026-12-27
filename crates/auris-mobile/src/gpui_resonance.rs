@@ -1,4 +1,4 @@
-//! Touch rendering of the shared tape and tube measurements.
+//! Touch rendering of the shared tape, tube and rotary measurements.
 use super::{graph_paint::polyline, palette, resonance_plot, ui_language};
 use crate::gpui::{Div, Hsla, canvas, div, point, prelude::*, px, rgb};
 use auris_i18n::Key;
@@ -86,7 +86,38 @@ pub(super) fn graph(id: &str, live: Option<&ResonanceFrame>) -> Div {
     let t = |key: Key| key.get(ui_language());
     let root = div().flex().flex_col().flex_none().gap(px(5.));
     let resting = ResonanceFrame::default();
-    if id == "auris.fx.tape" {
+    if id == "auris.fx.rotary" {
+        let f = live
+            .filter(|f| f.kind == ResonanceKind::Rotary)
+            .unwrap_or(&resting);
+        let r = resonance_plot::rotary(f, t(Key::ResonanceRotaryStatus));
+        let mut top = super::cabinet_ui::Drawing::square(-1.7, 1.7);
+        let accent: Hsla = rgb(palette().accent).into();
+        let muted: Hsla = rgb(palette().muted).into();
+
+        for radius in [1., 0.6] {
+            top = top.thin_line(resonance_plot::circle(radius), muted.opacity(0.4));
+        }
+        top = top.line(r.drum, muted).line(r.horn, accent);
+        for mic in r.mics {
+            top = top.spot(mic, muted);
+        }
+        let speeds = super::cabinet_ui::Drawing::new((r.start.min(-0.1), 0.), (0., 7.5))
+            .line(r.horn_speeds, accent)
+            .line(r.drum_speeds, muted);
+        root.child(r.status)
+            .child(top.draw(160.))
+            .child(t(Key::ResonanceRotarySpeeds))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(12.))
+                    .child(div().text_color(accent).child(t(Key::ResonanceHorn)))
+                    .child(div().text_color(muted).child(t(Key::ResonanceDrum))),
+            )
+            .child(speeds.draw(125.))
+    } else if id == "auris.fx.tape" {
         let f = live
             .filter(|f| f.kind == ResonanceKind::Tape)
             .unwrap_or(&resting);

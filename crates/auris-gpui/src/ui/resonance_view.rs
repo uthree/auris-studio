@@ -192,32 +192,9 @@ pub(crate) fn plate_surface(frame: &ResonanceFrame, gain: f32) -> Vec<f32> {
 /// How much wider than deep a plate reverb's sheet is: two metres by one.
 const PLATE_ASPECT: f32 = 2.0;
 
-/// The rotary cabinet from above, listener at the bottom: the horn as a line through the
-/// centre, the drum as a shorter one with its opening at one end, and the two microphones.
-/// An angle of zero faces the listener.
-pub(crate) fn rotary_top(values: &[f32]) -> [Vec<(f32, f32)>; 3] {
-    let at = |angle: f32, radius: f32| (radius * angle.sin(), -radius * angle.cos());
-    let (horn, drum) = (values[0], values[1]);
-    let spread = values[6].to_radians();
-    let horn_line = vec![
-        at(horn + std::f32::consts::PI, 0.75),
-        (0., 0.),
-        at(horn, 1.),
-    ];
-    let drum_line = vec![(0., 0.), at(drum, 0.6)];
-    let mics = vec![at(-0.5 * spread, 1.45), at(0.5 * spread, 1.45)];
-    [horn_line, drum_line, mics]
-}
-
-/// The outline of a circle of `radius` about the centre, as a closed line.
-fn circle(radius: f32) -> Vec<(f32, f32)> {
-    (0..=48)
-        .map(|step| {
-            let angle = std::f32::consts::TAU * step as f32 / 48.;
-            (radius * angle.cos(), radius * angle.sin())
-        })
-        .collect()
-}
+use resonance_plot::circle;
+#[cfg(test)]
+use resonance_plot::rotary_top;
 
 impl AurisApp {
     /// The effect `subject` names, its picture and whether it is switched on, or `None` when it
@@ -877,7 +854,15 @@ impl AurisApp {
     fn resonance_rotary(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let faint = tokens.colors.text_faint;
-        let [horn, drum, mics] = rotary_top(&frame.values);
+        let resonance_plot::Rotary {
+            horn,
+            drum,
+            mics,
+            horn_speeds,
+            drum_speeds,
+            start,
+            status,
+        } = resonance_plot::rotary(frame, self.t(Key::ResonanceRotaryStatus));
         let top = LinePlot::new()
             .x_range(-1.7, 1.7)
             .y_range(-1.7, 1.7)
@@ -887,9 +872,6 @@ impl AurisApp {
             .series(Series::line(drum).color(tokens.colors.text_muted))
             .series(Series::line(horn).color(tokens.colors.accent))
             .series(Series::markers(mics).color(tokens.colors.text_muted));
-        let horn_speeds = curve_points(&frame.curve, frame.curve_len);
-        let drum_speeds = curve_points(&frame.trace, frame.trace_len);
-        let start = horn_speeds.first().map_or(-6., |(time, _)| *time);
         let speeds = LinePlot::new()
             .x_range(start.min(-0.1), 0.)
             .y_range(0., 7.5)
@@ -904,12 +886,6 @@ impl AurisApp {
                     .color(tokens.colors.text_muted)
                     .name(self.t(Key::ResonanceDrum)),
             );
-        let status = self
-            .t(Key::ResonanceRotaryStatus)
-            .replace("{horn}", &number(frame.values[2], 2))
-            .replace("{horn_target}", &number(frame.values[4], 2))
-            .replace("{drum}", &number(frame.values[3], 2))
-            .replace("{drum_target}", &number(frame.values[5], 2));
         let spacing = tokens.spacing;
         vec![
             Label::new(status)
