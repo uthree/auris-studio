@@ -148,7 +148,7 @@ fn ids(values: &[u64], label: &str) -> Result<(), String> {
 }
 
 /// Reads score windows and repetitions, leaving performance and source clips untouched.
-fn foreground_notes(
+pub(super) fn foreground_notes(
     project: &Project,
     clips: &[u64],
     start: Ticks,

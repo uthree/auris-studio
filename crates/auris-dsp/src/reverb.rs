@@ -1,15 +1,26 @@
 //! `auris.fx.reverb` — a Freeverb-style Schroeder reverberator.
+//!
+//! Watched, it publishes [`ResonanceKind::Space`]. A string is one of the first channel's combs:
+//! its pitch the time once round it in milliseconds, its points how loud what is in it is from
+//! the newest to the oldest, where one is as loud as the input, and its level the loudest of
+//! them. The curve is [`reverb_decay`], and the trace a history of the dry sound and of the room
+//! as they are mixed into the output, in dBFS. The values are the room size, the damping, the
+//! width, the mix and the pre-delay in milliseconds.
+
+use std::sync::Arc;
 
 use auris_core::AudioBuffer;
 use auris_core::param::{ParamDescriptor, ParamId, ParamUnit};
 use auris_core::plugin::{
     Effect, Parameterized, PluginCategory, PluginDescriptor, PrepareContext, ProcessContext,
 };
+use auris_core::resonance::{RESONANCE_CURVE, ResonanceKind, ResonanceMonitor};
 
 use crate::MILLISECONDS_PER_SECOND;
 use crate::bank::ParamBank;
 use crate::delay_line::DelayLine;
 use crate::smooth::SmoothedValue;
+use crate::telemetry::{Telemetry, TelemetryCurve, curve, level_db, outline};
 
 const P_ROOM_SIZE: u32 = 0;
 const P_DAMPING: u32 = 1;
@@ -203,6 +214,55 @@ fn damping_coefficient(damping: f32, sample_rate: f32) -> f32 {
         .clamp(0.0, 1.0)
 }
 
+/// Comb feedback for a 0..1 room size, in `OFFSET_ROOM ..= OFFSET_ROOM + SCALE_ROOM`.
+#[inline]
+fn comb_feedback(room_size: f32) -> f32 {
+    room_size * SCALE_ROOM + OFFSET_ROOM
+}
+
+/// Lowest and highest frequency [`reverb_decay`] answers for.
+const DECAY_HZ: [f32; 2] = [40.0, 16_000.0];
+
+/// How long the room rings at every frequency, as `[hertz, seconds]`: the time it takes the
+/// longest of its combs to fall by 60 dB.
+///
+/// A trip round a comb costs the room size at every frequency, and the damping on top of that at
+/// the high ones, which is why the curve bends down to the right.
+pub fn reverb_decay(room_size: f32, damping: f32, sample_rate: f64) -> TelemetryCurve {
+    let feedback = comb_feedback(room_size);
+    let rate = sample_rate as f32;
+    let damp = damping_coefficient(damping, rate);
+    let round = longest_comb(sample_rate) as f32 / rate;
+    curve(|along| {
+        let hz = DECAY_HZ[0] * (DECAY_HZ[1] / DECAY_HZ[0]).powf(along);
+        let angle = std::f32::consts::TAU * hz.min(0.5 * rate) / rate;
+        let passed = (1.0 - damp) / (1.0 - 2.0 * damp * angle.cos() + damp * damp).sqrt();
+        // The feedback is always short of one, so a trip always costs something.
+        let lost_db = -20.0 * (feedback * passed).log10();
+        [hz, 60.0 / lost_db * round]
+    })
+}
+
+/// How long a trip round each of the room's combs takes, in milliseconds: how far apart the
+/// echoes are that pile up into its tail.
+pub fn reverb_combs_ms(sample_rate: f64) -> [f32; 8] {
+    COMB_TUNING.map(|tuning| {
+        scaled(tuning, sample_rate, 0) as f32 * MILLISECONDS_PER_SECOND / sample_rate as f32
+    })
+}
+
+/// Length of the longest comb at a sample rate, in frames.
+fn longest_comb(sample_rate: f64) -> usize {
+    let tuning = COMB_TUNING.iter().copied().max().unwrap_or(1_617);
+    scaled(tuning, sample_rate, 0)
+}
+
+/// The largest of a few samples, whichever way it points.
+#[inline]
+fn loudest(samples: impl Iterator<Item = f32>) -> f32 {
+    samples.fold(0.0, |loudest, sample| loudest.max(sample.abs()))
+}
+
 /// A Freeverb-style reverberator.
 pub struct Reverb {
     params: ParamBank,
@@ -217,6 +277,7 @@ pub struct Reverb {
     /// Wet signal per channel for the current frame; sized in `prepare` so `process` never
     /// allocates while it gathers across channels.
     wet: Vec<f32>,
+    telemetry: Telemetry,
 }
 
 impl Default for Reverb {
@@ -263,6 +324,7 @@ impl Reverb {
             channels: Vec::new(),
             pre_delay: Vec::new(),
             wet: Vec::new(),
+            telemetry: Telemetry::with_history(ResonanceKind::Space, [0.0; 4]),
         }
     }
 
@@ -277,9 +339,9 @@ impl Reverb {
         self.pre_delay_ms.snap_to(self.params.at(P_PRE_DELAY_MS));
     }
 
-    /// Comb feedback for the current room size, in `OFFSET_ROOM ..= OFFSET_ROOM + SCALE_ROOM`.
+    /// Comb feedback for the current room size.
     fn feedback(&self) -> f32 {
-        self.params.at(P_ROOM_SIZE) * SCALE_ROOM + OFFSET_ROOM
+        comb_feedback(self.params.at(P_ROOM_SIZE))
     }
 }
 
@@ -339,6 +401,7 @@ impl Effect for Reverb {
         }
         self.pre_delay_ms
             .set_time(PRE_DELAY_SMOOTHING_SECONDS, self.sample_rate);
+        self.telemetry.prepare(self.sample_rate);
         self.snap_to_params();
     }
 
@@ -350,6 +413,7 @@ impl Effect for Reverb {
             line.reset();
         }
         self.wet.fill(0.0);
+        self.telemetry.reset();
         self.snap_to_params();
     }
 
@@ -359,6 +423,8 @@ impl Effect for Reverb {
         if frames == 0 || channel_count == 0 {
             return;
         }
+        let view = self.telemetry.open(buffer);
+        let watching = self.telemetry.watching();
 
         self.room_size.set_target(self.params.at(P_ROOM_SIZE));
         self.damping.set_target(damping_coefficient(
@@ -370,7 +436,7 @@ impl Effect for Reverb {
         self.pre_delay_ms.set_target(self.params.at(P_PRE_DELAY_MS));
 
         for frame in 0..frames {
-            let feedback = self.room_size.next_value() * SCALE_ROOM + OFFSET_ROOM;
+            let feedback = comb_feedback(self.room_size.next_value());
             let damp = self.damping.next_value();
             let width = self.width.next_value();
             let mix = self.mix.next_value();
@@ -395,6 +461,12 @@ impl Effect for Reverb {
             for (channel, network) in self.channels.iter_mut().take(channel_count).enumerate() {
                 self.wet[channel] = network.process(input, feedback, damp);
             }
+            if watching {
+                let sound = loudest(buffer.channels().iter().map(|channel| channel[frame]));
+                let room = loudest(self.wet.iter().copied());
+                self.telemetry
+                    .record([sound * dry, room * wet_level, 0.0, 0.0]);
+            }
 
             if channel_count == 2 {
                 let (left, right) = (self.wet[0], self.wet[1]);
@@ -409,12 +481,40 @@ impl Effect for Reverb {
                 }
             }
         }
+
+        let (room_size, damping) = (self.room_size.current(), self.params.at(P_DAMPING));
+        let (width, mix) = (self.width.current(), self.mix.current());
+        let pre_delay_ms = self.pre_delay_ms.current();
+        let rate = f64::from(self.sample_rate);
+        self.telemetry.close(buffer, view, |frame, history| {
+            let combs = &self.channels[0].combs;
+            frame.string_count = combs.len();
+            for (string, comb) in frame.strings.iter_mut().zip(combs) {
+                let length = comb.buffer.len();
+                string.pitch = length as f32 * MILLISECONDS_PER_SECOND / rate as f32;
+                // The slot about to be read is the oldest, so the one before it is the newest.
+                outline(length, &mut string.points, |ago| {
+                    comb.buffer[(comb.index + length - 1 - ago) % length] / FIXED_GAIN
+                });
+                string.level = string.points.iter().copied().fold(0.0, f32::max);
+            }
+            frame.curve = reverb_decay(room_size, damping, rate);
+            frame.curve_len = RESONANCE_CURVE;
+            frame.trace_len = history.write([0, 1], &mut frame.trace);
+            for point in &mut frame.trace[..frame.trace_len] {
+                *point = point.map(level_db);
+            }
+            frame.values[..5].copy_from_slice(&[room_size, damping, width, mix, pre_delay_ms]);
+        });
+    }
+
+    fn resonance_monitor(&self) -> Option<Arc<ResonanceMonitor>> {
+        Some(self.telemetry.monitor())
     }
 
     fn tail_frames(&self) -> usize {
         let feedback = self.feedback();
-        let longest_tuning = COMB_TUNING.iter().copied().max().unwrap_or(1_617);
-        let longest = scaled(longest_tuning, self.sample_rate as f64, 0) as f32;
+        let longest = longest_comb(self.sample_rate as f64) as f32;
         // Every trip round the longest comb costs -20*log10(feedback) dB; count trips to -60.
         let per_loop_db = -20.0 * feedback.log10();
         let loops = if per_loop_db > 1.0e-4 {
@@ -430,6 +530,7 @@ impl Effect for Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::telemetry::watch;
 
     const SR: f64 = 48_000.0;
 
@@ -738,5 +839,98 @@ mod tests {
         assert!(buffer.channel(0).iter().all(|s| s.is_finite()));
         let tail = buffer.slice(2_400, 4_800).channel_rms(0);
         assert!(tail > 1e-4, "the tail never came back: {tail}");
+    }
+
+    #[test]
+    fn the_decay_curve_is_how_long_the_room_takes_to_fall_silent() {
+        let at =
+            |curve: &TelemetryCurve, hz: f32| curve.iter().find(|point| point[0] >= hz).unwrap()[1];
+        for (damping, hz) in [(0.0, 300.0), (0.0, 6_000.0), (1.0, 300.0), (1.0, 6_000.0)] {
+            let seconds = at(&reverb_decay(0.5, damping, SR), hz);
+            let mut plugin = Reverb::new();
+            plugin.set_param_by_key("damping", damping);
+            plugin.set_param_by_key("mix", 1.0);
+            plugin.prepare(&PrepareContext::new(SR, 96_000, 2));
+            let mut buffer = AudioBuffer::stereo(96_000, SR);
+            for channel in buffer.channels_mut() {
+                for (n, sample) in channel[..9_600].iter_mut().enumerate() {
+                    *sample = (std::f32::consts::TAU * hz * n as f32 / SR as f32).sin();
+                }
+            }
+            plugin.process(&mut buffer, &context(96_000));
+            // Two moments half of that time apart are thirty of the sixty decibels apart.
+            let level = |along: f32| {
+                let from = 9_600 + (along * seconds * SR as f32) as usize;
+                20.0 * buffer.slice(from, 4_800).channel_rms(0).log10()
+            };
+            let fallen = level(0.4) - level(0.9);
+            assert!(
+                (fallen - 30.0).abs() < 4.0,
+                "damping {damping}, {hz} Hz, {seconds} s: it fell by {fallen} dB"
+            );
+        }
+        // Undamped it is the same at every frequency; damped it is shorter the higher.
+        let bare = reverb_decay(0.5, 0.0, SR);
+        assert!(
+            bare.iter()
+                .all(|[_, seconds]| (seconds - bare[0][1]).abs() < 1.0e-3)
+        );
+        let damped = reverb_decay(0.5, 1.0, SR);
+        assert!(damped.windows(2).all(|pair| pair[1][1] <= pair[0][1]));
+        assert!(at(&damped, 6_000.0) < 0.6 * at(&damped, 100.0));
+        assert!(reverb_decay(1.0, 0.0, SR)[0][1] > 2.0 * bare[0][1]);
+    }
+
+    #[test]
+    fn a_click_is_seen_going_round_every_comb() {
+        let mut plugin = prepared();
+        plugin.set_param_by_key("mix", 1.0);
+        plugin.reset();
+        let monitor = watch(&plugin);
+        let mut buffer = AudioBuffer::stereo(500, SR);
+        for channel in buffer.channels_mut() {
+            channel[..8].fill(1.0);
+        }
+        plugin.process(&mut buffer, &context(500));
+
+        let frame = monitor.read().unwrap();
+        assert_eq!(frame.string_count, 8);
+        for (string, tuning) in frame.strings.iter().zip(COMB_TUNING) {
+            let length = scaled(tuning, SR, 0);
+            assert!((string.pitch - tuning as f32 / 44.1).abs() < 0.02);
+            assert!(reverb_combs_ms(SR).contains(&string.pitch));
+            // The room hears it a sample late, at a level that reads as the level it came in at,
+            // so its eight samples are now between 491 and 498 samples old.
+            let place = string.points.iter().position(|level| *level > 0.5);
+            let expected = [491, 498].map(|ago| ago * string.points.len() / length);
+            assert!(
+                place.is_some_and(|place| expected.contains(&place)),
+                "a comb of {length}: {place:?}, not {expected:?}"
+            );
+            assert!((string.level - 1.0).abs() < 1.0e-4, "{}", string.level);
+        }
+    }
+
+    #[test]
+    fn the_history_shows_the_room_ringing_on_after_the_sound() {
+        let mut plugin = prepared();
+        plugin.set_param_by_key("mix", 0.5);
+        plugin.reset();
+        let monitor = watch(&plugin);
+        let mut buffer = AudioBuffer::stereo(48_000, SR);
+        for channel in buffer.channels_mut() {
+            for (n, sample) in channel[..12_000].iter_mut().enumerate() {
+                *sample = (std::f32::consts::TAU * 300.0 * n as f32 / SR as f32).sin();
+            }
+        }
+        plugin.process(&mut buffer, &context(48_000));
+        let frame = monitor.read().unwrap();
+        let rows = &frame.trace[..frame.trace_len];
+        // Half of the dry sound is six decibels down, for the first quarter of the second.
+        assert!((rows[2][0] + 6.02).abs() < 0.05, "{} dB", rows[2][0]);
+        let [dry, room] = rows[rows.len() / 2];
+        assert_eq!(dry, -84.0, "the sound is over");
+        assert!(room > -40.0, "and the room is not: {room} dB");
+        assert!(rows[rows.len() - 1][1] < room - 3.0, "but it is falling");
     }
 }

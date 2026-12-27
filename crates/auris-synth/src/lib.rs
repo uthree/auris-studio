@@ -17,7 +17,8 @@
 //! instrument with struck membrane and metal-plate modes, shared hat choking and optional
 //! mechanical observation. [`AuxPercussion`] is the kit of everything else that is struck or
 //! shaken — cajon, hand drums, shakers, jingles, wood, bells and triangle — each pad from its own
-//! mechanics. [`SynthPack`] registers every instrument with a
+//! mechanics. [`kit_pads`] says which keys of a modelled kit play which pad, for a frontend that
+//! draws one. [`SynthPack`] registers every instrument with a
 //! [`PluginRegistry`](auris_core::PluginRegistry).
 //! [`Analog`] is the subtractive synthesiser — a detuned unison stack, sub oscillator and noise
 //! through a resonant low-pass — registered once per [`AnalogPatch`], SuperSaw among them.
@@ -81,6 +82,7 @@ pub mod noisedrum;
 pub mod organ;
 pub mod oscillator;
 pub mod pack;
+pub mod pads;
 pub mod params;
 pub mod percussion;
 pub mod physical;
@@ -119,13 +121,15 @@ pub use noisedrum::NoiseDrum;
 pub use organ::Organ;
 pub use oscillator::{Oscillator, Waveform};
 pub use pack::SynthPack;
+pub use pads::{KitPad, kit_pads};
 pub use params::ParamBank;
 pub use percussion::AuxPercussion;
 pub use physical::{Model, Physical, Quality};
 pub use render::{SegmentRenderer, render_segments, spread_to_all_channels};
 pub use resonators::{
     BodyKind, BodyResonance, CabinetKind, GuitarCabinet, PlateReverb, RotarySpeaker, SpringReverb,
-    SympatheticStrings, TapeEcho, TubeStage, Tuning,
+    SympatheticStrings, TapeEcho, TubeStage, Tuning, spring_delay, spring_transits,
+    sympathetic_notes, sympathetic_tuning,
 };
 pub use sfx::{Sfx, SfxCategory};
 pub use vocal::Vocal;

@@ -198,7 +198,7 @@ const SWOOSH_BAND: (f32, f32) = (250.0, 2_400.0);
 const AFTERSOUND: [f32; 8] = [1.839, 1.345, 1.495, 1.737, 2.614, 5.659, 14.08, 42.86];
 /// What the bridge takes from the motion a unison shares, in decibels per second.
 ///
-/// C3 was fitted to the recorded Steinway at half what it is now, C4 at a third and C5 at
+/// C3 was fitted to the recorded Steinway at half what it is now, C4 at a quarter and C5 at
 /// half, and the partials of every note between came out falling evenly by ten decibels a
 /// second. The Steinway's fall by twenty or thirty in their first second and then hold or
 /// swell again, beating as they go: the whole of its C4 loses 31 dB a second between a tenth
@@ -208,8 +208,11 @@ const AFTERSOUND: [f32; 8] = [1.839, 1.345, 1.495, 1.737, 2.614, 5.659, 14.08, 4
 /// preferred the old ones; two blind listening rounds against the recording preferred three
 /// times the old drain at C3 and C4, and the ear is what the measures are for. C3 then fell
 /// twice as fast as the Steinway's, whose E3 and G3 fall at 25 and 16 dB a second and C3 at
-/// 12, and it was brought back to twice.
-const BRIDGE: [f32; 8] = [1.499, 6.62, 20.1, 49.89, 19.38, 10.5, 9.785, 13.3];
+/// 12, and it was brought back to twice. C4 was raised by three tenths more when the unisons
+/// were given their second plane ([`ACROSS`]), which comes through before the first second is
+/// out and had slowed the fall of the notes around middle C by a quarter. [`REGISTER`] takes
+/// back the 1.4 dB the harder drain made them louder by.
+const BRIDGE: [f32; 8] = [1.499, 6.62, 20.1, 64.86, 19.38, 10.5, 9.785, 13.3];
 /// The loss the bridge's motion is scaled against: what a grand's middle C lost when the
 /// strings' levels were calibrated, so that draining one register harder does not move every
 /// other one.
@@ -254,7 +257,7 @@ const FELT_PIVOT: f32 = 5.0e-4;
 /// B4 rather than against one key: the recorded C4 is among the dullest of its octave, and a
 /// scale anchored to it alone had left the fifth octave six to nine decibels under the
 /// recording while the fourth stood three over.
-const REGISTER: [f32; 8] = [4.8, 2.0, 0.8, -5.0, 6.2, 5.7, 12.3, 13.0];
+const REGISTER: [f32; 8] = [4.8, 2.0, 0.8, -6.4, 6.2, 5.7, 12.3, 13.0];
 /// Damper time relative to the release control: bass dampers take longer to stop their strings.
 const DAMPER: [f32; 8] = [2.5, 2.0, 1.4, 1.0, 0.8, 0.7, 0.6, 0.6];
 /// Unison mistuning the hertz bound below applies to, in cents: a freshly tuned piano.
@@ -277,13 +280,32 @@ const TRIPLE_FROM: f32 = 85.0;
 /// seeded draw for each key, about zero across its strings. Tuned exactly symmetrically, every
 /// unison of the keyboard beat in the same pattern.
 const SCATTER: f64 = 1.0;
+/// The most [`SCATTER`] and [`SPREAD`] together set the strings of a unison apart at any one
+/// partial, in hertz, as [`TUNED_BEAT`] holds the tuning they are laid over. Above
+/// [`SCATTER_BEAT_TO`] it grows with the pitch.
+///
+/// The one grows with a partial's number and the other with its cube, for every partial of a
+/// note alike, so that left to themselves they brought each partial to its first silence sooner
+/// than the one below it. On C5 those silences drew a curve falling through the spectrum, the
+/// second partial's at 0.46 seconds and the seventh's at 0.15. Held to this, partials 2 to 5
+/// meet none in their first second.
+const SCATTER_BEAT: f32 = 0.8;
+/// The highest fundamental held to [`SCATTER_BEAT`] itself, in hertz: C5. Held to it as well,
+/// the notes above F5 lost 5 dB more in their first second; and the recorded grand beats sooner
+/// the higher its note, until from A5 up partials 2 to 5 all dip within 0.6 seconds.
+const SCATTER_BEAT_TO: f32 = 523.25;
+/// How far the bridge's own give at one partial may draw a string from its place there, in
+/// hertz. It is drawn afresh for each partial and so lines nothing up, but the cents it is
+/// drawn in come to eight hertz and more at the top of the spectrum.
+const JITTER_BEAT: f32 = 4.0;
+/// One cent, as a share of the frequency it is taken from.
+const CENT: f64 = std::f64::consts::LN_2 / 1200.0;
 /// How unequally the hammer strikes the strings of a unison.
 const UNEVEN: f64 = 0.5198;
 /// A single string's second polarisation: how it pulls on the bridge, how much of the blow it
 /// takes, and how far the first is tuned from it, in cents.
 const POLARISATION: [f64; 3] = [0.7, 0.743, 0.392];
-/// What the bridge takes from a wound string's second plane, against what it takes from the
-/// first.
+/// What the bridge takes from a string's second plane, against what it takes from the first.
 const PLANE_BRIDGE: f64 = 0.05;
 /// How strongly a wound string's second plane is heard against its first, before
 /// [`POLARISATION`]'s pull and share.
@@ -297,6 +319,26 @@ const PLANE_HEARD: f64 = 1.3;
 /// motion fell 4 or 5 dB a second from the start, and lost a further 9 to 12 dB between the
 /// first second and the third where the recording loses 3 to 7.
 const PLANE_FIRST: f64 = 4.5;
+/// Partials followed in a unison's second plane, and the span over which they fade out, in
+/// hertz.
+///
+/// The strings of a unison swing along the soundboard too, where the bridge takes next to
+/// nothing from them ([`PLANE_BRIDGE`], as from a wound string), and that is what is left when
+/// the motion the hammer drove has gone. What the strings do against each other is not enough:
+/// it lasts only where the bridge holds them together more tightly than their tuning draws them
+/// apart. Without this plane C4, E4 and G4 lost 20 to 31 dB between their first second and their
+/// third, where the recorded Steinway loses 10 to 18.
+const ACROSS: usize = 16;
+const ACROSS_FADE: (f32, f32) = (3_500.0, 5_000.0);
+/// How loud the second plane starts at the fundamental, in decibels against the whole of the
+/// first, for each C from C1 to C8, and how much louder with every octave above it. Both are read
+/// off the recorded fortissimo: how the partials from C4 up fall once their first motion has
+/// gone, followed back to the blow. The third octave's own strings already ring on as long as
+/// the recorded ones, and hardly need it.
+const ACROSS_LEVEL: [f32; 8] = [-40.0, -40.0, -32.0, -22.0, -21.0, -21.0, -24.0, -40.0];
+const ACROSS_TILT: f32 = 2.3;
+/// How far a partial of the second plane may lie from that of the first, in hertz.
+const ACROSS_APART: f32 = 0.1;
 /// Wave impedance of one dulcimer wire, in kilograms per second: a fifth of a piano's.
 /// How closely the bridge's loss of each partial follows the soundboard's modes: the power of
 /// the board's conductance, against its trend, that multiplies the loss. A board's low modes
@@ -478,6 +520,11 @@ fn register(curve: &[f32; 8], pitch: f32) -> f32 {
     let fraction = position - index as f32;
     let (low, high) = (curve[index].max(1.0e-6), curve[index + 1].max(1.0e-6));
     low * (high / low).powf(fraction)
+}
+
+/// How many cents above `from` hertz a frequency `beat` hertz higher lies.
+fn cents_of(beat: f32, from: f32) -> f64 {
+    1200.0 * (1.0 + f64::from(beat) / f64::from(from)).log2()
 }
 
 /// Straight-line interpolation of a C1..C8 curve at a fractional MIDI pitch.
@@ -706,9 +753,58 @@ fn planes(
     (out, 2)
 }
 
+/// A unison's second plane: one phasor for each of its lowest partials, in a bank of its own.
+#[derive(Clone, Debug, Default)]
+struct Across {
+    rotors: Rotors,
+    hz: [f32; ACROSS],
+    nepers: [f32; ACROSS],
+    count: usize,
+}
+
+impl Across {
+    fn prepare(&mut self) {
+        self.rotors.prepare(ACROSS);
+    }
+
+    fn clear(&mut self) {
+        self.rotors.clear();
+        self.count = 0;
+    }
+
+    /// Lays out phasor `index`, turning at `hz` and losing `nepers` a second.
+    fn set(&mut self, index: usize, hz: f32, nepers: f32, rotor: Rotor) {
+        self.hz[index] = hz;
+        self.nepers[index] = nepers;
+        self.rotors.set(index, rotor);
+    }
+
+    /// Turns every phasor at `factor` times its own frequency.
+    fn retune(&mut self, factor: f32, rate: f32) {
+        for index in 0..self.count {
+            let hz = self.hz[index] * factor;
+            let (cosine, sine) = if hz < rate * 0.49 {
+                pole(hz, self.nepers[index], rate)
+            } else {
+                (0.0, 0.0)
+            };
+            self.rotors.turn(index, cosine, sine);
+        }
+    }
+
+    /// Adds `nepers` a second to every phasor's decay, or takes it away again.
+    fn damp(&mut self, nepers: f32, rate: f32) {
+        for slot in &mut self.nepers[..self.count] {
+            *slot = (*slot + nepers).max(0.0);
+        }
+        self.rotors.shrink((-nepers / rate).exp());
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct Voice {
     rotors: Rotors,
+    across: Across,
     hz: Vec<f32>,
     nepers: Vec<f32>,
     hammer: Hammer,
@@ -786,6 +882,7 @@ impl Voice {
             let (cosine, sine) = pole(hz, *nepers, rate);
             self.rotors.turn(index, cosine, sine);
         }
+        self.across.retune(factor, rate);
         self.stretch.limit_partials(stretch_allowed);
     }
 
@@ -795,6 +892,7 @@ impl Voice {
             *slot = (*slot + nepers).max(0.0);
         }
         self.rotors.shrink((-nepers / rate).exp());
+        self.across.damp(nepers, rate);
     }
 
     fn rest_hammer(&mut self) {
@@ -850,6 +948,7 @@ impl Voice {
         #[cfg(feature = "physical-calibration")]
         if self.coupled.is_striking() {
             self.render_coupled(force, strings);
+            self.across.rotors.ring_driven(force, strings);
             return;
         }
         #[cfg(feature = "physical-calibration")]
@@ -872,6 +971,7 @@ impl Voice {
         } else {
             self.rotors.ring_driven(force, strings);
         }
+        self.across.rotors.ring_driven(force, strings);
         #[cfg(feature = "physical-calibration")]
         for i in 0..traced {
             self.trace_blow(force[i], displacement[i], strings[i]);
@@ -1988,16 +2088,24 @@ impl Struck {
             std::array::from_fn(|string| 2.0 * spread * (drawn[string] - mean))
         };
         // Where a tuner left each string of the unison, about zero across the strings.
+        let scattered = f64::from(dial(dials::SCATTER, SCATTER as f32));
         let scatter: [f64; STRINGS] = if stringing.planes {
             [0.0; STRINGS]
         } else {
-            let cents = f64::from(dial(dials::SCATTER, SCATTER as f32)) * course_scale;
+            let cents = scattered * course_scale;
             let drawn: [f64; STRINGS] = std::array::from_fn(|string| {
                 f64::from(seeded(u32::from(voice.key), 0x7E57 + string as u32)) - 0.5
             });
             let mean = drawn[..strings].iter().sum::<f64>() / strings as f64;
             std::array::from_fn(|string| 2.0 * cents * (drawn[string] - mean))
         };
+        // The most the scatter and the stiffness may set two strings apart at a partial.
+        let widest = f64::from(
+            dial(dials::SCATTER_BEAT, SCATTER_BEAT) * (fundamental / SCATTER_BEAT_TO).max(1.0),
+        );
+        // A single wound string has its second plane among its own motions already.
+        let across = self.is_piano() && !stringing.planes;
+        let across_level = between(&ACROSS_LEVEL, key) + dial_across(dials::ACROSS_LEVEL, key, 0.0);
         for n in 0..partials {
             let order = (n + 1) as f32;
             let hz = fundamental * partial_ratio(order, stiffness);
@@ -2047,20 +2155,35 @@ impl Struck {
                     let span = hz_ramp
                         * order_ramp
                         * (0.75 + 0.12 * (n as f64).min(12.0))
-                        * (f64::from(self.settings.detune).min(2.0) + SCATTER);
+                        * (f64::from(self.settings.detune).min(2.0) + scattered);
+                    let span = span.min(cents_of(dial(dials::JITTER_BEAT, JITTER_BEAT), hz));
                     std::array::from_fn(|string| 2.0 * span * (drawn[string] - mean))
                 } else {
                     [0.0; STRINGS]
                 };
+            // A stiffer string's partial stands further sharp, by the share of its
+            // stretch that stiffness brings.
+            let bent = f64::from(stiffness) * f64::from(order * order);
+            let bent = bent / (2.0 * (1.0 + bent));
+            // How much of the scatter and of that stretch this partial keeps.
+            let kept = if self.is_piano() {
+                let (low, high) = (0..strings)
+                    .map(|string| scatter[string] * CENT + gauge[string] * bent)
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), stray| {
+                        (low.min(stray), high.max(stray))
+                    });
+                let beat = (high - low) * f64::from(hz);
+                if beat > widest { widest / beat } else { 1.0 }
+            } else {
+                1.0
+            };
             let detune: [f64; STRINGS] = std::array::from_fn(|string| {
-                let apart = ((stringing.cents[string] + scatter[string] + partial_jitter[string])
-                    / 1200.0)
-                    .exp2()
-                    - 1.0;
-                // A stiffer string's partial stands further sharp, by the share of its
-                // stretch that stiffness brings.
-                let bent = f64::from(stiffness) * f64::from(order * order);
-                let stiffer = gauge[string] * bent / (2.0 * (1.0 + bent));
+                let apart =
+                    ((stringing.cents[string] + kept * scatter[string] + partial_jitter[string])
+                        / 1200.0)
+                        .exp2()
+                        - 1.0;
+                let stiffer = kept * gauge[string] * bent;
                 f64::from(TAU)
                     * (apart * (f64::from(hz) + (stringing.wide - 1.0) * f64::from(fundamental))
                         + stiffer * f64::from(hz))
@@ -2100,6 +2223,31 @@ impl Struck {
             let Some(voice) = self.voices.get_mut(index) else {
                 return;
             };
+            let (full, gone) = ACROSS_FADE;
+            if across && n < ACROSS && hz < gone {
+                let fade = ((gone - hz) / (gone - full)).min(1.0);
+                let level = across_level
+                    + dial(dials::ACROSS_TILT, ACROSS_TILT) * (hz / fundamental).log2();
+                let apart = dial(dials::ACROSS_APART, ACROSS_APART)
+                    * (2.0 * seeded(u32::from(pitch), 0xAC05 + n as u32) - 1.0);
+                let share = dial(dials::ACROSS_BRIDGE, PLANE_BRIDGE as f32);
+                voice.across.set(
+                    n,
+                    hz + apart,
+                    intrinsic + share * bridge + damper,
+                    Rotor {
+                        drive: struck * fade * 10.0_f32.powf(level / 20.0),
+                        // Heard a quarter turn behind the first plane, which is where that is
+                        // drifting: its hardest struck string is the one tuned lowest. In step,
+                        // the two would cancel as the first sinks past the second, sooner at
+                        // every partial than at the one below.
+                        listen_re: -sign * phase_cos,
+                        listen_im: sign * phase_sin,
+                        ..Rotor::default()
+                    },
+                );
+                voice.across.count = n + 1;
+            }
             #[cfg(feature = "physical-calibration")]
             let contact_total: f32 = if voice.coupled.is_striking() {
                 found.iter().take(count).map(|normal| normal.contact).sum()
@@ -2297,6 +2445,7 @@ impl Struck {
         voice.sounding = false;
         voice.deferred = false;
         voice.rotors.rest();
+        voice.across.rotors.rest();
         voice.rest_hammer();
         if let Some(key) = Sympathetic::key(voice.key) {
             self.sympathetic.busy[key] = self.sympathetic.busy[key].saturating_sub(1);
@@ -2322,6 +2471,7 @@ impl Engine for Struck {
             .map(|_| {
                 let mut voice = Voice::default();
                 voice.rotors.prepare(ROTORS);
+                voice.across.prepare();
                 voice.hz = vec![0.0; ROTORS];
                 voice.nepers = vec![0.0; ROTORS];
                 voice.hammer.prepare();
@@ -2362,6 +2512,7 @@ impl Engine for Struck {
     fn reset(&mut self) {
         for voice in &mut self.voices {
             voice.rotors.clear();
+            voice.across.clear();
             voice.rest_hammer();
             voice.sounding = false;
             voice.held = false;
@@ -2549,6 +2700,7 @@ impl Engine for Struck {
             Declick::default()
         };
         voice.rotors.clear();
+        voice.across.clear();
         voice.mute.open();
         voice.key = string;
         voice.fundamental = fundamental;
@@ -2703,6 +2855,7 @@ impl Engine for Struck {
         self.string_up(index);
         if let Some(voice) = self.voices.get_mut(index) {
             voice.rotors.set_len(voice.count);
+            voice.across.rotors.set_len(voice.across.count);
         }
         self.update_sympathetic();
     }
@@ -2826,7 +2979,9 @@ impl Engine for Struck {
                     continue;
                 }
                 voice.moving = voice.rotors.settle(FLOOR);
+                // The stretching of the strings is read off the first plane alone.
                 voice.stretch.settle(voice.moving, FLOOR);
+                voice.moving += voice.across.rotors.settle(FLOOR);
                 voice.loudest = voice.loudest.max(voice.moving);
                 if voice.moving == 0.0 || voice.mute.is_closed() {
                     self.finish(index);
@@ -2904,6 +3059,7 @@ impl Engine for Struck {
                 } else {
                     voice.rotors.ring(strings);
                 }
+                voice.across.rotors.ring(strings);
             }
             if hiss > 0.0 && voice.damped > 0.0 && !voice.held {
                 let register_rub = ((f32::from(voice.key) - 36.0) / 14.0).clamp(0.45, 1.0);
@@ -3131,5 +3287,63 @@ impl Engine for Struck {
         for mode in body.iter_mut() {
             *mode *= BODY_DISPLAY * self.settings.body;
         }
+    }
+}
+
+#[cfg(test)]
+mod across_tests {
+    use super::*;
+
+    fn strike(piano: &mut Struck, key: u8) {
+        let note = Note {
+            key,
+            pitch: f32::from(key),
+            velocity: 0.8,
+            pan: 0.0,
+            touch: None,
+            stolen: piano.voices[0].sounding,
+            seed: 1,
+        };
+        piano.start(0, &note, Quality::High);
+    }
+
+    fn tick(piano: &mut Struck) {
+        piano.render(&mut [0.0; TICK], &mut [0.0; TICK], true);
+    }
+
+    /// A piano of one voice, half a second into middle C.
+    fn ringing() -> Struck {
+        let mut piano = Struck::new(Model::Piano);
+        piano.prepare(48_000.0, 1);
+        piano.configure(&ParamBank::new(descriptors(Model::Piano)));
+        strike(&mut piano, 60);
+        for _ in 0..24_000 / TICK {
+            tick(&mut piano);
+        }
+        piano
+    }
+
+    #[test]
+    fn a_voice_taken_for_another_note_starts_with_its_second_plane_at_rest() {
+        let moves =
+            |piano: &Struck| (0..ACROSS).any(|n| piano.voices[0].across.rotors.at(n) != (0.0, 0.0));
+        // Another unison, and a wound string, which has no such plane to lay out over it.
+        for key in [72, 28] {
+            let mut piano = ringing();
+            assert!(moves(&piano));
+            strike(&mut piano, key);
+            assert!(!moves(&piano), "key {key}");
+        }
+    }
+
+    #[test]
+    fn a_voice_sounds_until_both_its_planes_are_still() {
+        let mut piano = ringing();
+        piano.voices[0].rotors.rest();
+        tick(&mut piano);
+        assert!(piano.voices[0].sounding);
+        piano.voices[0].across.rotors.rest();
+        tick(&mut piano);
+        assert!(!piano.voices[0].sounding);
     }
 }

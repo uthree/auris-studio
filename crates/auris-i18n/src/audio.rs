@@ -975,6 +975,7 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Metal", "金属感"),
     ("Cymbal Decay", "シンバルの長さ"),
     ("Cymbal Level", "シンバルの音量"),
+    ("Cymbal Choke", "シンバルのチョーク"),
     ("Tom Tune", "タムの音程"),
     ("Tom Decay", "タムの長さ"),
     ("Room", "部屋の響き"),
@@ -1275,6 +1276,26 @@ const THEORY_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "The 12/8 shuffle: a backbeat under a ride that skips",
         "12/8 のシャッフル。跳ねるライドの下にバックビート",
+    ),
+    (
+        "A lazy hip-hop beat: a kick that drags into the and of three, ghosts behind the backbeat",
+        "ゆったりとしたヒップホップビート。3 拍目の裏に食い込むキックとバックビートのゴースト",
+    ),
+    (
+        "The swung ride pattern over a feathered kick, with hardly any snare",
+        "スウィングするライドパターンと軽いキック、スネアは控えめ",
+    ),
+    (
+        "A tight sixteenth-note funk beat: crisp hats over a kick that leaves the bass room",
+        "タイトな 16 ビートのファンク。歯切れよいハットとベースに余白を残すキック",
+    ),
+    (
+        "The fast J-rock two-beat: kick and snare trading eighths under a driving hat",
+        "疾走感のある J-ROCK の 2 ビート。刻むハットの下でキックとスネアが 8 分で交互に鳴る",
+    ),
+    (
+        "House led by its open hat: every offbeat accented over a kick on every beat",
+        "オープンハット主体のハウス。毎拍のキックの上で裏拍ごとにアクセント",
     ),
 ];
 
@@ -2403,6 +2424,10 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Stick plays the standard drum kit, Brush excites coated heads and cymbals with fanned wire bristles and snare sweeps, Orchestra voices a concert bass drum, concert snare, hand piatti and timpani-tuned toms.",
         "スティックは標準ドラムキット、ワイヤーブラシは散開した金属線のアタックとスネア擦りスウィッシュ、オーケストラ打楽器はコンサートバスドラム（グランカッサ）・コンサートスネア・合わせシンバル（ピアッティ）・ティンパニ調律タムに切り替えます。",
+    ),
+    (
+        "Lets a crash or ride ring only as long as its note: the end of the note is a hand closing on the cymbal. Off, every hit rings out whatever its length.",
+        "クラッシュとライドを音符の長さだけ鳴らし、音符の終わりでシンバルを手でつかんで止めます。オフでは、音符の長さに関係なく最後まで鳴ります。",
     ),
 ];
 

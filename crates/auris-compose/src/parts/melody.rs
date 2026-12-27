@@ -205,6 +205,9 @@ const LEAP: i32 = 5;
 /// Never shorter than one step, because a phrase ending in nothing at all is not an ending.
 ///
 /// A beat and not two: this is a breath between phrases and not a rest between sections.
+///
+/// Only for a rhythm the composer invented. A written one may strike inside the last beat, where
+/// there is no room for a breath and this would leave a single step of the note.
 fn breath(grid: Grid, step: usize, length: usize) -> usize {
     let beat = grid.steps_per_beat().max(1);
     let room = grid.steps_per_bar().saturating_sub(step + beat);
@@ -260,6 +263,30 @@ fn motif(
     }
 }
 
+/// How many bars a written rhythm takes to come round to where it started.
+///
+/// One when it fits inside a bar, where it repeats under each bar from the bar's own first step.
+/// A longer one runs on over the bar lines instead.
+fn written_cycle(grid: Grid, pattern: &Pattern) -> usize {
+    let steps = grid.steps_per_bar();
+    if pattern.len() <= steps {
+        return 1;
+    }
+    (1..pattern.len())
+        .find(|bars| (bars * steps).is_multiple_of(pattern.len()))
+        .unwrap_or(pattern.len())
+}
+
+/// What a written rhythm strikes in `bar`, counted from the section's first.
+fn written_bar(grid: Grid, pattern: &Pattern, bar: usize) -> Pattern {
+    let steps = grid.steps_per_bar();
+    Pattern {
+        steps: (0..steps)
+            .map(|step| pattern.at_in_section(bar * steps + step, steps))
+            .collect(),
+    }
+}
+
 /// How many bars the tune's own unit lasts: a bar that calls and a bar that answers it.
 ///
 /// One bar was the unit until it was measured. A single bar's rhythm stamped on every bar of a
@@ -287,7 +314,8 @@ fn contour(
     let steps = grid.steps_per_bar();
     let mut onsets: Vec<(usize, Accent)> = Vec::new();
     for bar in 0..bars.max(1) {
-        let mut drawn = bar_onsets(grid, pattern, density, syncopation, rng);
+        let written = pattern.map(|pattern| written_bar(grid, pattern, bar));
+        let mut drawn = bar_onsets(grid, written.as_ref(), density, syncopation, rng);
         // A figure needs a few notes to be one, and one note cannot be varied at all. A thin
         // roll used to average out because every bar rolled again; now a single roll decides
         // the whole section, so a thin one would leave the section with nothing rather than
@@ -566,7 +594,7 @@ struct Tune {
     /// The call alone when the germ was given: each bar then says the given line whole, the
     /// second bar is an echo of the first, and running the two together would hand the
     /// development the leap from the end of the line back to its start as if it were a
-    /// gesture somebody wrote.
+    /// gesture somebody wrote. The answer stands in for a call that a written rhythm left silent.
     line: Motif,
 }
 
@@ -575,7 +603,7 @@ impl Tune {
     fn dressed(call: Motif, answer: Motif, germ: &Motif, given: bool) -> Self {
         if given {
             let bars = [dressed(&call, germ), dressed(&answer, germ)];
-            let line = bars[0].clone();
+            let line = bars[usize::from(bars[0].cells.is_empty())].clone();
             return Self { bars, line };
         }
         let split = call.cells.len();
@@ -673,7 +701,9 @@ pub(super) fn melody(
     // sections is how the tune is said, not which tune it is.
     //
     // The figure is two bars: a call and the bar that answers it, each with a rhythm of its own.
-    // A written rhythm is the exception, because somebody typed one bar and meant every bar.
+    // A written rhythm is the exception, because somebody typed it and meant every bar of it: one
+    // bar is both halves of the figure, and a longer rhythm has a figure starting on each of its
+    // bars, so that a phrase can open wherever in the rhythm it falls.
     let mut invent = Rng::stream(
         frame.seed,
         &[
@@ -683,28 +713,46 @@ pub(super) fn melody(
             RngKey::Word(&section.name),
         ],
     );
-    let call = motif(
-        grid,
-        part.rhythm.as_ref(),
-        density,
-        settings.mood.syncopation,
-        settings.style,
-        &mut invent,
-    );
-    let answer = match part.rhythm {
-        Some(_) => call.clone(),
-        None => Motif {
-            cells: melody_rhythm::answering(
-                grid,
-                density,
-                settings.mood.syncopation,
-                settings.style,
-                &call.cells,
-                &mut invent,
-            ),
-        },
+    let mut figure = |pattern: Option<&Pattern>| {
+        motif(
+            grid,
+            pattern,
+            density,
+            settings.mood.syncopation,
+            settings.style,
+            &mut invent,
+        )
     };
-    let tune = Tune::dressed(call, answer, &germ, given);
+    let tunes: Vec<Tune> = match part.rhythm.as_ref() {
+        Some(pattern) => {
+            // One bar past the section, so its last bar still has an answer to be paired with.
+            let cycle = written_cycle(grid, pattern).min(section.bars + 1);
+            let written: Vec<Motif> = (0..cycle)
+                .map(|bar| figure(Some(&written_bar(grid, pattern, bar))))
+                .collect();
+            (0..cycle)
+                .map(|bar| {
+                    let answer = written[(bar + 1) % cycle].clone();
+                    Tune::dressed(written[bar].clone(), answer, &germ, given)
+                })
+                .collect()
+        }
+        None => {
+            let call = figure(None);
+            let answer = Motif {
+                cells: melody_rhythm::answering(
+                    grid,
+                    density,
+                    settings.mood.syncopation,
+                    settings.style,
+                    &call.cells,
+                    &mut invent,
+                ),
+            };
+            vec![Tune::dressed(call, answer, &germ, given)]
+        }
+    };
+    let tune_from = |bar: usize| &tunes[bar % tunes.len()];
     let crossings = melody_flow::Crossings::plan(settings, frame, section, part);
 
     let mut notes = Vec::new();
@@ -725,8 +773,12 @@ pub(super) fn melody(
         // the cheapest contrast there is — nothing new to remember, and the phrase still does
         // not begin the way the one before it did — and without it every phrase of a section
         // opened on the same bar, which is how a bar came to match the one four before it
-        // four times in five. A written rhythm is one bar and has no order to turn round.
+        // four times in five. A written rhythm keeps the order it was typed in.
         let leading = usize::from(role == Some(PhraseRole::Continuation) && part.rhythm.is_none());
+        // The phrase's own statement is what it develops; the pair of bars this one belongs to
+        // is what it strikes. They are one tune unless a written rhythm outlasts the pair.
+        let statement = tune_from(bar - position);
+        let tune = tune_from(bar - position % TUNE_BARS);
         let (mut cells, inflection) = phrase_rhythm(
             tune.bar(position + leading),
             section.phrase_at(bar),
@@ -748,7 +800,7 @@ pub(super) fn melody(
             melody_rhythm::close_phrase(grid, &mut cells, ending);
         }
         phrase_line.develop(
-            &tune.line,
+            &statement.line,
             &mut cells,
             section.phrase_at(bar),
             bar,
@@ -1008,10 +1060,19 @@ pub(super) fn melody(
             // with nothing between them. At the end of a four-bar phrase it is a decision: the
             // last note ends a beat before the shared phrase boundary, or sooner if it was
             // already shorter.
-            let length = if closing && last_in_bar {
-                breath(grid, cell.step, cell.length)
-            } else {
-                cell.length
+            //
+            // A written rhythm has already said where its last note falls, and that is often
+            // inside the beat the breath would take. Its arrival is held to the next written
+            // attack or the bar line: neither the breath nor the drawn articulation may leave
+            // a phrase ending on a single step.
+            let length = match (closing && last_in_bar, part.rhythm.is_some()) {
+                (true, true) => cells
+                    .cells
+                    .get(position + 1)
+                    .map_or(grid.steps_per_bar(), |next| next.step)
+                    .saturating_sub(cell.step),
+                (true, false) => breath(grid, cell.step, cell.length),
+                (false, _) => cell.length,
             };
 
             notes.push(Draft {
@@ -1548,6 +1609,82 @@ mod tests {
         for bar in 0..4 {
             assert_eq!(bar_steps(&frame, lead, bar), [1, 8, 11, 15]);
         }
+    }
+
+    #[test]
+    fn a_written_rhythms_last_note_is_held_to_the_end_of_its_phrase() {
+        // The breath had nowhere to go when the last attack was inside the last beat, and left
+        // one step of the note.
+        for (rhythm, held) in [
+            ("x...x...x...x...", 4),
+            ("x.......x.....x.", 2),
+            ("x...x......x....", 5),
+            ("x...............", 16),
+        ] {
+            for seed in 0..8 {
+                let (frame, parts) = lead("@axis", 8, seed, |lead| {
+                    lead.rhythm = crate::rhythm::Pattern::parse(rhythm);
+                    lead.gate = 1.0;
+                })
+                .draft();
+                let lead = part(&parts, "lead");
+                for phrase in &frame.sections[0].phrases {
+                    let end = frame.grid.bar_ticks() * phrase.end_bar() as i64;
+                    let last = lead
+                        .notes
+                        .iter()
+                        .rfind(|note| note.start < end)
+                        .expect("the phrase played");
+                    assert_eq!(
+                        last.length,
+                        frame.grid.tick_of(held),
+                        "`{rhythm}` seed {seed}, phrase ending at bar {}",
+                        phrase.end_bar()
+                    );
+                    assert_eq!(last.start + last.length, end);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_written_rhythm_longer_than_a_bar_runs_on_over_the_bar_lines() {
+        let onsets = |rhythm: &str, bars: usize, motif: &[i32]| {
+            let mut song = lead("@axis", bars, 3, |lead| {
+                lead.rhythm = crate::rhythm::Pattern::parse(rhythm);
+            });
+            song.settings.motif = motif.to_vec();
+            let (frame, parts) = song.draft();
+            let lead = part(&parts, "lead");
+            (0..bars)
+                .map(|bar| bar_steps(&frame, lead, bar))
+                .collect::<Vec<_>>()
+        };
+        // Phrases of three bars and of two do not start on the rhythm's own first bar.
+        for (rhythm, bars) in [
+            ("x...x...x...x... | x.....x.........", 8),
+            ("x...x...x...x... | x.....x.........", 5),
+            ("x.x.x.x......... | ..x...x...x..... | x...........x...", 10),
+            // A bar with nothing in it is a bar of rest, first or last.
+            ("x...x...x...x... | ................", 8),
+            ("................ | x...x...x...x...", 8),
+            // Not a whole number of bars: it comes round over the bar line.
+            ("x..x..x..x..x..x..x..x..", 7),
+        ] {
+            let pattern = crate::rhythm::Pattern::parse(rhythm).unwrap();
+            let expected: Vec<Vec<usize>> = (0..bars)
+                .map(|bar| {
+                    (0..16)
+                        .filter(|step| pattern.at(bar * 16 + step).is_some())
+                        .collect()
+                })
+                .collect();
+            for motif in [&[][..], &[0, 2, 4, 2]] {
+                assert_eq!(onsets(rhythm, bars, motif), expected, "`{rhythm}`");
+            }
+        }
+        // One that fits inside a bar still starts again with each bar.
+        assert_eq!(onsets("x.....", 4, &[]), vec![vec![0, 6, 12]; 4]);
     }
 
     #[test]

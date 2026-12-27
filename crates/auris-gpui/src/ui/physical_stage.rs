@@ -24,7 +24,7 @@ use auris_i18n::Key;
 use auris_session::{MOTION_BODY, MOTION_PARTIALS, MOTION_SCOPE, MotionFrame, MotionVoice};
 use gpui::{AnyElement, Context, div, prelude::*};
 
-use super::physical_model::{lane_voices, voice_color};
+use super::physical_model::{Choice, lane_voices, voice_color};
 use crate::{app::AurisApp, theme::Theme};
 
 /// What the turning picture shows.
@@ -186,12 +186,19 @@ pub(crate) enum Exciter {
     Jet,
     /// A brass player's lips: how far apart they stand through one period, from touching.
     Lips,
+    /// A harpsichord's quill: its push on the string as it bends, and the drop as it slips.
+    Quill,
+    /// A plectrum, a bachi or a tsume: its push through the pluck.
+    Pick,
+    /// A bridge the string buzzes against — a shamisen's *sawari* ridge, a sitar's *jawari*:
+    /// its push on the string through one period.
+    Bridge,
 }
 
 impl Exciter {
-    /// The exciter of the model `id`, or `None` for a model with nothing of the kind to show:
-    /// a finger lets a string go and is gone.
-    pub(crate) fn of(id: &str) -> Option<Self> {
+    /// The exciter of the model `id` as `choice` has it set, or `None` for a model with
+    /// nothing of the kind to show: a finger lets a string go and is gone.
+    pub(crate) fn of(id: &str, choice: Choice) -> Option<Self> {
         match id {
             "auris.physical.piano"
             | "auris.physical.electric_piano"
@@ -199,9 +206,16 @@ impl Exciter {
             "auris.physical.mallet"
             | "auris.physical.bell"
             | "auris.physical.handpan"
-            | "auris.physical.harpsichord"
             | "auris.physical.timpani"
             | "auris.physical.taiko" => Some(Self::Mallet),
+            "auris.physical.harpsichord" => Some(Self::Quill),
+            // Both models trace the bridge while the string is on it and the pick before that.
+            // Which of the two the trace is of most of the time is the instrument: a shamisen
+            // and a sitar buzz as they are built, and the rest only once the buzz is raised.
+            "auris.physical.koto" if choice.instrument == 1 => Some(Self::Bridge),
+            "auris.physical.sitar" if choice.instrument == 0 => Some(Self::Bridge),
+            "auris.physical.koto" | "auris.physical.sitar" => Some(Self::Pick),
+            // The string under the bow is what the model traces, plucked or not.
             "auris.physical.violin" | "auris.physical.erhu" => Some(Self::Bow),
             "auris.physical.clarinet" | "auris.physical.saxophone" | "auris.physical.bagpipe" => {
                 Some(Self::Reed)
@@ -218,7 +232,9 @@ impl Exciter {
     /// gripped moves at; a reed at rest; the edge itself.
     pub(crate) fn rest(self) -> Option<f32> {
         match self {
-            Self::Hammer | Self::Mallet | Self::Lips => None,
+            Self::Hammer | Self::Mallet | Self::Lips | Self::Quill | Self::Pick | Self::Bridge => {
+                None
+            }
             Self::Bow | Self::Reed => Some(1.),
             Self::Jet => Some(0.),
         }
@@ -234,7 +250,9 @@ impl Exciter {
                 (low.min(*sample), high.max(*sample))
             });
         match self {
-            Self::Hammer | Self::Mallet | Self::Lips => (0., high.max(0.5) * 1.1),
+            Self::Hammer | Self::Mallet | Self::Lips | Self::Quill | Self::Pick | Self::Bridge => {
+                (0., high.max(0.5) * 1.1)
+            }
             // A string flies back under the bow many times faster than it is carried forward.
             Self::Bow => (low.min(-4.) * 1.1, 2.),
             Self::Reed => (0., 2.),
@@ -251,6 +269,9 @@ impl Exciter {
             Self::Reed => Key::PhysicalExciterReed,
             Self::Jet => Key::PhysicalExciterJet,
             Self::Lips => Key::PhysicalExciterLips,
+            Self::Quill => Key::PhysicalExciterQuill,
+            Self::Pick => Key::PhysicalExciterPick,
+            Self::Bridge => Key::PhysicalExciterBridge,
         }
     }
 }
@@ -334,7 +355,7 @@ impl AurisApp {
             self.t(Key::PhysicalSpectrum),
             spectrum.into_any_element(),
         ));
-        if let Some(exciter) = Exciter::of(id) {
+        if let Some(exciter) = Exciter::of(id, self.physical_view.choice) {
             let scope = newest.map_or([0.; MOTION_SCOPE], |voice| voice.scope);
             let (low, high) = exciter.range(&scope);
             let mut trace = LinePlot::new().x_range(0., 1.).y_range(low, high);
@@ -615,13 +636,46 @@ mod tests {
             ("auris.physical.tin_whistle", Some(Exciter::Jet)),
             ("auris.physical.brass", Some(Exciter::Lips)),
             ("auris.physical.timpani", Some(Exciter::Mallet)),
+            // A quill is not a mallet: it bends, and then it slips.
+            ("auris.physical.harpsichord", Some(Exciter::Quill)),
+            ("auris.physical.koto", Some(Exciter::Pick)),
+            ("auris.physical.sitar", Some(Exciter::Bridge)),
             ("auris.physical.harp", None),
-            ("auris.physical.koto", None),
             ("auris.physical.guitar", None),
             ("auris.physical.electric_guitar", None),
             ("auris.physical.bass", None),
         ] {
-            assert_eq!(Exciter::of(id), exciter, "{id}");
+            assert_eq!(Exciter::of(id, Choice::default()), exciter, "{id}");
+        }
+        // The instrument chosen decides which a model's trace is of: the shamisen and the
+        // sitar buzz against their bridges as they are built.
+        let chosen = |id: &str, instrument: u8| {
+            Exciter::of(
+                id,
+                Choice {
+                    instrument,
+                    ..Choice::default()
+                },
+            )
+        };
+        assert_eq!(chosen("auris.physical.koto", 1), Some(Exciter::Bridge));
+        assert_eq!(chosen("auris.physical.koto", 2), Some(Exciter::Pick));
+        assert_eq!(chosen("auris.physical.sitar", 1), Some(Exciter::Pick));
+        assert_eq!(chosen("auris.physical.sitar", 2), Some(Exciter::Pick));
+        // A plucked violin is still traced at the bow's place on the string.
+        let pizzicato = Choice {
+            instrument: 1,
+            technique: 1,
+            mute: 0,
+        };
+        assert_eq!(
+            Exciter::of("auris.physical.violin", pizzicato),
+            Some(Exciter::Bow)
+        );
+        for exciter in [Exciter::Quill, Exciter::Pick, Exciter::Bridge] {
+            assert_eq!(exciter.rest(), None);
+            assert!(exciter.range(&[0.05; MOTION_SCOPE]).1 >= 0.5);
+            assert!(exciter.range(&[1.5; MOTION_SCOPE]).1 > 1.5);
         }
         // A string under a bow flies back far faster than it is carried: the range follows.
         let mut scope = [1.; MOTION_SCOPE];

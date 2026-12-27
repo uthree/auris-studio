@@ -1,13 +1,18 @@
-//! What a resonating effect is doing, and the song's harmony as such an effect hears it.
+//! What an effect is doing, and the song's harmony as a resonator hears it.
 //!
-//! Two things a resonator needs that a plain effect does not. One is to be *seen*: a bank of
+//! An effect has something to be *seen*. For a resonator that is the thing itself — a bank of
 //! sympathetic strings or a guitar's box is a body like an instrument's, and the window shows it
-//! moving. [`ResonanceCapture`] publishes a fixed-size [`ResonanceFrame`] from the audio thread
-//! the way [`MotionCapture`](crate::motion::MotionCapture) publishes an instrument's, through a
-//! bounded seqlock that never makes the writer wait. The other is to know what key the song is
-//! in, because a string tuned to the song is a string that answers it. [`HarmonyTimeline`] is the
-//! document's harmony laid out in frames, built once with the graph and read with a binary search
-//! on the audio thread.
+//! moving. For a plain effect it is what its parameters are doing to the signal at this moment:
+//! how far a compressor has turned the level down, where a filter's cutoff has glided to, which
+//! grains of a cloud are sounding. [`ResonanceCapture`] publishes either as one fixed-size
+//! [`ResonanceFrame`] from the audio thread, the way
+//! [`MotionCapture`](crate::motion::MotionCapture) publishes an instrument's motion, through a
+//! bounded seqlock that never makes the writer wait. [`ResonanceKind`] says which picture a frame
+//! is for, and so how its curves and readings are to be read.
+//!
+//! A resonator also has to know what key the song is in, because a string tuned to the song is a
+//! string that answers it. [`HarmonyTimeline`] is the document's harmony laid out in frames, built
+//! once with the graph and read with a binary search on the audio thread.
 
 use std::sync::{
     Arc,
@@ -35,6 +40,8 @@ pub const RESONANCE_HIGH_HZ: f32 = 12_000.0;
 pub const RESONANCE_CURVE: usize = 128;
 /// Kind-specific readings a frame carries in [`ResonanceFrame::values`].
 pub const RESONANCE_VALUES: usize = 8;
+/// How far back a curve that is a history reaches when it is full, in seconds.
+pub const RESONANCE_HISTORY_SECONDS: f32 = 4.0;
 
 /// Frequency of point `index` of a frame's response curve.
 pub fn response_hz(index: usize) -> f32 {
@@ -42,7 +49,23 @@ pub fn response_hz(index: usize) -> f32 {
     RESONANCE_LOW_HZ * (RESONANCE_HIGH_HZ / RESONANCE_LOW_HZ).powf(t)
 }
 
-/// What kind of resonator a frame describes.
+/// When point `index` of a history of `len` points was, in seconds: zero for the last of them,
+/// which is now, and negative before it.
+///
+/// A history is a curve or a trace whose points are readings taken evenly over the last
+/// [`RESONANCE_HISTORY_SECONDS`], oldest first. Both numbers of a point are then free to be
+/// readings, because where it stands says when it was.
+pub fn history_seconds(index: usize, len: usize) -> f32 {
+    let steps_ago = len.saturating_sub(1).saturating_sub(index) as f32;
+    -steps_ago * RESONANCE_HISTORY_SECONDS / (RESONANCE_CURVE - 1) as f32
+}
+
+/// What kind of effect a frame describes, and so what its curves and readings mean.
+///
+/// The kinds up to [`Self::Cabinet`] are things that ring or turn. The rest are what a plain
+/// effect does to a signal, several effects to a kind where one picture serves them all; the
+/// effect that writes a frame documents what it adds to the kind's description or leaves out of
+/// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ResonanceKind {
     /// A bank of strings tuned to pitches, each answering the input at its own harmonics.
@@ -64,11 +87,48 @@ pub enum ResonanceKind {
     /// A rotating horn over a rotating drum: their angles and speeds in the values, and their
     /// speeds over the last moments as the curve and the trace.
     Rotary,
+    /// A loudspeaker in a box behind a microphone: the box's modes and response, and in the
+    /// values which cabinet it is, where the microphone stands and how far the cones have moved.
+    Cabinet,
+    /// A gain that follows the level: the curve is what comes out against what goes in, in
+    /// decibels, and the trace a [history](history_seconds) of `[level, gain]`, also in
+    /// decibels.
+    Dynamics,
+    /// Repeats: the curve is the left channel's echoes and the trace the right's, each as
+    /// `[seconds, level]`, and the response the sound now on its way round the line.
+    Echo,
+    /// A room of comb filters: a string per comb holding what is circulating in it, the decay
+    /// time against frequency as the curve, and a [history](history_seconds) of how loud the
+    /// room was as the trace.
+    Space,
+    /// A delay swept by an oscillator: one cycle of the left channel's delay as the curve and of
+    /// the right's as the trace, and where in the cycle it is in the values.
+    Modulation,
+    /// A cloud of grains, one point of the curve and one of the trace to a grain:
+    /// `[seconds behind now, semitones]` and `[loudness, pan]`. The response is the recording
+    /// they are read from.
+    Grains,
+    /// Two read heads crossing a window: the curve is how loud a head is along the window, the
+    /// trace where the two are and how loud each is.
+    Heads,
+    /// A signal multiplied by an oscillator: a cycle of the multiplier as the curve, and the
+    /// carrier's frequency and phase in the values.
+    Carrier,
+    /// A waveshaper: what comes out against what goes in as the curve, and the recent samples on
+    /// it as the trace.
+    Shaper,
+    /// A swept filter: its magnitude as the curve, `[hertz, decibels]`, and a
+    /// [history](history_seconds) of where its cutoff is and where that is heading as the trace,
+    /// both in hertz.
+    Filter,
+    /// A stereo placement: recent samples as `[left, right]`, going in as the curve and coming
+    /// out as the trace.
+    Stereo,
 }
 
 impl ResonanceKind {
     /// Every kind, in the order they are numbered when published.
-    pub const ALL: [ResonanceKind; 7] = [
+    pub const ALL: [ResonanceKind; 18] = [
         ResonanceKind::Strings,
         ResonanceKind::Body,
         ResonanceKind::Plate,
@@ -76,10 +136,24 @@ impl ResonanceKind {
         ResonanceKind::Tape,
         ResonanceKind::Tube,
         ResonanceKind::Rotary,
+        ResonanceKind::Cabinet,
+        ResonanceKind::Dynamics,
+        ResonanceKind::Echo,
+        ResonanceKind::Space,
+        ResonanceKind::Modulation,
+        ResonanceKind::Grains,
+        ResonanceKind::Heads,
+        ResonanceKind::Carrier,
+        ResonanceKind::Shaper,
+        ResonanceKind::Filter,
+        ResonanceKind::Stereo,
     ];
 }
 
 /// One sympathetic string, as it is moving now.
+///
+/// A kind with something else to show a row at a time — a plate's sheet, a spring, a comb —
+/// writes one of these to a row, and documents what [`Self::pitch`] holds instead.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResonanceString {
     /// MIDI pitch the string is tuned to.
@@ -100,14 +174,14 @@ impl Default for ResonanceString {
     }
 }
 
-/// A coherent, fixed-size observation of one resonating effect.
+/// A coherent, fixed-size observation of one effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResonanceFrame {
     /// Which picture the frame is for.
     pub kind: ResonanceKind,
     /// Level of what is coming in, as a smoothed peak.
     pub input: f32,
-    /// Level of what the resonator adds, as a smoothed peak.
+    /// Level of what a resonator adds, or of what a plain effect lets out, as a smoothed peak.
     pub output: f32,
     /// Pitch class (0 = C) the strings are tuned around, or -1 when nothing is.
     pub root: i32,
@@ -269,7 +343,7 @@ impl ResonanceFrame {
     }
 }
 
-/// Reader handle for a resonating effect's live observation.
+/// Reader handle for an effect's live observation.
 #[derive(Debug)]
 pub struct ResonanceMonitor {
     enabled: AtomicBool,
@@ -286,6 +360,16 @@ impl ResonanceMonitor {
     /// Whether anyone has asked for frames.
     pub fn is_watched(&self) -> bool {
         self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// How many frames have been published, wrapping.
+    ///
+    /// [`Self::read`] answers with the newest frame for as long as anyone asks, and an effect
+    /// that has stopped being run — on a muted track, say — publishes no newer one. This count
+    /// standing still is how a reader tells that from an effect that is running and has nothing
+    /// to do.
+    pub fn published(&self) -> u32 {
+        self.version.load(Ordering::SeqCst) / 2
     }
 
     /// Reads a coherent frame, or `None` before the first publication and when three attempts
@@ -487,6 +571,7 @@ mod tests {
         let mut writer = ResonanceCapture::default();
         let monitor = writer.monitor();
         assert_eq!(monitor.read(), None, "nothing has been published");
+        assert_eq!(monitor.published(), 0);
         assert!(!writer.is_watched());
         monitor.watch(true);
         assert!(writer.is_watched());
@@ -516,13 +601,63 @@ mod tests {
             writer.publish(&frame);
             assert_eq!(monitor.read(), Some(frame), "{kind:?}");
         }
+        assert_eq!(
+            monitor.published() as usize,
+            1 + ResonanceKind::ALL.len(),
+            "one for every frame, whatever was in it"
+        );
         assert!(!Arc::ptr_eq(&monitor, &writer.clone().monitor()));
+    }
+
+    #[test]
+    fn every_kind_is_numbered_once() {
+        // The number published is the place in `ALL`, so a kind missing from it would come out
+        // of the monitor as the first one. The match has no wildcard, so that adding a kind
+        // stops compiling here until it has been given a place.
+        for (index, kind) in ResonanceKind::ALL.into_iter().enumerate() {
+            let listed = match kind {
+                ResonanceKind::Strings
+                | ResonanceKind::Body
+                | ResonanceKind::Plate
+                | ResonanceKind::Spring
+                | ResonanceKind::Tape
+                | ResonanceKind::Tube
+                | ResonanceKind::Rotary
+                | ResonanceKind::Cabinet
+                | ResonanceKind::Dynamics
+                | ResonanceKind::Echo
+                | ResonanceKind::Space
+                | ResonanceKind::Modulation
+                | ResonanceKind::Grains
+                | ResonanceKind::Heads
+                | ResonanceKind::Carrier
+                | ResonanceKind::Shaper
+                | ResonanceKind::Filter
+                | ResonanceKind::Stereo => true,
+            };
+            assert!(listed);
+            let place = ResonanceKind::ALL.iter().position(|other| *other == kind);
+            assert_eq!(place, Some(index), "{kind:?} is listed twice");
+        }
     }
 
     #[test]
     fn the_response_axis_runs_between_its_ends() {
         assert!((response_hz(0) - RESONANCE_LOW_HZ).abs() < 1.0e-3);
         assert!((response_hz(RESONANCE_RESPONSE - 1) - RESONANCE_HIGH_HZ).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_history_ends_now_and_a_full_one_reaches_all_the_way_back() {
+        assert_eq!(history_seconds(RESONANCE_CURVE - 1, RESONANCE_CURVE), 0.0);
+        assert!((history_seconds(0, RESONANCE_CURVE) + RESONANCE_HISTORY_SECONDS).abs() < 1.0e-5);
+        // One that has only begun keeps the same spacing and is short at the old end.
+        assert_eq!(history_seconds(1, 2), 0.0);
+        assert_eq!(
+            history_seconds(0, 2),
+            history_seconds(RESONANCE_CURVE - 2, RESONANCE_CURVE)
+        );
+        assert_eq!(history_seconds(0, 0), 0.0);
     }
 
     #[test]

@@ -52,7 +52,7 @@ impl Drop for TimbreColours {
 }
 
 impl PianoRoll {
-    fn timbre_plugin_paths(&self) -> Vec<PathBuf> {
+    pub(super) fn timbre_plugin_paths(&self) -> Vec<PathBuf> {
         self.projects.as_ref().map_or_else(
             Vec::new,
             crate::projects::ProjectLibrary::timbre_plugin_paths,
