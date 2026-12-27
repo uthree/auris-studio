@@ -40,7 +40,8 @@ pub fn curve_lane_choices(open: &[ClipCurve], carried: &[ClipCurve]) -> Vec<Clip
     curve_lane_choices_for(open, carried, false)
 }
 
-/// Like [`curve_lane_choices`], also offering vocal tension when the selected track is a singer.
+/// The rows the lane menu offers, in the order it offers them, also offering vocal tension when
+/// the selected track is a singer.
 pub fn curve_lane_choices_for(
     open: &[ClipCurve],
     carried: &[ClipCurve],
