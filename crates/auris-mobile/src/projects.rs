@@ -23,7 +23,7 @@ pub(crate) fn all_voice_terms_checked(checks: &[bool], entries: usize) -> bool {
 pub(crate) struct CopyOptions {
     pub(crate) workspace: bool,
     pub(crate) connections: bool,
-    pub(crate) models: bool,
+    pub(crate) model_terms: Vec<bool>,
 }
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
@@ -44,11 +44,7 @@ impl CopyOptions {
             job.without_voice_connections()
         };
         let cancelled = std::sync::atomic::AtomicBool::new(false);
-        Ok(if self.models {
-            job.write_copy(&cancelled)
-        } else {
-            job.write_copy_without_voice_banks(&cancelled)
-        }?)
+        Ok(job.write_copy_with_reviewed_voice_banks(&self.model_terms, &cancelled)?)
     }
 }
 
