@@ -1902,20 +1902,10 @@ impl AgentPanel {
                         format!(
                             "{} · {}",
                             Key::AgentDenyOnce.get(ui_language()),
-                            if approval.operation.name == "edit_project.listen" {
-                                Key::HistoryListen.get(ui_language())
-                            } else if approval.operation.name == "edit_project.inspect_audio" {
-                                Key::VisualizerSpectrogram.get(ui_language())
-                            } else if approval.operation.name == "edit_project.modulation_spectrum"
-                            {
-                                Key::VisualizerSpectrum.get(ui_language())
-                            } else {
-                                approval
-                                    .operation
-                                    .name
-                                    .strip_prefix("edit_project.")
-                                    .unwrap_or(&approval.operation.name)
-                            }
+                            agent_arguments::permission_label(
+                                &approval.operation.name,
+                                ui_language()
+                            )
                         )
                     },
                 },
@@ -3332,12 +3322,10 @@ impl PianoRoll {
                 palette().surface
             };
             rows = rows.child(
-                agent_approval::rule_row(
-                    operation
-                        .strip_prefix("edit_project.")
-                        .filter(|s| *s != "*")
-                        .unwrap_or(operation),
-                )
+                agent_approval::rule_row(agent_arguments::permission_label(
+                    operation,
+                    ui_language(),
+                ))
                 .flex_shrink_0()
                 .text_sm()
                 .child(
