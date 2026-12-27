@@ -1,8 +1,5 @@
 //! The same enclosure, microphone and moving cones on both GPUI versions.
-#[cfg(target_os = "android")]
-use super::cabinet_ui::Drawing as Graph;
-#[cfg(not(target_os = "android"))]
-use super::plot::Graph;
+use super::CabinetGraph as Graph;
 #[cfg(target_os = "android")]
 use crate::gpui::Hsla;
 use auris_session::ResonanceFrame;

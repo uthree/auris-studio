@@ -237,6 +237,29 @@ struct ClipDraft {
     joining: bool,
 }
 
+#[cfg(any(
+    feature = "gpui-desktop-probe",
+    all(target_os = "android", feature = "gpui-experiment")
+))]
+pub(crate) struct VibrationView {
+    pub(super) gain: f32,
+    pub(super) orbit: (f32, f32),
+    pub(super) last: Option<(f32, f32)>,
+}
+#[cfg(any(
+    feature = "gpui-desktop-probe",
+    all(target_os = "android", feature = "gpui-experiment")
+))]
+impl Default for VibrationView {
+    fn default() -> Self {
+        Self {
+            gain: 24.,
+            orbit: (-32., 34.),
+            last: None,
+        }
+    }
+}
+
 pub(super) struct Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) drum_mode: DrumRowsMode,
@@ -245,8 +268,11 @@ pub(super) struct Editor {
     problems: Option<auris_session::lint::LintReport>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) effect_monitor: effect_monitor::EffectMonitor,
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) vibration: super::gpui_roll::vibration::View,
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) vibration: VibrationView,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
     selected: TrackId,
@@ -374,7 +400,10 @@ impl Editor {
             problems: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             effect_monitor: Default::default(),
-            #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+            #[cfg(any(
+                feature = "gpui-desktop-probe",
+                all(target_os = "android", feature = "gpui-experiment")
+            ))]
             vibration: Default::default(),
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),

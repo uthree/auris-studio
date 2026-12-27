@@ -18,21 +18,6 @@ use auris_session::{
     ResonanceKind, prelude::midi_name,
 };
 
-pub(crate) struct View {
-    gain: f32,
-    orbit: (f32, f32),
-    last: Option<(f32, f32)>,
-}
-impl Default for View {
-    fn default() -> Self {
-        Self {
-            gain: 24.,
-            orbit: (-32., 34.),
-            last: None,
-        }
-    }
-}
-
 pub(super) fn kind(id: &str) -> Option<ResonanceKind> {
     Some(match id {
         "auris.fx.body" => ResonanceKind::Body,

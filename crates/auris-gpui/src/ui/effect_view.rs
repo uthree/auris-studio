@@ -18,6 +18,7 @@
 
 mod cabinet;
 mod cabinet_shape;
+use plot::Graph as CabinetGraph;
 mod dynamics;
 mod frequency;
 mod grains;

@@ -169,6 +169,7 @@ mod automation;
 mod automation_geometry;
 #[path = "../../auris-gpui/src/ui/effect_view/cabinet_shape.rs"]
 mod cabinet_shape;
+use cabinet_ui::Drawing as CabinetGraph;
 #[path = "gpui_cabinet.rs"]
 mod cabinet_ui;
 #[cfg(target_os = "android")]
