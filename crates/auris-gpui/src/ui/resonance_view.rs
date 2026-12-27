@@ -5,9 +5,8 @@
 //! as a moving thing: the strings one hangs beside a track, the box or the plate it puts the
 //! track through, the springs, the tape, the valve or the rotors.
 //!
-//! What an effect published last is not always what it is doing. Nothing runs a bypassed effect
-//! or one on a muted track, so its last frame stays where it was, as loud as it was;
-//! [`ResonanceView::follow`] is what lets go of it, and [`Activity`] what the card says instead.
+//! A bypassed effect or a muted track can leave a loud last frame behind.
+//! [`EffectMonitor`] drops stale frames and [`Activity`] supplies the card status.
 //!
 //! The moving things are the same pictures as a physical instrument's. Sympathetic
 //! strings are a [`StringLane`] each, labelled with the note they are tuned to and lit by how
