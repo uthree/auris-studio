@@ -145,12 +145,20 @@ pub(crate) fn visible_rule(operation: &str) -> bool {
     }
 }
 
+/// Explain missing prerequisites without hiding saved permission overrides.
+pub(crate) fn prerequisite(name: &str, relay: bool, dictionary: bool) -> Option<auris_i18n::Key> {
+    match name {
+        "listen" if !relay => Some(auris_i18n::Key::MobileListenNeedsRelay),
+        "lyric_accent" if !dictionary => Some(auris_i18n::Key::MobileAccentNeedsDictionary),
+        _ => None,
+    }
+}
+
 pub(crate) fn available(name: &str, relay: bool, dictionary: bool) -> bool {
     // The worker handles recall inside the active conversation, without
     // a document operation or an editable project permission rule.
     (TOOLS.contains(&name) || reference(name) || name == auris_toolbox::conversation_recall::NAME)
-        && (name != "listen" || relay)
-        && (name != "lyric_accent" || dictionary)
+        && prerequisite(name, relay, dictionary).is_none()
 }
 
 /// Cache only stable names, never the provider, policy or installed dictionary.
@@ -357,7 +365,7 @@ pub(crate) fn decision(policy: &Policy, operation: &Operation, confirm: bool) ->
     policy.decide(&operation)
 }
 
-pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
+pub(crate) fn chat_prompt(base: &str, mode: Mode, withheld: &[String]) -> String {
     let platform = concat!(
         "Android session instructions: Inspect the project before editing. ",
         "For a reported problem use lint_project, apply_lint_fixes only for the requested current ids, then lint again. ",
@@ -412,7 +420,16 @@ pub(crate) fn chat_prompt(base: &str, mode: Mode) -> String {
         "Use inspect_audio for a mel spectrogram, piano roll and level measurements. Use mix_balance for per-track balance and spectral masking over short ranges or to compare two sections. Use modulation_spectrum to measure rhythmic pulses by frequency band in the mix or a track. Prefer a short bar range. Keep existing outputs when adding a send with add_output. Read effect parameters before set_parameter. ",
         "The host enforces the selected permission mode. Reply in the user's language.",
     );
-    format!("{base}\n\n{platform} {}", instruction(mode))
+    let mut prompt = format!("{base}\n\n{platform}");
+    if !withheld.is_empty() {
+        prompt.push_str(" Unavailable this turn even with permission: ");
+        prompt.push_str(&withheld.join(", "));
+        prompt.push_str(". Skip any earlier instructions to call them.");
+        if withheld.iter().any(|tool| tool == "lyric_accent") {
+            prompt.push_str(" Use lyric_rhythm for timing only. Accent analysis requires a Japanese dictionary.");
+        }
+    }
+    format!("{prompt} {}", instruction(mode))
 }
 
 pub(crate) fn instruction(mode: Mode) -> &'static str {
@@ -504,7 +521,7 @@ mod tests {
     #[test]
     fn chat_prompt_keeps_device_guidance_outside_the_editable_text() {
         let base = "  Lead\n  Lyrics  ";
-        let text = chat_prompt(base, Mode::ReadOnly);
+        let text = chat_prompt(base, Mode::ReadOnly, &[]);
         assert!(text.starts_with(base));
         assert!(text.contains("Remote VOICEVOX requires manual confirmation"));
         assert!(text.ends_with(instruction(Mode::ReadOnly)));
@@ -959,6 +976,22 @@ mod tests {
             let mut actual = withheld_tools(relay, dictionary);
             actual.sort();
             assert_eq!(actual, expected);
+            let prompt = chat_prompt("Custom", Mode::ReadOnly, &actual);
+            let unavailable = prompt
+                .split_once("Unavailable this turn even with permission: ")
+                .unwrap()
+                .1
+                .split_once('.')
+                .unwrap()
+                .0;
+            assert_eq!(unavailable, expected.join(", "));
+            assert_eq!(prompt.contains("Accent analysis requires"), !dictionary);
+            assert_eq!(prerequisite("listen", relay, dictionary).is_some(), !relay);
+            assert_eq!(
+                prerequisite("lyric_accent", relay, dictionary).is_some(),
+                !dictionary
+            );
+            assert!(prerequisite("preview", relay, dictionary).is_none());
         }
     }
 
