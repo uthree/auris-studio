@@ -1700,6 +1700,7 @@ public final class SketchActivity extends NativeActivity {
         input.setImeOptions(hasNext ? android.view.inputmethod.EditorInfo.IME_ACTION_NEXT
                                      : android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         android.widget.Button ok = target.getButton(AlertDialog.BUTTON_POSITIVE);
+        ok.setText(inputAction(input));
         ok.setEnabled(true);
         ok.setOnClickListener(v -> {
             if (target != textDialog || !ok.isEnabled()) return;
@@ -1773,6 +1774,16 @@ public final class SketchActivity extends NativeActivity {
         }
     }
 
+    private static native String nextFieldLabel(String localeTag);
+
+    private String inputAction(EditText input) {
+        int action = input.getImeOptions() & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+        if (action == android.view.inputmethod.EditorInfo.IME_ACTION_NEXT) {
+            return nextFieldLabel(getResources().getConfiguration().getLocales().get(0).toLanguageTag());
+        }
+        return getString(android.R.string.ok);
+    }
+
     private Runnable dialogRefresh(AlertDialog target, EditText input,
                                    java.util.function.Supplier<String> label,
                                    java.util.function.Supplier<String> midiHint) {
@@ -1786,7 +1797,7 @@ public final class SketchActivity extends NativeActivity {
             if (split >= 0) target.setMessage(updated.substring(split + 1));
             if (midiHint != null && input.getError() != null) input.setError(midiHint.get());
             target.getButton(AlertDialog.BUTTON_NEGATIVE).setText(getString(android.R.string.cancel));
-            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(getString(android.R.string.ok));
+            target.getButton(AlertDialog.BUTTON_POSITIVE).setText(inputAction(input));
         };
     }
 
