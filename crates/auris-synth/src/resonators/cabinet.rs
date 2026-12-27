@@ -7,6 +7,12 @@
 //! palm-muted transients slightly as the voice coil approaches the limits of its spider
 //! suspension, and shapes upper-midrange bite according to where the microphone sits between the
 //! hard dust cap and the soft cone edge.
+//!
+//! Watched, it publishes [`ResonanceKind::Cabinet`]: the modes of the box and their frequencies,
+//! the response at the microphone, and in the values which of [`CabinetKind::ALL`] it is, where
+//! the microphone stands from the dust cap at zero to the edge at one, the size, the drive, the
+//! room, the width, and how far the left and the right cone are swinging, where one is a
+//! full-scale signal through a suspension that gives way to it.
 
 use std::borrow::Cow;
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
@@ -94,6 +100,10 @@ const CABINET_CHOICES: [Cow<'static, str>; 4] = [
     Cow::Borrowed("4x12 Closed"),
     Cow::Borrowed("1x10 Vintage"),
 ];
+
+/// What is left of a cone's swing after a tick with nothing pushing it. Slower than a level
+/// meter, so that a low note's swing stands still between one push and the next.
+const CONE_FALL: f32 = 0.985;
 
 const CABINET: u32 = 0;
 const MIC_POS: u32 = 1;
@@ -417,7 +427,11 @@ pub struct GuitarCabinet {
     gain: f32,
     drive: f32,
     air: f32,
+    /// How hard the mid and the side have been pushing the suspension, for its sag.
     excursion: [f32; 2],
+    /// How far the left and the right cone have been swinging, kept only while somebody is
+    /// looking.
+    cones: [f32; 2],
     /// Per-channel (mid, side) mic proximity + dust-cap presence + 2-stage paper-cone cliff.
     mic: [[Biquad; 2]; 2],
     cone: [[Biquad; 2]; 2],
@@ -476,6 +490,7 @@ impl GuitarCabinet {
             drive: 0.25,
             air: 0.15,
             excursion: [0.0; 2],
+            cones: [0.0; 2],
             mic: Default::default(),
             cone: Default::default(),
             mic_coeffs: [BiquadCoefficients::identity(); 2],
@@ -593,10 +608,20 @@ impl GuitarCabinet {
             }
         }
         let mut frame = ResonanceFrame {
-            kind: ResonanceKind::Body,
+            kind: ResonanceKind::Cabinet,
             input: self.input.get(),
             output: self.output.get(),
             response: self.response,
+            values: [
+                cfg.kind.index() as f32,
+                cfg.mic,
+                cfg.size,
+                self.drive,
+                self.air,
+                self.params.at(WIDTH),
+                self.cones[0],
+                self.cones[1],
+            ],
             ..ResonanceFrame::default()
         };
         radiator.observe(&mut frame.modes);
@@ -664,6 +689,7 @@ impl Effect for GuitarCabinet {
         }
         self.room.reset();
         self.excursion = [0.0; 2];
+        self.cones = [0.0; 2];
         self.phase = 0;
         self.ticks = 0;
         self.mix = self.params.at(MIX);
@@ -689,6 +715,7 @@ impl Effect for GuitarCabinet {
         let gain_target = db_to_gain(self.params.at(OUTPUT));
         let drive_target = self.params.at(SPEAKER_DRIVE).clamp(0.0, 1.0);
         let air_target = self.params.at(AIR).clamp(0.0, 1.0);
+        let watching = self.capture.is_watched();
 
         let mut start = 0;
         while start < frames {
@@ -723,6 +750,18 @@ impl Effect for GuitarCabinet {
                 let drv = drive_from + (self.drive - drive_from) * ramp;
                 mid[offset] = Self::spider(mid[offset], drv, &mut self.excursion[0]);
                 side[offset] = Self::spider(side[offset], drv, &mut self.excursion[1]);
+            }
+            if watching {
+                // Past the suspension and before the box, which is where the cones are.
+                for (cone, way) in self.cones.iter_mut().zip([-1.0, 1.0]) {
+                    let swing = mid[..length]
+                        .iter()
+                        .zip(&side[..length])
+                        .fold(0.0_f32, |swing, (mid, side)| {
+                            swing.max((mid + way * side).abs())
+                        });
+                    *cone = cone.max(swing);
+                }
             }
             if let Some(radiator) = self.bodies.get_mut(cfg.kind.index()) {
                 radiator.process(&mut mid[..length], &mut side[..length], 1.0, width);
@@ -776,8 +815,13 @@ impl Effect for GuitarCabinet {
                     radiator.tick();
                 }
                 self.ticks = self.ticks.wrapping_add(1);
-                if self.capture.is_watched() && self.ticks.is_multiple_of(PUBLISH_TICKS) {
-                    self.publish();
+                if watching {
+                    if self.ticks.is_multiple_of(PUBLISH_TICKS) {
+                        self.publish();
+                    }
+                    for cone in &mut self.cones {
+                        *cone *= CONE_FALL;
+                    }
                 }
             }
         }
@@ -930,7 +974,7 @@ mod tests {
         monitor.watch(true);
         let _ = render_impulse(&mut cab, 2_048);
         let frame = monitor.read().unwrap();
-        assert_eq!(frame.kind, ResonanceKind::Body);
+        assert_eq!(frame.kind, ResonanceKind::Cabinet);
         assert!(
             (frame.mode_hz[0] - 116.0).abs() < 1.0,
             "{}",
@@ -939,6 +983,73 @@ mod tests {
         assert!(frame.modes.iter().any(|m| *m != 0.0));
         assert!(
             frame.response[RESONANCE_RESPONSE - 1] < frame.response[RESONANCE_RESPONSE / 2] - 20.0
+        );
+    }
+
+    /// Two seconds of a steady hum, louder on the left, and the last frame of it.
+    fn hum(cab: &mut GuitarCabinet, watch: bool) -> (Vec<f32>, Option<ResonanceFrame>) {
+        let monitor = cab.resonance_monitor().unwrap();
+        monitor.watch(watch);
+        let mut heard = Vec::new();
+        for block in 0..375 {
+            let mut buffer = AudioBuffer::stereo(256, RATE);
+            for (samples, level) in buffer.channels_mut().iter_mut().zip([0.8, 0.2]) {
+                for (n, sample) in samples.iter_mut().enumerate() {
+                    let t = (block * 256 + n) as f32 / RATE as f32;
+                    *sample = (TAU * 110.0 * t).sin() * level;
+                }
+            }
+            let ctx = ProcessContext::realtime(RATE, 256, 0, 120.0, true);
+            cab.process(&mut buffer, &ctx);
+            heard.extend(buffer.channels().iter().flatten());
+        }
+        (heard, monitor.read())
+    }
+
+    #[test]
+    fn a_watched_cabinet_says_which_it_is_how_it_is_miked_and_how_far_its_cones_go() {
+        for (index, drive) in [(0, 0.0), (1, 0.5), (3, 1.0)] {
+            let mut cab = prepared();
+            for (id, value) in [
+                (CABINET, index as f32),
+                (MIC_POS, 0.75),
+                (SPEAKER_DRIVE, drive),
+                (SIZE, 1.2),
+                (AIR, 0.4),
+                (WIDTH, 0.6),
+            ] {
+                cab.set_param(ParamId(id), value);
+            }
+            cab.reset();
+            let (_, frame) = hum(&mut cab, true);
+            let [kind, mic, size, driven, room, width, left, right] = frame.unwrap().values;
+            assert_eq!(CabinetKind::of(kind), CabinetKind::ALL[index]);
+            assert_eq!(
+                [mic, size, driven, room, width],
+                [0.75, 1.2, drive, 0.4, 0.6]
+            );
+            assert!(left > 2.0 * right && right > 0.0, "{left} and {right}");
+            if drive == 0.0 {
+                // A suspension that does not resist lets a cone go as far as it is pushed.
+                assert!((left - 0.8).abs() < 0.05 && (right - 0.2).abs() < 0.05);
+            } else {
+                // One that does holds it back from where the makeup would have sent it.
+                assert!(left < 0.9 * 0.8 * (1.0 + 0.35 * drive), "{left}");
+            }
+        }
+    }
+
+    #[test]
+    fn watching_a_cabinet_changes_nothing_it_plays() {
+        let (alone, unwatched) = hum(&mut prepared(), false);
+        assert_eq!(unwatched, None);
+        let (watched, frame) = hum(&mut prepared(), true);
+        assert!(frame.is_some());
+        assert!(
+            alone
+                .iter()
+                .zip(&watched)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
         );
     }
 }

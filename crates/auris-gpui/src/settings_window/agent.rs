@@ -92,6 +92,8 @@ struct AgentDraft {
     url: String,
     api_key_env: String,
     cli_paths: auris_session::CliPaths,
+    inherit_cli_mcp: bool,
+    inherit_cli_skills: bool,
     context_tokens: Option<u32>,
     ollama: auris_session::settings::OllamaSettings,
     output_tokens: Option<u32>,
@@ -119,6 +121,8 @@ impl AgentSettings {
             url: self.fields[0].content().trim().to_owned(),
             api_key_env: self.fields[1].content().trim().to_owned(),
             cli_paths: self.collect_cli_paths(),
+            inherit_cli_mcp: self.prefs.inherit_cli_mcp,
+            inherit_cli_skills: self.prefs.inherit_cli_skills,
             context_tokens: self.prefs.context_tokens,
             ollama: self.prefs.ollama,
             output_tokens: self.prefs.output_tokens,
@@ -133,6 +137,8 @@ impl AgentSettings {
         self.prefs.url = draft.url.clone();
         self.prefs.api_key_env = draft.api_key_env.clone();
         self.prefs.apply_cli_paths(&draft.cli_paths);
+        self.prefs.inherit_cli_mcp = draft.inherit_cli_mcp;
+        self.prefs.inherit_cli_skills = draft.inherit_cli_skills;
         self.prefs.context_tokens = draft.context_tokens;
         self.prefs.ollama = draft.ollama;
         self.prefs.output_tokens = draft.output_tokens;
@@ -190,6 +196,8 @@ impl AgentSettings {
             url: prefs.url.trim().to_owned(),
             api_key_env: prefs.api_key_env.trim().to_owned(),
             cli_paths: cli_paths.clone(),
+            inherit_cli_mcp: prefs.inherit_cli_mcp,
+            inherit_cli_skills: prefs.inherit_cli_skills,
             context_tokens: prefs.context_tokens,
             ollama: prefs.ollama,
             output_tokens: prefs.output_tokens,
@@ -622,6 +630,8 @@ impl SettingsWindow {
                 api_key_env: draft.api_key_env.clone(),
             });
             prefs.apply_cli_paths(&cli_paths);
+            prefs.inherit_cli_mcp = draft.inherit_cli_mcp;
+            prefs.inherit_cli_skills = draft.inherit_cli_skills;
             if owns_connection
                 && !matches!(
                     prefs.backend.as_str(),
@@ -1134,6 +1144,33 @@ impl SettingsWindow {
             }
             rows.push(extra_rows.into_any_element());
         }
+        rows.push(
+            FormField::new(self.t(Key::AgentInheritCliMcp))
+                .description(self.t(Key::AgentInheritCliMcpHelp))
+                .child(
+                    Switch::new("agent-inherit-cli-mcp", self.agent.prefs.inherit_cli_mcp)
+                        .on_change(cx.listener(|this, on, _, cx| {
+                            this.agent.prefs.inherit_cli_mcp = *on;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        );
+        rows.push(
+            FormField::new(self.t(Key::AgentInheritCliSkills))
+                .description(self.t(Key::AgentInheritCliSkillsHelp))
+                .child(
+                    Switch::new(
+                        "agent-inherit-cli-skills",
+                        self.agent.prefs.inherit_cli_skills,
+                    )
+                    .on_change(cx.listener(|this, on, _, cx| {
+                        this.agent.prefs.inherit_cli_skills = *on;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        );
         rows.extend([
             div()
                 .pt_4()

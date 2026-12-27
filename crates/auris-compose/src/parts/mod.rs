@@ -222,19 +222,25 @@ fn swing(settings: &ScoreSettings, frame: &Frame, part: &PartSpec, notes: &mut [
 /// export — and both say so for this reason.
 ///
 /// `notes` must be sorted by start, which is what makes the reverse walk find the *nearest*
-/// following note of a pitch. Two notes of one pitch struck at the same tick are left alone: there
-/// is nothing to cut back to, and shortening one to a tick would turn a doubled note into a click.
+/// following note of a pitch. Two notes of one pitch struck at the same tick are not cut to each
+/// other: shortening one to a tick would turn a doubled note into a click. Both are cut to the
+/// next *later* strike, which is why a pitch remembers two starts rather than one.
 fn untangle(notes: &mut [Draft]) {
-    let mut next_start = [None; 256];
+    // Per pitch: the start of the note just visited, and the first start strictly after it.
+    let mut following: [Option<(Ticks, Option<Ticks>)>; 256] = [None; 256];
     for note in notes.iter_mut().rev() {
-        let slot = &mut next_start[usize::from(note.pitch)];
-        if let Some(next) = *slot
-            && next > note.start
+        let slot = &mut following[usize::from(note.pitch)];
+        let next = match *slot {
+            Some((start, later)) if start == note.start => later,
+            Some((start, _)) => Some(start),
+            None => None,
+        };
+        if let Some(next) = next
             && note.start + note.length > next
         {
             note.length = next - note.start;
         }
-        *slot = Some(note.start);
+        *slot = Some((note.start, next));
     }
 }
 
@@ -716,6 +722,29 @@ mod tests {
         untangle(&mut doubled);
         assert_eq!(doubled[0].length, Ticks(480));
         assert_eq!(doubled[1].length, Ticks(480));
+    }
+
+    #[test]
+    fn every_note_of_a_doubled_strike_is_cut_to_the_next_one() {
+        let note = |pitch, start, length| Draft {
+            section: 0,
+            pitch,
+            velocity: 0.5,
+            start: Ticks(start),
+            length: Ticks(length),
+        };
+        // The second of the pair used to stand between the first and the strike that ends it.
+        let mut notes = vec![
+            note(60, 0, 960),
+            note(60, 0, 720),
+            note(60, 0, 240),
+            note(60, 480, 960),
+            note(60, 480, 960),
+            note(60, 960, 480),
+        ];
+        untangle(&mut notes);
+        let lengths: Vec<_> = notes.iter().map(|note| note.length.raw()).collect();
+        assert_eq!(lengths, [480, 480, 240, 480, 480, 480]);
     }
 
     #[test]

@@ -15,6 +15,11 @@
 //! * An **oud** has no frets and two strings of gut or nylon to a course, never quite in tune
 //!   with one another, struck with a long flexible *risha* over a deep bowl of thin ribs.
 //!
+//! Held aside on its pick, a string pushes on its bridge, and the body is relieved of that push
+//! as the string leaves: a step, which rings a gourd, a head or a bowl at its lowest resonances
+//! under any note, and is in `preload`. The pick knocks the body as the string leaves it, which
+//! is when neither can take away from what the other rings.
+//!
 //! The *jawari* is what makes the sitar. The gap between the string and the bridge opens as the
 //! square of the distance, so where the two part company depends on how far the string swings: a
 //! wide swing rolls the contact out along the curve and a narrow one leaves it near the edge.
@@ -40,7 +45,8 @@ use auris_core::{ParamDescriptor, ParamUnit};
 
 use super::bars::Impact;
 use super::body::{self, BodySpec, Radiator, seeded};
-use super::folk::{Thump, touched};
+use super::folk::{Thump, dwell, touched};
+use super::preload::Preload;
 use super::rotors::{Point, Rotor, Rotors, decay_rate, pole};
 use super::strings::{Losses, fretted, material, partial_ratio, pluck_share, release_rolloff};
 use super::{
@@ -275,7 +281,7 @@ const BUILDS: [Build; KINDS] = [
         tremolo: (10.4, 12.4),
         glide: 5.0,
         press: 0.014,
-        gain: 0.735,
+        gain: 0.732,
     },
     Build {
         body: &body::BANJO,
@@ -307,7 +313,7 @@ const BUILDS: [Build; KINDS] = [
         tremolo: (11.2, 13.4),
         glide: 6.0,
         press: 0.010,
-        gain: 1.716,
+        gain: 1.692,
     },
     Build {
         body: &body::OUD,
@@ -339,7 +345,7 @@ const BUILDS: [Build; KINDS] = [
         tremolo: (9.8, 11.8),
         glide: 3.0,
         press: 0.012,
-        gain: 0.666,
+        gain: 0.659,
     },
 ];
 
@@ -849,9 +855,15 @@ struct Voice {
     held: bool,
     pan: f32,
     pan_now: f32,
+    /// Samples the string still stays on the pick: it leaves as the blow is at its hardest.
+    hold: u32,
     /// How far the string has left the pick, from zero to one.
     attack: f32,
     attack_step: f32,
+    /// The steady push the string had on the bridge while the pick held it aside, and how much
+    /// of it the pick had let go of by the last sample, from none to all.
+    preload: f32,
+    released: f32,
     declick: Declick,
     /// Takes up the step a tremolo's stroke makes in a string already sounding.
     taken: Declick,
@@ -1031,6 +1043,8 @@ pub(super) struct WorldStrings {
     /// under a ringing note neither allocates nor moves the note to another box.
     bodies: [Radiator; KINDS],
     sympathies: [Sympathy; KINDS],
+    /// The push the strings let go of have taken off each one's bridge.
+    preloads: [Preload; KINDS],
     pan_step: f32,
     /// How far a bend moves toward its target each control tick, on each instrument.
     press_step: [f32; KINDS],
@@ -1045,6 +1059,7 @@ impl WorldStrings {
             voices: Vec::new(),
             bodies: Default::default(),
             sympathies: Default::default(),
+            preloads: Default::default(),
             pan_step: 1.0,
             press_step: [1.0; KINDS],
         }
@@ -1178,6 +1193,9 @@ impl Engine for WorldStrings {
         for sympathy in &mut self.sympathies {
             sympathy.prepare();
         }
+        for preload in &mut self.preloads {
+            preload.prepare(rate, 1.0);
+        }
         self.pan_step = 1.0 - (-1.0 / (0.010 * rate)).exp();
         self.reset();
     }
@@ -1204,6 +1222,9 @@ impl Engine for WorldStrings {
         }
         for sympathy in &mut self.sympathies {
             sympathy.reset();
+        }
+        for preload in &mut self.preloads {
+            preload.reset();
         }
     }
 
@@ -1311,8 +1332,9 @@ impl Engine for WorldStrings {
             0
         };
         voice.attack = 0.0;
-        voice.attack_step =
-            1.0 / ((0.000_15 + build.leave * (1.0 - hardness).powi(2)) * rate).max(1.0);
+        let leaving = ((0.000_15 + build.leave * (1.0 - hardness).powi(2)) * rate).max(1.0);
+        voice.attack_step = 1.0 / leaving;
+        voice.hold = dwell(build.thump.1, leaving, rate);
         voice.next_stroke = voice.stroke_gap(rate);
         let mut partials = 0;
         while partials < budget
@@ -1356,7 +1378,9 @@ impl Engine for WorldStrings {
         }
         voice.rotors.set_len(voice.count());
         voice.jawari.fit(fundamental, rate);
-        voice.pluck(
+        // The step a pluck makes in a string at rest is the push the pick was holding it aside
+        // with, and that leaves the bridge as the string leaves the pick.
+        voice.preload = voice.pluck(
             &Stroke {
                 strength: note.velocity,
                 hardness,
@@ -1367,6 +1391,7 @@ impl Engine for WorldStrings {
             },
             rate,
         );
+        voice.released = 0.0;
         voice.chikari.tune(note.pitch, build.gain, rate);
         if kind == SITAR {
             let caught = ((note.velocity - CHIKARI_FROM) / (1.0 - CHIKARI_FROM)).clamp(0.0, 1.0);
@@ -1483,18 +1508,24 @@ impl Engine for WorldStrings {
             }
         }
         let mut buses = [[[0.0_f32; TICK]; 2]; KINDS];
+        // The steady push that comes off each bridge in each sample, as strings are let go.
+        let mut lifted = [[[0.0_f32; TICK]; 2]; KINDS];
         let mut string = [0.0_f32; TICK];
         let mut high = [0.0_f32; TICK];
         for voice in self.voices.iter_mut().filter(|voice| voice.sounding) {
             let string = &mut string[..frames];
             string.fill(0.0);
+            // A string still on the pick does not move.
+            let waits = (voice.hold as usize).min(frames);
+            voice.hold -= waits as u32;
+            let free = &mut string[waits..];
             if voice.jawari.armed {
-                for sample in string.iter_mut() {
+                for sample in free.iter_mut() {
                     voice.rotors.ring(std::slice::from_mut(sample));
                     voice.jawari.roll(&mut voice.rotors);
                 }
             } else {
-                voice.rotors.ring(string);
+                voice.rotors.ring(free);
             }
             let high = &mut high[..frames];
             high.fill(0.0);
@@ -1505,14 +1536,21 @@ impl Engine for WorldStrings {
             let gain = BUILDS[voice.kind].gain;
             let target = voice.pan * width;
             let [to_mid, to_side] = &mut buses[voice.kind];
-            for (((sample, high), to_mid), to_side) in string
+            let [off_mid, off_side] = &mut lifted[voice.kind];
+            for (frame, (((sample, high), to_mid), to_side)) in string
                 .iter()
                 .zip(high.iter())
                 .zip(to_mid.iter_mut())
                 .zip(to_side.iter_mut())
+                .enumerate()
             {
-                voice.attack = (voice.attack + voice.attack_step).min(1.0);
+                if frame >= waits {
+                    voice.attack = (voice.attack + voice.attack_step).min(1.0);
+                }
                 let let_go = 0.5 - 0.5 * (PI * voice.attack).cos();
+                // The push the pick held the string aside with leaves the bridge as it lets go.
+                let leaving = voice.preload * (let_go - voice.released);
+                voice.released = let_go;
                 let contact = (voice.scrape.next() + voice.thump.next()) * gain;
                 let heard = (sample * let_go + high + voice.taken.next() + contact)
                     * voice.mute.next()
@@ -1521,17 +1559,23 @@ impl Engine for WorldStrings {
                 voice.last = heard;
                 *to_mid += heard;
                 *to_side += heard * voice.pan_now;
+                off_mid[frame] += leaving;
+                off_side[frame] += leaving * voice.pan_now;
             }
         }
-        for ((body, sympathy), [bus_mid, bus_side]) in self
+        let bridges = self
             .bodies
             .iter_mut()
             .zip(self.sympathies.iter_mut())
-            .zip(buses.iter_mut())
+            .zip(self.preloads.iter_mut());
+        for (((body, sympathy), preload), ([bus_mid, bus_side], lifted)) in
+            bridges.zip(buses.iter_mut().zip(&lifted))
         {
             let (bus_mid, bus_side) = (&mut bus_mid[..frames], &mut bus_side[..frames]);
             sympathy.ring(bus_mid, self.settings.sympathy);
-            body.process(bus_mid, bus_side, self.settings.body, width);
+            // The strings that ring in sympathy are moved by what the played ones do; only the
+            // body gives under what they no longer push it with.
+            preload.radiate(body, lifted, bus_mid, bus_side, self.settings.body, width);
             for (out, bus) in [(&mut *mid, bus_mid), (&mut *side, bus_side)] {
                 for (sample, bus) in out.iter_mut().zip(bus.iter()) {
                     *sample += bus;
@@ -1967,21 +2011,31 @@ mod tests {
             // A light head hands over what it has at once; wood holds on to it.
             assert!(mode.q < 12.0);
         }
-        // A pick on a string far above them sets the head's first two modes off by itself.
-        let struck = |kind: usize, noise: f32, hz: f64| {
-            let audio = rig(kind, &[("pick_noise", noise), ("sympathy", 0.0)])
-                .render(2_400, &[on(0, 86, 0.9)]);
-            band_amplitude(&audio, RATE, hz)
+        // A string far above them sets the head's first two modes off as it is let go, a
+        // head giving way more readily than wood, and the pick's own blow adds to that.
+        let note = |kind: usize, noise: f32| {
+            rig(kind, &[("pick_noise", noise), ("sympathy", 0.0)]).render(2_400, &[on(0, 86, 0.9)])
         };
         for hz in [245.0, 390.5] {
-            assert!(struck(BANJO, 0.35, hz) > struck(BANJO, 0.0, hz) * 1.8);
+            let struck = |kind: usize, noise: f32| band_amplitude(&note(kind, noise), RATE, hz);
+            // What the pick adds is whatever differs from the note without it.
+            let blow = |kind: usize| {
+                let added: Vec<f32> = note(kind, 0.35)
+                    .iter()
+                    .zip(&note(kind, 0.0))
+                    .map(|(with, without)| with - without)
+                    .collect();
+                band_amplitude(&added, RATE, hz)
+            };
+            let alone = struck(BANJO, 0.0);
             for kind in [SITAR, OUD] {
-                assert!(
-                    struck(BANJO, 0.35, hz) > struck(kind, 0.35, hz) * 2.0,
-                    "{} at {hz}",
-                    NAMES[kind]
-                );
+                let name = NAMES[kind];
+                assert!(alone > struck(kind, 0.0) * 1.5, "{name} at {hz}");
+                assert!(blow(BANJO) > blow(kind) * 2.0, "{name} at {hz}");
             }
+            // The blow never takes away from what the string rings by leaving.
+            assert!(struck(BANJO, 0.35) > alone * 0.95, "at {hz}");
+            assert!(struck(BANJO, 1.0) > alone * 1.3, "at {hz}");
         }
     }
 

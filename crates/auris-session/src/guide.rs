@@ -1594,19 +1594,47 @@ pub mod plugins {
     //! consumed by the note, not held as channel state: a pointer poking at a string never moves
     //! where the song's own notes are played, and nothing reaches the document.
     //!
+    //! # Watching an effect work
+    //!
+    //! An effect publishes what it is doing the way a physical instrument publishes its motion:
+    //! [`Effect::resonance_monitor`](auris_core::Effect::resonance_monitor) is the effect-side
+    //! twin of the motion monitor above, read by slot through
+    //! [`Session::effect_resonance`](crate::Session::effect_resonance). What it carries is one
+    //! fixed-size [`ResonanceFrame`](auris_core::resonance::ResonanceFrame) — two free curves, a
+    //! response, strings, modes and eight readings — and a
+    //! [`ResonanceKind`](auris_core::resonance::ResonanceKind) saying which picture they are for,
+    //! so that another effect costs a kind at most and never a field.
+    //!
+    //! Every built-in effect does this but the equalizer, whose picture is its curve over the
+    //! analyser's spectrum. The plain ones in `auris-dsp` share a writer, `Telemetry`, and that
+    //! is where the rules are kept. Nobody looking costs one relaxed load a block, and a window
+    //! asks only the effect it is showing
+    //! ([`Session::watch_effect_resonance`](crate::Session::watch_effect_resonance)). Somebody
+    //! looking costs about thirty frames a second however short the blocks are, and never an
+    //! allocation or a changed sample: `auris-dsp` renders each effect watched and unwatched and
+    //! compares the two bit for bit.
+    //!
+    //! A frame says what an effect *was* doing. The last one published stands until there is
+    //! another, and an effect nobody runs — bypassed, or on a muted track — publishes no other,
+    //! so it is news only while
+    //! [`Session::effect_resonance_count`](crate::Session::effect_resonance_count) keeps moving.
+    //! Where there is no frame at all there are still the parameters, and so the curves a frame
+    //! carries are also plain functions of them: `compressor_curve_db`, `filter_response_db`,
+    //! `echo_taps` and their like, in the [`prelude`](crate::prelude) beside the equalizer's
+    //! `eq_response_db` and for its reason — a frontend that worked a curve out for itself would
+    //! be a second implementation of the effect.
+    //!
     //! # Resonating effects
     //!
-    //! Two effects are made of the physical instruments' own parts, which is why
+    //! Three effects are made of the physical instruments' own parts, which is why
     //! [`SynthPack`](auris_synth::SynthPack) registers them beside the instruments rather than
     //! `auris-dsp` beside the other effects. [`BodyResonance`](auris_synth::BodyResonance) puts
     //! a track through an instrument's body — the mode banks the guitar, the bowed strings, the
-    //! piano and the dulcimer sound through, plus a speaker cabinet — and
+    //! piano and the dulcimer sound through, plus a speaker cabinet —
+    //! [`GuitarCabinet`](auris_synth::GuitarCabinet) through a guitar's loudspeaker, with the
+    //! cone, its suspension and the microphone in front of it as well as the box, and
     //! [`SympatheticStrings`](auris_synth::SympatheticStrings) hangs a bank of unplayed strings
-    //! beside it. Each publishes a
-    //! [`ResonanceFrame`](auris_core::resonance::ResonanceFrame) through
-    //! [`Effect::resonance_monitor`](auris_core::Effect::resonance_monitor), the effect-side
-    //! twin of the motion monitor above, read by slot through
-    //! [`Session::effect_resonance`](crate::Session::effect_resonance).
+    //! beside it.
     //!
     //! The strings tune themselves to the song. An effect that answers
     //! [`Effect::follows_harmony`](auris_core::Effect::follows_harmony) is handed the document's
@@ -1626,11 +1654,9 @@ pub mod plugins {
     //! (a Koren triode on a load line, with its coupling and cathode capacitors and an output
     //! transformer, oversampled four times) and [`RotarySpeaker`](auris_synth::RotarySpeaker)
     //! (a horn and a drum turning with their own inertia, heard through Doppler and their beams).
-    //! They publish the same frame, which carries a free curve, a trace and eight readings
-    //! beside the strings and modes, so the window can draw a hysteresis loop or a load line
-    //! without the frame growing a field per effect. Where a picture is slowed down to be seen
-    //! — the plate's sheet is a coarse thin-plate grid stepped at the control rate — the effect's
-    //! documentation says so.
+    //! Theirs are the frames whose curves are a hysteresis loop or a load line. Where a picture is
+    //! slowed down to be seen — the plate's sheet is a coarse thin-plate grid stepped at the
+    //! control rate — the effect's documentation says so.
     //!
     //! # A key is which note; a pitch is where it sounds
     //!

@@ -106,6 +106,36 @@ pub(crate) fn chirp_delay(hz: f32, a: f32, stretch: usize, rate: f32) -> f32 {
     SECTIONS as f32 * k * (1.0 - a * a) / (1.0 + 2.0 * a * (k * omega).cos() + a * a) / rate
 }
 
+/// The stretch a section is built for at `rate`.
+fn stretch_at(rate: f32) -> usize {
+    ((rate / (2.0 * TRANSITION_HZ)).round() as usize).clamp(1, MAX_STRETCH)
+}
+
+/// The sections' coefficient, by how dispersive the springs are set.
+fn coefficient(dispersion: f32) -> f32 {
+    0.3 + 0.45 * dispersion
+}
+
+/// How long a wave takes to cross each spring of a [`SpringReverb`] set to `length`, in seconds.
+///
+/// The arithmetic the effect itself runs, for a picture of one that nothing is running.
+pub fn spring_transits(length: f32) -> [f32; SPRINGS] {
+    TRANSIT_MS.map(|ms| ms * 0.001 * length)
+}
+
+/// The delay of one crossing of a [`SpringReverb`]'s shortest spring against frequency, as
+/// `[hertz, milliseconds]`, up to where the spring stops carrying anything.
+pub fn spring_delay(length: f32, dispersion: f32, sample_rate: f64) -> [[f32; 2]; RESONANCE_CURVE] {
+    let rate = sane_rate(sample_rate);
+    let (a, stretch) = (coefficient(dispersion), stretch_at(rate));
+    let transit = spring_transits(length)[0];
+    let top = TRANSITION_HZ.min(rate * 0.45);
+    std::array::from_fn(|index| {
+        let hz = 40.0 + (top - 40.0) * index as f32 / (RESONANCE_CURVE - 1) as f32;
+        [hz, 1_000.0 * (transit + chirp_delay(hz, a, stretch, rate))]
+    })
+}
+
 /// One spring: the wave going out along it and the wave coming back.
 #[derive(Clone, Debug)]
 struct Spring {
@@ -206,19 +236,13 @@ impl SpringReverb {
         }
     }
 
-    /// The sections' coefficient, by how dispersive the springs are set.
-    fn coefficient(&self) -> f32 {
-        0.3 + 0.45 * self.params.at(DISPERSION)
-    }
-
     fn arrange(&mut self) {
         let wanted = (self.params.at(DECAY), self.params.at(LENGTH));
         if self.laid != Some(wanted) {
             let (decay, length) = wanted;
             let rate = self.rate;
-            for (spring, ms) in self.springs.iter_mut().zip(TRANSIT_MS) {
-                spring.transit =
-                    (ms * 0.001 * length * rate).clamp(2.0, spring.out.max_delay_samples() as f32);
+            for (spring, seconds) in self.springs.iter_mut().zip(spring_transits(length)) {
+                spring.transit = (seconds * rate).clamp(2.0, spring.out.max_delay_samples() as f32);
                 let round_trip = 2.0 * spring.transit;
                 let g0 = 10f32.powf(-3.0 * round_trip / (decay * rate));
                 let gpi = 10f32.powf(-3.0 * round_trip / (0.35 * decay * rate));
@@ -256,16 +280,11 @@ impl SpringReverb {
                     + spring.back.read(((1.0 - along) * spring.transit).max(1.0));
             }
         }
-        let a = self.coefficient();
-        let top = TRANSITION_HZ.min(self.rate * 0.45);
-        for (index, point) in frame.curve.iter_mut().enumerate() {
-            let hz = 40.0 + (top - 40.0) * index as f32 / (RESONANCE_CURVE - 1) as f32;
-            let transit = self.springs.first().map_or(0.0, |s| s.transit / self.rate);
-            *point = [
-                hz,
-                1_000.0 * (transit + chirp_delay(hz, a, self.stretch, self.rate)),
-            ];
-        }
+        frame.curve = spring_delay(
+            self.params.at(LENGTH),
+            self.params.at(DISPERSION),
+            f64::from(self.rate),
+        );
         frame.curve_len = RESONANCE_CURVE;
         frame.values[0] = TRANSITION_HZ;
         frame.values[1] = self.params.at(DRIVE);
@@ -302,7 +321,7 @@ impl Effect for SpringReverb {
 
     fn prepare(&mut self, ctx: &PrepareContext) {
         self.rate = sane_rate(ctx.sample_rate);
-        self.stretch = ((self.rate / (2.0 * TRANSITION_HZ)).round() as usize).clamp(1, MAX_STRETCH);
+        self.stretch = stretch_at(self.rate);
         self.springs = TRANSIT_MS
             .iter()
             .map(|ms| {
@@ -361,7 +380,7 @@ impl Effect for SpringReverb {
         let drive = db_to_gain(self.params.at(DRIVE));
         let width = self.params.at(WIDTH);
         let mix_target = self.params.at(MIX);
-        let a = self.coefficient();
+        let a = coefficient(self.params.at(DISPERSION));
         let stretch = self.stretch;
         let (mut heard, mut out) = (0.0_f32, 0.0_f32);
         let mut moving = [0.0_f32; SPRINGS];

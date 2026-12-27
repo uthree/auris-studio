@@ -15,7 +15,7 @@ use auris_dsp::{Adsr, Biquad, BiquadCoefficients};
 
 use crate::params::{ParamBank, finite_or};
 use crate::render::{SegmentRenderer, render_segments};
-use crate::voice::VoiceAllocator;
+use crate::voice::{VoiceAllocator, VoiceState};
 
 mod acoustics;
 mod calibration;
@@ -49,6 +49,7 @@ const P_DRIVE: u32 = 13;
 const P_TOM_TUNE: u32 = 14;
 const P_TOM_DECAY: u32 = 15;
 const P_KIT_MODE: u32 = 16;
+const P_CYMBAL_CHOKE: u32 = 17;
 
 /// The choices of `kit_mode`, in [`KitStyle`]'s order.
 const KIT_STYLES: &[Cow<'static, str>] = &[
@@ -67,6 +68,10 @@ const KICK_CLICK_HZ: f32 = 3_200.0;
 const KICK_CLICK_Q: f32 = 1.1;
 const KICK_CLICK_WIDTH: f32 = 0.0035;
 const KICK_CLICK_GAIN: f32 = 3.8;
+/// Seconds each band of a cymbal takes to fall 30 dB between a drummer's fingers, on top of what
+/// the plate loses by itself. The flesh stops the short waves at the edge first and the plate's
+/// slow bending last. Set, not measured: no choke is among the captures the kit is fitted to.
+const GRIP_T30: [f32; BANDS] = [0.16, 0.15, 0.13, 0.11, 0.09, 0.07, 0.055, 0.045, 0.04];
 /// How far velocity moves the beater hardness of a membrane, around a velocity of 0.75.
 const VELOCITY_HARDNESS: f32 = 0.5;
 /// How far each line of a cymbal varies from one strike to the next, in decibels.
@@ -110,6 +115,17 @@ impl Pad {
 
     fn is_hat(self) -> bool {
         matches!(self, Self::ClosedHat | Self::OpenHat)
+    }
+
+    /// The plate a hand stops when it takes hold of the cymbal `key` plays, by the lowest key
+    /// that strikes it: the ride's bow, bell and edge are one cymbal, each crash is its own.
+    /// A hi-hat is stopped by its other half, and a drum by nothing.
+    fn plate(key: u8) -> Option<u8> {
+        match Self::at_key(key)? {
+            Self::Crash => Some(key),
+            Self::Ride => Some(51),
+            _ => None,
+        }
     }
 
     fn geometry(self) -> MotionGeometry {
@@ -316,6 +332,8 @@ struct Hit {
     onset_step: f32,
     /// A brush drawn across the head, where the key is one.
     sweep: Sweep,
+    /// Whether a hand is already on the cymbal.
+    gripped: bool,
 }
 
 impl Hit {
@@ -591,6 +609,7 @@ impl Hit {
             } else {
                 Sweep::none()
             },
+            gripped: false,
         }
     }
 
@@ -615,6 +634,22 @@ impl Hit {
         self.tail_loss = self.tail_loss.powf(power);
         self.lines.dampen(extra_exponent);
         self.resonators.dampen(extra_t30, rate);
+    }
+
+    /// Closes a hand on a ringing cymbal. Every band dies at the rate the fingers take it, from
+    /// where it is, so the wash is stopped rather than cut.
+    fn grip(&mut self, rate: f32) {
+        if std::mem::replace(&mut self.gripped, true) {
+            return;
+        }
+        for (band, &t30) in GRIP_T30.iter().enumerate() {
+            let loss = t30_loss(t30, rate);
+            self.field_loss[band] *= loss;
+            self.second_loss[band] *= loss;
+        }
+        self.tail_loss *= t30_loss(GRIP_T30[0], rate);
+        self.lines.grip(&GRIP_T30, rate);
+        self.resonators.dampen(GRIP_T30[3], rate);
     }
 
     fn next_stereo(&mut self) -> (f32, f32) {
@@ -738,7 +773,8 @@ struct KitVoice {
 ///
 /// General MIDI percussion keys select pads; unassigned keys are silent. Every pad shares the
 /// voice pool, and either hat closes previous hats without cutting kicks, snares or cymbals.
-/// Hits ring through note-off. All-sound-off fades them using the common ADSR de-click ramp.
+/// Hits ring through note-off, except that with `cymbal_choke` on, letting go of a crash or ride
+/// key closes a hand on that cymbal. All-sound-off fades them using the common ADSR de-click ramp.
 ///
 /// All filters and envelopes are prepared off the audio thread. Starting a hit copies a fixed
 /// prepared voice; processing, choking, stealing and reset allocate nothing and take no locks.
@@ -832,6 +868,11 @@ impl DrumKit {
                     "Stick plays the standard drum kit, Brush excites coated heads and cymbals \
                      with fanned wire bristles and snare sweeps, Orchestra voices a concert bass \
                      drum, concert snare, hand piatti and timpani-tuned toms.",
+                ),
+            ParamDescriptor::toggle(P_CYMBAL_CHOKE, "cymbal_choke", "Cymbal Choke", false)
+                .with_description(
+                    "Lets a crash or ride ring only as long as its note: the end of the note is \
+                     a hand closing on the cymbal. Off, every hit rings out whatever its length.",
                 ),
         ]);
         let gain = db_to_gain(params.at(P_LEVEL));
@@ -1102,6 +1143,27 @@ impl DrumKit {
         voice.current.amplitude.trigger();
     }
 
+    /// Takes hold of the cymbal `key` plays, unless another key is still holding it open.
+    fn choke(&mut self, key: u8) {
+        let Some(plate) = Pad::plate(key) else {
+            return;
+        };
+        let same = |pitch: u8| Pad::plate(pitch) == Some(plate);
+        if self
+            .allocator
+            .slots()
+            .iter()
+            .any(|slot| slot.state == VoiceState::Held && same(slot.pitch))
+        {
+            return;
+        }
+        for voice in &mut self.voices {
+            if voice.current.amplitude.is_active() && same(voice.current.pitch) {
+                voice.current.grip(self.rate);
+            }
+        }
+    }
+
     fn publish_motion(&mut self) {
         let mut frame = MotionFrame {
             geometry: MotionGeometry::Membrane,
@@ -1170,6 +1232,9 @@ impl SegmentRenderer for DrumKit {
             } => self.note_on(pitch, velocity),
             NoteEvent::NoteOff { key: pitch, .. } => {
                 self.allocator.note_off(pitch);
+                if self.params.at(P_CYMBAL_CHOKE) >= 0.5 {
+                    self.choke(pitch);
+                }
             }
             NoteEvent::AllNotesOff { .. } => {
                 self.allocator.release_all();
@@ -1688,6 +1753,83 @@ mod tests {
     }
 
     #[test]
+    fn a_choked_cymbal_is_stopped_by_the_hand_and_not_by_a_gate() {
+        let off = |frame, key| NoteEvent::NoteOff { frame, key };
+        let take = |choke: f32, events: &[NoteEvent]| {
+            let mut rig = rig(512);
+            rig.set_param("cymbal_choke", choke);
+            rig.render(48_000, events)
+        };
+        let decibels = |ratio: f32| 20.0 * ratio.max(1.0e-9).log10();
+        // Let go a quarter of a second in: against the open cymbal, a tenth of a second later.
+        for key in [49, 51, 52, 53, 55, 57, 59] {
+            let open = take(0.0, &[hit(0, key), off(12_000, key)]);
+            let choked = take(1.0, &[hit(0, key), off(12_000, key)]);
+            assert_eq!(open[..12_000], choked[..12_000], "key {key}");
+            let left = decibels(rms(&choked[16_800..19_200]) / rms(&open[16_800..19_200]));
+            assert!(left < -20.0, "key {key} still sounds at {left} dB");
+            // Stopped, not cut: the first two milliseconds carry on from where they were.
+            let first = decibels(rms(&choked[12_000..12_096]) / rms(&open[12_000..12_096]));
+            assert!(first > -3.0, "key {key} was cut by {first} dB");
+        }
+        // The top goes before the bottom.
+        let crash = take(1.0, &[hit(0, 49), off(12_000, 49)]);
+        let lost = |hz| {
+            let at = |from: usize| band_amplitude(&crash[from..from + 1_920], 48_000.0, hz);
+            20.0 * (at(10_080) / at(14_400)).log10()
+        };
+        assert!(
+            lost(8_000.0) > lost(500.0) + 6.0,
+            "8 kHz lost {} dB, 500 Hz {} dB",
+            lost(8_000.0),
+            lost(500.0)
+        );
+        // Drums and hats have no hand on them, and the kit left alone plays as it always has.
+        for key in [36, 38, 42, 46, 47] {
+            assert_eq!(
+                take(1.0, &[hit(0, key), off(4_800, key)]),
+                sound(key),
+                "key {key}"
+            );
+        }
+        assert_eq!(take(0.0, &[hit(0, 49), off(4_800, 49)]), sound(49));
+    }
+
+    #[test]
+    fn a_hand_takes_one_cymbal_and_only_when_every_key_on_it_is_up() {
+        let off = |frame, key| NoteEvent::NoteOff { frame, key };
+        let take = |events: &[NoteEvent]| {
+            let mut rig = rig(512);
+            rig.set_param("cymbal_choke", 1.0);
+            rig.render(48_000, events)
+        };
+        // Letting the first crash go leaves the second ringing.
+        let both = take(&[hit(0, 49), hit(0, 57), off(9_600, 49)]);
+        let second = take(&[hit(0, 57)]);
+        assert!(rms(&both[24_000..]) > rms(&second[24_000..]) * 0.9);
+        // The ride's bow and bell are one plate: the bell's key still down holds it open.
+        let held = take(&[hit(0, 51), hit(0, 53), off(9_600, 51)]);
+        assert_eq!(held, take(&[hit(0, 51), hit(0, 53)]));
+        let let_go = take(&[hit(0, 51), hit(0, 53), off(9_600, 51), off(9_600, 53)]);
+        assert!(rms(&let_go[24_000..]) < rms(&held[24_000..]) * 0.05);
+    }
+
+    #[test]
+    fn choking_a_cymbal_allocates_nothing() {
+        let mut kit = DrumKit::new();
+        kit.prepare(&PrepareContext::new(48_000.0, 512, 2));
+        kit.set_param_by_key("cymbal_choke", 1.0);
+        let mut output = AudioBuffer::stereo(512, 48_000.0);
+        let context = ProcessContext::realtime(48_000.0, 512, 0, 120.0, true);
+        kit.process(&[hit(0, 49), hit(0, 51)], &mut output, &context);
+        let up = [49, 51].map(|key| NoteEvent::NoteOff { frame: 7, key });
+        let allocations = crate::test_support::count_allocations(|| {
+            kit.process(&up, &mut output, &context);
+        });
+        assert_eq!(allocations, 0);
+    }
+
+    #[test]
     fn velocity_brightens_both_drum_heads_and_cymbals() {
         let at = |key, velocity| rig(512).render(48_000, &[NoteEvent::note_on(0, key, velocity)]);
         use auris_dsp::drum_analysis::analyze_drum_audio;
@@ -2155,7 +2297,7 @@ mod tests {
     }
 
     #[test]
-    fn kit_mode_is_the_last_parameter_and_moves_no_other() {
+    fn the_parameters_keep_the_places_projects_store_them_by() {
         let kit = DrumKit::new();
         let keys: Vec<&str> = kit.parameters().iter().map(|p| p.key.as_ref()).collect();
         assert_eq!(
@@ -2178,6 +2320,7 @@ mod tests {
                 "tom_tune",
                 "tom_decay",
                 "kit_mode",
+                "cymbal_choke",
             ]
         );
         for (index, parameter) in kit.parameters().iter().enumerate() {

@@ -35,7 +35,7 @@
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
-use auris_core::motion::{MOTION_SCOPE, MotionVoice};
+use auris_core::motion::{MOTION_SCOPE, MotionGeometry, MotionVoice};
 use auris_core::{ParamDescriptor, ParamUnit};
 
 use super::bars::{Impact, mode_shape};
@@ -963,6 +963,11 @@ impl Engine for ElectricPianos {
         picture.level = self.level(index);
         picture.contact = voice.contact;
         picture.excitation = if voice.hammer.is_striking() { 1.0 } else { 0.0 };
+        // A Clavinet's voice is a string between two bridges, and is drawn as one; a tine and
+        // a reed are the clamped bars the model as a whole says it is.
+        if voice.piano == Piano::Clavinet {
+            picture.geometry = Some(MotionGeometry::String);
+        }
         let shown = voice.modes.min(picture.partials.len());
         let last = (picture.points.len() - 1) as f32;
         for (at, point) in picture.points.iter_mut().enumerate() {
@@ -1383,6 +1388,40 @@ mod tests {
                 instrument.reset();
             });
             assert_eq!(allocations, 0, "{piano:?}");
+        }
+    }
+
+    #[test]
+    fn a_clavinet_is_shown_as_a_string_and_watching_changes_nothing_heard() {
+        for piano in ALL {
+            let events = [on(0, 48, 0.9), on(600, 60, 0.6), off(3_000, 48)];
+            let mut plain = rig(piano);
+            let mut watched = rig(piano);
+            let monitor = watched.instrument.motion_monitor().unwrap();
+            monitor.watch(true);
+            let heard = watched.render_stereo(6_000, &events);
+            assert!(peak(&heard.0) > 0.01, "{piano:?} is silent");
+            assert!(heard == plain.render_stereo(6_000, &events), "{piano:?}");
+            let frame = monitor.read().unwrap();
+            // The model is a bar; only the instrument that is strung says otherwise.
+            assert_eq!(frame.geometry, MotionGeometry::Bar);
+            let expected = (piano == Piano::Clavinet).then_some(MotionGeometry::String);
+            let sounding: Vec<_> = frame.voices.iter().filter(|v| v.level > 0.0).collect();
+            assert_eq!(sounding.len(), 2, "{piano:?}");
+            for voice in sounding {
+                assert_eq!(voice.geometry, expected, "{piano:?}");
+                assert!(voice.points.iter().any(|point| point.abs() > 1.0e-6));
+                if piano == Piano::Clavinet {
+                    // Still at both bridges, as a string is and the free end of a tine is not.
+                    let tallest = voice.points.iter().fold(0.0_f32, |a, b| a.max(b.abs()));
+                    assert!(voice.points[0].abs() < tallest * 0.01, "{:?}", voice.points);
+                    assert!(
+                        voice.points[63].abs() < tallest * 0.01,
+                        "{:?}",
+                        voice.points
+                    );
+                }
+            }
         }
     }
 

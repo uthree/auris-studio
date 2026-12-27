@@ -32,8 +32,9 @@
 //! than it fell with, so it can only lose energy and never feeds any back to the string.
 //!
 //! Each player listens, as the orchestral ones do. A string that slips more than once a
-//! period is leaned into; and because a firm bow pulls a note flat, more the higher it is, the
-//! period of what is sounding is timed and the stopping finger moved until it is the note's.
+//! period is leaned into, and bowed nearer the bridge if leaning does not stop it; and because
+//! a firm bow pulls a note flat, more the higher it is, the period of what is sounding is timed
+//! and the stopping finger moved until it is the note's.
 
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
@@ -43,7 +44,10 @@ use auris_core::{ParamDescriptor, ParamUnit, ParamValueCurve};
 use auris_dsp::{Biquad, BiquadCoefficients, DcBlocker};
 
 use super::body::{self, Radiator, seeded};
-use super::bowed::{GRIP, SLIDE, Spread, friction};
+use super::bowed::{
+    GRIP, NEARER, NEARER_FROM, NEAREST_DRAWN, SLIDE, SLIP, SPLIT, SPLIT_LISTENINGS, Spread,
+    evened_stroke, friction, stroke_speed,
+};
 use super::rotors::pole;
 use super::waveguide::{Decimator, Ear, Line, Noise, lowpass_delay, lowpass_gain, lowpass_pole};
 use super::{
@@ -130,9 +134,9 @@ const METRES: f32 = 0.6;
 const TURN: f32 = 0.012;
 const TURN_PERIODS: f32 = 3.0;
 const TURN_LONG: f32 = 6.0;
-/// Seconds from a turn in which the string is being taken up again, what is left of the extra
-/// weight each time the string is heard to be moving, and how much harder a player leans as
-/// the bow comes round.
+/// Seconds from the start of a note or of a turn in which the string is being taken up, what
+/// is left of the extra weight each time the string is heard to be moving, and how much harder
+/// a player leans as the bow comes round.
 const TAKING_UP: f32 = 0.6;
 const LET_OFF: f32 = 0.9;
 const TAKE_UP: f32 = 0.6;
@@ -615,15 +619,21 @@ struct Wire {
     slipped: bool,
     /// How much harder than asked the player has found the string needs, what that comes back
     /// to when nothing has just been turned, and how far the finger has moved to bring the
-    /// note into tune, as a share of the string.
+    /// note into tune, as a share of the string. And how much nearer the bridge than asked
+    /// the string has had to be bowed, as a share of where that was.
     press: f32,
     settled: f32,
     trim: f32,
+    nearer: f32,
     /// What the player has heard since last making up their mind: internal samples listened
     /// to, times the string let go, and the periods the note was meant to have, summed over
-    /// the control ticks counted beside them.
+    /// the control ticks counted beside them. And every slide long enough to be a slip,
+    /// however soon after the last, with the listenings running in which there were two of
+    /// those a period.
     watched: u32,
     slips: u32,
+    pieces: u32,
+    split: u8,
     meant: f32,
     ticks: u32,
     /// Samples the string has been sliding, and gripped; how long each has to last to count;
@@ -694,6 +704,8 @@ impl Wire {
         self.press = 1.0;
         self.settled = 1.0;
         self.trim = 0.0;
+        self.nearer = 1.0;
+        self.split = 0;
         self.forget();
         self.run = 0;
         self.gap = 0;
@@ -723,6 +735,7 @@ impl Wire {
     fn forget(&mut self) {
         self.watched = 0;
         self.slips = 0;
+        self.pieces = 0;
         self.meant = 0.0;
         self.ticks = 0;
         self.heard = 0.0;
@@ -733,7 +746,6 @@ impl Wire {
     /// `turn` is how long that takes, and `lean` how much harder the player then leans.
     fn draw(&mut self, seconds: f32, hair: f32, turn: f32, lean: f32) {
         self.turning = (self.turning - seconds).max(0.0);
-        self.taking_up = (self.taking_up - seconds).max(0.0);
         self.along = (self.along + self.speed * METRES * seconds).clamp(0.0, hair);
         let left = if self.stroke > 0.0 {
             hair - self.along
@@ -746,6 +758,7 @@ impl Wire {
             self.taking_up = TAKING_UP;
             self.press *= lean;
             self.forget();
+            self.split = 0;
             self.patience = 0;
         }
     }
@@ -763,17 +776,24 @@ impl Wire {
                 self.bridge_delay
             }
         } else {
-            // Set down on a whole sample, never nearer the bridge than the string holds.
+            // Set down on a whole sample, never nearer the bridge than the string holds, and
+            // as much nearer than asked as the player has found the note needs.
             let floor = aim.nearest.min(aim.aimed.round()).max(2.0);
-            aim.aimed.round().clamp(floor, (0.3 * aim.whole).max(floor))
+            (aim.aimed * self.nearer)
+                .round()
+                .clamp(floor, (0.3 * aim.whole).max(floor))
         };
+        // A string is taken up for so long and no longer, whether or not a bow turns.
+        if !aim.start {
+            self.taking_up = (self.taking_up - aim.steps / aim.internal).max(0.0);
+        }
         if aim.start {
             self.bridge_delay = bridge;
             self.bridge_step = 0.0;
         } else {
             self.bridge_step = (bridge - self.bridge_delay) / aim.steps;
         }
-        self.real = ((0.4 * bridge) as u32).max(2);
+        self.real = ((SLIP * bridge) as u32).max(2);
         self.chatter = (0.16 * bridge) as u32;
         // Pieces of one slide come a trip to the bridge and back apart, or two.
         self.apart = (2.6 * bridge).min(0.42 * period) as u32;
@@ -789,18 +809,38 @@ impl Wire {
         } else if aim.held && self.watched as f32 >= listened {
             let meant = self.meant / self.ticks as f32;
             let slips = self.slips as f32 * meant / self.watched as f32;
+            // A slide that has come in two pieces for this long is the string slipping twice,
+            // however close together the two are.
+            let pieces = self.pieces as f32 * meant / self.watched as f32;
+            self.split = if slips <= 1.4 && pieces > SPLIT {
+                self.split.saturating_add(1)
+            } else {
+                0
+            };
+            let slips = if self.split >= SPLIT_LISTENINGS {
+                pieces
+            } else {
+                slips
+            };
             if self.patience > 0 {
                 self.patience -= 1;
             } else if slips > 1.4 {
                 // Slipping more than once a period: a firmer bow, a little at a time, kept
-                // once it is found, and given a moment to take.
-                self.press = (self.press * 1.25).min((HEAVIEST / aim.share).max(1.0));
+                // once it is found, and given a moment to take. A string that goes on doing
+                // it under a bow already that firm, or as firm as a bow gets, is being bowed
+                // too far from the bridge to hold its note, and the player draws nearer.
+                let most = (HEAVIEST / aim.share).max(1.0);
+                if self.press >= NEARER_FROM.min(most) {
+                    self.nearer = (self.nearer * NEARER).max(NEAREST_DRAWN);
+                }
+                self.press = (self.press * 1.25).min(most);
                 self.patience = 1;
                 if self.taking_up <= 0.0 {
                     self.settled = self.press;
                 }
             } else if slips > 0.7 && self.slips >= 4 {
-                // Moving as it should: what it took to take the string up is let off again.
+                // Moving as it should: what it took to take the string up, as the note began
+                // or after a turn, is let off again.
                 self.press = (self.press * LET_OFF).max(self.settled);
             }
             // The periods heard are the note being played, and the finger takes out part of
@@ -870,6 +910,7 @@ impl Wire {
         let push = rubbed + self.hold;
         // A slip is the string sliding for a fair part of the time a kink takes to reach the
         // bridge and return; a second one well into the period is the string at its octave.
+        // Every slide that long is counted beside them, for the one that comes in two.
         self.watched += 1;
         self.since = self.since.saturating_add(1);
         if self.stuck {
@@ -880,6 +921,9 @@ impl Wire {
         } else {
             self.gap = 0;
             self.run += 1;
+            if self.run == self.real {
+                self.pieces += 1;
+            }
             if self.run == self.real && self.since > self.apart {
                 self.slips += 1;
                 self.since = 0;
@@ -1131,6 +1175,10 @@ struct Voice {
     /// What the bow's speed is multiplied by to even this note out, and is now.
     evened: f32,
     evening: f32,
+    /// The part of that the bow cannot draw, made up after the string: the gain it is on its
+    /// way to, and the gain it is at.
+    lift: f32,
+    lifted: f32,
     position: f32,
     sounding: bool,
     held: bool,
@@ -1197,6 +1245,8 @@ impl Default for Voice {
             velocity: 0.0,
             evened: 1.0,
             evening: 1.0,
+            lift: 1.0,
+            lifted: 1.0,
             position: 0.11,
             sounding: false,
             held: false,
@@ -1506,11 +1556,25 @@ impl EasternBowed {
         };
         let depth = (settings.vibrato * VIBRATO_CENTS * maker.vibrato + wheel_cents) * bloomed;
         let pressing = (depth / (0.8 * VIBRATO_CENTS)).min(1.5) * maker.pressed / 0.32;
+        // The bow comes round to what evens the note out as far as a bow goes, and the rest is
+        // made up after the string; a plucked note was evened by how far it was pulled. A
+        // wheel is not a bow: it turns as fast as it is cranked, and the dog is cut for the
+        // string it finds at that speed.
         voice.evening += 0.2 * (voice.evened - voice.evening);
-        let vel_speed = 0.18 + 0.87 * voice.velocity.powf(1.65);
+        let vel_speed = stroke_speed(voice.velocity);
+        let (stroke, lift) = if wheeled {
+            (vel_speed * voice.evening, 1.0)
+        } else {
+            evened_stroke(vel_speed, voice.evening)
+        };
+        let evening = stroke / vel_speed;
+        voice.lift = if plucked { 1.0 } else { lift };
+        if start {
+            voice.lifted = voice.lift;
+        }
         let ordinary = (0.05 + 0.55 * settings.speed) * vel_speed * expression.sqrt();
         let speed = if voice.held && !plucked {
-            ordinary * attack_shape * voice.evening * crank * (1.0 + BLOOM * pressing)
+            ordinary * attack_shape * evening * crank * (1.0 + BLOOM * pressing)
         } else {
             0.0
         };
@@ -1666,7 +1730,7 @@ impl EasternBowed {
         // What the string pulls with is known from the crank, unhurried: a flick of the wrist
         // is felt against that, and a string simply played louder is not a flick.
         let place = if voice.droning { DRONE_AT } else { position };
-        let evening = if voice.droning { 1.0 } else { voice.evening };
+        let evening = if voice.droning { 1.0 } else { evening };
         let pull = DOG_EXPECTS * ordinary * evening / place;
         voice.chien.fit(dog_hz, internal, pull);
         if start {
@@ -1936,6 +2000,9 @@ impl Engine for EasternBowed {
         voice.tremolo = seeded(note.seed, 6);
         voice.tremolo_rate = 0.5 * TREMOLO_HZ * (1.0 + TREMOLO_SPREAD * near(7));
         voice.wire.clear();
+        // A string is taken up as a note begins as it is after a turn, and what that takes
+        // is not what the note takes.
+        voice.wire.taking_up = TAKING_UP;
         voice.wire.noise.seed(note.seed ^ 0x51ED_270B);
         voice.wire.arm.seed(note.seed ^ 0x2C1B_3C6D);
         voice.wire.along = arm.along;
@@ -1959,6 +2026,7 @@ impl Engine for EasternBowed {
             voice.drone_now = settings.drones();
             for (number, drone) in voice.drones.iter_mut().enumerate() {
                 drone.clear();
+                drone.taking_up = TAKING_UP;
                 let salt = 0x7A3B_9E15_u32.wrapping_mul(number as u32 + 2);
                 drone.noise.seed(note.seed ^ salt);
                 drone.arm.seed(note.seed ^ salt.rotate_left(9));
@@ -2095,10 +2163,15 @@ impl Engine for EasternBowed {
             let slot = voice.kind.index();
             let last_slot = voice.declick_body.min(2);
             for frame in 0..frames {
+                // What the bow could not be drawn fast enough to give comes round as the pan
+                // does, to the bowed string and to a dog standing under it. Nobody evens out
+                // a drone.
+                voice.lifted += (voice.lift - voice.lifted) * self.pan_step;
+                let lifted = voice.lifted;
                 let mut subs = [0.0_f32; 4];
                 for sub in subs.iter_mut().take(voice.oversampling) {
                     let melody = voice.wire.step(&bow);
-                    let mut wave = melody;
+                    let mut wave = melody * lifted;
                     if voice.droning {
                         let trompette = voice.drones[0].step(&drone_bows[0]);
                         let mouche = voice.drones[1].step(&drone_bows[1]);
@@ -2109,7 +2182,7 @@ impl Engine for EasternBowed {
                         };
                         wave += voice.drone_now * (trompette + dog + MOUCHE * mouche);
                     } else if barking {
-                        wave += voice.chien.step(melody, hold);
+                        wave += voice.chien.step(melody, hold) * lifted;
                     }
                     *sub = wave;
                 }

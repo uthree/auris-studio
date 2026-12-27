@@ -1,18 +1,77 @@
 //! Plan view of the grand. Key centres register the action, strings and pointer hits.
+//!
+//! The harpsichord is played on the same keyboard, so its plan is a [`Style`] of this one: the
+//! keys, what a press and a drag across them do, and the frame the picture sits in are shared,
+//! and what is drawn above the keys is its own (`harpsichord::draw`).
 use super::super::{paint, physical_bodies::polygon, physical_stage::GRAND_ASPECT};
 use super::*;
 use gpui::{Window, point, size};
 const WHITE: f32 = 18.;
-const TOP: f32 = 360.;
+pub(super) const TOP: f32 = 360.;
 
-#[derive(Clone, Copy)]
-struct Key {
-    pitch: u8,
-    x: f32,
-    black: bool,
+/// Which instrument the plan is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Style {
+    /// A grand piano.
+    Grand,
+    /// A harpsichord, and the registration drawn on it.
+    Harpsichord(u8),
 }
 
-fn keys() -> impl Iterator<Item = Key> {
+impl Style {
+    /// The plan `id` is drawn as, if it is played on this keyboard. `registration` is the
+    /// harpsichord's selector, which a piano does not have.
+    pub(super) fn of(id: &str, registration: u8) -> Option<Self> {
+        match id {
+            "auris.physical.piano" => Some(Self::Grand),
+            "auris.physical.harpsichord" => Some(Self::Harpsichord(registration.min(3))),
+            _ => None,
+        }
+    }
+
+    /// The name a test finds the picture by.
+    fn selector(self) -> &'static str {
+        match self {
+            Self::Grand => "grand-piano",
+            Self::Harpsichord(_) => "harpsichord",
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw(
+        self,
+        window: &mut Window,
+        bounds: Bounds<Pixels>,
+        theme: &Theme,
+        frame: &MotionFrame,
+        gain: f32,
+        effects: bool,
+        surface: &Surface,
+    ) {
+        match self {
+            Self::Grand => draw(window, bounds, theme, frame, gain, effects, surface),
+            Self::Harpsichord(registration) => super::harpsichord::draw(
+                window,
+                bounds,
+                theme,
+                frame,
+                gain,
+                effects,
+                surface,
+                registration,
+            ),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Key {
+    pub(super) pitch: u8,
+    pub(super) x: f32,
+    pub(super) black: bool,
+}
+
+pub(super) fn keys() -> impl Iterator<Item = Key> {
     let mut left = 32.;
     (21..=108).map(move |pitch| {
         let black = matches!(pitch % 12, 1 | 3 | 6 | 8 | 10);
@@ -27,10 +86,10 @@ fn keys() -> impl Iterator<Item = Key> {
 }
 
 impl Key {
-    fn width(self) -> f32 {
+    pub(super) fn width(self) -> f32 {
         if self.black { 11. } else { WHITE }
     }
-    fn height(self) -> f32 {
+    pub(super) fn height(self) -> f32 {
         if self.black { 53. } else { 86. }
     }
 
@@ -99,6 +158,7 @@ pub(super) fn drag(
 }
 
 pub(super) fn view(
+    style: Style,
     frame: MotionFrame,
     view: &PhysicalView,
     surface: Surface,
@@ -111,8 +171,8 @@ pub(super) fn view(
     let area = view.grand_bounds.clone();
     let layout = area.clone();
     let mut panel = div()
-        .id("grand-piano")
-        .debug_selector(|| "grand-piano".into())
+        .id(style.selector())
+        .debug_selector(move || style.selector().into())
         .w_full()
         .flex_shrink_0()
         .child(
@@ -120,7 +180,7 @@ pub(super) fn view(
                 move |bounds, _, _| layout.set(Some(bounds)),
                 move |bounds, _, window, _| {
                     paint::clipped(window, bounds, |window| {
-                        draw(window, bounds, &theme, &frame, gain, effects, &surface);
+                        style.draw(window, bounds, &theme, &frame, gain, effects, &surface);
                     });
                 },
             )
@@ -164,7 +224,7 @@ pub(super) fn view(
 }
 
 /// Grid tiles keep their own selection gestures and always show the live board.
-pub(super) fn thumbnail(frame: MotionFrame, theme: Theme) -> AnyElement {
+pub(super) fn thumbnail(style: Style, frame: MotionFrame, theme: Theme) -> AnyElement {
     div()
         .debug_selector(|| "grand-thumbnail".into())
         .size_full()
@@ -181,7 +241,7 @@ pub(super) fn thumbnail(frame: MotionFrame, theme: Theme) -> AnyElement {
                     let gain = 24.;
                     let board = Surface::board(&frame, gain, GRAND_ASPECT);
                     paint::clipped(window, fitted, |window| {
-                        draw(window, fitted, &theme, &frame, gain, true, &board);
+                        style.draw(window, fitted, &theme, &frame, gain, true, &board);
                     });
                 },
             )

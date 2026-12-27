@@ -83,8 +83,33 @@ mod tests {
             "auris.fx.transient",
             "auris.fx.gate",
             "auris.fx.trance_gate",
+            "auris.fx.sympathetic",
+            "auris.fx.body",
+            "auris.fx.cabinet",
+            "auris.fx.plate",
+            "auris.fx.spring",
+            "auris.fx.tape",
+            "auris.fx.tube",
+            "auris.fx.rotary",
         ] {
             assert!(registry.has_effect(id), "{id} is not registered");
+        }
+    }
+
+    #[test]
+    fn every_built_in_effect_says_what_it_is_doing_but_the_equalizer() {
+        // The equalizer is drawn by a display of its own, over the analyser. An effect added
+        // without anything to show would open as a column of sliders beside the ones that have.
+        let registry = plugin_catalogue();
+        assert!(registry.effects().count() >= 23);
+        for descriptor in registry.effects() {
+            let effect = registry.create_effect(&descriptor.id).unwrap();
+            assert_eq!(
+                effect.resonance_monitor().is_some(),
+                descriptor.id != auris_dsp::EQUALIZER_ID,
+                "{}",
+                descriptor.id
+            );
         }
     }
 
