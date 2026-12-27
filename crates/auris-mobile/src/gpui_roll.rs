@@ -225,6 +225,8 @@ mod progression_ui;
 mod resonance_plot;
 #[path = "gpui_resonance.rs"]
 mod resonance_ui;
+#[path = "../../auris-gpui/src/ui/resonant_shapes.rs"]
+mod resonant_shapes;
 #[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
 mod ring;
 #[path = "gpui_ring.rs"]
@@ -241,6 +243,10 @@ mod transfer_ui;
 mod tuning;
 #[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
 mod tuning_ui;
+#[path = "gpui_vibration.rs"]
+pub(crate) mod vibration;
+#[path = "gpui_vibration_orbit.rs"]
+mod vibration_orbit;
 #[cfg(target_os = "android")]
 #[path = "gpui_workshop.rs"]
 mod workshop;

@@ -125,6 +125,9 @@ mod ring;
 #[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
 mod stereo_field;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "gpui_vibration_orbit.rs"]
+mod vibration_orbit;
 
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
 #[path = "gpui_ruler_labels.rs"]

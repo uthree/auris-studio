@@ -35,8 +35,8 @@ use atelier::{
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use auris_session::{
-    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS,
-    RESONANCE_RESPONSE, RESONANCE_STRINGS, ResonanceFrame, response_hz,
+    RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS, RESONANCE_STRINGS,
+    ResonanceFrame,
 };
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
@@ -46,11 +46,9 @@ use super::physical_stage::{PLATE, body_surface};
 use super::plugin_window::PluginSubject;
 use crate::{app::AurisApp, theme::Theme};
 
-/// The quietest a string's level is drawn, in decibels re unity.
-const FLOOR_DB: f32 = -72.0;
-/// How far above and below the body's average its response curve is drawn, in decibels.
-const RESPONSE_RANGE: (f32, f32) = (-30.0, 18.0);
-
+use super::resonant_shapes::*;
+#[cfg(test)]
+use auris_session::{RESONANCE_CURVE, RESONANCE_RESPONSE};
 #[path = "effect_monitor.rs"]
 mod effect_monitor;
 use effect_monitor::EffectMonitor;
@@ -78,120 +76,16 @@ impl Default for ResonanceView {
     }
 }
 
-/// A value as it is drawn, from -1 to 1, at the display's `gain`.
-fn shown(value: f32, gain: f32) -> f32 {
-    if value.is_finite() {
-        (value * gain).clamp(-1., 1.)
-    } else {
-        0.
-    }
-}
-
-/// One string's shape along its length, as a lane draws it.
-pub(crate) fn string_points(points: &[f32], gain: f32) -> Vec<f32> {
-    points.iter().map(|point| shown(*point, gain)).collect()
-}
-
-/// A string's level as a height from zero at [`FLOOR_DB`] to one at unity.
-pub(crate) fn level_height(level: f32) -> f32 {
-    if level.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) || !level.is_finite() {
-        return 0.;
-    }
-    (1. - 20. * level.log10() / FLOOR_DB).clamp(0., 1.)
-}
-
-/// How much wider than deep the plate a body is drawn as, by its choice on the effect.
-pub(crate) fn body_aspect(choice: f32) -> f32 {
-    match choice.round() as i32 {
-        // A guitar's waist, a violin's and a cello's longer corpus, a grand's harp shape, a
-        // dulcimer's trapezoid and a cabinet's square front.
-        0 => 1.25,
-        1 | 2 => 1.7,
-        3 => 1.6,
-        4 => 2.2,
-        _ => 1.0,
-    }
-}
-
-/// The response curve on a logarithmic frequency axis, as `(log10 Hz, dB)`.
-pub(crate) fn response_points(response: &[f32; RESONANCE_RESPONSE]) -> Vec<(f32, f32)> {
-    response
-        .iter()
-        .enumerate()
-        .map(|(index, db)| {
-            let db = if db.is_finite() {
-                *db
-            } else {
-                RESPONSE_RANGE.0
-            };
-            (
-                response_hz(index).log10(),
-                db.clamp(RESPONSE_RANGE.0, RESPONSE_RANGE.1),
-            )
-        })
-        .collect()
-}
-
-/// The pitch classes a bank is tuned to, root first and then upwards: "D · D F# A".
-pub(crate) fn tuning_text(root: i32, classes: u16) -> Option<String> {
-    if !(0..12).contains(&root) || classes & 0x0FFF == 0 {
-        return None;
-    }
-    let names: Vec<&str> = (0..12)
-        .map(|step| (root + step) % 12)
-        .filter(|class| classes & (1 << class) != 0)
-        .map(|class| PitchClass::new(class).sharp_name())
-        .collect();
-    Some(format!(
-        "{} · {}",
-        PitchClass::new(root).sharp_name(),
-        names.join(" ")
-    ))
-}
-
 #[path = "resonance_plot.rs"]
 mod resonance_plot;
 use resonance_plot::{curve_points, number, span_of};
 
-/// A bank of strings nothing is ringing: as many as there are, each on the note it is tuned to.
 pub(super) fn strings_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let setting = ["tuning", "root", "scale"].map(|key| knobs.get(key));
-    (frame.root, frame.classes) = sympathetic_tuning(setting, knobs.harmony.as_ref());
-    let notes = sympathetic_notes(frame.classes, knobs.get("octave"));
-    frame.string_count = (knobs.get("strings").round() as usize).min(notes.len());
-    for (string, note) in frame.strings[..frame.string_count].iter_mut().zip(notes) {
-        string.pitch = note;
-    }
+    resting_strings(frame, knobs.harmony.as_ref(), |key| knobs.get(key));
 }
-
-/// A tank of springs nothing is shaking.
 pub(super) fn springs_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [length, dispersion, drive] =
-        ["length", "dispersion", "drive_db"].map(|key| knobs.get(key));
-    let transits = spring_transits(length);
-    frame.string_count = transits.len();
-    for (spring, seconds) in frame.strings.iter_mut().zip(transits) {
-        spring.pitch = seconds;
-    }
-    frame.curve = spring_delay(length, dispersion, knobs.sample_rate);
-    frame.curve_len = RESONANCE_CURVE;
-    // The curve goes as far as the springs carry anything.
-    frame.values[..2].copy_from_slice(&[frame.curve[RESONANCE_CURVE - 1][0], drive]);
+    resting_springs(frame, knobs.sample_rate, |key| knobs.get(key));
 }
-
-/// The plate's sheet as a surface over [`RESONANCE_POINTS`] by [`RESONANCE_STRINGS`], row by
-/// row from the near edge.
-pub(crate) fn plate_surface(frame: &ResonanceFrame, gain: f32) -> Vec<f32> {
-    let rows = frame.string_count.min(RESONANCE_STRINGS);
-    frame.strings[..rows]
-        .iter()
-        .flat_map(|row| row.points.iter().map(|point| shown(*point, gain)))
-        .collect()
-}
-
-/// How much wider than deep a plate reverb's sheet is: two metres by one.
-const PLATE_ASPECT: f32 = 2.0;
-
 use resonance_plot::circle;
 #[cfg(test)]
 use resonance_plot::rotary_top;
@@ -311,11 +205,7 @@ impl AurisApp {
         .ghost()
         .size(ControlSize::Small)
         .on_click(cx.listener(|this, _, _, cx| {
-            this.resonance_view.gain = match this.resonance_view.gain as u32 {
-                6 => 24.,
-                24 => 96.,
-                _ => 6.,
-            };
+            this.resonance_view.gain = next_gain(this.resonance_view.gain);
             cx.notify();
         }))
     }

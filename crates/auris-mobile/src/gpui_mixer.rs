@@ -501,6 +501,24 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if let Some(kind) = super::vibration::kind(id) {
+                    let knob = |key: &str| {
+                        parameters
+                            .iter()
+                            .find(|(d, _)| d.key == key)
+                            .map_or(0., |(d, value)| {
+                                preview
+                                    .filter(|(active, _)| *active == target(d.id))
+                                    .map_or(*value, |(_, v)| v)
+                            })
+                    };
+                    Some(super::vibration::graph(
+                        kind,
+                        editor,
+                        live.filter(|_| preview.is_none()),
+                        knob,
+                        cx,
+                    ))
                 } else if id == "auris.fx.cabinet" {
                     Some(super::cabinet_ui::graph(&parameters, live, target, preview))
                 } else if matches!(id, "auris.fx.tape" | "auris.fx.tube" | "auris.fx.rotary") {

@@ -245,6 +245,8 @@ pub(super) struct Editor {
     problems: Option<auris_session::lint::LintReport>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) effect_monitor: effect_monitor::EffectMonitor,
+    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    pub(super) vibration: super::gpui_roll::vibration::View,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
     selected: TrackId,
@@ -372,6 +374,8 @@ impl Editor {
             problems: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             effect_monitor: Default::default(),
+            #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+            vibration: Default::default(),
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
@@ -3396,6 +3400,10 @@ impl Editor {
                     | "auris.fx.tape"
                     | "auris.fx.tube"
                     | "auris.fx.rotary"
+                    | "auris.fx.body"
+                    | "auris.fx.plate"
+                    | "auris.fx.spring"
+                    | "auris.fx.sympathetic"
                     | "auris.fx.cabinet"
             ) || dynamics_kind(id).is_some()
                 || shaper_kind(id).is_some())
