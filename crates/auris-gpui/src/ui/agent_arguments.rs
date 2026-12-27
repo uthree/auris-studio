@@ -118,6 +118,7 @@ pub(crate) fn permission_label(operation: &str, language: Language) -> String {
         "edit_project.offer_choices" => Key::AgentPermissionProjectOfferChoices,
         "edit_project.set_performance" => Key::AgentPermissionProjectSetPerformance,
         "edit_project.set_loop" => Key::AgentPermissionProjectSetLoop,
+        "edit_project.search_drums" => Key::AgentPermissionProjectSearchDrums,
         "search_instruments" => Key::AgentPermissionSearchInstruments,
         "instrument_diagnostics" => Key::AgentPermissionInstrumentDiagnostics,
         "list_progressions" => Key::AgentPermissionListProgressions,
