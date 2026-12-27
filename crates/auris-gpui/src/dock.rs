@@ -347,7 +347,7 @@ impl PanelLayout {
         self.curves.set(which, shown);
     }
 
-    /// Every strip the roll draws, the bend first and the controllers in number order.
+    /// Every strip the roll draws: bend, tension, and the controllers in number order.
     pub fn curve_lanes(&self) -> Vec<ClipCurve> {
         self.curves.ordered().collect()
     }
@@ -721,11 +721,13 @@ mod tests {
         layout.set_curve_lane(ClipCurve::Controller(64), true);
         layout.set_curve_lane(ClipCurve::MODULATION, true);
         layout.set_curve_lane(ClipCurve::Bend, true);
+        layout.set_curve_lane(ClipCurve::Tension, true);
         layout.set_curve_lane(ClipCurve::Controller(11), true);
         assert_eq!(
             layout.curve_lanes(),
             vec![
                 ClipCurve::Bend,
+                ClipCurve::Tension,
                 ClipCurve::Controller(1),
                 ClipCurve::Controller(11),
                 ClipCurve::Controller(64),
@@ -735,7 +737,7 @@ mod tests {
         // Opening one that is already open changes nothing: two strips on one controller would
         // draw the same curve twice and share an element id.
         layout.set_curve_lane(ClipCurve::Controller(11), true);
-        assert_eq!(layout.curve_lanes().len(), 4);
+        assert_eq!(layout.curve_lanes().len(), 5);
 
         layout.set_curve_lane(ClipCurve::Controller(11), false);
         assert!(!layout.curve_lane(ClipCurve::Controller(11)));

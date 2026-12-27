@@ -45,7 +45,7 @@
 use serde::{Deserialize, Serialize};
 
 use auris_core::plugin::{CC_EXPRESSION, pitch_to_hz};
-use auris_core::project::{ClipCurve, CurvePoint, curve_at};
+use auris_core::project::{ClipCurve, CurvePoint, TENSION_LIMIT, curve_at};
 use auris_core::time::{Seconds, TempoMap, Ticks};
 use auris_core::{
     ConsonantLevels, ConsonantWidths, Fall, NoteTransform, Scoop, SingerTrack, Tuning, Vibrato,
@@ -122,6 +122,10 @@ pub struct SingerFrames {
     pub f0_hz: Vec<f32>,
     /// Per frame: energy from 0 to 1 — velocity shaped by the envelope and the expression pedal.
     pub energy: Vec<f32>,
+    /// Optional per-frame vocal tension (-3 to +3, 0 is neutral). Empty when no tension curve
+    /// was authored on the track.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tension: Vec<f32>,
 }
 
 /// One contiguous note or rest on a singing backend's frame clock.
@@ -179,6 +183,11 @@ impl SingerFrames {
     pub fn is_empty(&self) -> bool {
         self.phonemes.is_empty()
     }
+
+    /// Vocal tension at `frame`, returning `0.0` when no tension curve was authored.
+    pub fn tension_at(&self, frame: usize) -> f32 {
+        self.tension.get(frame).copied().unwrap_or(0.0)
+    }
 }
 
 /// One note flattened onto the timeline, with the curves that shape it.
@@ -211,6 +220,8 @@ struct TimedNote<'a> {
     curve_base: Ticks,
     /// The clip's bend, in semitones.
     bend: &'a [CurvePoint],
+    /// The clip's vocal tension, -3 to +3, empty meaning neutral (0).
+    tension: &'a [CurvePoint],
     /// The clip's expression pedal, 0 to 1, empty meaning "all the way up".
     expression: &'a [CurvePoint],
     /// The track's voice's consonant widths, where its export carried a table.
@@ -262,10 +273,12 @@ pub fn render_frames_with_sources(
     };
 
     let notes = timed_notes(track, tempo_map, tuning);
+    let has_tension = notes.iter().any(|note| !note.tension.is_empty());
     let mut inventory: Vec<String> = vec![SILENCE.to_string()];
     let mut phonemes = Vec::new();
     let mut f0_hz = Vec::new();
     let mut energy = Vec::new();
+    let mut tension = Vec::new();
 
     let Some(end) = notes.last().map(|note| note.end) else {
         return SingerFrames {
@@ -274,6 +287,7 @@ pub fn render_frames_with_sources(
             phonemes,
             f0_hz,
             energy,
+            tension,
         };
     };
 
@@ -292,6 +306,9 @@ pub fn render_frames_with_sources(
             phonemes.push(0);
             f0_hz.push(0.0);
             energy.push(0.0);
+            if has_tension {
+                tension.push(0.0);
+            }
             continue;
         };
 
@@ -343,6 +360,14 @@ pub fn render_frames_with_sources(
             envelope(note, t) * gain
         };
         energy.push(note.velocity * expression * articulation);
+        if has_tension {
+            let value = match note.tension.is_empty() {
+                true => 0.0,
+                false => curve_at(note.tension, tick - note.curve_base)
+                    .clamp(-TENSION_LIMIT, TENSION_LIMIT),
+            };
+            tension.push(value);
+        }
     }
 
     SingerFrames {
@@ -351,6 +376,7 @@ pub fn render_frames_with_sources(
         phonemes,
         f0_hz,
         energy,
+        tension,
     }
 }
 
@@ -553,6 +579,7 @@ fn timed_notes_with_origins<'a>(
                         vibrato: note.vibrato,
                         curve_base: base,
                         bend: &clip.bend,
+                        tension: &clip.tension,
                         expression,
                         widths,
                         levels,
@@ -1674,5 +1701,47 @@ mod tests {
             1.0,
             "nor the moraic nasal, a syllabic"
         );
+    }
+
+    #[test]
+    fn tension_curve_samples_per_frame_and_stays_empty_when_unauthored() {
+        let tempo = TempoMap::constant(120.0);
+        let tuning = Tuning::default();
+        let mut clip = auris_core::MidiClip::new(
+            auris_core::ClipId(1),
+            "vocal",
+            Ticks::ZERO,
+            Ticks::QUARTER * 2,
+        );
+        clip.notes
+            .push(auris_core::Note::new(60, Ticks::ZERO, Ticks::QUARTER * 2));
+        let mut track = SingerTrack {
+            instrument_id: "vocal".into(),
+            instrument_state: Default::default(),
+            clips: vec![clip],
+            frame_hop: 0.01,
+            voice: None,
+            take: None,
+        };
+        let plain = render_expression_frames(&track, &tempo, &tuning);
+        assert!(plain.tension.is_empty());
+
+        track.clips[0].tension = vec![
+            CurvePoint {
+                at: Ticks::ZERO,
+                value: -2.0,
+            },
+            CurvePoint {
+                at: Ticks::QUARTER * 2,
+                value: 2.0,
+            },
+        ];
+        let shaped = render_expression_frames(&track, &tempo, &tuning);
+        assert_eq!(shaped.tension.len(), shaped.len());
+        assert!((shaped.tension[0] - (-2.0)).abs() < 0.05);
+        let mid = shaped.len() / 2;
+        assert!(shaped.tension[mid].abs() < 0.2);
+        // Trailing silence frame stays neutral.
+        assert_eq!(*shaped.tension.last().unwrap(), 0.0);
     }
 }

@@ -196,6 +196,11 @@ fn validate_query_timing(query: &mut Value, expected: usize) -> Result<(), SingE
             return Err(invalid());
         }
     }
+    if let Some(tension) = query.get("tension").and_then(Value::as_array)
+        && tension.len() != expected
+    {
+        return Err(invalid());
+    }
     let phonemes = query["phonemes"].as_array_mut().ok_or_else(invalid)?;
     let mut at = 0usize;
     for phoneme in phonemes.iter() {
@@ -622,9 +627,15 @@ fn request_hash(speaker: u32, frames: &SingerFrames, score: &SingerScore) -> u64
     frames.hop_seconds.to_bits().hash(&mut hasher);
     frames.inventory.hash(&mut hasher);
     frames.phonemes.hash(&mut hasher);
-    for value in frames.f0_hz.iter().chain(&frames.energy) {
+    for value in frames
+        .f0_hz
+        .iter()
+        .chain(&frames.energy)
+        .chain(&frames.tension)
+    {
         value.to_bits().hash(&mut hasher);
     }
+    frames.tension.len().hash(&mut hasher);
     for note in &score.notes {
         (note.key, note.frame_length, &note.lyric).hash(&mut hasher);
     }
@@ -1638,6 +1649,21 @@ impl VoicevoxBackend {
         let mut query = prepared.context;
         query["f0"] = json!(prepared.pitch_hz);
         query["volume"] = json!(prepared.energy);
+        if let Some(tension) = prepared.tension
+            && let Some(existing) = query.get("tension").and_then(Value::as_array)
+            && existing.len() == tension.len()
+        {
+            let limit = f64::from(auris_core::project::TENSION_LIMIT);
+            let combined: Vec<f64> = existing
+                .iter()
+                .zip(tension)
+                .map(|(base, delta)| {
+                    let base = base.as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+                    (base + delta).clamp(-limit, limit)
+                })
+                .collect();
+            query["tension"] = json!(combined);
+        }
         query["outputSamplingRate"] = json!(self.info.sample_rate);
         query["outputStereo"] = json!(false);
         if !progress(1, 2) {
@@ -1735,6 +1761,7 @@ mod tests {
                 phonemes: vec![0; count],
                 f0_hz: vec![261.62555; count],
                 energy: vec![0.8; count],
+                tension: Vec::new(),
             };
             let mut raw = score.clone();
             let boundary = SingerNote {
@@ -1947,6 +1974,7 @@ mod tests {
             phonemes: vec![0, 1],
             f0_hz: vec![if opening_rest { 0.0 } else { 220.0 }, 440.0],
             energy: vec![if opening_rest { 0.0 } else { 0.4 }, 0.8],
+            tension: Vec::new(),
         };
         let score = SingerScore {
             notes: vec![
@@ -2046,6 +2074,7 @@ mod tests {
             phonemes: vec![1, 1],
             f0_hz: vec![440.0; 2],
             energy: vec![0.8; 2],
+            tension: Vec::new(),
         };
         let score = SingerScore {
             notes: vec![SingerNote {
@@ -2151,6 +2180,7 @@ mod tests {
             phonemes: vec![1; count],
             f0_hz: vec![440.0; count],
             energy: vec![0.5; count],
+            tension: Vec::new(),
         };
         frames.f0_hz[count - 100..].fill(880.0);
         let score = SingerScore {
@@ -2245,6 +2275,7 @@ mod tests {
             phonemes: vec![1; 4000],
             f0_hz: vec![440.0; 4000],
             energy: vec![0.8; 4000],
+            tension: Vec::new(),
         };
         let score = test_score(&[(4000, "ア")]);
         let result =
@@ -2281,6 +2312,7 @@ mod tests {
             phonemes: vec![1; 4000],
             f0_hz: vec![440.0; 4000],
             energy: vec![0.8; 4000],
+            tension: Vec::new(),
         };
         let result = backend.sing_render_with(&frames, Some(&score), 0, 0, &mut |_, _| true);
         assert!(matches!(
@@ -2376,6 +2408,7 @@ mod tests {
                     .map(|hz| if *hz > 0.0 { 1.0 } else { 0.0 })
                     .collect(),
                 f0_hz: f0,
+                tension: Vec::new(),
             }
         };
         let mut sing = |score: &SingerScore| {
@@ -2648,6 +2681,7 @@ mod tests {
             phonemes: vec![1; 4],
             f0_hz: vec![880.0; 4],
             energy: vec![0.5, 0.5, 0.25, 0.5],
+            tension: Vec::new(),
         };
         let score = SingerScore {
             notes: vec![SingerNote {
@@ -2705,6 +2739,7 @@ mod tests {
                 phonemes: vec![0; 95],
                 f0_hz: vec![220.0; 95],
                 energy: vec![1.0; 95],
+                tension: Vec::new(),
             };
             let stopped = std::sync::atomic::AtomicBool::new(false);
             thread::scope(|scope| {
@@ -2833,6 +2868,7 @@ mod tests {
             phonemes: vec![0; 95],
             f0_hz: vec![220.0; 95],
             energy: vec![1.0; 95],
+            tension: Vec::new(),
         };
         let prediction = backend.generate_curves(&frames, &original, 0, 0).unwrap();
         server.join().unwrap();
@@ -2940,6 +2976,7 @@ mod tests {
             phonemes: vec![0; 55],
             f0_hz: vec![261.62555; 55],
             energy: vec![1.0; 55],
+            tension: Vec::new(),
         };
         let prediction = backend.generate_curves(&frames, &score, 0, 0).unwrap();
         server.join().unwrap();
@@ -3044,6 +3081,7 @@ mod tests {
                 phonemes: vec![0; count],
                 f0_hz: vec![261.62555; count],
                 energy: vec![0.8; count],
+                tension: Vec::new(),
             };
             let mut connected = padded_score(&score, 94).unwrap();
             bridge_rests(&mut connected, |_, _| true).unwrap();
@@ -3561,6 +3599,7 @@ mod tests {
             phonemes: vec![0; 140],
             f0_hz: vec![0.0; 140],
             energy: vec![0.0; 140],
+            tension: Vec::new(),
         };
         let rest = || SingerNote {
             timing_pinned: false,
@@ -3624,6 +3663,7 @@ mod tests {
                 phonemes: vec![0; count],
                 f0_hz: vec![261.62555; count],
                 energy: vec![0.15; count],
+                tension: Vec::new(),
             };
             let render = model
                 .sing_render_with(&frames, &score, 0, 0, |_, _| true)
@@ -3633,5 +3673,145 @@ mod tests {
             assert_eq!(render.backend_pitch.unwrap().hz.len(), count);
             eprintln!("VOICEVOX live regression: {events:?}, {count} frames");
         }
+    }
+
+    #[test]
+    fn tension_is_applied_when_supported_and_skipped_for_older_engines() {
+        for engine_supports_tension in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let frame_rate = 10.0;
+            let padding = 10;
+            let hop = 2400;
+            let query_frames = 2 * padding + 2;
+            let server = thread::spawn(move || {
+                let mut requests = Vec::new();
+                let (mut query, _) = listener.accept().unwrap();
+                requests.push(read_request(&mut query));
+                let mut response = json!({
+                    "f0": vec![440.0; query_frames],
+                    "volume": vec![1.0; query_frames],
+                    "phonemes": [{"phoneme": "a", "frame_length": query_frames}],
+                    "outputSamplingRate": 24000,
+                    "outputStereo": false,
+                });
+                if engine_supports_tension {
+                    response["tension"] = json!(vec![0.0; query_frames]);
+                }
+                answer(
+                    &mut query,
+                    "application/json",
+                    &serde_json::to_vec(&response).unwrap(),
+                );
+                let (mut synthesis, _) = listener.accept().unwrap();
+                requests.push(read_request(&mut synthesis));
+                let samples = vec![8_192; query_frames * hop];
+                answer(&mut synthesis, "audio/wav", &wav(&samples));
+                requests
+            });
+
+            let path = temp_connection();
+            std::fs::write(
+                &path,
+                serde_json::to_vec(&connection(
+                    &format!("http://{address}"),
+                    24_000,
+                    frame_rate,
+                    json!([{"name":"Mock","query_style_id":6000,"decode_style_id":3001}]),
+                ))
+                .unwrap(),
+            )
+            .unwrap();
+            let mut model = crate::VoiceModel::load(&path, Acceleration::Auto).unwrap();
+            let frames = SingerFrames {
+                hop_seconds: hop as f64 / 24_000.0,
+                inventory: vec!["<sil>".into(), "a".into()],
+                phonemes: vec![0, 1],
+                f0_hz: vec![0.0, 440.0],
+                energy: vec![0.0, 0.8],
+                tension: vec![0.0, 1.75],
+            };
+            let score = SingerScore {
+                notes: vec![
+                    SingerNote {
+                        timing_pinned: false,
+                        key: None,
+                        frame_length: 1,
+                        lyric: String::new(),
+                    },
+                    SingerNote {
+                        timing_pinned: false,
+                        key: Some(69),
+                        frame_length: 1,
+                        lyric: "ア".into(),
+                    },
+                ],
+            };
+            let samples = model.sing_score(&frames, &score, 0, 0).unwrap();
+            let _ = std::fs::remove_file(&path);
+            let requests = server.join().unwrap();
+            assert_eq!(samples.len(), 2 * hop);
+            let (_, body) = requests[1].split_once("\r\n\r\n").unwrap();
+            let sent: Value = serde_json::from_str(body).unwrap();
+            if engine_supports_tension {
+                let tension = sent["tension"].as_array().expect("tension array sent");
+                assert_eq!(tension.len(), query_frames);
+                assert!((tension[padding + 1].as_f64().unwrap() - 1.75).abs() < 1e-6);
+            } else {
+                assert!(
+                    sent.get("tension").is_none(),
+                    "older engines should not receive an unknown tension field"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tension_changes_live_voicevox_engine_output() {
+        let Ok(url) = std::env::var("AURIS_VOICEVOX_TEST_URL") else {
+            return;
+        };
+        let path = temp_connection();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&connection(
+                &url,
+                24_000,
+                93.75,
+                json!([{"name":"Metan","query_style_id":6000,"decode_style_id":3002}]),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut model = crate::VoiceModel::load(&path, Acceleration::Auto).unwrap();
+        let score = test_score(&[(15, ""), (48, "あ"), (15, "")]);
+        let count: usize = score.notes.iter().map(|n| n.frame_length as usize).sum();
+        let make_frames = |tension: Vec<f32>| SingerFrames {
+            hop_seconds: 256.0 / 24_000.0,
+            inventory: vec!["<sil>".into(), "a".into()],
+            phonemes: vec![1; count],
+            f0_hz: vec![261.62555; count],
+            energy: vec![0.8; count],
+            tension,
+        };
+        let relaxed = model
+            .sing_score(&make_frames(vec![-2.0; count]), &score, 0, 0)
+            .unwrap();
+        let tense = model
+            .sing_score(&make_frames(vec![2.0; count]), &score, 0, 0)
+            .unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(relaxed.len(), tense.len());
+        let diff_rms = (relaxed
+            .iter()
+            .zip(&tense)
+            .map(|(a, b)| f64::from(*a - *b).powi(2))
+            .sum::<f64>()
+            / relaxed.len() as f64)
+            .sqrt();
+        assert!(
+            diff_rms > 1.0e-4,
+            "tension -2.0 and +2.0 should produce audibly distinct waveforms (diff RMS {diff_rms})"
+        );
     }
 }

@@ -109,12 +109,14 @@ impl ClipOperation {
     }
 }
 
-/// A MIDI controller or pitch-bend lane, authored independently of performance stages.
+/// A MIDI controller, pitch-bend, or vocal-tension lane, authored independently of performance stages.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CurveTarget {
     /// Pitch bend, measured in semitones.
     Bend,
+    /// Vocal tension for singing synthesis, -3..3 (0 is neutral).
+    Tension,
     /// Normalized MIDI controller, 0..1. Sustain is controller 64.
     Controller {
         /// MIDI controller number, 0..127.
@@ -126,6 +128,7 @@ impl CurveTarget {
     fn curve(&self) -> Result<auris_core::project::ClipCurve, String> {
         match self {
             Self::Bend => Ok(auris_core::project::ClipCurve::Bend),
+            Self::Tension => Ok(auris_core::project::ClipCurve::Tension),
             Self::Controller { number } if *number <= 127 => {
                 Ok(auris_core::project::ClipCurve::Controller(*number))
             }
@@ -136,7 +139,7 @@ impl CurveTarget {
 
 /// The lanes a clip actually carries, in the shape [`CurveTarget`] takes.
 ///
-/// A clip could hold a hundred and twenty-nine lanes and normally holds one or two. Without this,
+/// A clip could hold a hundred and thirty lanes and normally holds one or two. Without this,
 /// the only way to answer "which controllers does this clip use" through the tools was to read all
 /// of them: a real trial spent 258 of its 357 calls sweeping every controller number twice, to find
 /// the single modulation lane that existed. Every read says what is there, so one call answers it.
@@ -144,11 +147,16 @@ pub(super) fn authored_curves(clip: &auris_core::project::MidiClip) -> Vec<serde
     clip.curves()
         .map(|curve| {
             let points = clip.curve(curve).len();
-            match curve.controller() {
-                Some(number) => {
+            match curve {
+                auris_core::project::ClipCurve::Controller(number) => {
                     serde_json::json!({"kind":"controller","number":number,"points":points})
                 }
-                None => serde_json::json!({"kind":"bend","points":points}),
+                auris_core::project::ClipCurve::Bend => {
+                    serde_json::json!({"kind":"bend","points":points})
+                }
+                auris_core::project::ClipCurve::Tension => {
+                    serde_json::json!({"kind":"tension","points":points})
+                }
             }
         })
         .collect()
