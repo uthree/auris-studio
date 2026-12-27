@@ -515,15 +515,34 @@ impl ProjectLibrary {
         Ok(())
     }
 
-    pub(super) fn restore(&self, id: &str) -> Result<()> {
+    /// Restore the original slot so recent entries and project assets remain valid.
+    pub(super) fn restore(&self, id: &str, replacement: Option<&str>) -> Result<()> {
         let entry = self.find(id, true)?;
-        self.available_name(entry.name(), None)?;
+        let name = self.available_name(replacement.unwrap_or_else(|| entry.name()), None)?;
         fs::create_dir_all(self.root.join(PROJECTS))?;
         let destination = self.slot(id);
         if destination.try_exists()? {
             return Err("The original project location is already in use".into());
         }
-        fs::rename(self.root.join(TRASH).join(id), destination)?;
+        let source = self.root.join(TRASH).join(id);
+        if name == entry.name() {
+            fs::rename(source, destination)?;
+            return Ok(());
+        }
+
+        // Rename only the document inside the private trash slot. Publishing the
+        // entire slot last keeps a failed restore out of the live project list.
+        let renamed = entry.document.with_file_name(format!("{name}.auris"));
+        match fs::symlink_metadata(&renamed) {
+            Ok(_) => return Err(NameIssue::Taken.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        fs::rename(&entry.document, &renamed)?;
+        if let Err(error) = fs::rename(source, destination) {
+            fs::rename(renamed, &entry.document)?;
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -856,6 +875,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restore_as_keeps_the_active_namesake_and_deleted_assets_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        let old = library.create("Song").unwrap();
+        let old_id = library.entries(false).unwrap()[0].id.clone();
+        let old_bytes = fs::read(old.document()).unwrap();
+        let audio = old.document().parent().unwrap().join("Audio");
+        fs::create_dir_all(&audio).unwrap();
+        fs::write(audio.join("original.wav"), b"original").unwrap();
+        drop(old);
+        library.delete(&old_id).unwrap();
+        let current = library.create("song").unwrap();
+        let current_bytes = fs::read(current.document()).unwrap();
+        for replacement in [None, Some(" SONG "), Some("../outside"), Some("AUX")] {
+            let error = library.restore(&old_id, replacement).unwrap_err();
+            assert!(error.is::<NameIssue>());
+            assert_eq!(library.find(&old_id, true).unwrap().name(), "Song");
+            assert_eq!(library.entries(false).unwrap().len(), 1);
+        }
+        library.restore(&old_id, Some(" Original ")).unwrap();
+        assert!(library.entries(true).unwrap().is_empty());
+        let restored = library.find(&old_id, false).unwrap();
+        assert_eq!(restored.name(), "Original");
+        assert_eq!(fs::read(&restored.document).unwrap(), old_bytes);
+        assert_eq!(
+            fs::read(
+                restored
+                    .document
+                    .parent()
+                    .unwrap()
+                    .join("Audio/original.wav")
+            )
+            .unwrap(),
+            b"original"
+        );
+        assert_eq!(fs::read(current.document()).unwrap(), current_bytes);
+        assert_eq!(library.startup().unwrap().document(), current.document());
+        assert_eq!(library.open(&old_id).unwrap().document(), restored.document);
+    }
+
+    #[test]
     fn recent_projects_follow_slots_and_forgetting_keeps_the_active_song() {
         let root = tempfile::tempdir().unwrap();
         let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
@@ -880,7 +940,7 @@ mod tests {
         library.delete(&first_id).unwrap();
         library.set_active("").unwrap();
         assert_eq!(names(), ["Second"]);
-        library.restore(&first_id).unwrap();
+        library.restore(&first_id, None).unwrap();
         library.set_active(&first_id).unwrap();
         library.forget_recent().unwrap();
         let reopened = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
@@ -1317,7 +1377,7 @@ mod tests {
         assert!(!asset.exists());
         assert!(library.open(duplicate.id()).is_err());
         assert_eq!(library.entries(true).unwrap()[0].name(), "Second Draft");
-        library.restore(duplicate.id()).unwrap();
+        library.restore(duplicate.id(), None).unwrap();
         assert!(asset.exists());
         assert_eq!(library.entries(true).unwrap().len(), 0);
         assert_eq!(score(&library.open(LEGACY).unwrap()), original);
@@ -1769,7 +1829,7 @@ mod tests {
             assert!(library.create(name).is_err(), "accepted {name:?}");
         }
         assert!(library.delete("../outside").is_err());
-        assert!(library.restore("../outside").is_err());
+        assert!(library.restore("../outside", None).is_err());
         assert!(library.entries(false).unwrap().is_empty());
     }
 }

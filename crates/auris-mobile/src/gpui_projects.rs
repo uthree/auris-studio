@@ -36,11 +36,11 @@ pub(super) struct About {
     pub(super) document: Option<(String, super::voice_policy::Notice)>,
 }
 
-#[derive(Clone)]
 enum NameAction {
     Create,
     SaveAs,
     Rename(String),
+    Restore(String),
 }
 
 impl PianoRoll {
@@ -727,14 +727,11 @@ impl PianoRoll {
         let actions = div().flex().flex_wrap().gap(px(6.));
         if self.project_browser.deleted {
             let id = id.to_owned();
+            let name = name.to_owned();
             return row.child(actions.child(
                 button("project-restore", Key::HistoryRestore.get(ui_language())).on_click(
                     cx.listener(move |view, _, _, cx| {
-                        view.report_project_operation(cx, |view, _| {
-                            view.project_library()?.restore(&id)?;
-                            view.project_browser.selected = None;
-                            Ok(())
-                        });
+                        view.try_project_name(NameAction::Restore(id.clone()), &name, cx);
                     }),
                 ),
             ));
@@ -1005,6 +1002,7 @@ impl PianoRoll {
             NameAction::Create => Key::CmdNewProject,
             NameAction::SaveAs => Key::CmdSaveAs,
             NameAction::Rename(_) => Key::MobileRenameProject,
+            NameAction::Restore(_) => Key::MobileRestoreProjectAs,
         };
         let title = crate::gpui_text_input::DialogTitle::new(|lang| {
             let mut label = title.get(lang).to_owned();
@@ -1018,38 +1016,38 @@ impl PianoRoll {
             title,
             initial,
             move |view, name, cx| {
-                view.report_project_operation(cx, |view, cx| {
-                    match view.apply_project_name(action.clone(), name, cx) {
-                        Err(error) => {
-                            if let Some(issue) = error.downcast_ref::<crate::projects::NameIssue>()
-                            {
-                                view.prompt_project_name(action, name, Some(*issue), cx);
-                                Ok(())
-                            } else {
-                                Err(error)
-                            }
-                        }
-                        Ok(()) => Ok(()),
-                    }
-                });
+                view.try_project_name(action, name, cx);
             },
             cx,
         );
     }
 
+    fn try_project_name(&mut self, action: NameAction, name: &str, cx: &mut Context<Self>) {
+        self.report_project_operation(cx, |view, cx| {
+            if let Err(error) = view.apply_project_name(&action, name, cx) {
+                if let Some(issue) = error.downcast_ref::<crate::projects::NameIssue>() {
+                    view.prompt_project_name(action, name, Some(*issue), cx);
+                } else {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        });
+    }
+
     fn apply_project_name(
         &mut self,
-        action: NameAction,
+        action: &NameAction,
         name: &str,
         cx: &mut Context<Self>,
     ) -> Result<()> {
         // Check before stopping playback or saving the current document. The library
         // still checks again when reserving the destination.
-        let name = match &action {
+        let name = match action {
             NameAction::Create | NameAction::SaveAs => {
                 self.project_library()?.available_name(name, None)?
             }
-            NameAction::Rename(_) => name,
+            NameAction::Rename(_) | NameAction::Restore(_) => name,
         };
         match action {
             NameAction::Create => {
@@ -1082,11 +1080,15 @@ impl PianoRoll {
                     );
                 }
             }
+            NameAction::Restore(id) => {
+                self.project_library()?.restore(id, Some(name))?;
+                self.project_browser.selected = None;
+            }
             NameAction::Rename(id) => {
                 let library = self.projects.as_ref().ok_or(
                     auris_i18n::Key::MobileStorageUnavailable.get(crate::gpui_roll::ui_language()),
                 )?;
-                library.rename(&id, name, self.editor.as_mut().ok())?;
+                library.rename(id, name, self.editor.as_mut().ok())?;
             }
         }
         Ok(())

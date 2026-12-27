@@ -2,6 +2,7 @@ _language = { variant = "Japanese", endonym = "日本語" }
 
 # Compact labels for the touch editor.
 MobileDeleteProject = "プロジェクトを削除"
+MobileRestoreProjectAs = "別名でプロジェクトを復元"
 MobileProjectNameEmpty = "プロジェクト名を入力してください。"
 MobileProjectNameTaken = "同じ名前のプロジェクトがあります。別の名前を入力してください。"
 MobileProjectNameLong = "プロジェクト名をUTF-8で180バイト以内に短くしてください。"

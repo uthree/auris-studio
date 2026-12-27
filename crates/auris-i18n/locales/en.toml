@@ -2,6 +2,7 @@ _language = { variant = "English", endonym = "English" }
 
 # Compact labels for the touch editor.
 MobileDeleteProject = "Delete Project"
+MobileRestoreProjectAs = "Restore Project As"
 MobileProjectNameEmpty = "Enter a project name."
 MobileProjectNameTaken = "Choose a different name. A project with this name already exists."
 MobileProjectNameLong = "Shorten the project name to 180 UTF-8 bytes or fewer."
