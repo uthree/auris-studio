@@ -501,6 +501,15 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if let Some(kind) = crate::editor::shaper_kind(id) {
+                    Some(super::shaper_ui::graph(
+                        kind,
+                        &parameters,
+                        editor.session().sample_rate(),
+                        live,
+                        target,
+                        preview,
+                    ))
                 } else {
                     let kind = crate::editor::dynamics_kind(id)?;
                     Some(super::transfer_ui::graph(

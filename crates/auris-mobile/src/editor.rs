@@ -3383,7 +3383,7 @@ impl Editor {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
             let id = effect.effect_id.as_str();
-            (id == "auris.fx.filter" || dynamics_kind(id).is_some())
+            (id == "auris.fx.filter" || dynamics_kind(id).is_some() || shaper_kind(id).is_some())
                 .then_some((slot, effect.enabled))
         });
         self.effect_monitor.poll(&mut self.session, effect, false);
@@ -8821,6 +8821,18 @@ pub(crate) fn dynamics_kind(id: &str) -> Option<Dynamics> {
         "auris.fx.gate" => Some(Dynamics::Level(Gate)),
         "auris.fx.trance_gate" => Some(Dynamics::Pattern),
         "auris.fx.transient" => Some(Dynamics::Transient),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_view/shaper.rs"]
+pub(crate) mod shaper;
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn shaper_kind(id: &str) -> Option<shaper::Shaper> {
+    match id {
+        "auris.fx.distortion" => Some(shaper::Shaper::Distortion),
+        "auris.fx.guitar_amp" => Some(shaper::Shaper::Amp),
         _ => None,
     }
 }

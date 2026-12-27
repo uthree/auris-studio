@@ -201,6 +201,8 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "gpui_shaper.rs"]
+mod shaper_ui;
 #[path = "gpui_transfer.rs"]
 mod transfer_ui;
 #[path = "gpui_tuning.rs"]
