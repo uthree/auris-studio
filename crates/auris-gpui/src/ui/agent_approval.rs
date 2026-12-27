@@ -1,4 +1,5 @@
 //! Shared live operation warning for desktop and Android approval cards.
+use super::agent_arguments::approval_bars;
 #[cfg(not(target_os = "android"))]
 use super::{history_ui, singer_labels};
 #[cfg(target_os = "android")]
@@ -800,23 +801,6 @@ pub(super) fn score_tool_row(
     Some((label, key.get(language).into()))
 }
 
-fn approval_bars(first: u64, count: u64, language: auris_i18n::Language) -> Option<String> {
-    if first == 0 {
-        return None;
-    }
-    let last = first.checked_add(count.checked_sub(1)?)?;
-    Some(if last == first {
-        Key::HistoryBar
-            .get(language)
-            .replace("{bar}", &first.to_string())
-    } else {
-        Key::HistoryBars
-            .get(language)
-            .replace("{first}", &first.to_string())
-            .replace("{last}", &last.to_string())
-    })
-}
-
 fn source_details(
     operation: auris_session::source_material::Operation,
     language: auris_i18n::Language,
@@ -1022,7 +1006,7 @@ pub(crate) fn edit_details(
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
         "automation" | "edit_timeline" | "edit_clip" | "edit_clip_curve" | "edit_glissando"
-        | "mixer_graph" | "edit_recipe" | "accompaniment" => {
+        | "mixer_graph" | "edit_recipe" | "accompaniment" | "suggest_harmony" => {
             super::agent_arguments::details(command, language)
         }
         "design_sfx" => {

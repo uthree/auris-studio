@@ -511,13 +511,9 @@ impl Approval {
             Command::InspectInstrument { track, .. } => {
                 ("reading instrument parameters", track_name(*track))
             }
-            Command::SuggestHarmony { request } => (
+            Command::SuggestHarmony { .. } => (
                 "suggesting chords",
-                format!(
-                    "Read {} melody clip(s) to suggest chords for {}.",
-                    request.melody_clips.len(),
-                    bar_range(request.start_bar, request.bars),
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::Layer { operation } => {
                 use auris_session::live_agent::layers::Operation;
