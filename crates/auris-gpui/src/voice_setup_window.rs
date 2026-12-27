@@ -852,16 +852,7 @@ impl VoiceSetupWindow {
                     }),
                 )
             }));
-        let speakers = if manifest.speakers.is_empty() {
-            self.t(Key::VoiceSetupBakedSpeaker).to_string()
-        } else {
-            manifest
-                .speakers
-                .iter()
-                .map(|speaker| speaker.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" / ")
-        };
+        let speakers = singer_labels::leap_speakers(&manifest.speakers, self.language);
         let gap = theme.atelier.spacing.xxs;
         view.child(group_title(self.t(Key::VoiceSetupModel), &theme))
             .child(
