@@ -389,6 +389,7 @@ impl PianoRoll {
             self.layer_drag = None;
             self.parameter_preview = None;
             self.performance_preview = None;
+            self.chain = Default::default();
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
@@ -651,6 +652,7 @@ impl PianoRoll {
                 editor,
                 &self.performance_added,
                 self.performance_preview,
+                &self.chain,
                 cx,
             )),
             Panel::PerformancePresets => content.child(performance_presets(editor, cx)),
@@ -2497,6 +2499,7 @@ fn slider_scroll_capture(cx: &Context<PianoRoll>) -> impl IntoElement {
         }
         if view.slider_axis.is_none()
             && view.performance_preview.is_none()
+            && !view.chain.dragging()
             && view.parameter_preview.is_none()
         {
             return;
@@ -2512,6 +2515,7 @@ fn slider_scroll_capture(cx: &Context<PianoRoll>) -> impl IntoElement {
         };
         if let Some(SliderAxis::Scroll(start)) = axis {
             view.performance_preview = None;
+            view.chain.cancel_drag();
             view.parameter_preview = None;
             offset.y = (start + delta.y).clamp(-view.parameter_scroll.max_offset().y, px(0.));
             view.parameter_scroll.set_offset(offset);

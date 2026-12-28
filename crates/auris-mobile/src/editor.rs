@@ -3791,6 +3791,11 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn performance_session(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn update_performance(
         &mut self,
         clip: ClipId,

@@ -96,6 +96,7 @@ pub mod performance;
 #[allow(dead_code)]
 mod performance_dials;
 pub mod performance_presets;
+pub(crate) mod performance_slots;
 pub(crate) mod physical_bodies;
 pub(crate) mod physical_model;
 pub(crate) mod physical_stage;

@@ -1972,6 +1972,7 @@ ErrorRhythm = "Use x, X, o for hits and . for rests, or leave empty for automati
 PartSeed = "Seed"
 PartStraight = "straight"
 PartEditedByHand = "Edited by hand — writing it again replaces the edits"
+PerformAddProcessor = "+ Add processor"
 PerformHeading = "Performance"
 PerformStrumSettings = "Strum settings"
 PerformExpressionSettings = "Expression"

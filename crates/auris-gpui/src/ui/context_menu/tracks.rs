@@ -539,10 +539,7 @@ impl AurisApp {
             .and_then(|(track_id, _)| self.project().track(track_id))
             .is_some_and(|track| track.kind.is_drum());
         let mut menu = ContextMenu::new(anchor, self.t(Key::PerformHeading));
-        for &kind in PerformanceKind::ALL {
-            if is_drum && kind == PerformanceKind::Pitch {
-                continue;
-            }
+        for kind in crate::ui::performance_slots::available(is_drum) {
             menu = menu.item(
                 self.performance_kind_label(kind),
                 MenuCommand::AddPerformanceSlot { clip, kind },

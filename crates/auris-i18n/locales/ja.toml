@@ -1972,6 +1972,7 @@ ErrorRhythm = "発音は x・X・o、休符は . で入力してください。�
 PartSeed = "シード"
 PartStraight = "イーブン"
 PartEditedByHand = "手動編集あり — 再生成すると上書きされます"
+PerformAddProcessor = "＋ 演奏処理を追加"
 PerformHeading = "演奏"
 PerformStrumSettings = "ストロークの詳細"
 PerformExpressionSettings = "表情の詳細"

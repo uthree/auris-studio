@@ -146,6 +146,10 @@ mod mixer;
 mod mixer_routing_ui;
 #[path = "gpui_performance.rs"]
 mod performance;
+#[path = "gpui_performance_chain.rs"]
+mod performance_chain;
+#[path = "../../auris-gpui/src/ui/performance_slots.rs"]
+mod performance_slots;
 #[cfg(target_os = "android")]
 #[path = "gpui_pins.rs"]
 mod pins;
@@ -502,6 +506,7 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     slider_axis: Option<controls::SliderAxis>,
     performance_added: Vec<(auris_session::prelude::ClipId, technique_choices::Technique)>,
+    chain: performance_chain::State,
     performance_preview: Option<performance::Preview>,
     parameter_preview: Option<(ParamTarget, f32)>,
     parameter_choice: Option<controls::ParameterChoice>,
@@ -958,6 +963,7 @@ impl PianoRoll {
             #[cfg(target_os = "android")]
             slider_axis: None,
             performance_added: Vec::new(),
+            chain: Default::default(),
             performance_preview: None,
             parameter_preview: None,
             parameter_choice: None,
