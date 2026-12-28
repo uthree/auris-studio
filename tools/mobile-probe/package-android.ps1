@@ -10,10 +10,18 @@ param(
     [string[]] $Vst3Notice = @(),
     [string] $Sdk = $env:ANDROID_HOME,
     [string] $Ndk = $env:ANDROID_NDK_HOME,
-    [string] $Jdk = $env:JAVA_HOME
+    [string] $Jdk = $env:JAVA_HOME,
+    [string] $DebugKeystore
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('DebugKeystore')) {
+    if ($Release) { throw 'A release build must stay unsigned. Omit -DebugKeystore.' }
+    if (!$DebugKeystore -or !(Test-Path -LiteralPath $DebugKeystore -PathType Leaf)) {
+        throw 'Specify an existing Auris debug.jks file with -DebugKeystore.'
+    }
+    $DebugKeystore = (Resolve-Path -LiteralPath $DebugKeystore).Path
+}
 if ($Studio -and $Gpui) {
     throw 'Choose either -Studio or -Gpui.'
 }
@@ -142,7 +150,7 @@ if ($Abi -eq 'arm64-v8a' -or $VoicevoxCoreRoot) {
 $unsigned = Join-Path $stage 'base.apk'
 $aligned = Join-Path $stage 'aligned.apk'
 $apk = Join-Path $output "$appName-$Abi$suffix.apk"
-$key = Join-Path $output 'debug.jks'
+$key = if ($DebugKeystore) { $DebugKeystore } else { Join-Path $output 'debug.jks' }
 $assets = Join-Path $stage 'assets'
 New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($oldNotice in Get-ChildItem -LiteralPath $assets -File) {
@@ -250,7 +258,7 @@ if ($Release) {
     (Resolve-Path -LiteralPath $apk).Path
     return
 }
-if (!(Test-Path -LiteralPath $key)) {
+if (!$DebugKeystore -and !(Test-Path -LiteralPath $key)) {
     Invoke-Checked "$env:JAVA_HOME/bin/keytool.exe" @(
         '-genkeypair', '-keystore', $key, '-storepass', 'android', '-keypass', 'android',
         '-alias', 'aurisprobe', '-dname', 'CN=Auris Mobile Probe', '-keyalg', 'RSA',

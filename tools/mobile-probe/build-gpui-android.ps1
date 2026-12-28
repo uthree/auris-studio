@@ -3,10 +3,18 @@ param(
     [switch] $Release,
     [string] $BundletoolJar,
     [string] $VoicevoxCoreRoot = $env:AURIS_VOICEVOX_CORE_ROOT,
-    [string] $DictionaryRoot
+    [string] $DictionaryRoot,
+    [string] $DebugKeystore
 )
 
 $ErrorActionPreference = 'Stop'
+if ($PSBoundParameters.ContainsKey('DebugKeystore')) {
+    if ($Release) { throw 'A release build must stay unsigned. Omit -DebugKeystore.' }
+    if (!$DebugKeystore -or !(Test-Path -LiteralPath $DebugKeystore -PathType Leaf)) {
+        throw 'Specify an existing Auris debug.jks file with -DebugKeystore.'
+    }
+    $DebugKeystore = (Resolve-Path -LiteralPath $DebugKeystore).Path
+}
 if (!$env:ANDROID_NDK_HOME) { throw 'Set ANDROID_NDK_HOME to the Android NDK directory.' }
 if ($BundletoolJar) {
     if (!$Release) { throw 'Bundle generation requires -Release.' }
@@ -49,7 +57,9 @@ try {
     if ($LASTEXITCODE) { throw "Cargo failed for $target." }
     $base = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
     $library = Join-Path $base "$target/$folder/libauris_mobile.so"
-    & "$PSScriptRoot/package-android.ps1" -Gpui -Release:$Release -Abi $Abi -NativeLibrary $library -DictionaryRoot $DictionaryRoot -VoicevoxCoreRoot $VoicevoxCoreRoot
+    $signing = @{}
+    if ($DebugKeystore) { $signing.DebugKeystore = $DebugKeystore }
+    & "$PSScriptRoot/package-android.ps1" @signing -Gpui -Release:$Release -Abi $Abi -NativeLibrary $library -DictionaryRoot $DictionaryRoot -VoicevoxCoreRoot $VoicevoxCoreRoot
     # Building the native library alone does not prove that the app can load its worker or notices.
     $apk = [IO.Compression.ZipFile]::OpenRead((Resolve-Path "target/mobile-probe/apk/AurisGpui-$Abi$suffix.apk").Path)
     try {
