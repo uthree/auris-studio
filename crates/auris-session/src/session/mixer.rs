@@ -631,6 +631,63 @@ impl Session {
         }
     }
 
+    /// Reads the structured extra state stored alongside a track instrument's parameters.
+    pub fn instrument_extra(&self, track: TrackId) -> Option<&serde_json::Value> {
+        self.project
+            .track(track)
+            .and_then(|track| track.kind.as_instrument())
+            .map(|inner| &inner.instrument_state.extra)
+    }
+
+    /// Replaces the structured extra state (`PluginState::extra`) of a built-in instrument track.
+    ///
+    /// When the instrument supports lock-free runtime patch snapshots
+    /// (`Instrument::build_runtime_patch`), the update is pushed directly to the audio thread via
+    /// [`EngineCommand::UpdateInstrumentPatch`] without rebuilding the render graph or interrupting
+    /// playback. Returns `Ok(true)` when the stored state changed.
+    pub fn set_instrument_extra(
+        &mut self,
+        track: TrackId,
+        extra: serde_json::Value,
+    ) -> Result<bool, SessionError> {
+        let index = self.require_track(track)?;
+        let (instrument_id, unchanged) = {
+            let Some(inner) = self.project.tracks[index].kind.as_instrument() else {
+                return Err(SessionError::WrongTrackKind {
+                    id: track.0,
+                    expected: "instrument",
+                    actual: self.project.tracks[index].kind.label(),
+                });
+            };
+            (
+                inner.instrument_id.clone(),
+                inner.instrument_state.extra == extra,
+            )
+        };
+        if unchanged {
+            return Ok(false);
+        }
+        self.record_repeating(Edit::SetPluginState);
+        if let Some(inner) = self.project.tracks[index].kind.as_instrument_mut() {
+            inner.instrument_state.extra = extra.clone();
+        }
+        if !self.needs_rebuild
+            && let Some(patch) = self
+                .registry
+                .create_instrument(&instrument_id)
+                .ok()
+                .and_then(|instrument| instrument.build_runtime_patch(&extra))
+        {
+            self.send(EngineCommand::UpdateInstrumentPatch {
+                track: index,
+                patch,
+            });
+        } else {
+            self.rebuild_graph();
+        }
+        Ok(true)
+    }
+
     /// Every automated parameter in the document.
     pub fn automation(&self) -> &Automation {
         &self.project.automation
@@ -1966,5 +2023,43 @@ mod tests {
             Some(-6.0),
             "the curve has to survive the round trip, not just the points"
         );
+    }
+
+    #[test]
+    fn prism_extra_patch_updates_without_rebuild_and_undoes_cleanly() {
+        let mut session = self::tests::session();
+        let track = session
+            .add_instrument_track("Prism Lead", auris_synth::Prism::ID)
+            .unwrap();
+        assert!(session.has_synth_telemetry(track));
+        session.watch_synth_telemetry(Some(track));
+        let before_monitor = Arc::clone(&session.synth_monitors[&track]);
+
+        let custom = auris_synth::PrismPatch {
+            lfo_shapes: auris_synth::prism::matrix::default_lfo_shapes(),
+            modulations: vec![auris_synth::prism::matrix::ModRoute::new(
+                auris_synth::prism::matrix::ModSource::Macro1,
+                "filter1_cutoff",
+                0.75,
+            )],
+        };
+        let extra = custom.to_extra();
+        assert!(session.set_instrument_extra(track, extra.clone()).unwrap());
+        assert!(!session.set_instrument_extra(track, extra.clone()).unwrap());
+        assert_eq!(session.instrument_extra(track), Some(&extra));
+        // Updating Prism's extra patch swaps a RuntimePatch onto the live graph rather than
+        // rebuilding it, so the monitor handle remains the exact same instance.
+        assert!(Arc::ptr_eq(
+            &before_monitor,
+            &session.synth_monitors[&track]
+        ));
+
+        assert_eq!(session.undo(), Some(Edit::SetPluginState));
+        assert_eq!(
+            session.instrument_extra(track),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(session.redo(), Some(Edit::SetPluginState));
+        assert_eq!(session.instrument_extra(track), Some(&extra));
     }
 }
