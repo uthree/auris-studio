@@ -40,6 +40,7 @@ pub mod resonance;
 pub mod rng;
 pub mod structure;
 pub mod style;
+pub mod synth_monitor;
 pub mod synthesis;
 pub mod theory;
 pub mod time;
@@ -55,7 +56,7 @@ pub use param::{ParamDescriptor, ParamId, ParamTarget, ParamUnit, ParamValueCurv
 pub use plugin::{
     CC_BRIGHTNESS, CC_EXPRESSION, CC_MODULATION, CONTROLLER_MAX, Effect, Instrument, NoteEvent,
     Parameterized, PluginCategory, PluginDescriptor, PluginKind, PluginState, PrepareContext,
-    ProcessContext, TailContext,
+    ProcessContext, RuntimePatch, TailContext,
 };
 pub use project::{
     AudioClip, AudioSource, AudioSourceBank, AudioTrack, CHORD_VOICES, Carry, ClipId, ClipPreset,
@@ -90,7 +91,7 @@ pub mod prelude {
     pub use crate::plugin::{
         CC_BRIGHTNESS, CC_EXPRESSION, CC_MODULATION, CONTROLLER_MAX, Effect, Instrument, NoteEvent,
         Parameterized, PluginCategory, PluginDescriptor, PluginKind, PluginState, PrepareContext,
-        ProcessContext, TailContext,
+        ProcessContext, RuntimePatch, TailContext,
     };
     pub use crate::registry::PluginRegistry;
 }

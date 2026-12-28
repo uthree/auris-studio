@@ -144,6 +144,11 @@ pub use auris_core::resonance::{
 };
 /// A song's genre and usage, re-exported for the presentation crates that word their guidance.
 pub use auris_core::style;
+/// Synthesiser modulation telemetry exposed through the session boundary.
+pub use auris_core::synth_monitor::{
+    SYNTH_ENV_COUNT, SYNTH_FILTER_COUNT, SYNTH_LFO_COUNT, SYNTH_MOD_SLOTS, SYNTH_OSC_COUNT,
+    SYNTH_RANDOM_COUNT, SYNTH_WAVE_POINTS, SynthFrame,
+};
 /// PCM-derived drum measurements, exposed without a frontend DSP dependency.
 pub use auris_dsp::drum_analysis::{AcousticCharacter, DrumAcoustics, DrumSpectrum};
 /// Upper bound on populated groups in a refined library timbre map.

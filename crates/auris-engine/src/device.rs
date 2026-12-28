@@ -1405,6 +1405,14 @@ impl AudioEngine {
                     graph.set_instrument_param(track, param, value);
                 }
             }
+            EngineCommand::UpdateInstrumentPatch { track, patch } => match &mut self.graph {
+                Some(graph) => {
+                    if let Some(previous) = graph.apply_instrument_patch(track, patch) {
+                        self.retire(Retired::InstrumentPatch(previous));
+                    }
+                }
+                None => self.retire(Retired::InstrumentPatch(patch)),
+            },
             EngineCommand::NoteOn {
                 track,
                 pitch,
@@ -1586,6 +1594,7 @@ fn command_may_retire(command: &EngineCommand) -> bool {
         command,
         EngineCommand::SetGraph(_)
             | EngineCommand::SetSoloResolution(_)
+            | EngineCommand::UpdateInstrumentPatch { .. }
             | EngineCommand::PlayOneShot { .. }
             | EngineCommand::PlayNotePreview { .. }
             | EngineCommand::PlayPreview(_)
@@ -2418,6 +2427,33 @@ mod tests {
             weak.upgrade().is_none(),
             "the owner thread releases retired PCM"
         );
+    }
+
+    #[test]
+    fn update_instrument_patch_retires_payload_off_audio_thread() {
+        let (mut engine, commands, returned, _meters, _playhead) = engine();
+        let payload: auris_core::RuntimePatch = Arc::new(42_u64);
+        let weak = Arc::downgrade(&payload);
+        assert!(command_may_retire(&EngineCommand::UpdateInstrumentPatch {
+            track: 0,
+            patch: Arc::clone(&payload),
+        }));
+        commands
+            .send(EngineCommand::UpdateInstrumentPatch {
+                track: 0,
+                patch: payload,
+            })
+            .unwrap();
+        let mut data = [0.0f32; 64];
+        engine.fill(&mut data);
+        let retired = returned.try_recv().unwrap();
+        assert!(matches!(retired, Retired::InstrumentPatch(_)));
+        assert!(
+            weak.upgrade().is_some(),
+            "callback hands the patch back instead of dropping it"
+        );
+        drop(retired);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]
