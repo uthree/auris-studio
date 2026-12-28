@@ -157,3 +157,34 @@ pub(crate) fn format_performance_param(
         _ => descriptor.format(value),
     }
 }
+
+/// Keep other processors open for comparison, even when slot IDs repeat across clips.
+pub(crate) fn toggle_expanded(
+    expanded: &mut std::collections::HashSet<(ClipId, PerformanceSlotId)>,
+    clip: ClipId,
+    slot: PerformanceSlotId,
+) {
+    if !expanded.remove(&(clip, slot)) {
+        expanded.insert((clip, slot));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_slot_preserves_its_neighbour_and_the_same_id_on_another_clip() {
+        let mut expanded = std::collections::HashSet::new();
+        for (clip, slot) in [(1, 1), (1, 2), (2, 1), (1, 1)] {
+            toggle_expanded(&mut expanded, ClipId(clip), PerformanceSlotId(slot));
+        }
+        assert_eq!(
+            expanded,
+            std::collections::HashSet::from([
+                (ClipId(1), PerformanceSlotId(2)),
+                (ClipId(2), PerformanceSlotId(1))
+            ])
+        );
+    }
+}

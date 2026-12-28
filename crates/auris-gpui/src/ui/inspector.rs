@@ -1696,9 +1696,7 @@ impl AurisApp {
         clip: ClipId,
         slot: PerformanceSlotId,
     ) {
-        if !self.expanded_performance_slots.remove(&(clip, slot)) {
-            self.expanded_performance_slots.insert((clip, slot));
-        }
+        super::performance_slots::toggle_expanded(&mut self.expanded_performance_slots, clip, slot);
     }
 
     /// Appends a new performance processor to `clip` and expands it inline for immediate editing.

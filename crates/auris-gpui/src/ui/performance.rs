@@ -797,6 +797,55 @@ mod tests {
     use crate::harness::{choose, click, drag, paint, with_a_clip};
     use gpui::{TestAppContext, point, px};
 
+    // Saved on Android 14 after moving an active Swing above a bypassed one.
+    #[gpui::test]
+    fn android_performance_chain_round_trip(cx: &mut TestAppContext) {
+        let root = tempfile::tempdir().unwrap();
+        let document = root.path().join("Android.auris");
+        let original = include_bytes!("../../tests/fixtures/android-performance.auris");
+        std::fs::write(&document, original).unwrap();
+        let (app, cx) = crate::harness::open(cx);
+        app.update(cx, |this, cx| this.open_project_at(document.clone(), cx));
+        cx.run_until_parked();
+        let clip = ClipId(2);
+        app.update(cx, |this, _| {
+            assert_eq!(this.session.path(), Some(document.as_path()));
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(TrackId(1));
+            this.select_clip(Some(clip));
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(3000.0)));
+        paint(&app, cx);
+        click("perf-expand-1", cx);
+        click("perf-expand-2", cx);
+        paint(&app, cx);
+        click("perf-menu-1", cx);
+        paint(&app, cx);
+        choose(
+            &app,
+            cx,
+            &MenuCommand::MovePerformanceSlot {
+                clip,
+                slot: PerformanceSlotId(1),
+                delta: -1,
+            },
+        );
+        paint(&app, cx);
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+        assert!(cx.debug_bounds("perf-slot-2-param-0").is_some());
+        app.update(cx, |this, _| this.session.save(&document).unwrap());
+        let chain = |bytes: &[u8]| {
+            let project: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            project["tracks"][0]["kind"]["clips"][0]["transforms"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let mut expected = chain(original);
+        expected.swap(0, 1);
+        assert_eq!(chain(&std::fs::read(document).unwrap()), expected);
+    }
+
     #[gpui::test]
     fn performance_detail_sections_show_their_disclosure_state(cx: &mut TestAppContext) {
         let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);

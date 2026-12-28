@@ -17,7 +17,7 @@ use auris_session::prelude::*;
 
 #[derive(Default)]
 pub(super) struct State {
-    expanded: Option<(ClipId, PerformanceSlotId)>,
+    expanded: std::collections::HashSet<(ClipId, PerformanceSlotId)>,
     adding: bool,
     drag: Option<(Target, f32)>,
 }
@@ -78,13 +78,13 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
     for (index, slot) in slots.iter().enumerate() {
         let id = slot.id;
         let enabled = slot.enabled;
-        let expanded = state.expanded == Some((clip, id));
+        let expanded = state.expanded.contains(&(clip, id));
         let name = labels::performance_slot_label(lang, slot);
         let header = disclosure_button("slot-details", format!("{} · {name}", index + 1), expanded)
             .flex_1()
             .min_w_0()
             .on_click(cx.listener(move |view, _, _, cx| {
-                view.chain.expanded = (!expanded).then_some((clip, id));
+                labels::toggle_expanded(&mut view.chain.expanded, clip, id);
                 view.chain.cancel_drag();
                 cx.notify();
             }));
@@ -147,7 +147,7 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
             card = card.child(actions.child(
                 action("remove-slot", Key::MenuRemove.get(lang).into()).on_click(cx.listener(
                     move |view, _, _, cx| {
-                        view.chain.expanded = None;
+                        view.chain.expanded.remove(&(clip, id));
                         view.edit(
                             |e| {
                                 e.performance_session().remove_performance_slot(clip, id)?;
@@ -201,7 +201,7 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
                         cx,
                     );
                     if let Some(id) = added {
-                        view.chain.expanded = Some((clip, id));
+                        view.chain.expanded.insert((clip, id));
                         view.chain.adding = false;
                     }
                 },
