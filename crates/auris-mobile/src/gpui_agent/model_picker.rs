@@ -275,6 +275,25 @@ impl PianoRoll {
             );
         }
         let selected = self.agent.preferences();
+        // Keep the saved choice until the user explicitly accepts another model.
+        let suggested =
+            if picker.error.is_none() && !picker.loading() && picker.query.trim().is_empty() {
+                model_search::fallback_model(&picker.models, &selected)
+            } else {
+                None
+            };
+        if suggested.is_some() {
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(palette().warning))
+                    .child(format!(
+                        "{} · {}",
+                        Key::AgentModelNotListed.get(lang),
+                        selected.model
+                    )),
+            );
+        }
         for &index in &picker.matches {
             let model = &picker.models[index];
             let name = model.name.clone();
@@ -282,6 +301,9 @@ impl PianoRoll {
             let mut label = model.picker_label(&selected);
             if model.label() != name {
                 label = format!("{label} · {name}");
+            }
+            if suggested == Some(index) {
+                label = format!("{} · {label}", Key::AgentModelSuggested.get(lang));
             }
             if let Some(tokens) = model.context_length {
                 label.push_str(&format!(" · {tokens}"));
