@@ -89,7 +89,8 @@ mod audio_process_ui;
 #[path = "gpui_export_progress.rs"]
 mod export_progress;
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../auris-gpui/src/ui/audio_export_ui.rs"]
 mod audio_export_ui;
 
@@ -346,7 +347,8 @@ pub(super) mod sfx_designer_ui;
 #[cfg(target_os = "android")]
 #[path = "gpui_singer.rs"]
 mod singer;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../auris-gpui/src/ui/singer_labels.rs"]
 pub(crate) mod singer_labels;
 #[cfg(target_os = "android")]

@@ -111,17 +111,14 @@ impl AurisApp {
                 .tooltip(crate::ui::tooltip::text_tip(speaker))
                 .into_any_element(),
             );
-            if let Some(hint) = labels::phoneme_hint(&info.capabilities) {
-                rows.push(
-                    div()
-                        .debug_selector(|| "singer-phoneme-limits".into())
-                        .w_full()
-                        .text_xs()
-                        .text_color(theme.text_muted)
-                        .child(self.t(hint))
-                        .into_any_element(),
-                );
-            }
+            rows.extend(
+                labels::capability_rows(&self.session, track, &info.capabilities, self.language())
+                    .map(|row| {
+                        row.text_xs()
+                            .text_color(theme.text_muted)
+                            .into_any_element()
+                    }),
+            );
         }
         let rendering = self
             .auto_sing
@@ -521,7 +518,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let path = voicevox_test_file();
-        let (app, cx, track, _) = with_a_singer_clip(cx);
+        let (app, cx, track, clip) = with_a_singer_clip(cx);
         app.update(cx, |this, _| {
             this.panels = crate::dock::PanelLayout::default();
             this.select_track(track);
@@ -541,6 +538,16 @@ mod tests {
         });
         paint(&app, cx);
         assert!(cx.debug_bounds("singer-speaker").is_some());
+        assert!(cx.debug_bounds("singer-phoneme-limits").is_some());
+        assert!(cx.debug_bounds("singer-tension-limits").is_none());
+        app.update(cx, |this, _| {
+            assert!(
+                this.session
+                    .set_curve_point(clip, ClipCurve::Tension, Ticks::ZERO, 0.5)
+            );
+        });
+        paint(&app, cx);
+        assert!(cx.debug_bounds("singer-tension-limits").is_some());
         assert!(cx.debug_bounds("singer-phoneme-limits").is_some());
         app.read_with(cx, |this, _| {
             assert_eq!(
