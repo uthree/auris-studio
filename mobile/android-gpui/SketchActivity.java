@@ -59,7 +59,7 @@ public final class SketchActivity extends NativeActivity {
     private static native void finishDocumentPick(String location, String name, String error);
     private static native void finishProjectFolder(String directory, boolean accepted, String error);
     private static native void finishMicrophonePermission(boolean granted);
-    private static native void loseOutputFocus(long requestId);
+    private static native void outputFocusChanged(long requestId, int change);
     private static native void receiveViewedProject(String uri);
     private static native void showPendingAgentApproval();
     private static native void showGenerationProgress();
@@ -478,10 +478,14 @@ public final class SketchActivity extends NativeActivity {
         }
         AudioFocusRequest request = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(musicAttributes())
-            .setWillPauseWhenDucked(true)
+            // Let Android attenuate media for notifications without stopping the transport.
+            // AAudio can require client-side attenuation instead.
+            .setWillPauseWhenDucked(false)
             .setOnAudioFocusChangeListener(change -> {
-                if (change < 0) {
-                    loseOutputFocus(requestId);
+                synchronized (SketchActivity.this) {
+                    if (outputFocus != null && outputFocusId == requestId && !outputFocusClosed) {
+                        outputFocusChanged(requestId, change);
+                    }
                 }
             }, new Handler(Looper.getMainLooper()))
             .build();
@@ -490,6 +494,7 @@ public final class SketchActivity extends NativeActivity {
         }
         outputFocus = request;
         outputFocusId = requestId;
+        outputFocusChanged(requestId, AudioManager.AUDIOFOCUS_GAIN);
         return true;
     }
 
@@ -500,6 +505,7 @@ public final class SketchActivity extends NativeActivity {
                 audio.abandonAudioFocusRequest(outputFocus);
             }
             outputFocus = null;
+            outputFocusChanged(requestId, 0);
             if (transportRunning) {
                 transportRunning = false;
                 runOnUiThread(this::updateScreenPolicy);
