@@ -353,6 +353,7 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Transient Shaper", "トランジェントシェイパー"),
     ("Gate", "ゲート"),
     ("Trance Gate", "トランスゲート"),
+    ("Spatial 3D", "3D 空間配置"),
     ("Reverb", "リバーブ"),
     ("SoundFont", "サウンドフォント"),
     ("Sampler", "サンプラー"),
@@ -486,6 +487,10 @@ const PLUGIN_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Chops audio rhythmically to the song tempo using step patterns",
         "曲のテンポに合わせてステップパターンで音をリズミカルに刻む",
+    ),
+    (
+        "Places sound in 3D space around the listener using SADIE II HRTF binaural filtering",
+        "SADIE II HRTF バイノーラルフィルタでリスナー周囲の 3D 空間に音を定位する",
     ),
     (
         "Multiplies the signal by a sine carrier, for metallic and robotic tones",
@@ -976,6 +981,9 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Cymbal Decay", "シンバルの長さ"),
     ("Cymbal Level", "シンバルの音量"),
     ("Cymbal Choke", "シンバルのチョーク"),
+    ("X (Left / Right)", "X（左右）"),
+    ("Y (Back / Front)", "Y（前後）"),
+    ("Z (Down / Up)", "Z（上下）"),
     ("Tom Tune", "タムの音程"),
     ("Tom Decay", "タムの長さ"),
     ("Room", "部屋の響き"),
@@ -1800,6 +1808,22 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "How deeply closed steps attenuate the signal; 100% mutes completely, lower values create rhythmic tremolo.",
         "閉じたステップで音をどれだけ減衰させるかです。100%で完全に無音になり、下げるとリズミカルなトレモロになります。",
+    ),
+    (
+        "Listener-relative horizontal position in metres; negative is left, positive is right.",
+        "リスナーから見た左右の位置（m）。負が左、正が右です。",
+    ),
+    (
+        "Listener-relative depth in metres; positive is in front, negative is behind.",
+        "リスナーから見た前後の位置（m）。正が前方、負が後方です。",
+    ),
+    (
+        "Listener-relative height in metres; positive is above, negative is below.",
+        "リスナーから見た上下の高さ（m）。正が上方、負が下方です。",
+    ),
+    (
+        "Balance between the dry input and the binaurally spatialized output.",
+        "原音とバイノーラル立体音響出力のバランスです。",
     ),
     (
         "Speed of the chorus modulation LFO in cycles per second (Hz).",
