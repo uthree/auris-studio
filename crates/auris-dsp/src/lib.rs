@@ -78,6 +78,7 @@ pub mod reference_features;
 pub mod reverb;
 pub mod ring_mod;
 pub mod smooth;
+pub mod spatial;
 pub mod spectrogram;
 pub mod spectrum;
 pub mod stretch;
@@ -111,6 +112,10 @@ pub use pitch_shift::{PitchShifter, pitch_shift_fade};
 pub use reverb::{Reverb, reverb_combs_ms, reverb_decay};
 pub use ring_mod::{RingModulator, ring_mod_cycle, ring_mod_sidebands};
 pub use smooth::{DcBlocker, SmoothedValue, one_pole_coefficient};
+pub use spatial::{
+    Spatial, SphericalDirection, air_absorption_cutoff_hz, cartesian_to_spherical,
+    distance_attenuation,
+};
 pub use spectrogram::Spectrogram;
 pub use spectrum::{
     SILENCE_DB, SpectrumAnalyzer, bands_from_bins, bands_from_bins_interpolated, chroma_from_bins,

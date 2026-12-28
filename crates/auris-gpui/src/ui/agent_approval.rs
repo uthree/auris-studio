@@ -48,7 +48,7 @@ impl Approval {
 }
 
 /// Let long operation names wrap while keeping the state button accessible.
-pub(crate) fn rule_row(label: &'static str) -> Div {
+pub(crate) fn rule_row(label: String) -> Div {
     div()
         .flex()
         .items_center()

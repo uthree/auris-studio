@@ -40,6 +40,8 @@ mod agent_tool_history;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod auto_sing;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod leap_bank;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod preview_gate;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod queued_selection;
@@ -147,3 +149,12 @@ mod dialog_title;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 use gpui_mobile::gpui;
+
+// Host library tests compile the editor without an Android window or the example binary.
+#[cfg(all(
+    test,
+    not(target_os = "android"),
+    any(feature = "gpui-experiment", feature = "gpui-desktop-probe")
+))]
+#[path = "gpui_editor_tests.rs"]
+mod gpui_roll;

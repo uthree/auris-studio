@@ -2,6 +2,163 @@
 use auris_i18n::{Key, Language};
 use serde_json::Value;
 
+/// Keep permission identifiers intact so similarly named actions remain distinguishable.
+pub(crate) fn permission_label(operation: &str, language: Language) -> String {
+    let key = match operation {
+        "*" => Key::AgentPermissionAll,
+        "edit_project.*" => Key::AgentPermissionProjectAll,
+        "production_record" => Key::AgentPermissionProductionRecord,
+        "edit_project.suggest_harmony" => Key::AgentPermissionProjectSuggestHarmony,
+        "edit_project.accompaniment" => Key::AgentPermissionProjectAccompaniment,
+        "edit_project.analyze_lyrics" => Key::AgentPermissionProjectAnalyzeLyrics,
+        "edit_project.diagnose_song" => Key::AgentPermissionProjectDiagnoseSong,
+        "edit_project.repair_lyrics" => Key::AgentPermissionProjectRepairLyrics,
+        "edit_project.source_material" => Key::AgentPermissionProjectSourceMaterial,
+        "edit_project.report_status" => Key::AgentPermissionProjectReportStatus,
+        "edit_project.melody_shape" => Key::AgentPermissionProjectMelodyShape,
+        "edit_project.lyric_accent" => Key::AgentPermissionProjectLyricAccent,
+        "edit_project.lyric_rhythm" => Key::AgentPermissionProjectLyricRhythm,
+        "edit_project.arrangement_shape" => Key::AgentPermissionProjectArrangementShape,
+        "edit_project.edit_harmony" => Key::AgentPermissionProjectEditHarmony,
+        "edit_project.list_voices" => Key::AgentPermissionProjectListVoices,
+        "edit_project.measure_voice_range" => Key::AgentPermissionProjectMeasureVoiceRange,
+        "edit_project.search_voices" => Key::AgentPermissionProjectSearchVoices,
+        "edit_project.inspect_singer" => Key::AgentPermissionProjectInspectSinger,
+        "edit_project.set_singer_voice" => Key::AgentPermissionProjectSetSingerVoice,
+        "edit_project.write_lyrics" => Key::AgentPermissionProjectWriteLyrics,
+        "edit_project.edit_lyrics" => Key::AgentPermissionProjectEditLyrics,
+        "edit_project.edit_comments" => Key::AgentPermissionProjectEditComments,
+        "edit_project.sing" => Key::AgentPermissionProjectSing,
+        "read_report" => Key::AgentPermissionReadReport,
+        "edit_project.import_transcription" => Key::AgentPermissionProjectImportTranscription,
+        "export_audio_attachment" => Key::AgentPermissionExportAudioAttachment,
+        "edit_project.mixer_graph.read" => Key::AgentPermissionProjectMixerGraphRead,
+        "edit_project.mixer_graph.set_outputs" => Key::AgentPermissionProjectMixerGraphSetOutputs,
+        "edit_project.mixer_graph.add_output" => Key::AgentPermissionProjectMixerGraphAddOutput,
+        "edit_project.mixer_graph.set_sidechain" => {
+            Key::AgentPermissionProjectMixerGraphSetSidechain
+        }
+        "edit_project.mixer_graph.connect" => Key::AgentPermissionProjectMixerGraphConnect,
+        "edit_project.mixer_graph.disconnect" => Key::AgentPermissionProjectMixerGraphDisconnect,
+        "edit_project.mixer_graph.add_effect" => Key::AgentPermissionProjectMixerGraphAddEffect,
+        "edit_project.mixer_graph.remove_effect" => {
+            Key::AgentPermissionProjectMixerGraphRemoveEffect
+        }
+        "edit_project.mixer_graph.move_effect" => Key::AgentPermissionProjectMixerGraphMoveEffect,
+        "edit_project.mixer_graph.enable_effect" => {
+            Key::AgentPermissionProjectMixerGraphEnableEffect
+        }
+        "edit_project.mixer_graph.set_output" => Key::AgentPermissionProjectMixerGraphSetOutput,
+        "edit_project.mixer_graph.parameters" => Key::AgentPermissionProjectMixerGraphParameters,
+        "edit_project.mixer_graph.set_parameter" => {
+            Key::AgentPermissionProjectMixerGraphSetParameter
+        }
+        "edit_project.mixer_graph.set_parameters" => {
+            Key::AgentPermissionProjectMixerGraphSetParameters
+        }
+        "edit_project.mixer_graph.set_strip" => Key::AgentPermissionProjectMixerGraphSetStrip,
+        "edit_project.mixer_graph.batch" => Key::AgentPermissionProjectMixerGraphBatch,
+        "edit_project.inspect" => Key::AgentPermissionProjectInspect,
+        "edit_project.inspect_audio" => Key::AgentPermissionProjectInspectAudio,
+        "edit_project.mix_balance" => Key::AgentPermissionProjectMixBalance,
+        "edit_project.modulation_spectrum" => Key::AgentPermissionProjectModulationSpectrum,
+        "edit_project.lint_project" => Key::AgentPermissionProjectLintProject,
+        "edit_project.apply_lint_fixes" => Key::AgentPermissionProjectApplyLintFixes,
+        "edit_project.ignore_lint" => Key::AgentPermissionProjectIgnoreLint,
+        "edit_project.listen" => Key::AgentPermissionProjectListen,
+        "edit_project.checkpoints" => Key::AgentPermissionProjectCheckpoints,
+        "edit_project.import_audio" => Key::AgentPermissionProjectImportAudio,
+        "edit_project.load_sample" => Key::AgentPermissionProjectLoadSample,
+        "edit_project.edit_sample_map" => Key::AgentPermissionProjectEditSampleMap,
+        "edit_project.audio_assets" => Key::AgentPermissionProjectAudioAssets,
+        "edit_project.sound_design" => Key::AgentPermissionProjectSoundDesign,
+        "edit_project.import_midi" => Key::AgentPermissionProjectImportMidi,
+        "edit_project.render" => Key::AgentPermissionProjectRender,
+        "edit_project.execution_trace" => Key::AgentPermissionProjectExecutionTrace,
+        "edit_project.preview" => Key::AgentPermissionProjectPreview,
+        "edit_project.export_midi" => Key::AgentPermissionProjectExportMidi,
+        "edit_project.export_timeline" => Key::AgentPermissionProjectExportTimeline,
+        "edit_project.verify_render" => Key::AgentPermissionProjectVerifyRender,
+        "edit_project.workspace" => Key::AgentPermissionProjectWorkspace,
+        "edit_project.read_notes" => Key::AgentPermissionProjectReadNotes,
+        "edit_project.history" => Key::AgentPermissionProjectHistory,
+        "edit_project.edit_notes" => Key::AgentPermissionProjectEditNotes,
+        "edit_project.automation" => Key::AgentPermissionProjectAutomation,
+        "edit_project.edit_recipe" => Key::AgentPermissionProjectEditRecipe,
+        "edit_project.set_drum_assignment" => Key::AgentPermissionProjectSetDrumAssignment,
+        "edit_project.edit_vocal_notes" => Key::AgentPermissionProjectEditVocalNotes,
+        "edit_project.edit_clip" => Key::AgentPermissionProjectEditClip,
+        "edit_project.edit_clip_curve" => Key::AgentPermissionProjectEditClipCurve,
+        "edit_project.edit_dynamics" => Key::AgentPermissionProjectEditDynamics,
+        "edit_project.edit_glissando" => Key::AgentPermissionProjectEditGlissando,
+        "edit_project.edit_timeline" => Key::AgentPermissionProjectEditTimeline,
+        "edit_project.add_track" => Key::AgentPermissionProjectAddTrack,
+        "edit_project.rename_track" => Key::AgentPermissionProjectRenameTrack,
+        "edit_project.remove_track" => Key::AgentPermissionProjectRemoveTrack,
+        "edit_project.layer" => Key::AgentPermissionProjectLayer,
+        "edit_project.set_instrument" => Key::AgentPermissionProjectSetInstrument,
+        "edit_project.inspect_instrument" => Key::AgentPermissionProjectInspectInstrument,
+        "edit_project.set_instrument_params" => Key::AgentPermissionProjectSetInstrumentParams,
+        "edit_project.plugin_state" => Key::AgentPermissionProjectPluginState,
+        "edit_project.design_sfx" => Key::AgentPermissionProjectDesignSfx,
+        "edit_project.normalize_mix" => Key::AgentPermissionProjectNormalizeMix,
+        "edit_project.compose_cue" => Key::AgentPermissionProjectComposeCue,
+        "edit_project.add_clip" => Key::AgentPermissionProjectAddClip,
+        "edit_project.generate_phrase" => Key::AgentPermissionProjectGeneratePhrase,
+        "edit_project.setup_tracks" => Key::AgentPermissionProjectSetupTracks,
+        "edit_project.set_harmony" => Key::AgentPermissionProjectSetHarmony,
+        "edit_project.generate_phrases" => Key::AgentPermissionProjectGeneratePhrases,
+        "edit_project.edit_clips" => Key::AgentPermissionProjectEditClips,
+        "edit_project.write_lyrics_batch" => Key::AgentPermissionProjectWriteLyricsBatch,
+        "edit_project.search_instruments_batch" => {
+            Key::AgentPermissionProjectSearchInstrumentsBatch
+        }
+        "edit_project.inspect_performance" => Key::AgentPermissionProjectInspectPerformance,
+        "edit_project.suggest_issue_report" => Key::AgentPermissionProjectSuggestIssueReport,
+        "edit_project.offer_choices" => Key::AgentPermissionProjectOfferChoices,
+        "edit_project.set_performance" => Key::AgentPermissionProjectSetPerformance,
+        "edit_project.set_loop" => Key::AgentPermissionProjectSetLoop,
+        "edit_project.search_drums" => Key::AgentPermissionProjectSearchDrums,
+        "search_instruments" => Key::AgentPermissionSearchInstruments,
+        "instrument_diagnostics" => Key::AgentPermissionInstrumentDiagnostics,
+        "list_progressions" => Key::AgentPermissionListProgressions,
+        "search_documentation" => Key::AgentPermissionSearchDocumentation,
+        "tool_help" => Key::AgentPermissionToolHelp,
+        "discover_tools" => Key::AgentPermissionDiscoverTools,
+        "capabilities" => Key::AgentPermissionCapabilities,
+        "search_internet" => Key::AgentPermissionSearchInternet,
+        "read_web_page" => Key::AgentPermissionReadWebPage,
+        "cli_command" => Key::AgentPermissionCliCommand,
+        "script_tools" => Key::AgentPermissionScriptTools,
+        "cli_file_change" => Key::AgentPermissionCliFileChange,
+        "cli_file_read" => Key::AgentPermissionCliFileRead,
+        "external_mcp" => Key::AgentPermissionExternalMcp,
+        _ => return operation.to_owned(),
+    };
+    format!("{} ({operation})", key.get(language))
+}
+
+#[test]
+fn permission_names_cover_the_policy_catalog() {
+    for operation in ["*", "edit_project.*"]
+        .into_iter()
+        .chain(auris_session::agent_policy::OPERATIONS.iter().copied())
+    {
+        let en = permission_label(operation, Language::English);
+        let ja = permission_label(operation, Language::Japanese);
+        assert_ne!(en, ja, "{operation}");
+        assert!(ja.ends_with(&format!("({operation})")));
+    }
+    assert_eq!(
+        permission_label("edit_project.future", Language::Japanese),
+        "edit_project.future"
+    );
+    assert_eq!(
+        permission_label("edit_project.read_notes", Language::Japanese),
+        "ノートを読み取る (edit_project.read_notes)"
+    );
+}
+
 /// Describe the same edit on desktop and mobile without exposing revision tokens.
 pub(super) fn details(command: &Value, language: Language) -> Option<String> {
     let t = |key: Key| key.get(language);

@@ -557,6 +557,8 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     ))
+                } else if id == "auris.fx.spatial" {
+                    Some(super::spatial_ui::graph(&parameters, live, target, preview))
                 } else if id == "auris.fx.gain" {
                     Some(super::stereo_ui::graph(&parameters, live, target, preview))
                 } else if id == "auris.fx.ring_mod" {

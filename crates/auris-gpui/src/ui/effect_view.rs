@@ -28,6 +28,7 @@ mod plot;
 mod shape;
 use numbers::{change, number};
 mod echo;
+mod spatial;
 mod stereo;
 mod stereo_field;
 mod time;
@@ -92,6 +93,7 @@ impl EffectPicture {
             Self::Distortion => shape::distortion_at_rest(&mut frame, knobs),
             Self::GuitarAmp => shape::guitar_amp_at_rest(&mut frame, knobs),
             Self::Filter => shape::filter_at_rest(&mut frame, knobs),
+            Self::Spatial => spatial::at_rest(&mut frame, knobs),
             Self::Stereo => stereo::at_rest(&mut frame, knobs),
         }
         frame
@@ -122,6 +124,7 @@ impl EffectPicture {
             Self::Distortion => scene.distortion(),
             Self::GuitarAmp => scene.guitar_amp(),
             Self::Filter => scene.filter(),
+            Self::Spatial => scene.spatial(),
             Self::Stereo => scene.stereo(),
         }
     }

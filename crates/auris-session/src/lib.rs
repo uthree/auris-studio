@@ -397,9 +397,9 @@ pub mod prelude {
     /// curve on screen and the sound under it cannot come to disagree. While an effect *is*
     /// running it publishes the same curves in its [`ResonanceFrame`](crate::ResonanceFrame).
     pub use auris_dsp::{
-        DistortionMode, GranularMode, TelemetryCurve, TelemetryResponse, chorus_cycle,
-        chorus_detune_cents, compressor_curve_db, delay_time_ms, distortion_curve, echo_taps,
-        filter_response_db, gate_curve_db, grain_pitches, grain_rate, guitar_amp_curve,
+        DistortionMode, GranularMode, TelemetryCurve, TelemetryResponse, cartesian_to_spherical,
+        chorus_cycle, chorus_detune_cents, compressor_curve_db, delay_time_ms, distortion_curve,
+        echo_taps, filter_response_db, gate_curve_db, grain_pitches, grain_rate, guitar_amp_curve,
         guitar_amp_response_db, limiter_curve_db, pitch_shift_fade, reverb_combs_ms, reverb_decay,
         ring_mod_cycle, ring_mod_sidebands, stereo_matrix, trance_gate_cycle,
     };

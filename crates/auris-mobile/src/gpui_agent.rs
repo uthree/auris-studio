@@ -1798,8 +1798,8 @@ impl AgentPanel {
         };
         let preferences = AgentPreferences {
             policy: policy.clone(),
+            system_prompt: agent_modes::chat_prompt(&base, policy.mode, &withheld_tools),
             withheld_tools,
-            system_prompt: agent_modes::chat_prompt(&base, policy.mode),
             ..self.settings.chat_preferences()
         };
         let worker = self.conversation_worker(preferences, prepared.memory)?;
@@ -1898,20 +1898,10 @@ impl AgentPanel {
                         format!(
                             "{} · {}",
                             Key::AgentDenyOnce.get(ui_language()),
-                            if approval.operation.name == "edit_project.listen" {
-                                Key::HistoryListen.get(ui_language())
-                            } else if approval.operation.name == "edit_project.inspect_audio" {
-                                Key::VisualizerSpectrogram.get(ui_language())
-                            } else if approval.operation.name == "edit_project.modulation_spectrum"
-                            {
-                                Key::VisualizerSpectrum.get(ui_language())
-                            } else {
-                                approval
-                                    .operation
-                                    .name
-                                    .strip_prefix("edit_project.")
-                                    .unwrap_or(&approval.operation.name)
-                            }
+                            agent_arguments::permission_label(
+                                &approval.operation.name,
+                                ui_language()
+                            )
                         )
                     },
                 },
@@ -3317,6 +3307,11 @@ impl PianoRoll {
         if rules.is_empty() {
             rows = rows.child(Key::AgentRulesEmpty.get(ui_language()));
         }
+        let relay = settings.provider == Provider::Relay;
+        let dictionary = self
+            .editor
+            .as_ref()
+            .is_ok_and(|editor| editor.session().japanese_dictionary().is_some());
         for (index, rule) in rules {
             let operation = rule.operation;
             let next = rule.next;
@@ -3327,34 +3322,37 @@ impl PianoRoll {
             } else {
                 palette().surface
             };
+            let mut label = agent_arguments::permission_label(operation, ui_language());
+            if let Some(reason) = operation
+                .strip_prefix("edit_project.")
+                .and_then(|name| agent_modes::prerequisite(name, relay, dictionary))
+            {
+                label.push_str(" · ");
+                label.push_str(reason.get(ui_language()));
+            }
             rows = rows.child(
-                agent_approval::rule_row(
-                    operation
-                        .strip_prefix("edit_project.")
-                        .filter(|s| *s != "*")
-                        .unwrap_or(operation),
-                )
-                .flex_shrink_0()
-                .text_sm()
-                .child(
-                    button(("agent-rule", index), rule.state.get(ui_language()))
-                        .bg(rgb(color))
-                        .min_h(px(44.))
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            if !view.agent.busy
-                                && view.agent.can_manage_queue()
-                                && (view.agent.showing_rules || view.in_agent_settings())
-                            {
-                                let mut settings = view.agent.settings.clone();
-                                view.agent.status = settings
-                                    .policy
-                                    .set_rule(operation, next)
-                                    .and_then(|_| view.agent.save_connection(settings))
-                                    .err();
-                                cx.notify();
-                            }
-                        })),
-                ),
+                agent_approval::rule_row(label)
+                    .flex_shrink_0()
+                    .text_sm()
+                    .child(
+                        button(("agent-rule", index), rule.state.get(ui_language()))
+                            .bg(rgb(color))
+                            .min_h(px(44.))
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                if !view.agent.busy
+                                    && view.agent.can_manage_queue()
+                                    && (view.agent.showing_rules || view.in_agent_settings())
+                                {
+                                    let mut settings = view.agent.settings.clone();
+                                    view.agent.status = settings
+                                        .policy
+                                        .set_rule(operation, next)
+                                        .and_then(|_| view.agent.save_connection(settings))
+                                        .err();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
             );
         }
 

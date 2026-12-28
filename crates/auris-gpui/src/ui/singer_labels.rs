@@ -111,6 +111,22 @@ pub(crate) fn phoneme_hint(capabilities: &auris_session::VoiceCapabilities) -> O
 
 use auris_session::{LeapSingerManifest, LeapSingerVariant};
 
+/// Keep the exported speaker order in both setup forms.
+pub(crate) fn leap_speakers(
+    speakers: &[auris_session::LeapSingerSpeaker],
+    language: auris_i18n::Language,
+) -> String {
+    if speakers.is_empty() {
+        Key::VoiceSetupBakedSpeaker.get(language).to_owned()
+    } else {
+        speakers
+            .iter()
+            .map(|speaker| speaker.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+}
+
 pub(crate) const LEAP_VARIANTS: [(LeapSingerVariant, Key); 2] = [
     (LeapSingerVariant::Full, Key::VoiceSetupLeapFull),
     (LeapSingerVariant::Diffsinger, Key::VoiceSetupLeapDiffsinger),

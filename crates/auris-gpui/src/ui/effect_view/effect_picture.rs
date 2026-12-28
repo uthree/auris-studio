@@ -1,4 +1,6 @@
 //! Registry, labels and signal state for the desktop and touch effect cards.
+#[path = "spatial_position.rs"]
+pub(crate) mod spatial_position;
 use auris_i18n::Key;
 use auris_session::{ResonanceFrame, ResonanceKind};
 /// Signals at or below this level count as silence.
@@ -28,12 +30,13 @@ pub(crate) enum EffectPicture {
     Distortion,
     GuitarAmp,
     Filter,
+    Spatial,
     Stereo,
 }
 
 impl EffectPicture {
     /// Every effect with a picture, by its id.
-    pub(crate) const ALL: [(&'static str, Self); 23] = [
+    pub(crate) const ALL: [(&'static str, Self); 24] = [
         ("auris.fx.sympathetic", Self::Strings),
         ("auris.fx.body", Self::Body),
         ("auris.fx.plate", Self::Plate),
@@ -56,6 +59,7 @@ impl EffectPicture {
         ("auris.fx.distortion", Self::Distortion),
         ("auris.fx.guitar_amp", Self::GuitarAmp),
         ("auris.fx.filter", Self::Filter),
+        ("auris.fx.spatial", Self::Spatial),
         ("auris.fx.gain", Self::Stereo),
     ];
 
@@ -89,7 +93,7 @@ impl EffectPicture {
             Self::RingMod => ResonanceKind::Carrier,
             Self::Distortion | Self::GuitarAmp => ResonanceKind::Shaper,
             Self::Filter => ResonanceKind::Filter,
-            Self::Stereo => ResonanceKind::Stereo,
+            Self::Spatial | Self::Stereo => ResonanceKind::Stereo,
         }
     }
 
@@ -205,6 +209,11 @@ impl EffectPicture {
                 "effect-filter-card",
                 Key::EffectFilter,
                 Key::EffectFilterHint,
+            ),
+            Self::Spatial => (
+                "effect-spatial-card",
+                Key::EffectSpatial,
+                Key::EffectSpatialHint,
             ),
             Self::Stereo => (
                 "effect-stereo-card",
