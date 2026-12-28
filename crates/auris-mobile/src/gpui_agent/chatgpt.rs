@@ -35,6 +35,19 @@ impl AgentPanel {
         if let Some(picker) = &mut self.models {
             picker.accept_chat_catalog(&next);
         }
+        if self.settings.provider == Provider::ChatGpt
+            && let Some(check) = &mut self.provider_check
+        {
+            if check.loading() {
+                check.accept_chat_catalog(&next);
+            } else if self.chat_session.as_ref().is_some_and(|old| {
+                old.account != next.account
+                    || old.status != next.status
+                    || old.models != next.models
+            }) {
+                self.provider_check = None;
+            }
+        }
         self.chat_session = Some(next);
     }
 }
@@ -81,14 +94,21 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(10.))
-            .child(
-                button("chatgpt-back", Key::AgentBackToConversation.get(lang)).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.agent.chat_account_open = false;
-                        cx.notify();
-                    }),
-                ),
-            )
+            .children((!self.in_agent_settings()).then(|| {
+                button(
+                    "chatgpt-back",
+                    if self.agent.showing_rules {
+                        Key::WorkshopBack
+                    } else {
+                        Key::AgentBackToConversation
+                    }
+                    .get(lang),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.agent.chat_account_open = false;
+                    cx.notify();
+                }))
+            }))
             .child(Key::ChatGptAccount.get(lang))
             .child(div().text_sm().child(Key::ChatGptUsage.get(lang)))
             .child(session.message.clone());

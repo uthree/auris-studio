@@ -14,6 +14,7 @@ mod about;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop only uses the settings-window helpers.
 #[allow(dead_code)]
 pub(crate) mod agent_limits;
+pub(crate) mod agent_provider_ui;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop uses Atelier message bubbles in AI Workshop.
 #[allow(dead_code)]
 pub(crate) mod agent_messages;
