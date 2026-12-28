@@ -12,6 +12,7 @@ use auris_core::{ParamDescriptor, ParamId, RuntimePatch};
 use serde::{Deserialize, Serialize};
 
 use super::envelope::shape_curve;
+use super::fx_rack::{FX_SLOT_COUNT, FxKind, normalise_fx_order};
 use super::lfo::{CompiledMseg, MsegPreset, MsegShape};
 
 /// Maximum active modulation routes evaluated on the audio thread.
@@ -148,6 +149,14 @@ pub struct PrismPatch {
     /// Modulation matrix routes (up to [`MAX_MOD_ROUTES`]).
     #[serde(default)]
     pub modulations: Vec<ModRoute>,
+    /// Processing order of the 8 internal effects rack slots.
+    #[serde(default = "default_fx_order")]
+    pub fx_order: [FxKind; FX_SLOT_COUNT],
+}
+
+/// Default FX rack order.
+pub fn default_fx_order() -> [FxKind; FX_SLOT_COUNT] {
+    FxKind::DEFAULT_ORDER
 }
 
 /// Default LFO curves: Triangle, Sine, Pluck, Ramp Down.
@@ -179,6 +188,7 @@ impl Default for PrismPatch {
                     bypass: false,
                 },
             ],
+            fx_order: default_fx_order(),
         }
     }
 }
@@ -237,6 +247,7 @@ impl PrismPatch {
             lfo_shapes,
             routes,
             route_count,
+            fx_order: normalise_fx_order(&self.fx_order),
         }
     }
 
@@ -286,6 +297,8 @@ pub struct CompiledPatch {
     pub routes: [CompiledRoute; MAX_MOD_ROUTES],
     /// Number of populated entries in `routes`.
     pub route_count: usize,
+    /// Normalised processing order for the internal FX rack.
+    pub fx_order: [FxKind; FX_SLOT_COUNT],
 }
 
 impl CompiledPatch {
@@ -369,6 +382,7 @@ mod tests {
                 },
                 ModRoute::new(ModSource::Env2, "pos", 0.4),
             ],
+            fx_order: default_fx_order(),
         };
         let extra = patch.to_extra();
         let restored = PrismPatch::from_extra(&extra);

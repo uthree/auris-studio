@@ -2042,6 +2042,7 @@ mod tests {
                 "filter1_cutoff",
                 0.75,
             )],
+            fx_order: auris_synth::prism::matrix::default_fx_order(),
         };
         let extra = custom.to_extra();
         assert!(session.set_instrument_extra(track, extra.clone()).unwrap());

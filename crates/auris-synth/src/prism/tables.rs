@@ -54,9 +54,11 @@ pub const FACTORY_TABLE_CHOICES: &[Cow<'static, str>] = &[
 /// interpolation.
 pub type Cycle = [f32; TABLE_SIZE + 1];
 
-/// One complete wavetable containing `FRAMES * MIP_LEVELS` band-limited cycles.
+/// One complete wavetable containing `FRAMES * MIP_LEVELS` band-limited cycles plus normalised
+/// harmonic amplitudes per frame for real-time frequency-domain spectral warping.
 pub struct WaveTable {
     cycles: Vec<Cycle>,
+    partials: Vec<[f32; MAX_HARMONICS]>,
 }
 
 impl WaveTable {
@@ -72,12 +74,16 @@ impl WaveTable {
         let mut scratch = ifft.make_scratch_vec();
         let mut time = ifft.make_output_vec();
         let mut cycles = vec![[0.0; TABLE_SIZE + 1]; FRAMES * MIP_LEVELS];
+        let mut partials = vec![[0.0f32; MAX_HARMONICS]; FRAMES];
 
         for frame in 0..FRAMES {
             let levels: [f32; MAX_HARMONICS] =
                 std::array::from_fn(|index| partial(frame, index + 1));
             let power: f32 = levels.iter().map(|amp| amp * amp * 0.5).sum();
             let gain = FRAME_RMS / power.sqrt().max(1e-6);
+            for (dst, &amp) in partials[frame].iter_mut().zip(&levels) {
+                *dst = amp * gain;
+            }
 
             for level in 0..MIP_LEVELS {
                 let top = MAX_HARMONICS >> level;
@@ -97,7 +103,21 @@ impl WaveTable {
                 dest[TABLE_SIZE] = dest[0];
             }
         }
-        Self { cycles }
+        Self { cycles, partials }
+    }
+
+    /// Writes the RMS-normalised harmonic amplitudes interpolated at `position` (`0..=1`) into
+    /// `out` without allocating.
+    #[inline]
+    pub fn sample_partials(&self, position: f32, out: &mut [f32; MAX_HARMONICS]) {
+        let place = position.clamp(0.0, 1.0) * (FRAMES - 1) as f32;
+        let frame = (place as usize).min(FRAMES - 2);
+        let frac = place - frame as f32;
+        let a = &self.partials[frame];
+        let b = &self.partials[frame + 1];
+        for i in 0..MAX_HARMONICS {
+            out[i] = a[i] + (b[i] - a[i]) * frac;
+        }
     }
 
     /// Returns a four-cycle bilinear [`TableReader`] for `position` (`0..=1`) and `reach`

@@ -137,43 +137,57 @@ pub fn render_warped(
     mod_signal: f32,
     reach: f32,
 ) -> f32 {
+    render_warped_with(|p| reader.read(p), phase, mode, amount, mod_signal, reach)
+}
+
+/// Evaluates one warped sample from any cycle lookup function `read_at(phase)`, enabling
+/// dual-stage warping where a spectrally warped cycle feeds directly into any time-domain warp.
+#[inline]
+pub fn render_warped_with(
+    read_at: impl Fn(f32) -> f32,
+    phase: f32,
+    mode: WarpMode,
+    amount: f32,
+    mod_signal: f32,
+    reach: f32,
+) -> f32 {
     let p = phase - phase.floor();
     let a = amount.clamp(0.0, 1.0);
     match mode {
-        WarpMode::Off => reader.read(p),
+        WarpMode::Off => read_at(p),
         WarpMode::Sync => {
             let max_ratio = (1.0 / reach.max(1e-6) - 2.0).max(1.0);
             let ratio = (1.0 + 11.0 * a * a).min(max_ratio);
-            reader.read(p * ratio)
+            read_at(p * ratio)
         }
         WarpMode::SyncHalfWindow => {
             let max_ratio = (1.0 / reach.max(1e-6) - 2.5).max(1.0);
             let ratio = (1.0 + 11.0 * a * a).min(max_ratio);
             let win = (p * PI).sin();
-            reader.read(p * ratio) * (1.0 - 0.5 * a + 0.5 * a * win)
+            read_at(p * ratio) * (1.0 - 0.5 * a + 0.5 * a * win)
         }
         WarpMode::SyncFullWindow => {
             let max_ratio = (1.0 / reach.max(1e-6) - 3.0).max(1.0);
             let ratio = (1.0 + 11.0 * a * a).min(max_ratio);
-            let here = reader.read(p * ratio);
+            let here = read_at(p * ratio);
             let fade = smoothstep((p - 0.6) / 0.4);
             if fade <= 0.0 {
                 here
             } else {
-                let next = reader.read((p - 1.0) * ratio);
+                let next = read_at((p - 1.0) * ratio);
                 here + (next - here) * fade
             }
         }
-        WarpMode::BendPlus => reader.read(bend_phase(p, a)),
-        WarpMode::BendMinus => reader.read(bend_phase(p, -a)),
-        WarpMode::BendBipolar => reader.read(bend_phase(p, 2.0 * a - 1.0)),
+        WarpMode::BendPlus => read_at(bend_phase(p, a)),
+        WarpMode::BendMinus => read_at(bend_phase(p, -a)),
+        WarpMode::BendBipolar => read_at(bend_phase(p, 2.0 * a - 1.0)),
         WarpMode::Pwm => {
             // Compresses the full waveform into [0, width] and holds end value for the remainder.
             let width = (1.0 - 0.88 * a).max(0.08);
             if p < width {
-                reader.read(p / width)
+                read_at(p / width)
             } else {
-                reader.read(0.0)
+                read_at(0.0)
             }
         }
         WarpMode::Asym => {
@@ -184,10 +198,10 @@ pub fn render_warped(
             } else {
                 0.5 + 0.5 * ((p - split) / (1.0 - split).max(1e-4))
             };
-            reader.read(warped)
+            read_at(warped)
         }
         WarpMode::Flip => {
-            let s = reader.read(p);
+            let s = read_at(p);
             if a <= 0.0 {
                 s
             } else {
@@ -197,7 +211,7 @@ pub fn render_warped(
         }
         WarpMode::Mirror => {
             if a <= 0.0 {
-                return reader.read(p);
+                return read_at(p);
             }
             let split = (1.0 - 0.5 * a).max(0.5);
             let warped = if p < split {
@@ -205,36 +219,36 @@ pub fn render_warped(
             } else {
                 1.0 - (p - split) / (1.0 - split).max(1e-4)
             };
-            reader.read(warped)
+            read_at(warped)
         }
         WarpMode::Quantize => {
             if a <= 1e-4 {
-                return reader.read(p);
+                return read_at(p);
             }
             // Steps drop smoothly from 64 down to 2 as amount approaches 1.
             let steps = (64.0 * (1.0 / 32.0f32).powf(a)).max(2.0);
             let q = (p * steps).floor() / steps;
-            reader.read(q)
+            read_at(q)
         }
         WarpMode::Wavefold => {
             let max_drive = (1.0 / reach.max(1e-6) - 2.0).clamp(1.0, 6.0);
             let drive = (1.0 + 5.0 * a).min(max_drive);
-            (reader.read(p) * drive).sin()
+            (read_at(p) * drive).sin()
         }
         WarpMode::FmNext | WarpMode::FmSub | WarpMode::FmNoise => {
             // Hold phase deviation inside what Nyquist can carry to prevent harsh high-note aliasing.
             let headroom = ((1.0 - reach) / reach.max(1e-4)).max(0.0);
             let max_cycles = (headroom * 0.12).min(1.25);
             let depth = (a * 1.25).min(max_cycles);
-            reader.read(p + depth * mod_signal)
+            read_at(p + depth * mod_signal)
         }
         WarpMode::AmNext => {
-            let carrier = reader.read(p);
+            let carrier = read_at(p);
             let modulator = 0.5 + 0.5 * mod_signal;
             carrier * (1.0 - a + a * modulator)
         }
         WarpMode::RmNext => {
-            let carrier = reader.read(p);
+            let carrier = read_at(p);
             carrier * (1.0 - a + a * mod_signal)
         }
     }

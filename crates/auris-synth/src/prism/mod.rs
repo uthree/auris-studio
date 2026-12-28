@@ -1,40 +1,49 @@
-//! **Prism** (`auris.synth.prism`): Auris Studio's flagship multi-oscillator wavetable and
-//! modular-routing synthesiser.
+//! **Prism** (`auris.synth.prism`): Auris Studio's flagship multi-oscillator wavetable,
+//! spectral-warping and modular-routing synthesiser.
 //!
 //! # Architecture
 //!
 //! ```text
-//!  OSC 1 (1–16 unison, 16 tables, 18 warp/FM/AM/RM modes) ─┐
-//!  OSC 2 (1–16 unison, 16 tables, 18 warp/FM/AM/RM modes) ─┼─► Filter 1 (12/24 dB Morph SVF + Drive)
-//!  OSC 3 (1–16 unison, 16 tables, 18 warp/FM/AM/RM modes) ─┤                                      │
-//!  Noise (White / Pink / Crackle / Metallic / Bright)     ─┘                                      ▼
-//!  Sub   (Sine / Tri / Saw / Square / Pulse; Direct Out or Filter 1) ───────────────────► Amp (Env 1) ─► Level
+//!  OSC 1 (1–16 unison, 16 tables, Spectral Warp + Time Warp / FM / AM / RM) ─┐
+//!  OSC 2 (1–16 unison, 16 tables, Spectral Warp + Time Warp / FM / AM / RM) ─┼─► Dual Multi-Mode Filters
+//!  OSC 3 (1–16 unison, 16 tables, Spectral Warp + Time Warp / FM / AM / RM) ─┤   (F1 + F2: Serial / Parallel / Split;
+//!  Noise (White / Pink / Crackle / Metallic / Bright)                       ─┘    SVF / Notch / Dirty / Ladder / Diode /
+//!  Sub   (Sine / Tri / Saw / Square / Pulse; Direct Out or Filtered)        ────► Formant / Comb / Phaser)
+//!                                                                                      │
+//!                                                                                      ▼
+//!                                                                                Amp (Env 1) ─► Reorderable 8-Slot FX Rack
+//!                                                                                                (Dist / Hyper-Dim / Phaser /
+//!                                                                                                 Flanger / Chorus / Delay /
+//!                                                                                                 Reverb / Multiband OTT) ─► Level
 //!
 //!  Modulation Matrix (up to 32 live routes, Remap curve, Bipolar, Aux depth):
 //!    Sources: Env 1–3 (curved AHDSR), LFO 1–4 (drawable MSEG), Random 1–2 (Perlin / S&H / Sine / Lorenz),
 //!             Macro 1–4, Velocity, Note, ModWheel, Expression, PitchBend, NoteRandom
-//!    Targets: any continuous parameter by ParamId, evaluated at control rate (32 samples)
+//!    Targets: any continuous voice or internal FX parameter by ParamId
 //! ```
 //!
 //! # Realtime & persistence contract
 //!
-//! * All 128 knobs/switches are exposed as ordinary [`ParamDescriptor`]s so DAW automation, undo,
+//! * All 183 knobs/switches are exposed as ordinary [`ParamDescriptor`]s so DAW automation, undo,
 //!   and agent tools address them uniformly.
-//! * Rich structural state (drawable MSEG LFO vertices and modulation matrix routes) lives in
-//!   [`PluginState::extra`] as a [`PrismPatch`] and swaps onto the audio thread lock-free via
-//!   [`Instrument::build_runtime_patch`] / [`Instrument::apply_runtime_patch`].
-//! * Every factory wavetable is pre-warmed in `prepare`; `process` performs zero allocations,
-//!   locks, or panicking indexing, and is bit-for-bit deterministic.
+//! * Rich structural state (drawable MSEG LFO vertices, modulation matrix routes, and FX rack
+//!   order) lives in [`PluginState::extra`] as a [`PrismPatch`] and swaps onto the audio thread
+//!   lock-free via [`Instrument::build_runtime_patch`] / [`Instrument::apply_runtime_patch`].
+//! * Every factory wavetable and FFT workspace is pre-allocated in `prepare`; `process` performs
+//!   zero allocations, locks, or panicking indexing, and is bit-for-bit deterministic.
 
 pub mod envelope;
+pub mod filter;
+pub mod fx_rack;
 pub mod lfo;
 pub mod matrix;
+pub mod spectral;
 pub mod tables;
 pub mod unison;
 pub mod warp;
 
 use std::borrow::Cow;
-use std::f32::consts::{PI, SQRT_2, TAU};
+use std::f32::consts::TAU;
 use std::sync::Arc;
 
 use auris_core::motion::{MOTION_POINTS, MotionFrame, MotionGeometry, MotionMonitor};
@@ -50,20 +59,23 @@ use auris_core::{
     PrepareContext, ProcessContext, RuntimePatch,
 };
 
-use crate::analog::{DEFAULT_BPM, KEY_TRACK_CENTRE, cutoff_bounds, damping};
+use crate::analog::{DEFAULT_BPM, KEY_TRACK_CENTRE, cutoff_bounds};
 use crate::observe::{Observer, harmonics, recent_voices};
 use crate::params::{ParamBank, finite_or, sounding_pitch};
 use crate::render::{SegmentRenderer, downmix_to_extra_channels, pan_gains, render_segments};
 use crate::voice::{VoiceAllocator, VoiceState};
 
 use envelope::{CurvedEnvelope, EnvSettings};
+use filter::{FilterModel, FilterRouting, MultiFilter, MultiFilterParams};
+use fx_rack::{FX_SLOT_COUNT, FxRack, FxRackParams};
 use lfo::{
     LFO_SYNC_CHOICES, LfoMode, MsegLfoState, RandomMode, RandomModulator, lfo_rate_hz, next_bipolar,
 };
 use matrix::{CompiledPatch, MAX_MOD_ROUTES, ModSource, PrismPatch};
+use spectral::{SPEC_SIZE, SpectralSynth, SpectralWarpMode, read_spectral_cycle};
 use tables::{FACTORY_TABLE_CHOICES, FactoryTables, nyquist_gain};
 use unison::{MAX_PRISM_UNISON, UnisonLayout, UnisonStack, starting_phase};
-use warp::{WarpMode, bandwidth_stretch, fast_sine, render_warped};
+use warp::{WarpMode, bandwidth_stretch, fast_sine, render_warped, render_warped_with};
 
 /// Maximum polyphony supported by Prism.
 pub const MAX_PRISM_VOICES: usize = 16;
@@ -71,7 +83,7 @@ pub const MAX_PRISM_VOICES: usize = 16;
 /// Control-rate evaluation interval in audio samples (~0.67 ms at 48 kHz).
 const CONTROL_BLOCK: usize = 32;
 
-/// Number of parameters per main wavetable oscillator.
+/// Number of base parameters per main wavetable oscillator (indices 0..51).
 const OSC_PARAM_STRIDE: u32 = 17;
 
 /// Base parameter index for oscillator `osc` (`0..3`).
@@ -112,7 +124,7 @@ const P_NOISE_PITCH: u32 = 59;
 const P_NOISE_PAN: u32 = 60;
 const P_NOISE_LEVEL: u32 = 61;
 
-// Filter 1 (62..69)
+// Filter 1 base (62..69)
 const P_F1_ENABLE: u32 = 62;
 const P_F1_CUTOFF: u32 = 63;
 const P_F1_RESONANCE: u32 = 64;
@@ -163,7 +175,73 @@ const P_GLIDE_ALWAYS: u32 = 125;
 const P_BEND_RANGE: u32 = 126;
 const P_LEVEL: u32 = 127;
 
-const PARAM_COUNT: usize = 128;
+// Phase 3: Spectral warp per oscillator (128..134)
+const SPEC_BASE: u32 = 128;
+const SPEC_STRIDE: u32 = 2;
+const S_MODE: u32 = 0;
+const S_AMOUNT: u32 = 1;
+
+// Phase 3: Filter 1 model/mix + Filter routing + Filter 2 (134..146)
+const P_F1_MODEL: u32 = 134;
+const P_F1_MIX: u32 = 135;
+const P_FILTER_ROUTING: u32 = 136;
+const P_F2_ENABLE: u32 = 137;
+const P_F2_MODEL: u32 = 138;
+const P_F2_CUTOFF: u32 = 139;
+const P_F2_RESONANCE: u32 = 140;
+const P_F2_MORPH: u32 = 141;
+const P_F2_SLOPE: u32 = 142;
+const P_F2_DRIVE: u32 = 143;
+const P_F2_KEY_TRACK: u32 = 144;
+const P_F2_MIX: u32 = 145;
+
+// Phase 4: Reorderable internal FX rack (146..183)
+const P_FX_DIST_ENABLE: u32 = 146;
+const P_FX_DIST_MODE: u32 = 147;
+const P_FX_DIST_DRIVE: u32 = 148;
+const P_FX_DIST_MIX: u32 = 149;
+
+const P_FX_DIM_ENABLE: u32 = 150;
+const P_FX_DIM_DETUNE: u32 = 151;
+const P_FX_DIM_HYPER_MIX: u32 = 152;
+const P_FX_DIM_SIZE: u32 = 153;
+const P_FX_DIM_MIX: u32 = 154;
+
+const P_FX_PHASER_ENABLE: u32 = 155;
+const P_FX_PHASER_RATE: u32 = 156;
+const P_FX_PHASER_DEPTH: u32 = 157;
+const P_FX_PHASER_CENTER: u32 = 158;
+const P_FX_PHASER_FEEDBACK: u32 = 159;
+const P_FX_PHASER_MIX: u32 = 160;
+
+const P_FX_FLANGER_ENABLE: u32 = 161;
+const P_FX_FLANGER_RATE: u32 = 162;
+const P_FX_FLANGER_DEPTH: u32 = 163;
+const P_FX_FLANGER_FEEDBACK: u32 = 164;
+const P_FX_FLANGER_MIX: u32 = 165;
+
+const P_FX_CHORUS_ENABLE: u32 = 166;
+const P_FX_CHORUS_RATE: u32 = 167;
+const P_FX_CHORUS_DEPTH: u32 = 168;
+const P_FX_CHORUS_MIX: u32 = 169;
+
+const P_FX_DELAY_ENABLE: u32 = 170;
+const P_FX_DELAY_TIME: u32 = 171;
+const P_FX_DELAY_FEEDBACK: u32 = 172;
+const P_FX_DELAY_MIX: u32 = 173;
+
+const P_FX_REVERB_ENABLE: u32 = 174;
+const P_FX_REVERB_SIZE: u32 = 175;
+const P_FX_REVERB_DAMPING: u32 = 176;
+const P_FX_REVERB_MIX: u32 = 177;
+
+const P_FX_OTT_ENABLE: u32 = 178;
+const P_FX_OTT_DEPTH: u32 = 179;
+const P_FX_OTT_UPWARD: u32 = 180;
+const P_FX_OTT_DOWNWARD: u32 = 181;
+const P_FX_OTT_TIME: u32 = 182;
+
+const PARAM_COUNT: usize = 183;
 
 /// Default output trim calibrated so the standard reference phrase sits at -23.0 LUFS.
 const DEFAULT_LEVEL_DB: f32 = -11.94;
@@ -193,6 +271,13 @@ const VOICE_MODE_CHOICES: &[Cow<'static, str>] = &[
     Cow::Borrowed("Legato"),
 ];
 
+const FX_DIST_MODE_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Soft (tanh)"),
+    Cow::Borrowed("Hard Clip"),
+    Cow::Borrowed("Fold"),
+    Cow::Borrowed("Bitcrush"),
+];
+
 /// Voice allocation mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum VoiceMode {
@@ -208,95 +293,6 @@ impl VoiceMode {
             1 => Self::Mono,
             2 => Self::Legato,
             _ => Self::Poly,
-        }
-    }
-}
-
-/// Coefficients for one trapezoidal state-variable filter section.
-#[derive(Clone, Copy, Debug)]
-struct SvfCoeff {
-    a1: f32,
-    a2: f32,
-    a3: f32,
-}
-
-impl SvfCoeff {
-    #[inline]
-    fn new(g: f32, k: f32) -> Self {
-        let a1 = 1.0 / (1.0 + g * (g + k));
-        let a2 = g * a1;
-        Self { a1, a2, a3: g * a2 }
-    }
-}
-
-/// Filter evaluation settings bundled per control block.
-#[derive(Clone, Copy, Debug)]
-struct MorphSvfParams {
-    c_res: SvfCoeff,
-    c_plain: SvfCoeff,
-    k_res: f32,
-    morph: f32,
-    four_pole: bool,
-    drive: f32,
-}
-
-/// Morphing topology-preserving state-variable filter (LP ↔ BP ↔ HP) with optional 24 dB cascade.
-#[derive(Clone, Copy, Debug, Default)]
-struct MorphSvf {
-    ic1_a: f32,
-    ic2_a: f32,
-    ic1_b: f32,
-    ic2_b: f32,
-}
-
-impl MorphSvf {
-    #[inline]
-    fn process(&mut self, input: f32, p: MorphSvfParams) -> f32 {
-        let driven = if p.drive > 1e-4 {
-            let g = 1.0 + p.drive * 6.0;
-            (input * g).tanh() / g.tanh()
-        } else {
-            input
-        };
-        let stage_a = Self::step(
-            &mut self.ic1_a,
-            &mut self.ic2_a,
-            driven,
-            p.c_res,
-            p.k_res,
-            p.morph,
-        );
-        if p.four_pole {
-            Self::step(
-                &mut self.ic1_b,
-                &mut self.ic2_b,
-                stage_a,
-                p.c_plain,
-                SQRT_2,
-                p.morph,
-            )
-        } else {
-            stage_a
-        }
-    }
-
-    #[inline]
-    fn step(ic1: &mut f32, ic2: &mut f32, input: f32, c: SvfCoeff, k: f32, morph: f32) -> f32 {
-        let v3 = input - *ic2;
-        let v1 = c.a1 * *ic1 + c.a2 * v3;
-        let v2 = *ic2 + c.a2 * *ic1 + c.a3 * v3;
-        *ic1 = 2.0 * v1 - *ic1;
-        *ic2 = 2.0 * v2 - *ic2;
-        let lp = v2;
-        let bp = v1;
-        let hp = input - k * v1 - v2;
-        let m = morph.clamp(0.0, 1.0);
-        if m <= 0.5 {
-            let t = m * 2.0;
-            lp * (1.0 - t) + bp * t
-        } else {
-            let t = (m - 0.5) * 2.0;
-            bp * (1.0 - t) + hp * t
         }
     }
 }
@@ -346,20 +342,22 @@ struct PrismVoice {
     envelopes: [CurvedEnvelope; SYNTH_ENV_COUNT],
     lfos: [MsegLfoState; SYNTH_LFO_COUNT],
     randoms: [RandomModulator; SYNTH_RANDOM_COUNT],
-    filters: [MorphSvf; 2],
+    filter1: [MultiFilter; 2],
+    filter2: [MultiFilter; 2],
     dc: [DcBlocker; 2],
     pitch: f32,
     frequency: f32,
     velocity: f32,
     note_random: f32,
     note_rng: u32,
-    /// Last evaluated representative modulation state for telemetry.
+    /// Last evaluated modulation state for telemetry and FX modulation reuse.
     last_osc_pos: [f32; SYNTH_OSC_COUNT],
     last_osc_warp: [f32; SYNTH_OSC_COUNT],
     last_osc_level: [f32; SYNTH_OSC_COUNT],
-    last_cutoff: f32,
-    last_resonance: f32,
+    last_cutoff: [f32; 2],
+    last_resonance: [f32; 2],
     last_mod_slots: [f32; MAX_MOD_ROUTES],
+    last_sources: [f32; ModSource::COUNT],
 }
 
 impl PrismVoice {
@@ -379,7 +377,8 @@ impl PrismVoice {
                 RandomModulator::new(base_seed ^ 0x1357_9bdf),
                 RandomModulator::new(base_seed ^ 0x2468_ace1),
             ],
-            filters: [MorphSvf::default(); 2],
+            filter1: [MultiFilter::new(), MultiFilter::new()],
+            filter2: [MultiFilter::new(), MultiFilter::new()],
             dc: [DcBlocker::default(); 2],
             pitch: 60.0,
             frequency: 261.625_55,
@@ -389,14 +388,39 @@ impl PrismVoice {
             last_osc_pos: [0.0; SYNTH_OSC_COUNT],
             last_osc_warp: [0.0; SYNTH_OSC_COUNT],
             last_osc_level: [0.0; SYNTH_OSC_COUNT],
-            last_cutoff: 2_200.0,
-            last_resonance: 0.15,
+            last_cutoff: [2_200.0, 4_000.0],
+            last_resonance: [0.15, 0.15],
             last_mod_slots: [0.0; MAX_MOD_ROUTES],
+            last_sources: [0.0; ModSource::COUNT],
         }
     }
 
     fn reset_hard(&mut self, index: usize, sample_rate: f32) {
-        *self = Self::new(index, sample_rate);
+        let base_seed = (index as u32).wrapping_mul(0x9e37_79b9) ^ 0x517c_c1b7 | 1;
+        self.oscs = [OscVoiceState::default(); SYNTH_OSC_COUNT];
+        self.sub_phase = 0.0;
+        self.noise_rng = base_seed ^ 0x2545_f491 | 1;
+        self.noise_lp = 0.0;
+        self.noise_pink = [0.0; 3];
+        self.noise_hold = 0.0;
+        self.noise_counter = 0.0;
+        for env in &mut self.envelopes {
+            env.set_sample_rate(sample_rate);
+            env.silence();
+        }
+        self.lfos = [MsegLfoState::default(); SYNTH_LFO_COUNT];
+        self.randoms[0].reset(base_seed ^ 0x1357_9bdf);
+        self.randoms[1].reset(base_seed ^ 0x2468_ace1);
+        for f in self.filter1.iter_mut().chain(&mut self.filter2) {
+            f.reset();
+        }
+        self.dc = [DcBlocker::default(); 2];
+        self.pitch = 60.0;
+        self.frequency = 261.625_55;
+        self.velocity = 0.0;
+        self.note_random = 0.0;
+        self.note_rng = base_seed;
+        self.last_sources = [0.0; ModSource::COUNT];
     }
 
     fn restart_phases(
@@ -413,7 +437,9 @@ impl PrismVoice {
             self.oscs[osc_idx].last_mono = 0.0;
         }
         self.sub_phase = 0.0;
-        self.filters = [MorphSvf::default(); 2];
+        for f in self.filter1.iter_mut().chain(&mut self.filter2) {
+            f.reset();
+        }
         self.dc = [DcBlocker::default(); 2];
     }
 
@@ -464,13 +490,16 @@ impl PrismVoice {
     }
 }
 
-/// The Prism multi-oscillator wavetable & modular synthesiser.
+/// The Prism multi-oscillator wavetable, spectral-warping & modular synthesiser.
 #[derive(Clone)]
 pub struct Prism {
     params: ParamBank,
     patch: PrismPatch,
     compiled_patch: Arc<CompiledPatch>,
     tables: Option<&'static FactoryTables>,
+    spectral: SpectralSynth,
+    spec_cycles: Box<[[f32; SPEC_SIZE + 1]; SYNTH_OSC_COUNT]>,
+    fx_rack: FxRack,
     voices: Vec<PrismVoice>,
     allocator: VoiceAllocator,
     sample_rate: f32,
@@ -513,6 +542,9 @@ impl Prism {
             patch,
             compiled_patch,
             tables: None,
+            spectral: SpectralSynth::new(),
+            spec_cycles: Box::new([[0.0; SPEC_SIZE + 1]; SYNTH_OSC_COUNT]),
+            fx_rack: FxRack::new(),
             voices: Vec::new(),
             allocator: VoiceAllocator::new(),
             sample_rate: 48_000.0,
@@ -538,7 +570,7 @@ impl Prism {
         synth
     }
 
-    /// Returns the current serialisable structural patch (modulation matrix & LFO shapes).
+    /// Returns the current serialisable structural patch (modulation matrix, LFO shapes, FX order).
     pub fn patch(&self) -> &PrismPatch {
         &self.patch
     }
@@ -659,7 +691,6 @@ impl Prism {
         let (osc_phase, osc_rand) = self.osc_phase_params();
 
         if matches!(mode, VoiceMode::Mono | VoiceMode::Legato) {
-            // Mono / Legato always rides voice 0; release other voices cleanly.
             for idx in 1..self.voices.len() {
                 self.voices[idx].envelopes[0].release();
                 self.allocator.release(idx);
@@ -687,7 +718,6 @@ impl Prism {
                     lfo.trigger(lfo_modes[lfo_idx], &self.compiled_patch.lfo_shapes[lfo_idx]);
                 }
             }
-            // Keep allocator in sync with voice 0.
             if !self.allocator.retarget(0, key, velocity) {
                 let _ = self.allocator.note_on(key, velocity);
             }
@@ -695,9 +725,7 @@ impl Prism {
             return;
         }
 
-        // Polyphonic mode with configurable polyphony cap.
         let poly_cap = (self.params.at(P_POLYPHONY).round() as usize).clamp(1, self.voices.len());
-        // Release oldest voices past the polyphony limit if user lowered the knob.
         if self.allocator.active_count() >= poly_cap {
             for idx in poly_cap..self.voices.len() {
                 self.voices[idx].envelopes[0].release();
@@ -738,7 +766,6 @@ impl Prism {
         let mode = VoiceMode::from_param(self.params.at(P_VOICE_MODE));
         if matches!(mode, VoiceMode::Mono | VoiceMode::Legato) && !self.voices.is_empty() {
             if self.held_len > 0 {
-                // Return to the most recently pressed still-held key (last-note priority).
                 let fallback_pitch = self.held_pitches[self.held_len - 1];
                 self.voices[0].pitch = fallback_pitch;
                 if self.glide_coeff >= 1.0 {
@@ -761,6 +788,79 @@ impl Prism {
         }
     }
 
+    /// Evaluates modulation matrix once for post-voice-sum FX parameters using the newest active
+    /// voice's modulators (or global Macros / MIDI controllers when idle) and runs the FX rack.
+    fn process_fx_rack(&mut self, out: &mut AudioBuffer, ctx: &ProcessContext) {
+        let enabled: [bool; FX_SLOT_COUNT] = [
+            self.params.at(P_FX_DIST_ENABLE) >= 0.5,
+            self.params.at(P_FX_DIM_ENABLE) >= 0.5,
+            self.params.at(P_FX_PHASER_ENABLE) >= 0.5,
+            self.params.at(P_FX_FLANGER_ENABLE) >= 0.5,
+            self.params.at(P_FX_CHORUS_ENABLE) >= 0.5,
+            self.params.at(P_FX_DELAY_ENABLE) >= 0.5,
+            self.params.at(P_FX_REVERB_ENABLE) >= 0.5,
+            self.params.at(P_FX_OTT_ENABLE) >= 0.5,
+        ];
+        if !enabled.iter().any(|&on| on) {
+            return;
+        }
+
+        let voices = &self.voices;
+        let rep = recent_voices(&self.allocator, |idx| voices[idx].envelopes[0].is_active())[0];
+        let sources = match rep {
+            Some(idx) => self.voices[idx].last_sources,
+            None => {
+                let mut s = [0.0f32; ModSource::COUNT];
+                s[ModSource::Macro1.index()] = self.params.at(P_MACRO_1);
+                s[ModSource::Macro2.index()] = self.params.at(P_MACRO_2);
+                s[ModSource::Macro3.index()] = self.params.at(P_MACRO_3);
+                s[ModSource::Macro4.index()] = self.params.at(P_MACRO_4);
+                s[ModSource::ModWheel.index()] = self.mod_wheel;
+                s[ModSource::Expression.index()] = self.expression;
+                s[ModSource::PitchBend.index()] = self.bend_norm;
+                s
+            }
+        };
+        let compiled = Arc::clone(&self.compiled_patch);
+        let mut slot_out = [0.0f32; MAX_MOD_ROUTES];
+        compiled.evaluate(&sources, &mut self.mod_offsets, &mut slot_out);
+
+        let fx_params = FxRackParams {
+            enabled,
+            dist_mode: self.params.at(P_FX_DIST_MODE),
+            dist_drive_db: self.effective(P_FX_DIST_DRIVE),
+            dist_mix: self.effective(P_FX_DIST_MIX),
+            dim_detune: self.effective(P_FX_DIM_DETUNE),
+            dim_hyper_mix: self.effective(P_FX_DIM_HYPER_MIX),
+            dim_size: self.effective(P_FX_DIM_SIZE),
+            dim_mix: self.effective(P_FX_DIM_MIX),
+            phaser_rate: self.effective(P_FX_PHASER_RATE),
+            phaser_depth: self.effective(P_FX_PHASER_DEPTH),
+            phaser_center: self.effective(P_FX_PHASER_CENTER),
+            phaser_feedback: self.effective(P_FX_PHASER_FEEDBACK),
+            phaser_mix: self.effective(P_FX_PHASER_MIX),
+            flanger_rate: self.effective(P_FX_FLANGER_RATE),
+            flanger_depth: self.effective(P_FX_FLANGER_DEPTH),
+            flanger_feedback: self.effective(P_FX_FLANGER_FEEDBACK),
+            flanger_mix: self.effective(P_FX_FLANGER_MIX),
+            chorus_rate: self.effective(P_FX_CHORUS_RATE),
+            chorus_depth: self.effective(P_FX_CHORUS_DEPTH),
+            chorus_mix: self.effective(P_FX_CHORUS_MIX),
+            delay_time_ms: self.effective(P_FX_DELAY_TIME),
+            delay_feedback: self.effective(P_FX_DELAY_FEEDBACK),
+            delay_mix: self.effective(P_FX_DELAY_MIX),
+            reverb_size: self.effective(P_FX_REVERB_SIZE),
+            reverb_damping: self.effective(P_FX_REVERB_DAMPING),
+            reverb_mix: self.effective(P_FX_REVERB_MIX),
+            ott_depth: self.effective(P_FX_OTT_DEPTH),
+            ott_upward: self.effective(P_FX_OTT_UPWARD),
+            ott_downward: self.effective(P_FX_OTT_DOWNWARD),
+            ott_time: self.effective(P_FX_OTT_TIME),
+        };
+        self.fx_rack
+            .process(out, ctx, &compiled.fx_order, &fx_params);
+    }
+
     fn publish_telemetry(&mut self, block_frames: usize) {
         let watch_motion = self.observer.due(block_frames, self.sample_rate);
         let watch_synth = self.synth_capture.is_watched();
@@ -773,8 +873,6 @@ impl Prism {
 
         let voices = &self.voices;
         let selected = recent_voices(&self.allocator, |idx| voices[idx].envelopes[0].is_active());
-
-        // Build one representative waveform cycle from OSC 1 (or the first enabled OSC) for display.
         let rep_idx = selected[0];
         let mut wave_cycle = [0.0f32; SYNTH_WAVE_POINTS];
         let active_osc = (0..SYNTH_OSC_COUNT)
@@ -794,10 +892,35 @@ impl Prism {
             || self.params.at(osc_base(active_osc) + O_WARP),
             |idx| self.voices[idx].last_osc_warp[active_osc],
         );
-        let reader = tables.get(table_idx).reader(pos, 0.02);
-        for (i, sample) in wave_cycle.iter_mut().enumerate() {
-            let phase = i as f32 / SYNTH_WAVE_POINTS as f32;
-            *sample = render_warped(&reader, phase, warp_mode, warp_amt, 0.0, 0.02);
+        let spec_mode = SpectralWarpMode::from_param(
+            self.params
+                .at(SPEC_BASE + active_osc as u32 * SPEC_STRIDE + S_MODE),
+        );
+        let spec_amt = self
+            .params
+            .at(SPEC_BASE + active_osc as u32 * SPEC_STRIDE + S_AMOUNT);
+        let table = tables.get(table_idx);
+        if spec_mode != SpectralWarpMode::Off && spec_amt > 1e-4 {
+            let mut spec_buf = [0.0f32; SPEC_SIZE + 1];
+            self.spectral
+                .render_cycle(table, pos, spec_mode, spec_amt, 0.02, &mut spec_buf);
+            for (i, sample) in wave_cycle.iter_mut().enumerate() {
+                let phase = i as f32 / SYNTH_WAVE_POINTS as f32;
+                *sample = render_warped_with(
+                    |p| read_spectral_cycle(&spec_buf, p),
+                    phase,
+                    warp_mode,
+                    warp_amt,
+                    0.0,
+                    0.02,
+                );
+            }
+        } else {
+            let reader = table.reader(pos, 0.02);
+            for (i, sample) in wave_cycle.iter_mut().enumerate() {
+                let phase = i as f32 / SYNTH_WAVE_POINTS as f32;
+                *sample = render_warped(&reader, phase, warp_mode, warp_amt, 0.0, 0.02);
+            }
         }
 
         if watch_synth {
@@ -817,8 +940,8 @@ impl Prism {
                     self.compiled_patch.lfo_shapes[i].sample(v.lfos[i].phase())
                 });
                 frame.random_value = std::array::from_fn(|i| v.randoms[i].value());
-                frame.filter_cutoff_hz = [v.last_cutoff, 20_000.0];
-                frame.filter_resonance = [v.last_resonance, 0.0];
+                frame.filter_cutoff_hz = v.last_cutoff;
+                frame.filter_resonance = v.last_resonance;
                 frame.mod_outputs = v.last_mod_slots;
             } else {
                 for i in 0..SYNTH_OSC_COUNT {
@@ -827,8 +950,11 @@ impl Prism {
                     frame.osc_warp[i] = self.params.at(b + O_WARP);
                     frame.osc_level[i] = self.params.at(b + O_LEVEL);
                 }
-                frame.filter_cutoff_hz = [self.params.at(P_F1_CUTOFF), 20_000.0];
-                frame.filter_resonance = [self.params.at(P_F1_RESONANCE), 0.0];
+                frame.filter_cutoff_hz = [self.params.at(P_F1_CUTOFF), self.params.at(P_F2_CUTOFF)];
+                frame.filter_resonance = [
+                    self.params.at(P_F1_RESONANCE),
+                    self.params.at(P_F2_RESONANCE),
+                ];
             }
             self.synth_capture.publish(&frame);
         }
@@ -857,7 +983,7 @@ impl Prism {
                 }
                 observed.pitch = voice.pitch + self.bend_norm * self.params.at(P_BEND_RANGE);
                 observed.level = level;
-                observed.excitation = voice.last_cutoff;
+                observed.excitation = voice.last_cutoff[0];
                 observed.held = self
                     .allocator
                     .slot(index)
@@ -873,11 +999,8 @@ impl Prism {
 fn sample_sub(shape: usize, phase: f32) -> f32 {
     let p = phase - phase.floor();
     match shape {
-        // Triangle
         1 => 1.0 - 4.0 * (p - 0.5).abs(),
-        // Band-limited-ish soft saw
         2 => 2.0 * p - 1.0,
-        // Square
         3 => {
             if p < 0.5 {
                 0.85
@@ -885,7 +1008,6 @@ fn sample_sub(shape: usize, phase: f32) -> f32 {
                 -0.85
             }
         }
-        // Narrow pulse (25%)
         4 => {
             if p < 0.25 {
                 0.9
@@ -893,7 +1015,6 @@ fn sample_sub(shape: usize, phase: f32) -> f32 {
                 -0.3
             }
         }
-        // Pure sine
         _ => fast_sine(p),
     }
 }
@@ -1013,6 +1134,11 @@ impl SegmentRenderer for Prism {
         let osc_warp_mode: [WarpMode; SYNTH_OSC_COUNT] = std::array::from_fn(|i| {
             WarpMode::from_param(self.params.at(osc_base(i) + O_WARP_MODE))
         });
+        let osc_spec_mode: [SpectralWarpMode; SYNTH_OSC_COUNT] = std::array::from_fn(|i| {
+            SpectralWarpMode::from_param(
+                self.params.at(SPEC_BASE + i as u32 * SPEC_STRIDE + S_MODE),
+            )
+        });
 
         let sub_enabled = self.params.at(P_SUB_ENABLE) >= 0.5;
         let sub_shape = self.params.at(P_SUB_SHAPE).round().max(0.0) as usize;
@@ -1023,7 +1149,14 @@ impl SegmentRenderer for Prism {
         let noise_type = self.params.at(P_NOISE_TYPE).round().max(0.0) as usize;
 
         let f1_enabled = self.params.at(P_F1_ENABLE) >= 0.5;
+        let f1_model = FilterModel::from_param(self.params.at(P_F1_MODEL));
         let f1_four_pole = self.params.at(P_F1_SLOPE) >= 0.5;
+
+        let f2_enabled = self.params.at(P_F2_ENABLE) >= 0.5;
+        let f2_model = FilterModel::from_param(self.params.at(P_F2_MODEL));
+        let f2_four_pole = self.params.at(P_F2_SLOPE) >= 0.5;
+
+        let routing = FilterRouting::from_param(self.params.at(P_FILTER_ROUTING));
 
         let lfo_modes: [LfoMode; SYNTH_LFO_COUNT] = std::array::from_fn(|i| {
             LfoMode::from_param(self.params.at(LFO_BASE + i as u32 * LFO_STRIDE + L_MODE))
@@ -1049,7 +1182,6 @@ impl SegmentRenderer for Prism {
                 let dt = chunk as f32 / rate;
                 let block_song_seconds = self.song_seconds + offset as f64 / f64::from(rate);
 
-                // Step control-rate modulators (Env 2–3, LFO 1–4, Random 1–2) once per control block.
                 let (sources, target_freq) = {
                     let voice = &mut self.voices[voice_idx];
                     if !voice.envelopes[0].is_active() {
@@ -1113,18 +1245,19 @@ impl SegmentRenderer for Prism {
                     (s, freq)
                 };
 
-                // Evaluate the modulation matrix into self.mod_offsets & voice telemetry.
                 let mut slot_out = [0.0f32; MAX_MOD_ROUTES];
                 compiled.evaluate(&sources, &mut self.mod_offsets, &mut slot_out);
 
-                // Resolve modulated parameters for this control block.
                 let mut osc_pos = [0.0f32; SYNTH_OSC_COUNT];
                 let mut osc_warp = [0.0f32; SYNTH_OSC_COUNT];
+                let mut osc_spec_amt = [0.0f32; SYNTH_OSC_COUNT];
+                let mut osc_use_spec = [false; SYNTH_OSC_COUNT];
                 let mut osc_level = [0.0f32; SYNTH_OSC_COUNT];
                 let mut osc_pan_lr = [(1.0f32, 1.0f32); SYNTH_OSC_COUNT];
                 let mut osc_pitch_mult = [1.0f32; SYNTH_OSC_COUNT];
                 let mut osc_layouts = self.osc_layouts;
 
+                let voice_hz_est = self.voices[voice_idx].frequency;
                 for i in 0..SYNTH_OSC_COUNT {
                     if !osc_enabled[i] {
                         continue;
@@ -1132,13 +1265,13 @@ impl SegmentRenderer for Prism {
                     let b = osc_base(i);
                     osc_pos[i] = self.effective(b + O_POSITION);
                     osc_warp[i] = self.effective(b + O_WARP);
+                    osc_spec_amt[i] = self.effective(SPEC_BASE + i as u32 * SPEC_STRIDE + S_AMOUNT);
                     osc_level[i] = self.effective(b + O_LEVEL);
                     osc_pan_lr[i] = pan_gains(self.effective(b + O_PAN));
                     let semi = self.params.at(b + O_OCTAVE).round() * 12.0
                         + self.params.at(b + O_SEMITONE).round()
                         + self.effective(b + O_FINE);
                     osc_pitch_mult[i] = (semi / 12.0).exp2();
-                    // Recompute unison layout only when detune/blend/width is modulated.
                     if self.mod_offsets[(b + O_DETUNE) as usize].abs() > 1e-5
                         || self.mod_offsets[(b + O_BLEND) as usize].abs() > 1e-5
                         || self.mod_offsets[(b + O_WIDTH) as usize].abs() > 1e-5
@@ -1151,6 +1284,21 @@ impl SegmentRenderer for Prism {
                             UnisonStack::from_param(self.params.at(b + O_STACK)),
                         );
                     }
+                    // Synthesise frequency-domain spectrally warped cycle once per control block.
+                    if osc_spec_mode[i] != SpectralWarpMode::Off && osc_spec_amt[i] > 1e-4 {
+                        let reach = (voice_hz_est * osc_pitch_mult[i] / nyquist)
+                            * osc_layouts[i].top_ratio
+                            * bandwidth_stretch(osc_warp_mode[i], osc_warp[i]);
+                        self.spectral.render_cycle(
+                            tables.get(osc_table_idx[i]),
+                            osc_pos[i],
+                            osc_spec_mode[i],
+                            osc_spec_amt[i],
+                            reach,
+                            &mut self.spec_cycles[i],
+                        );
+                        osc_use_spec[i] = true;
+                    }
                 }
 
                 let sub_level = if sub_enabled {
@@ -1159,7 +1307,7 @@ impl SegmentRenderer for Prism {
                     0.0
                 };
                 let sub_pan = pan_gains(self.effective(P_SUB_PAN));
-                let sub_mult = (sub_octave * 12.0 / 12.0).exp2();
+                let sub_mult = sub_octave.exp2();
 
                 let noise_level = if noise_enabled {
                     self.effective(P_NOISE_LEVEL)
@@ -1170,37 +1318,51 @@ impl SegmentRenderer for Prism {
                 let noise_pan = pan_gains(self.effective(P_NOISE_PAN));
 
                 let voice_pitch = self.voices[voice_idx].pitch;
-                let key_track = self.effective(P_F1_KEY_TRACK);
-                let tracked_cutoff = self.effective(P_F1_CUTOFF)
-                    * (key_track * (voice_pitch - KEY_TRACK_CENTRE) / 12.0).exp2();
-                let cutoff = tracked_cutoff.clamp(min_cut, max_cut);
-                let resonance = self.effective(P_F1_RESONANCE);
-                let morph = self.effective(P_F1_MORPH);
-                let drive = self.effective(P_F1_DRIVE);
-
-                let g = (PI * cutoff / rate).tan();
-                let k_res = damping(resonance);
-                let filter_params = MorphSvfParams {
-                    c_res: SvfCoeff::new(g, k_res),
-                    c_plain: SvfCoeff::new(g, SQRT_2),
-                    k_res,
-                    morph,
+                let f1_kt = self.effective(P_F1_KEY_TRACK);
+                let f1_cutoff = (self.effective(P_F1_CUTOFF)
+                    * (f1_kt * (voice_pitch - KEY_TRACK_CENTRE) / 12.0).exp2())
+                .clamp(min_cut, max_cut);
+                let f1_res = self.effective(P_F1_RESONANCE);
+                let f1_params = MultiFilterParams {
+                    model: f1_model,
+                    cutoff_hz: f1_cutoff,
+                    resonance: f1_res,
+                    morph: self.effective(P_F1_MORPH),
                     four_pole: f1_four_pole,
-                    drive,
+                    drive: self.effective(P_F1_DRIVE),
+                    mix: self.effective(P_F1_MIX),
+                    sample_rate: rate,
+                };
+
+                let f2_kt = self.effective(P_F2_KEY_TRACK);
+                let f2_cutoff = (self.effective(P_F2_CUTOFF)
+                    * (f2_kt * (voice_pitch - KEY_TRACK_CENTRE) / 12.0).exp2())
+                .clamp(min_cut, max_cut);
+                let f2_res = self.effective(P_F2_RESONANCE);
+                let f2_params = MultiFilterParams {
+                    model: f2_model,
+                    cutoff_hz: f2_cutoff,
+                    resonance: f2_res,
+                    morph: self.effective(P_F2_MORPH),
+                    four_pole: f2_four_pole,
+                    drive: self.effective(P_F2_DRIVE),
+                    mix: self.effective(P_F2_MIX),
+                    sample_rate: rate,
                 };
 
                 let voice = &mut self.voices[voice_idx];
                 voice.last_osc_pos = osc_pos;
                 voice.last_osc_warp = osc_warp;
                 voice.last_osc_level = osc_level;
-                voice.last_cutoff = cutoff;
-                voice.last_resonance = resonance;
+                voice.last_cutoff = [f1_cutoff, f2_cutoff];
+                voice.last_resonance = [f1_res, f2_res];
                 voice.last_mod_slots = slot_out;
+                voice.last_sources = sources;
 
                 let glide_coeff = self.glide_coeff;
                 let dc_pole = self.dc_pole;
+                let spec_cycles = &*self.spec_cycles;
 
-                // Render `chunk` audio samples for this voice.
                 for sample_offset in 0..chunk {
                     let frame_idx = offset + sample_offset;
                     let amp_env = voice.envelopes[0].process();
@@ -1210,7 +1372,6 @@ impl SegmentRenderer for Prism {
                     voice.frequency += (target_freq - voice.frequency) * glide_coeff;
                     let base_hz = voice.frequency;
 
-                    // Sub & noise evaluated first so oscillators can use them as FM sources.
                     let sub_sample = if sub_enabled && sub_level > 0.0 {
                         let s = sample_sub(sub_shape, voice.sub_phase);
                         voice.sub_phase += (base_hz * sub_mult) / rate;
@@ -1231,8 +1392,9 @@ impl SegmentRenderer for Prism {
                         voice.oscs[2].last_mono,
                     ];
 
-                    let mut mix_l = 0.0f32;
-                    let mut mix_r = 0.0f32;
+                    // Bus A feeds Filter 1 in Split mode (OSC 1 + OSC 2); Bus B feeds Filter 2 (OSC 3 + Noise).
+                    let mut bus_a = [0.0f32; 2];
+                    let mut bus_b = [0.0f32; 2];
 
                     for i in 0..SYNTH_OSC_COUNT {
                         if !osc_enabled[i] || osc_level[i] <= 0.0 {
@@ -1250,9 +1412,6 @@ impl SegmentRenderer for Prism {
                         let warp_amt = osc_warp[i];
                         let stretch = bandwidth_stretch(mode, warp_amt);
                         let layout = &osc_layouts[i];
-                        let reader = tables
-                            .get(osc_table_idx[i])
-                            .reader(osc_pos[i], reach * layout.top_ratio * stretch);
                         let mod_signal = match mode {
                             WarpMode::FmNext | WarpMode::AmNext | WarpMode::RmNext => {
                                 prev_osc[(i + 1) % SYNTH_OSC_COUNT]
@@ -1265,40 +1424,121 @@ impl SegmentRenderer for Prism {
                         let mut osc_l = 0.0f32;
                         let mut osc_r = 0.0f32;
                         let base_step = osc_hz / rate;
-                        for slot in 0..layout.count {
-                            let phase = voice.oscs[i].phases[slot];
-                            let s =
-                                render_warped(&reader, phase, mode, warp_amt, mod_signal, reach);
-                            let (gl, gr) = layout.gains[slot];
-                            osc_l += s * gl;
-                            osc_r += s * gr;
-                            let next_p = phase + base_step * layout.ratios[slot];
-                            voice.oscs[i].phases[slot] = next_p - next_p.floor();
+                        if osc_use_spec[i] {
+                            let cycle = &spec_cycles[i];
+                            for slot in 0..layout.count {
+                                let phase = voice.oscs[i].phases[slot];
+                                let s = render_warped_with(
+                                    |p| read_spectral_cycle(cycle, p),
+                                    phase,
+                                    mode,
+                                    warp_amt,
+                                    mod_signal,
+                                    reach,
+                                );
+                                let (gl, gr) = layout.gains[slot];
+                                osc_l += s * gl;
+                                osc_r += s * gr;
+                                let next_p = phase + base_step * layout.ratios[slot];
+                                voice.oscs[i].phases[slot] = next_p - next_p.floor();
+                            }
+                        } else {
+                            let reader = tables
+                                .get(osc_table_idx[i])
+                                .reader(osc_pos[i], reach * layout.top_ratio * stretch);
+                            for slot in 0..layout.count {
+                                let phase = voice.oscs[i].phases[slot];
+                                let s = render_warped(
+                                    &reader, phase, mode, warp_amt, mod_signal, reach,
+                                );
+                                let (gl, gr) = layout.gains[slot];
+                                osc_l += s * gl;
+                                osc_r += s * gr;
+                                let next_p = phase + base_step * layout.ratios[slot];
+                                voice.oscs[i].phases[slot] = next_p - next_p.floor();
+                            }
                         }
                         let lvl = osc_level[i] * aud;
                         voice.oscs[i].last_mono = 0.5 * (osc_l + osc_r);
                         let (pl, pr) = osc_pan_lr[i];
-                        mix_l += osc_l * pl * lvl;
-                        mix_r += osc_r * pr * lvl;
+                        let dst = if routing == FilterRouting::Split && i == 2 {
+                            &mut bus_b
+                        } else {
+                            &mut bus_a
+                        };
+                        dst[0] += osc_l * pl * lvl;
+                        dst[1] += osc_r * pr * lvl;
                     }
 
                     if noise_enabled && noise_level > 0.0 {
-                        mix_l += noise_sample * noise_pan.0 * noise_level;
-                        mix_r += noise_sample * noise_pan.1 * noise_level;
+                        let dst = if routing == FilterRouting::Split {
+                            &mut bus_b
+                        } else {
+                            &mut bus_a
+                        };
+                        dst[0] += noise_sample * noise_pan.0 * noise_level;
+                        dst[1] += noise_sample * noise_pan.1 * noise_level;
                     }
                     if sub_enabled && !sub_direct && sub_level > 0.0 {
-                        mix_l += sub_sample * sub_pan.0 * sub_level;
-                        mix_r += sub_sample * sub_pan.1 * sub_level;
+                        bus_a[0] += sub_sample * sub_pan.0 * sub_level;
+                        bus_a[1] += sub_sample * sub_pan.1 * sub_level;
                     }
 
-                    // DC removal before filter so asymmetric warps do not bias filter drive.
-                    mix_l = voice.dc[0].process(mix_l, dc_pole);
-                    mix_r = voice.dc[1].process(mix_r, dc_pole);
-
-                    if f1_enabled {
-                        mix_l = voice.filters[0].process(mix_l, filter_params);
-                        mix_r = voice.filters[1].process(mix_r, filter_params);
-                    }
+                    // Route through Filter 1 and Filter 2 according to Serial / Parallel / Split.
+                    let (mut mix_l, mut mix_r) = match routing {
+                        FilterRouting::Serial => {
+                            let mut l = voice.dc[0].process(bus_a[0], dc_pole);
+                            let mut r = voice.dc[1].process(bus_a[1], dc_pole);
+                            if f1_enabled {
+                                l = voice.filter1[0].process(l, f1_params);
+                                r = voice.filter1[1].process(r, f1_params);
+                            }
+                            if f2_enabled {
+                                l = voice.filter2[0].process(l, f2_params);
+                                r = voice.filter2[1].process(r, f2_params);
+                            }
+                            (l, r)
+                        }
+                        FilterRouting::Parallel => {
+                            let l_in = voice.dc[0].process(bus_a[0], dc_pole);
+                            let r_in = voice.dc[1].process(bus_a[1], dc_pole);
+                            match (f1_enabled, f2_enabled) {
+                                (true, true) => {
+                                    let l1 = voice.filter1[0].process(l_in, f1_params);
+                                    let r1 = voice.filter1[1].process(r_in, f1_params);
+                                    let l2 = voice.filter2[0].process(l_in, f2_params);
+                                    let r2 = voice.filter2[1].process(r_in, f2_params);
+                                    (0.5 * (l1 + l2), 0.5 * (r1 + r2))
+                                }
+                                (true, false) => (
+                                    voice.filter1[0].process(l_in, f1_params),
+                                    voice.filter1[1].process(r_in, f1_params),
+                                ),
+                                (false, true) => (
+                                    voice.filter2[0].process(l_in, f2_params),
+                                    voice.filter2[1].process(r_in, f2_params),
+                                ),
+                                (false, false) => (l_in, r_in),
+                            }
+                        }
+                        FilterRouting::Split => {
+                            let mut l1 = voice.dc[0].process(bus_a[0], dc_pole);
+                            let mut r1 = voice.dc[1].process(bus_a[1], dc_pole);
+                            if f1_enabled {
+                                l1 = voice.filter1[0].process(l1, f1_params);
+                                r1 = voice.filter1[1].process(r1, f1_params);
+                            }
+                            let (l2, r2) = if f2_enabled {
+                                (
+                                    voice.filter2[0].process(bus_b[0], f2_params),
+                                    voice.filter2[1].process(bus_b[1], f2_params),
+                                )
+                            } else {
+                                (bus_b[0], bus_b[1])
+                            };
+                            (l1 + l2, r1 + r2)
+                        }
+                    };
 
                     if sub_enabled && sub_direct && sub_level > 0.0 {
                         mix_l += sub_sample * sub_pan.0 * sub_level;
@@ -1320,7 +1560,6 @@ impl SegmentRenderer for Prism {
                 offset += chunk;
             }
 
-            // Update voice allocator level / reclaim finished voices.
             let voice = &self.voices[voice_idx];
             if !voice.envelopes[0].is_active() {
                 self.allocator.retire(voice_idx);
@@ -1363,7 +1602,7 @@ impl Instrument for Prism {
         PluginDescriptor::instrument(
             Self::ID,
             "Prism Synth",
-            "Multi-oscillator wavetable synthesiser with warp modes, drawable LFOs and modulation matrix",
+            "Multi-oscillator wavetable synthesiser with spectral/time warping, dual multi-mode filters, modulation matrix and FX rack",
             PluginCategory::Synth,
         )
     }
@@ -1374,6 +1613,7 @@ impl Instrument for Prism {
         tables.warm_all();
         self.tables = Some(tables);
 
+        self.fx_rack.prepare(ctx);
         self.allocator.prepare(MAX_PRISM_VOICES);
         self.voices.clear();
         self.voices.reserve(MAX_PRISM_VOICES);
@@ -1391,6 +1631,7 @@ impl Instrument for Prism {
         for (index, voice) in self.voices.iter_mut().enumerate() {
             voice.reset_hard(index, self.sample_rate);
         }
+        self.fx_rack.reset();
         self.held_len = 0;
         self.last_voice = None;
         self.song_seconds = 0.0;
@@ -1412,6 +1653,7 @@ impl Instrument for Prism {
             self.song_seconds = ctx.playhead_samples as f64 / ctx.sample_rate;
         }
         render_segments(self, events, out, ctx.block_frames);
+        self.process_fx_rack(out, ctx);
         self.publish_telemetry(ctx.block_frames);
     }
 
@@ -1437,7 +1679,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
             .with_curve(ParamValueCurve::Power(3.0))
     };
 
-    // OSC 1..3
+    // OSC 1..3 (0..51)
     struct OscDefaults {
         prefix: &'static str,
         label: &'static str,
@@ -1595,7 +1837,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         );
     }
 
-    // Sub oscillator
+    // Sub oscillator (51..57)
     list.push(ParamDescriptor::toggle(
         P_SUB_ENABLE,
         "sub_enable",
@@ -1630,7 +1872,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         0.5,
     ));
 
-    // Noise oscillator
+    // Noise oscillator (57..62)
     list.push(ParamDescriptor::toggle(
         P_NOISE_ENABLE,
         "noise_enable",
@@ -1661,7 +1903,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         0.3,
     ));
 
-    // Filter 1
+    // Filter 1 base (62..69)
     list.push(ParamDescriptor::toggle(
         P_F1_ENABLE,
         "filter1_enable",
@@ -1708,7 +1950,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         0.4,
     ));
 
-    // Envelopes 1..3
+    // Envelopes 1..3 (69..96)
     let env_defaults: [(f32, f32, f32, f32); SYNTH_ENV_COUNT] = [
         (0.004, 0.6, 0.80, 0.30),
         (0.005, 0.8, 0.35, 0.35),
@@ -1769,13 +2011,9 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         );
     }
 
-    // LFOs 1..4
-    let lfo_defaults: [(f32, f32); SYNTH_LFO_COUNT] = [
-        (6.0, 2.0), // 1/8
-        (0.0, 5.5), // Free 5.5 Hz (default vibrato)
-        (5.0, 1.0), // 1/4
-        (3.0, 0.5), // 1/1
-    ];
+    // LFOs 1..4 (96..112)
+    let lfo_defaults: [(f32, f32); SYNTH_LFO_COUNT] =
+        [(6.0, 2.0), (0.0, 5.5), (5.0, 1.0), (3.0, 0.5)];
     for (idx, &(sync, rate)) in lfo_defaults.iter().enumerate() {
         let b = LFO_BASE + idx as u32 * LFO_STRIDE;
         let num = idx + 1;
@@ -1806,7 +2044,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         );
     }
 
-    // Random 1..2
+    // Random 1..2 (112..118)
     let rand_defaults: [(f32, f32); SYNTH_RANDOM_COUNT] = [(1.5, 0.0), (4.0, 1.0)];
     for (idx, &(rate, mode)) in rand_defaults.iter().enumerate() {
         let b = RAND_BASE + idx as u32 * RAND_STRIDE;
@@ -1833,7 +2071,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         );
     }
 
-    // Macros 1..4
+    // Macros 1..4 (118..122)
     list.push(ParamDescriptor::percent(
         P_MACRO_1, "macro_1", "Macro 1", 0.0,
     ));
@@ -1847,7 +2085,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         P_MACRO_4, "macro_4", "Macro 4", 0.0,
     ));
 
-    // Voice & Master
+    // Voice & Master (122..128)
     list.push(choice(
         P_VOICE_MODE,
         "voice_mode",
@@ -1898,6 +2136,365 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
         DEFAULT_LEVEL_DB,
     ));
 
+    // Phase 3: Spectral warp per OSC (128..134)
+    for idx in 0..SYNTH_OSC_COUNT {
+        let b = SPEC_BASE + idx as u32 * SPEC_STRIDE;
+        let num = idx + 1;
+        let mut mode_desc = choice(b + S_MODE, "", "", SpectralWarpMode::CHOICES, 0.0);
+        mode_desc.key = Cow::Owned(format!("osc{num}_spec_mode"));
+        mode_desc.name = Cow::Owned(format!("Osc {num} Spectral Mode"));
+        list.push(mode_desc);
+
+        let mut amt_desc = ParamDescriptor::percent(b + S_AMOUNT, "", "", 0.0);
+        amt_desc.key = Cow::Owned(format!("osc{num}_spec_warp"));
+        amt_desc.name = Cow::Owned(format!("Osc {num} Spectral Warp"));
+        list.push(amt_desc);
+    }
+
+    // Phase 3: Filter 1 model/mix + Routing + Filter 2 (134..146)
+    list.push(choice(
+        P_F1_MODEL,
+        "filter1_model",
+        "Filter 1 Model",
+        FilterModel::CHOICES,
+        0.0,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_F1_MIX,
+        "filter1_mix",
+        "Filter 1 Mix",
+        1.0,
+    ));
+    list.push(choice(
+        P_FILTER_ROUTING,
+        "filter_routing",
+        "Filter Routing",
+        FilterRouting::CHOICES,
+        0.0,
+    ));
+    list.push(ParamDescriptor::toggle(
+        P_F2_ENABLE,
+        "filter2_enable",
+        "Filter 2 Enable",
+        false,
+    ));
+    list.push(choice(
+        P_F2_MODEL,
+        "filter2_model",
+        "Filter 2 Model",
+        FilterModel::CHOICES,
+        0.0,
+    ));
+    list.push(ParamDescriptor::hertz(
+        P_F2_CUTOFF,
+        "filter2_cutoff",
+        "Filter 2 Cutoff",
+        20.0,
+        20_000.0,
+        4_000.0,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_F2_RESONANCE,
+        "filter2_resonance",
+        "Filter 2 Resonance",
+        0.15,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_F2_MORPH,
+        "filter2_morph",
+        "Filter 2 Morph",
+        0.0,
+    ));
+    list.push(choice(
+        P_F2_SLOPE,
+        "filter2_slope",
+        "Filter 2 Slope",
+        FILTER_SLOPE_CHOICES,
+        1.0,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_F2_DRIVE,
+        "filter2_drive",
+        "Filter 2 Drive",
+        0.0,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_F2_KEY_TRACK,
+        "filter2_key_track",
+        "Filter 2 Key Track",
+        0.0,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_F2_MIX,
+        "filter2_mix",
+        "Filter 2 Mix",
+        1.0,
+    ));
+
+    // Phase 4: Internal FX rack (146..183)
+    list.push(ParamDescriptor::toggle(
+        P_FX_DIST_ENABLE,
+        "fx_dist_enable",
+        "FX Distortion",
+        false,
+    ));
+    list.push(choice(
+        P_FX_DIST_MODE,
+        "fx_dist_mode",
+        "FX Dist Mode",
+        FX_DIST_MODE_CHOICES,
+        0.0,
+    ));
+    list.push(ParamDescriptor::decibels(
+        P_FX_DIST_DRIVE,
+        "fx_dist_drive",
+        "FX Dist Drive",
+        0.0,
+        48.0,
+        12.0,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_DIST_MIX,
+        "fx_dist_mix",
+        "FX Dist Mix",
+        0.5,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_DIM_ENABLE,
+        "fx_dim_enable",
+        "FX Hyper Dimension",
+        false,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_DIM_DETUNE,
+        "fx_dim_detune",
+        "FX Hyper Detune",
+        0.35,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_DIM_HYPER_MIX,
+        "fx_dim_hyper_mix",
+        "FX Hyper Mix",
+        0.35,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_DIM_SIZE,
+        "fx_dim_size",
+        "FX Dimension Size",
+        0.4,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_DIM_MIX,
+        "fx_dim_mix",
+        "FX Dimension Mix",
+        0.35,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_PHASER_ENABLE,
+        "fx_phaser_enable",
+        "FX Phaser",
+        false,
+    ));
+    list.push(ParamDescriptor::hertz(
+        P_FX_PHASER_RATE,
+        "fx_phaser_rate",
+        "FX Phaser Rate",
+        0.05,
+        8.0,
+        0.5,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_PHASER_DEPTH,
+        "fx_phaser_depth",
+        "FX Phaser Depth",
+        0.7,
+    ));
+    list.push(ParamDescriptor::hertz(
+        P_FX_PHASER_CENTER,
+        "fx_phaser_center",
+        "FX Phaser Center",
+        120.0,
+        6_000.0,
+        900.0,
+    ));
+    list.push(ParamDescriptor::new(
+        P_FX_PHASER_FEEDBACK,
+        "fx_phaser_feedback",
+        "FX Phaser Feedback",
+        -0.9,
+        0.9,
+        0.45,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_PHASER_MIX,
+        "fx_phaser_mix",
+        "FX Phaser Mix",
+        0.5,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_FLANGER_ENABLE,
+        "fx_flanger_enable",
+        "FX Flanger",
+        false,
+    ));
+    list.push(ParamDescriptor::hertz(
+        P_FX_FLANGER_RATE,
+        "fx_flanger_rate",
+        "FX Flanger Rate",
+        0.05,
+        8.0,
+        0.35,
+    ));
+    list.push(
+        ParamDescriptor::new(
+            P_FX_FLANGER_DEPTH,
+            "fx_flanger_depth",
+            "FX Flanger Depth",
+            0.0,
+            5.0,
+            1.8,
+        )
+        .with_unit(ParamUnit::Milliseconds),
+    );
+    list.push(ParamDescriptor::new(
+        P_FX_FLANGER_FEEDBACK,
+        "fx_flanger_feedback",
+        "FX Flanger Feedback",
+        -0.92,
+        0.92,
+        0.5,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_FLANGER_MIX,
+        "fx_flanger_mix",
+        "FX Flanger Mix",
+        0.5,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_CHORUS_ENABLE,
+        "fx_chorus_enable",
+        "FX Chorus",
+        false,
+    ));
+    list.push(ParamDescriptor::hertz(
+        P_FX_CHORUS_RATE,
+        "fx_chorus_rate",
+        "FX Chorus Rate",
+        0.05,
+        8.0,
+        0.8,
+    ));
+    list.push(
+        ParamDescriptor::new(
+            P_FX_CHORUS_DEPTH,
+            "fx_chorus_depth",
+            "FX Chorus Depth",
+            0.0,
+            8.0,
+            2.0,
+        )
+        .with_unit(ParamUnit::Milliseconds),
+    );
+    list.push(ParamDescriptor::percent(
+        P_FX_CHORUS_MIX,
+        "fx_chorus_mix",
+        "FX Chorus Mix",
+        0.4,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_DELAY_ENABLE,
+        "fx_delay_enable",
+        "FX Delay",
+        false,
+    ));
+    list.push(
+        ParamDescriptor::new(
+            P_FX_DELAY_TIME,
+            "fx_delay_time",
+            "FX Delay Time",
+            10.0,
+            1_500.0,
+            250.0,
+        )
+        .with_unit(ParamUnit::Milliseconds)
+        .with_curve(ParamValueCurve::Logarithmic),
+    );
+    list.push(ParamDescriptor::percent(
+        P_FX_DELAY_FEEDBACK,
+        "fx_delay_feedback",
+        "FX Delay Feedback",
+        0.35,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_DELAY_MIX,
+        "fx_delay_mix",
+        "FX Delay Mix",
+        0.3,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_REVERB_ENABLE,
+        "fx_reverb_enable",
+        "FX Reverb",
+        false,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_REVERB_SIZE,
+        "fx_reverb_size",
+        "FX Reverb Size",
+        0.5,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_REVERB_DAMPING,
+        "fx_reverb_damping",
+        "FX Reverb Damping",
+        0.4,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_REVERB_MIX,
+        "fx_reverb_mix",
+        "FX Reverb Mix",
+        0.25,
+    ));
+
+    list.push(ParamDescriptor::toggle(
+        P_FX_OTT_ENABLE,
+        "fx_ott_enable",
+        "FX Multiband OTT",
+        false,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_OTT_DEPTH,
+        "fx_ott_depth",
+        "FX OTT Depth",
+        0.5,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_OTT_UPWARD,
+        "fx_ott_upward",
+        "FX OTT Upward",
+        0.65,
+    ));
+    list.push(ParamDescriptor::percent(
+        P_FX_OTT_DOWNWARD,
+        "fx_ott_downward",
+        "FX OTT Downward",
+        0.7,
+    ));
+    list.push(ParamDescriptor::new(
+        P_FX_OTT_TIME,
+        "fx_ott_time",
+        "FX OTT Time",
+        0.1,
+        2.0,
+        1.0,
+    ));
+
     debug_assert_eq!(list.len(), PARAM_COUNT);
     list
 }
@@ -1905,6 +2502,7 @@ fn build_descriptors() -> Vec<ParamDescriptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prism::fx_rack::FxKind;
     use crate::prism::lfo::{MsegPreset, MsegShape};
     use crate::prism::matrix::ModRoute;
     use crate::test_support::{Rig, peak, rms};
@@ -1925,17 +2523,16 @@ mod tests {
         let mut synth = Prism::new();
         synth.set_param_by_key("filter1_cutoff", 400.0);
         synth.set_param_by_key("macro_1", 1.0);
-        // Clear default modulations first.
         let flat_patch = PrismPatch {
             lfo_shapes: matrix::default_lfo_shapes(),
             modulations: vec![],
+            fx_order: matrix::default_fx_order(),
         };
         synth.set_patch(flat_patch);
 
         let mut rig = Rig::new(Box::new(synth), SR, 256, 2);
         let dark = rig.render(8_192, &[NoteEvent::note_on(0, 48, 0.8)]);
 
-        // Now hot-swap a runtime patch routing Macro 1 -> filter1_cutoff (+0.85) without rebuilding.
         let bright_patch = PrismPatch {
             lfo_shapes: [
                 MsegShape::preset(MsegPreset::Wobble),
@@ -1944,6 +2541,7 @@ mod tests {
                 MsegShape::preset(MsegPreset::RampDown),
             ],
             modulations: vec![ModRoute::new(ModSource::Macro1, "filter1_cutoff", 0.85)],
+            fx_order: matrix::default_fx_order(),
         };
         let extra = bright_patch.to_extra();
         let runtime = rig.instrument.build_runtime_patch(&extra).unwrap();
@@ -1963,14 +2561,70 @@ mod tests {
     }
 
     #[test]
+    fn dual_filter_and_spectral_plus_time_dual_warp_render_cleanly() {
+        let mut synth = Prism::new();
+        synth.set_param_by_key("osc1_spec_mode", 1.0); // Harmonic Stretch
+        synth.set_param_by_key("osc1_spec_warp", 0.75);
+        synth.set_param_by_key("osc1_warp_mode", 12.0); // Wavefold
+        synth.set_param_by_key("osc1_warp", 0.5);
+        synth.set_param_by_key("filter1_model", 3.0); // Ladder
+        synth.set_param_by_key("filter1_cutoff", 1_800.0);
+        synth.set_param_by_key("filter2_enable", 1.0);
+        synth.set_param_by_key("filter2_model", 5.0); // Formant
+        synth.set_param_by_key("filter2_morph", 0.6);
+        synth.set_param_by_key("filter_routing", 1.0); // Parallel
+
+        let mut rig = Rig::new(Box::new(synth), SR, 256, 2);
+        let (left, right) = rig.render_stereo(12_000, &[NoteEvent::note_on(0, 48, 0.85)]);
+        assert!(left.iter().chain(&right).all(|s| s.is_finite()));
+        assert!(peak(&left) > 0.01 && peak(&right) > 0.01);
+    }
+
+    #[test]
+    fn internal_fx_rack_reordering_and_fx_modulation_work_end_to_end() {
+        let mut synth = Prism::new();
+        synth.set_param_by_key("fx_dist_enable", 1.0);
+        synth.set_param_by_key("fx_dist_drive", 18.0);
+        synth.set_param_by_key("fx_dist_mix", 0.0);
+        synth.set_param_by_key("fx_dim_enable", 1.0);
+        synth.set_param_by_key("fx_ott_enable", 1.0);
+        synth.set_param_by_key("fx_reverb_enable", 1.0);
+        synth.set_param_by_key("macro_1", 1.0);
+
+        // Route Macro 1 -> fx_dist_mix (+1.0) and reorder OTT before Reverb.
+        let mut order = FxKind::DEFAULT_ORDER;
+        order.swap(6, 7);
+        synth.set_patch(PrismPatch {
+            lfo_shapes: matrix::default_lfo_shapes(),
+            modulations: vec![ModRoute::new(ModSource::Macro1, "fx_dist_mix", 1.0)],
+            fx_order: order,
+        });
+
+        let mut rig = Rig::new(Box::new(synth), SR, 256, 2);
+        let wet = rig.render(12_000, &[NoteEvent::note_on(0, 52, 0.8)]);
+
+        // Compare against Macro 1 = 0.0 (distortion mix remains 0).
+        rig.instrument.set_param_by_key("macro_1", 0.0);
+        rig.instrument.reset();
+        let dry_dist = rig.render(12_000, &[NoteEvent::note_on(0, 52, 0.8)]);
+
+        assert!(wet.iter().all(|s| s.is_finite()));
+        assert!(rms(&wet) > 0.01);
+        assert_ne!(
+            wet, dry_dist,
+            "ModMatrix -> FX parameter did not affect output"
+        );
+    }
+
+    #[test]
     fn multi_oscillator_cross_fm_and_sub_direct_render_cleanly() {
         let mut synth = Prism::new();
-        synth.set_param_by_key("osc1_warp_mode", 13.0); // FM (Next Osc)
+        synth.set_param_by_key("osc1_warp_mode", 13.0);
         synth.set_param_by_key("osc1_warp", 0.6);
         synth.set_param_by_key("osc2_enable", 1.0);
         synth.set_param_by_key("osc2_octave", 1.0);
         synth.set_param_by_key("osc3_enable", 1.0);
-        synth.set_param_by_key("osc3_stack", 5.0); // Power Chord
+        synth.set_param_by_key("osc3_stack", 5.0);
         synth.set_param_by_key("osc3_unison", 6.0);
         synth.set_param_by_key("sub_enable", 1.0);
         synth.set_param_by_key("noise_enable", 1.0);
@@ -1991,10 +2645,12 @@ mod tests {
     }
 
     #[test]
-    fn state_save_and_load_preserves_params_and_mod_matrix() {
+    fn state_save_and_load_preserves_params_mod_matrix_and_fx_order() {
         let mut synth = Prism::new();
-        synth.set_param_by_key("osc1_table", 4.0); // Monster Growl
+        synth.set_param_by_key("osc1_table", 4.0);
         synth.set_param_by_key("macro_2", 0.72);
+        let mut fx_order = FxKind::DEFAULT_ORDER;
+        fx_order.reverse();
         let custom = PrismPatch {
             lfo_shapes: [
                 MsegShape::preset(MsegPreset::StepGate),
@@ -2003,6 +2659,7 @@ mod tests {
                 MsegShape::preset(MsegPreset::RampUp),
             ],
             modulations: vec![ModRoute::new(ModSource::Lfo1, "osc1_position", 0.65)],
+            fx_order,
         };
         synth.set_patch(custom.clone());
         let saved = synth.save_state();
@@ -2025,10 +2682,7 @@ mod tests {
         let frame = monitor.read().expect("telemetry frame published");
         assert_eq!(frame.active_voices, 1);
         assert!(frame.env_level[0] > 0.1);
-        assert!(
-            frame.filter_cutoff_hz[0] > 2_200.0,
-            "Env 2 should raise cutoff"
-        );
+        assert!(frame.filter_cutoff_hz[0] > 2_200.0);
         assert!(frame.wave_preview.iter().any(|&s| s.abs() > 0.05));
     }
 }
