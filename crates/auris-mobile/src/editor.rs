@@ -3812,6 +3812,11 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn reload_performance_presets(&mut self) {
+        self.session.reload_performance_presets();
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn apply_preset(&mut self, clip: ClipId, name: &str) -> Result<()> {
         self.session.apply_performance_preset(clip, name)?;
         Ok(())

@@ -8,7 +8,7 @@
 //! `auris_core::PerformancePreset` for why nothing in the document names the preset.
 
 use auris_i18n::Key;
-use auris_session::performance_presets::{ListedPreset, family_hint};
+use auris_session::performance_presets::ListedPreset;
 use auris_session::prelude::*;
 use gpui::{AnyElement, Pixels, Point, prelude::*};
 
@@ -25,10 +25,7 @@ impl AurisApp {
 
     /// The family the clip's instrument suggests.
     pub(crate) fn clip_preset_family(&self, clip: ClipId) -> PresetFamily {
-        self.project()
-            .midi_clip(clip)
-            .and_then(|(track, _)| self.project().track(track))
-            .map_or(PresetFamily::Other, family_hint)
+        super::preset_picker::suggested_family(&self.session, clip)
     }
 
     /// The preset the clip's stack is exactly what applying would give, if any.
@@ -43,11 +40,8 @@ impl AurisApp {
         stack: &[NoteTransform],
         cx: &mut gpui::Context<Self>,
     ) -> AnyElement {
-        let value = match self.matching_preset(clip, stack) {
-            Some(listed) => self.preset_label(&listed),
-            None if stack.is_empty() => self.t(Key::PerformPresetNone).to_string(),
-            None => self.t(Key::PerformPresetCustom).to_string(),
-        };
+        let value =
+            super::preset_picker::current_label(&self.session, clip, stack, self.language());
         crate::ui::widgets::picker_row_with_tooltip(
             "perform-preset",
             self.t(Key::PerformPreset),
@@ -235,6 +229,14 @@ mod tests {
                 .performance_preset_stack(clip, &first)
                 .unwrap()
                 .0;
+            let picker = |stack: &[NoteTransform]| {
+                crate::ui::preset_picker::current_label(&app.session, clip, stack, app.language())
+            };
+            assert_eq!(picker(&[]), app.t(Key::PerformPresetNone));
+            assert_eq!(
+                picker(&stack),
+                app.preset_label(&app.matching_preset(clip, &stack).unwrap())
+            );
             assert_eq!(stack, expected.as_slice());
             assert_eq!(
                 app.matching_preset(clip, &stack)
