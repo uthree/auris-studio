@@ -17,6 +17,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use atelier::{Badge, Card, Label, SectionHeader, TextColor, TextSize};
 use auris_i18n::{Key, audio};
@@ -33,10 +34,11 @@ use gpui::{
     SharedString, Window, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 
+use super::context_menu::{ContextMenu, MenuCommand};
 use super::graph_paint::{area_under, polyline, unit_of};
 use super::plugin_editor::{KNOB_CELL_WIDTH, param_knob};
 use super::plugin_window::PluginSubject;
-use super::widgets::{ButtonStyle, button};
+use super::widgets::{ButtonStyle, button, menu_picker};
 use crate::app::{AurisApp, Drag};
 use crate::theme::Theme;
 
@@ -71,8 +73,6 @@ pub(crate) struct PrismView {
     pub(crate) selected_wt_osc: usize,
     /// Selected frame (`0..16`) in the Wavetable editor tab.
     pub(crate) selected_wt_frame: usize,
-    /// Whether the inline factory preset drawer is expanded.
-    pub(crate) presets_open: bool,
     /// Source chip armed via click-to-route (click source → click any knob).
     pub(crate) armed_source: Option<ModSource>,
     /// Source chip actively dragged with the pointer onto a knob.
@@ -93,7 +93,6 @@ impl Default for PrismView {
             selected_fx_pos: 0,
             selected_wt_osc: 0,
             selected_wt_frame: 0,
-            presets_open: false,
             armed_source: None,
             dragging_source: None,
             frame: None,
@@ -455,10 +454,6 @@ impl AurisApp {
         let wide = host_window.viewport_size().width >= host_window.rem_size() * 62.;
 
         let header = self.prism_top_bar(track, &by_key, frame.as_ref(), &theme, cx);
-        let preset_drawer = self
-            .prism_view
-            .presets_open
-            .then(|| self.prism_preset_strip(track, &theme, cx));
 
         let content = match self.prism_view.tab {
             PrismTab::Main => {
@@ -490,7 +485,6 @@ impl AurisApp {
                 }),
             )
             .child(header)
-            .children(preset_drawer)
             .child(
                 div()
                     .id("prism-scroll")
@@ -565,19 +559,19 @@ impl AurisApp {
                         .debug_selector(move || id.into())
                     }))
                     .child(
-                        button(
+                        menu_picker(
                             "prism-presets",
-                            self.t(Key::PrismPresets),
-                            ButtonStyle::Normal,
-                            self.prism_view.presets_open,
-                            theme.accent_soft,
+                            div()
+                                .flex()
+                                .items_center()
+                                .h_full()
+                                .truncate()
+                                .child(self.prism_active_preset_label(track)),
                             theme,
-                            cx.listener(|this, _, _, cx| {
-                                this.prism_view.presets_open = !this.prism_view.presets_open;
-                                cx.notify();
-                            }),
+                            Self::opens_menu(cx, move |this, at| this.prism_preset_menu(at, track)),
                         )
-                        .debug_selector(|| "prism-presets".into()),
+                        .min_w(px(176.0))
+                        .max_w(px(240.0)),
                     ),
             )
             .child(
@@ -609,49 +603,71 @@ impl AurisApp {
             .into_any_element()
     }
 
-    /// Expandable factory preset bar applying any of the 10 curated Prism presets in one click.
-    fn prism_preset_strip(
-        &self,
-        track: TrackId,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let presets: Vec<SoundPreset> = factory_sound_families()
+    /// Returns the localized name of the currently active Prism preset, or the generic label if edited.
+    fn prism_active_preset_label(&self, track: TrackId) -> String {
+        if let Some(family) = factory_sound_families()
             .iter()
             .find(|f| f.instrument_id == PRISM_ID)
-            .map(|f| f.presets.clone())
-            .unwrap_or_default();
+            && let Some(preset) = family
+                .presets
+                .iter()
+                .find(|p| self.session.sound_is_applied(track, p))
+        {
+            return audio::plugin_name(&preset.name, self.language).to_string();
+        }
+        if let Some(user_preset) = self
+            .sounds
+            .entries()
+            .iter()
+            .filter(|p| p.instrument_id == PRISM_ID)
+            .find(|p| self.session.sound_is_applied(track, p))
+        {
+            return user_preset.name.clone();
+        }
+        self.t(Key::PrismPresets).to_string()
+    }
 
-        div()
-            .flex()
-            .flex_wrap()
-            .gap_1()
-            .px_2()
-            .py_1p5()
-            .bg(theme.surface)
-            .border_b_1()
-            .border_color(theme.border)
-            .children(presets.into_iter().enumerate().map(|(idx, preset)| {
+    /// Builds the dropdown menu listing all factory and user-saved Prism presets.
+    fn prism_preset_menu(&self, at: Point<Pixels>, track: TrackId) -> ContextMenu {
+        let mut menu = ContextMenu::new(at, self.t(Key::PrismPresets));
+        if let Some(family) = factory_sound_families()
+            .iter()
+            .find(|f| f.instrument_id == PRISM_ID)
+        {
+            for preset in &family.presets {
                 let label = audio::plugin_name(&preset.name, self.language).to_string();
-                let id = SharedString::from(format!("prism-preset-{idx}"));
-                let sel = format!("prism-preset-{idx}");
-                button(
-                    id,
+                let checked = self.session.sound_is_applied(track, preset);
+                menu = menu.toggle(
                     label,
-                    ButtonStyle::Normal,
-                    false,
-                    theme.accent_soft,
-                    theme,
-                    cx.listener(move |this, _, _, cx| {
-                        if this.session.apply_sound(track, &preset).is_ok() {
-                            this.prism_view.presets_open = false;
-                        }
-                        cx.notify();
-                    }),
-                )
-                .debug_selector(move || sel.clone())
-            }))
-            .into_any_element()
+                    MenuCommand::ApplySoundPreset {
+                        track,
+                        sound: Arc::new(preset.clone()),
+                    },
+                    checked,
+                );
+            }
+        }
+        let user_presets: Vec<&SoundPreset> = self
+            .sounds
+            .entries()
+            .iter()
+            .filter(|p| p.instrument_id == PRISM_ID)
+            .collect();
+        if !user_presets.is_empty() {
+            menu = menu.separator();
+            for preset in user_presets {
+                let checked = self.session.sound_is_applied(track, preset);
+                menu = menu.toggle(
+                    preset.name.clone(),
+                    MenuCommand::ApplySoundPreset {
+                        track,
+                        sound: Arc::new(preset.clone()),
+                    },
+                    checked,
+                );
+            }
+        }
+        menu
     }
 
     /// Small live oscilloscope displaying the audio thread's latest `SynthFrame::wave_preview`.
@@ -2661,7 +2677,7 @@ impl AurisApp {
 mod tests {
     use super::*;
     use crate::auxiliary_window::Surface;
-    use crate::harness::{click, paint, resize, with_a_clip};
+    use crate::harness::{choose, click, paint, resize, with_a_clip};
     use auris_i18n::Language;
     use gpui::{TestAppContext, VisualTestContext};
 
@@ -2691,6 +2707,35 @@ mod tests {
         let mut utility = VisualTestContext::from_window(handle.into(), cx);
         resize(&app, &mut utility, size(px(1280.), px(1400.)));
         paint(&app, &mut utility);
+
+        // Preset dropdown opens a context menu with all 10 factory presets and applies selection.
+        click("prism-presets", &mut utility);
+        paint(&app, &mut utility);
+        let supersaw = factory_sound_families()
+            .iter()
+            .find(|f| f.instrument_id == PRISM_ID)
+            .unwrap()
+            .presets
+            .iter()
+            .find(|p| p.name == "Prism Hyper Supersaw")
+            .unwrap()
+            .clone();
+        app.read_with(&utility, |this, _| {
+            let menu = this.menu.as_ref().expect("preset dropdown menu opened");
+            assert!(menu.entries.len() >= 10);
+        });
+        choose(
+            &app,
+            &mut utility,
+            &MenuCommand::ApplySoundPreset {
+                track,
+                sound: Arc::new(supersaw.clone()),
+            },
+        );
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert!(this.session.sound_is_applied(track, &supersaw));
+        });
 
         // Main tab renders and MSEG preset click updates the document live.
         click("prism-lfo-preset-5", &mut utility); // Wobble
