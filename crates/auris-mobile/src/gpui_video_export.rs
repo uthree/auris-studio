@@ -167,7 +167,8 @@ impl PianoRoll {
                 .as_mut()
                 .map_err(|_| crate::gpui_roll::open_project_first())?;
             if dialog.silent.is_none() {
-                let silent = editor.silent_tracks();
+                let silent = super::audio_export_ui::AudioExportTarget::Mix
+                    .silent_tracks(editor.session(), None);
                 if !silent.is_empty() {
                     dialog.silent = Some(silent);
                     return Ok(());
