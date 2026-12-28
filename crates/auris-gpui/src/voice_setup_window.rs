@@ -454,13 +454,9 @@ impl VoiceSetupWindow {
 
     fn render_voicevox(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
-        // Official VOICEVOX Engines expose a single singing-teacher style (ID 6000) for every
-        // voice, so only show the teacher picker in the main section when there is a choice to
-        // make; single-teacher Engines still expose it under Advanced for inspection.
-        let show_query_in_basic = self
-            .catalog
-            .as_ref()
-            .is_some_and(|catalog| catalog.query.len() > 1);
+        let show_query_in_basic = self.catalog.as_ref().is_some_and(|catalog| {
+            voicevox_form::query_in_basic(&catalog.query, self.voicevox.query.content())
+        });
         div()
             .flex()
             .flex_col()

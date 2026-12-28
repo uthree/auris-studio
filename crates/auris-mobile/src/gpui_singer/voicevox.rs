@@ -95,8 +95,8 @@ enum StyleSlot {
 impl StyleSlot {
     fn label(self) -> Key {
         match self {
-            Self::Melody => Key::VoicevoxMelodyStyle,
-            Self::Singing => Key::VoicevoxSingingStyle,
+            Self::Melody => Key::VoiceSetupQueryVoice,
+            Self::Singing => Key::VoiceSetupDecodeVoice,
         }
     }
 
@@ -227,15 +227,22 @@ impl Setup {
                 &catalog.version,
             ))
             .child(style(
-                "voicevox-melody",
-                StyleSlot::Melody,
-                &self.draft.query,
-            ))
-            .child(style(
                 "voicevox-singing",
                 StyleSlot::Singing,
                 &self.draft.decode,
             ))
+            .when(
+                voicevox_form::query_in_basic(&catalog.query, &self.draft.query)
+                    || (self.advanced && !catalog.query.is_empty()),
+                |pane| {
+                    pane.child(style(
+                        "voicevox-melody",
+                        StyleSlot::Melody,
+                        &self.draft.query,
+                    ))
+                    .child(Key::VoiceSetupQueryVoiceNote.get(ui_language()))
+                },
+            )
             .children(self.policy.render(&self.draft.url, ui_language()))
             .children(self.menu.map(|slot| {
                 let input = match slot {
@@ -276,6 +283,9 @@ impl Setup {
                 .on_click(cx.listener(move |view, _, _, cx| {
                     if let Some(form) = view.voicevox_setup(track) {
                         form.advanced = !form.advanced;
+                        if !form.advanced && form.menu == Some(StyleSlot::Melody) {
+                            form.menu = None;
+                        }
                         cx.notify();
                     }
                 })),
