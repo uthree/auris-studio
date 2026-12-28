@@ -3,7 +3,10 @@ mod effects;
 #[cfg(test)]
 mod tests;
 use super::*;
-use auris_core::{Dynamics, Interpretation};
+use auris_core::{
+    ArpPattern, ArpReset, Arpeggiate, Dynamics, Harmonize, HarmonizeMode, Interpretation,
+    NoteRepeat, RepeatCurve, RepeatMinLength, StepRate,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +66,39 @@ fn ghost(stack: &[NoteTransform], seed: u64) -> GhostNotes {
         })
 }
 
+fn harmonize_settings(stack: &[NoteTransform]) -> Harmonize {
+    stack
+        .iter()
+        .find_map(|stage| match stage {
+            NoteTransform::Harmonize { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+fn arpeggiate_settings(stack: &[NoteTransform], seed: u64) -> Arpeggiate {
+    stack
+        .iter()
+        .find_map(|stage| match stage {
+            NoteTransform::Arpeggiate { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap_or(Arpeggiate {
+            seed,
+            ..Default::default()
+        })
+}
+
+fn note_repeat_settings(stack: &[NoteTransform]) -> NoteRepeat {
+    stack
+        .iter()
+        .find_map(|stage| match stage {
+            NoteTransform::NoteRepeat { settings } => Some(settings.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 fn family(stage: &NoteTransform) -> Option<ResetStage> {
     Some(match stage {
         NoteTransform::Swing { .. } => ResetStage::Swing,
@@ -71,6 +107,9 @@ fn family(stage: &NoteTransform) -> Option<ResetStage> {
         NoteTransform::Dynamics { .. } => ResetStage::Dynamics,
         NoteTransform::Ghost { .. } => ResetStage::Ghost,
         NoteTransform::Strum { .. } => ResetStage::Strum,
+        NoteTransform::Harmonize { .. } => ResetStage::Harmonize,
+        NoteTransform::Arpeggiate { .. } => ResetStage::Arpeggiate,
+        NoteTransform::NoteRepeat { .. } => ResetStage::NoteRepeat,
         NoteTransform::Expression { .. } => ResetStage::Expression,
         NoteTransform::Pedal { .. } => ResetStage::Pedal,
         NoteTransform::Pitch { .. } => ResetStage::Pitch,
@@ -80,16 +119,19 @@ fn family(stage: &NoteTransform) -> Option<ResetStage> {
 
 fn rank(stage: &NoteTransform) -> usize {
     match stage {
-        NoteTransform::Swing { .. } => 0,
-        NoteTransform::Gate { .. } => 1,
-        NoteTransform::Interpretation { .. } => 2,
-        NoteTransform::Dynamics { .. } => 3,
-        NoteTransform::Ghost { .. } => 4,
-        NoteTransform::Strum { .. } => 5,
-        NoteTransform::ForDrumVoice { .. } => 6,
-        NoteTransform::Expression { .. } => 7,
-        NoteTransform::Pedal { .. } => 8,
-        NoteTransform::Pitch { .. } => 9,
+        NoteTransform::Harmonize { .. } => 0,
+        NoteTransform::Arpeggiate { .. } => 1,
+        NoteTransform::NoteRepeat { .. } => 2,
+        NoteTransform::Swing { .. } => 3,
+        NoteTransform::Gate { .. } => 4,
+        NoteTransform::Interpretation { .. } => 5,
+        NoteTransform::Dynamics { .. } => 6,
+        NoteTransform::Ghost { .. } => 7,
+        NoteTransform::Strum { .. } => 8,
+        NoteTransform::ForDrumVoice { .. } => 9,
+        NoteTransform::Expression { .. } => 10,
+        NoteTransform::Pedal { .. } => 11,
+        NoteTransform::Pitch { .. } => 12,
     }
 }
 
@@ -371,6 +413,9 @@ impl Session {
                 "expression": scalar(ResetStage::Expression).map(|_| expression(&stack, clip.0)),
                 "strum": scalar(ResetStage::Strum).map(|_| strum(&stack)),
                 "ghost": scalar(ResetStage::Ghost).map(|_| ghost(&stack, clip.0)),
+                "harmonize": scalar(ResetStage::Harmonize).map(|_| harmonize_settings(&stack)),
+                "arpeggiate": scalar(ResetStage::Arpeggiate).map(|_| arpeggiate_settings(&stack, clip.0)),
+                "note_repeat": scalar(ResetStage::NoteRepeat).map(|_| note_repeat_settings(&stack)),
                 "pitch": scalar(ResetStage::Pitch).map(|_| pitch)
             },
             "non_destructive": true
@@ -813,6 +858,36 @@ impl Session {
                 Some(NoteTransform::Ghost { settings }),
             );
         }
+        if let Some(update) = &patch.harmonize {
+            if !melodic {
+                return Err("harmonize applies to melodic instrument tracks, not drums".into());
+            }
+            let settings = merge(harmonize_settings(&stack), update)?;
+            replace(
+                &mut stack,
+                ResetStage::Harmonize,
+                Some(NoteTransform::Harmonize { settings }),
+            );
+        }
+        if let Some(update) = &patch.arpeggiate {
+            if !melodic {
+                return Err("arpeggiate applies to melodic instrument tracks, not drums".into());
+            }
+            let settings = merge(arpeggiate_settings(&stack, seed), update)?;
+            replace(
+                &mut stack,
+                ResetStage::Arpeggiate,
+                Some(NoteTransform::Arpeggiate { settings }),
+            );
+        }
+        if let Some(update) = &patch.note_repeat {
+            let settings = merge(note_repeat_settings(&stack), update)?;
+            replace(
+                &mut stack,
+                ResetStage::NoteRepeat,
+                Some(NoteTransform::NoteRepeat { settings }),
+            );
+        }
         if let Some(update) = &patch.pitch {
             let settings = stack
                 .iter()
@@ -908,7 +983,7 @@ pub(crate) fn mixed_swing(project: &auris_core::Project) -> Option<String> {
 #[serde(default, deny_unknown_fields)]
 pub struct PerformancePatch {
     /// Remove selected stage families before applying the supplied edits.
-    #[schemars(length(max = 8))]
+    #[schemars(length(max = 12))]
     pub reset: Vec<ResetStage>,
     /// Combined timing/velocity wander, 0..1; individual expression fields override it.
     #[schemars(range(min = 0, max = 1))]
@@ -949,6 +1024,12 @@ pub struct PerformancePatch {
     pub strum: Option<StrumPatch>,
     /// Ghost-note and brush settings.
     pub ghost: Option<GhostPatch>,
+    /// Harmoniser settings (adds a harmony voice following the song's scale, chord, or fixed interval).
+    pub harmonize: Option<HarmonizePatch>,
+    /// Arpeggiator settings (turns held chords into rhythmic arpeggio patterns).
+    pub arpeggiate: Option<ArpeggiatePatch>,
+    /// Note-repeat settings (subdivides sustained notes into rhythmic repetitions or rolls).
+    pub note_repeat: Option<NoteRepeatPatch>,
     /// Automatic pitch and brightness gestures for melodic instrument tracks.
     pub pitch: Option<PitchPatch>,
 }
@@ -1058,6 +1139,69 @@ pub struct GhostPatch {
     pub seed: Option<u64>,
 }
 
+/// Harmoniser edits; omitted fields preserve their current values.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct HarmonizePatch {
+    /// Pitch selection mode: scale, chord, or chromatic.
+    #[schemars(with = "Option<String>", extend("enum" = ["scale","chord","chromatic",null]))]
+    pub mode: Option<HarmonizeMode>,
+    /// Musical interval above (+) or below (-) the source note (-8..-2 or 2..8).
+    #[schemars(range(min = -8, max = 8))]
+    pub interval: Option<i8>,
+    /// Relative velocity of the harmony voice, 0..1.5.
+    #[schemars(range(min = 0, max = 1.5))]
+    pub velocity: Option<f32>,
+    /// Keep original notes alongside the harmony voice.
+    pub keep_original: Option<bool>,
+    /// Optional delay on the harmony voice in milliseconds, 0..50.
+    #[schemars(range(min = 0, max = 50))]
+    pub spread_ms: Option<f32>,
+}
+
+/// Arpeggiator edits; omitted fields preserve their current values.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct ArpeggiatePatch {
+    /// Rhythmic step duration.
+    #[schemars(with = "Option<String>", extend("enum" = ["quarter","eighth","eighth_triplet","sixteenth","sixteenth_triplet","thirty_second",null]))]
+    pub rate: Option<StepRate>,
+    /// Pitch traversal order.
+    #[schemars(with = "Option<String>", extend("enum" = ["up","down","up_down","down_up","random",null]))]
+    pub pattern: Option<ArpPattern>,
+    /// Number of octaves to span upward, 1..4.
+    #[schemars(range(min = 1, max = 4))]
+    pub octaves: Option<u8>,
+    /// Held fraction of each step, 0.05..1.
+    #[schemars(range(min = 0.05, max = 1))]
+    pub gate: Option<f32>,
+    /// Whether stepping stays locked to beats or resets on chord changes.
+    #[schemars(with = "Option<String>", extend("enum" = ["beat_sync","chord_change",null]))]
+    pub reset: Option<ArpReset>,
+    /// Random seed used by the random pattern.
+    pub seed: Option<u64>,
+}
+
+/// Note-repeat edits; omitted fields preserve their current values.
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct NoteRepeatPatch {
+    /// Repetition interval.
+    #[schemars(with = "Option<String>", extend("enum" = ["quarter","eighth","eighth_triplet","sixteenth","sixteenth_triplet","thirty_second",null]))]
+    pub rate: Option<StepRate>,
+    /// Minimum written note length to subdivide.
+    #[schemars(with = "Option<String>", extend("enum" = ["all","eighth","quarter","half",null]))]
+    pub min_length: Option<RepeatMinLength>,
+    /// Held fraction of each repetition step, 0.1..1.
+    #[schemars(range(min = 0.1, max = 1))]
+    pub gate: Option<f32>,
+    /// Velocity contour across repetitions.
+    #[schemars(with = "Option<String>", extend("enum" = ["flat","crescendo","decrescendo","accent_beat",null]))]
+    pub curve: Option<RepeatCurve>,
+    /// Align repetitions to the clip's beat grid rather than each note's start.
+    pub sync_to_grid: Option<bool>,
+}
+
 /// Automatic pitch and brightness gesture edits.
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -1115,6 +1259,12 @@ pub enum ResetStage {
     Ghost,
     /// Remove chord strum / roll.
     Strum,
+    /// Remove harmoniser.
+    Harmonize,
+    /// Remove arpeggiator.
+    Arpeggiate,
+    /// Remove note repeat.
+    NoteRepeat,
     /// Remove expression (wander, swell, accent, shared motion, delay).
     Expression,
     /// Remove harmonic pedal.
@@ -1130,7 +1280,10 @@ impl ResetStage {
     }
 
     /// Every stage family, in the order the stack plays them.
-    pub const ALL: [ResetStage; 9] = [
+    pub const ALL: [ResetStage; 12] = [
+        Self::Harmonize,
+        Self::Arpeggiate,
+        Self::NoteRepeat,
         Self::Swing,
         Self::Gate,
         Self::Interpretation,
@@ -1152,11 +1305,20 @@ fn bounded(name: &str, value: f64, min: f64, max: f64) -> Result<(), String> {
 
 impl PerformancePatch {
     fn validate(&self) -> Result<(), String> {
-        if self.reset.len() > 9 {
-            return Err("reset accepts at most 9 stage families".into());
+        if self.reset.len() > 12 {
+            return Err("reset accepts at most 12 stage families".into());
         }
         let fields = serde_json::to_value(self).map_err(|e| e.to_string())?;
-        for name in ["dynamics", "expression", "strum", "ghost", "pitch"] {
+        for name in [
+            "dynamics",
+            "expression",
+            "strum",
+            "ghost",
+            "harmonize",
+            "arpeggiate",
+            "note_repeat",
+            "pitch",
+        ] {
             if !fields[name].is_null() && !has_update(&fields[name]) {
                 return Err(format!("Supply at least one {name} setting or omit {name}"));
             }
@@ -1206,8 +1368,55 @@ impl PerformancePatch {
         if let Some(patch) = &self.ghost {
             patch.validate()?;
         }
+        if let Some(patch) = &self.harmonize {
+            patch.validate()?;
+        }
+        if let Some(patch) = &self.arpeggiate {
+            patch.validate()?;
+        }
+        if let Some(patch) = &self.note_repeat {
+            patch.validate()?;
+        }
         if let Some(patch) = &self.pitch {
             patch.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl HarmonizePatch {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(interval) = self.interval
+            && (!(-8..=8).contains(&interval) || interval == 0 || interval.abs() == 1)
+        {
+            return Err("HarmonizePatch.interval must be between -8 and -2, or 2 and 8".into());
+        }
+        if let Some(value) = self.velocity {
+            bounded("HarmonizePatch.velocity", value as f64, 0.0, 1.5)?;
+        }
+        if let Some(value) = self.spread_ms {
+            bounded("HarmonizePatch.spread_ms", value as f64, 0.0, 50.0)?;
+        }
+        Ok(())
+    }
+}
+
+impl ArpeggiatePatch {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(octaves) = self.octaves {
+            bounded("ArpeggiatePatch.octaves", octaves as f64, 1.0, 4.0)?;
+        }
+        if let Some(value) = self.gate {
+            bounded("ArpeggiatePatch.gate", value as f64, 0.05, 1.0)?;
+        }
+        Ok(())
+    }
+}
+
+impl NoteRepeatPatch {
+    fn validate(&self) -> Result<(), String> {
+        if let Some(value) = self.gate {
+            bounded("NoteRepeatPatch.gate", value as f64, 0.1, 1.0)?;
         }
         Ok(())
     }

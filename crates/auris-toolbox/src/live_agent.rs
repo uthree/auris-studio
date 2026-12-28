@@ -654,7 +654,7 @@ mod tests {
         assert_eq!(settings["gate"]["minimum"], 0.05);
         assert_eq!(settings["swing_percent"]["minimum"], 50);
         assert_eq!(settings["swing_percent"]["maximum"], 75);
-        assert_eq!(settings["reset"]["maxItems"], 8);
+        assert_eq!(settings["reset"]["maxItems"], 12);
         assert_eq!(settings["voicing"]["maximum"], 1);
         assert_eq!(settings["pedal"]["maximum"], 1);
         assert_eq!(schema["properties"]["edits"]["maxItems"], 64);

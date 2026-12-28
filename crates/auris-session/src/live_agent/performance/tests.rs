@@ -519,6 +519,7 @@ fn edits_change_the_performance_preserve_the_complete_score_and_undo_separately(
             length: actual.length,
             signatures: &session.project().signatures,
             dynamics: &actual.dynamics,
+            harmony: Some(&session.project().harmony),
         },
     );
     assert_eq!(performed[0].pitch, 60);
@@ -550,7 +551,7 @@ fn invalid_batches_and_unknown_fields_leave_document_and_history_untouched() {
     for settings in [
         json!({}),
         json!({"gate":0.5,"strum":{}}),
-        json!({"reset":vec!["gate";10]}),
+        json!({"reset":vec!["gate";13]}),
         json!({"gate":0.5,"reset":["expression"],"ghost":{"length_ms":500}}),
         json!({"swing_percent":49}),
         json!({"pitch":{"vibrato_hz":12}}),

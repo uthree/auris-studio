@@ -340,6 +340,10 @@ pub fn stage_suits(family: PresetFamily, stage: ResetStage) -> bool {
         S::Strum => matches!(family, F::Keys | F::Guitar | F::Strings),
         // Ghost notes and brushes: keys, guitar, bass, and snare ghosts on drums.
         S::Ghost => matches!(family, F::Keys | F::Guitar | F::Bass | F::Drums),
+        // Harmoniser and arpeggiator apply to pitched parts, not drum kits.
+        S::Harmonize | S::Arpeggiate => family != F::Drums,
+        // Note repeat works on both pitched instruments (tremolo) and drums (rolls).
+        S::NoteRepeat => true,
         // Pitch gestures: anything but a fixed-pitch keyboard or a kit.
         S::Pitch => !matches!(family, F::Keys | F::Drums),
     }

@@ -114,6 +114,15 @@ fn reseeded(
     match &mut stage {
         NoteTransform::Expression { settings } => settings.seed = seed,
         NoteTransform::Ghost { settings } => settings.seed = seed,
+        NoteTransform::Arpeggiate { settings } if pitched => settings.seed = seed,
+        NoteTransform::Arpeggiate { .. } if !pitched => {
+            skipped.push("arpeggiate");
+            return None;
+        }
+        NoteTransform::Harmonize { .. } if !pitched => {
+            skipped.push("harmonize");
+            return None;
+        }
         NoteTransform::Pitch { .. } if !pitched => {
             skipped.push("pitch");
             return None;

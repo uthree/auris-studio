@@ -540,7 +540,14 @@ impl AurisApp {
             .is_some_and(|track| track.kind.is_drum());
         let mut menu = ContextMenu::new(anchor, self.t(Key::PerformHeading));
         for &kind in PerformanceKind::ALL {
-            if is_drum && kind == PerformanceKind::Pitch {
+            if is_drum
+                && matches!(
+                    kind,
+                    PerformanceKind::Pitch
+                        | PerformanceKind::Harmonize
+                        | PerformanceKind::Arpeggiate
+                )
+            {
                 continue;
             }
             menu = menu.item(

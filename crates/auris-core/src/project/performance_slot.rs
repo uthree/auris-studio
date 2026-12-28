@@ -12,8 +12,10 @@ use crate::param::{ParamDescriptor, ParamId, ParamUnit};
 
 use super::strum::MAX_STRING_MS;
 use super::{
-    Dynamics, Expression, GhostNotes, GhostPattern, Interpretation, NoteTransform,
-    PitchPerformance, StrokeDirection, Strum, StrumClock, Subdivision,
+    ArpPattern, ArpReset, Arpeggiate, Dynamics, Expression, GhostNotes, GhostPattern,
+    HARMONIZE_INTERVALS, Harmonize, HarmonizeMode, Interpretation, NoteRepeat, NoteTransform,
+    PitchPerformance, RepeatCurve, RepeatMinLength, StepRate, StrokeDirection, Strum, StrumClock,
+    Subdivision,
 };
 
 /// Identifies one slot in a MIDI clip's performance chain.
@@ -97,6 +99,12 @@ pub enum PerformanceKind {
     Strum,
     /// Seeded ghost notes and brushes.
     Ghost,
+    /// Harmony voice added from the song's scale, active chord, or a fixed interval.
+    Harmonize,
+    /// Rhythmic arpeggio generated from held notes.
+    Arpeggiate,
+    /// Subdivides sustained notes into rhythmic repetitions or rolls.
+    NoteRepeat,
     /// Derived pitch-bend and brightness gestures.
     Pitch,
 }
@@ -110,6 +118,9 @@ impl PerformanceKind {
         Self::Dynamics,
         Self::Ghost,
         Self::Strum,
+        Self::Harmonize,
+        Self::Arpeggiate,
+        Self::NoteRepeat,
         Self::Expression,
         Self::Pedal,
         Self::Pitch,
@@ -126,6 +137,9 @@ impl PerformanceKind {
             Self::Dynamics => "dynamics",
             Self::Strum => "strum",
             Self::Ghost => "ghost",
+            Self::Harmonize => "harmonize",
+            Self::Arpeggiate => "arpeggiate",
+            Self::NoteRepeat => "note_repeat",
             Self::Pitch => "pitch",
         }
     }
@@ -141,6 +155,9 @@ impl PerformanceKind {
             NoteTransform::Dynamics { .. } => Some(Self::Dynamics),
             NoteTransform::Strum { .. } => Some(Self::Strum),
             NoteTransform::Ghost { .. } => Some(Self::Ghost),
+            NoteTransform::Harmonize { .. } => Some(Self::Harmonize),
+            NoteTransform::Arpeggiate { .. } => Some(Self::Arpeggiate),
+            NoteTransform::NoteRepeat { .. } => Some(Self::NoteRepeat),
             NoteTransform::Pitch { .. } => Some(Self::Pitch),
             NoteTransform::ForDrumVoice { .. } => None,
         }
@@ -183,6 +200,18 @@ impl PerformanceKind {
                     ..GhostNotes::default()
                 },
             },
+            Self::Harmonize => NoteTransform::Harmonize {
+                settings: Harmonize::default(),
+            },
+            Self::Arpeggiate => NoteTransform::Arpeggiate {
+                settings: Arpeggiate {
+                    seed,
+                    ..Arpeggiate::default()
+                },
+            },
+            Self::NoteRepeat => NoteTransform::NoteRepeat {
+                settings: NoteRepeat::default(),
+            },
             Self::Pitch => NoteTransform::Pitch {
                 settings: PitchPerformance {
                     vibrato: 0.2,
@@ -216,6 +245,15 @@ impl PerformanceKind {
             }
             Self::Ghost => {
                 "Inserts quiet auxiliary ghost notes on empty grid positions to add rhythmic texture."
+            }
+            Self::Harmonize => {
+                "Adds a harmony voice at a chosen interval following the song's scale, active chord, or fixed semitones."
+            }
+            Self::Arpeggiate => {
+                "Turns held chords into rhythmic arpeggio patterns on a step grid with full note-level control."
+            }
+            Self::NoteRepeat => {
+                "Subdivides sustained notes into rhythmic repetitions, tremolos, or drum rolls."
             }
             Self::Pitch => {
                 "Generates pitch-bend and brightness gestures such as scoops, vibrato, falls, glides, and intonation drift."
@@ -321,6 +359,56 @@ impl PerformanceKind {
                     .with_unit(ParamUnit::Plain)
                     .with_description("Maximum gap in beats still considered active when preserving rests; longer gaps stay silent."),
             ],
+            Self::Harmonize => vec![
+                ParamDescriptor::new(0, "mode", "Mode", 0.0, 2.0, 0.0)
+                    .with_choices(HARMONIZE_MODE_CHOICES)
+                    .with_description("How the harmony pitch is chosen: diatonic scale degrees, active chord tones, or fixed semitones."),
+                ParamDescriptor::new(1, "interval", "Interval", 0.0, 13.0, 8.0)
+                    .with_choices(HARMONIZE_INTERVAL_CHOICES)
+                    .with_description("Musical interval of the added harmony voice above (+) or below (−) each note."),
+                ParamDescriptor::new(2, "velocity", "Velocity", 0.0, 1.5, 0.75)
+                    .with_unit(ParamUnit::Percent)
+                    .with_description("Loudness of the harmony voice relative to the original note."),
+                ParamDescriptor::toggle(3, "keep_original", "Keep Original", true)
+                    .with_description("Keep the original notes alongside the harmony voice. Turn off to output only the harmony voice."),
+                ParamDescriptor::new(4, "spread_ms", "Spread", 0.0, 50.0, 0.0)
+                    .with_unit(ParamUnit::Milliseconds)
+                    .with_description("Delays the harmony voice slightly in milliseconds for a wider ensemble feel."),
+            ],
+            Self::Arpeggiate => vec![
+                ParamDescriptor::new(0, "rate", "Rate", 0.0, 5.0, 3.0)
+                    .with_choices(STEP_RATE_CHOICES)
+                    .with_description("Rhythmic step duration of each arpeggiated note."),
+                ParamDescriptor::new(1, "pattern", "Pattern", 0.0, 4.0, 0.0)
+                    .with_choices(ARP_PATTERN_CHOICES)
+                    .with_description("Order in which held pitches are stepped through."),
+                ParamDescriptor::new(2, "octaves", "Octaves", 1.0, 4.0, 1.0)
+                    .with_unit(ParamUnit::Plain)
+                    .with_steps(4)
+                    .with_description("Number of octaves the arpeggio spans upward from the held notes."),
+                ParamDescriptor::new(3, "gate", "Gate", 0.05, 1.0, 0.8)
+                    .with_unit(ParamUnit::Percent)
+                    .with_description("Fraction of each arpeggio step that is held."),
+                ParamDescriptor::new(4, "reset", "Reset", 0.0, 1.0, 0.0)
+                    .with_choices(ARP_RESET_CHOICES)
+                    .with_description("Keep stepping locked to the beat grid, or restart from step 1 whenever the held chord changes."),
+            ],
+            Self::NoteRepeat => vec![
+                ParamDescriptor::new(0, "rate", "Rate", 0.0, 5.0, 3.0)
+                    .with_choices(STEP_RATE_CHOICES)
+                    .with_description("Rhythmic interval between repeated strikes."),
+                ParamDescriptor::new(1, "min_length", "Min Length", 0.0, 3.0, 2.0)
+                    .with_choices(REPEAT_MIN_LENGTH_CHOICES)
+                    .with_description("Minimum written note length to subdivide; shorter notes play once unchanged."),
+                ParamDescriptor::new(2, "gate", "Gate", 0.1, 1.0, 0.8)
+                    .with_unit(ParamUnit::Percent)
+                    .with_description("Fraction of each repetition step that is held."),
+                ParamDescriptor::new(3, "curve", "Velocity Curve", 0.0, 3.0, 0.0)
+                    .with_choices(REPEAT_CURVE_CHOICES)
+                    .with_description("Dynamic contour across the repetitions: flat, crescendo, decrescendo, or beat accents."),
+                ParamDescriptor::toggle(4, "sync_to_grid", "Sync to Grid", false)
+                    .with_description("Align repeated hits to the clip's beat grid rather than spacing from each note's start."),
+            ],
             Self::Pitch => vec![
                 ParamDescriptor::new(0, "scoop", "Scoop", 0.0, 4.0, 0.0)
                     .with_unit(ParamUnit::Semitones)
@@ -389,6 +477,97 @@ const GHOST_PATTERN_CHOICES: &[Cow<'static, str>] = &[
     Cow::Borrowed("Repeating"),
 ];
 
+const HARMONIZE_MODE_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Scale"),
+    Cow::Borrowed("Chord"),
+    Cow::Borrowed("Chromatic"),
+];
+
+const HARMONIZE_INTERVAL_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("-8va"),
+    Cow::Borrowed("-7th"),
+    Cow::Borrowed("-6th"),
+    Cow::Borrowed("-5th"),
+    Cow::Borrowed("-4th"),
+    Cow::Borrowed("-3rd"),
+    Cow::Borrowed("-2nd"),
+    Cow::Borrowed("+2nd"),
+    Cow::Borrowed("+3rd"),
+    Cow::Borrowed("+4th"),
+    Cow::Borrowed("+5th"),
+    Cow::Borrowed("+6th"),
+    Cow::Borrowed("+7th"),
+    Cow::Borrowed("+8va"),
+];
+
+const STEP_RATE_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("1/4"),
+    Cow::Borrowed("1/8"),
+    Cow::Borrowed("1/8T"),
+    Cow::Borrowed("1/16"),
+    Cow::Borrowed("1/16T"),
+    Cow::Borrowed("1/32"),
+];
+
+const ARP_PATTERN_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Up"),
+    Cow::Borrowed("Down"),
+    Cow::Borrowed("Up-Down"),
+    Cow::Borrowed("Down-Up"),
+    Cow::Borrowed("Random"),
+];
+
+const ARP_RESET_CHOICES: &[Cow<'static, str>] =
+    &[Cow::Borrowed("Beat Sync"), Cow::Borrowed("Chord Change")];
+
+const REPEAT_MIN_LENGTH_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("All"),
+    Cow::Borrowed("1/8+"),
+    Cow::Borrowed("1/4+"),
+    Cow::Borrowed("1/2+"),
+];
+
+const REPEAT_CURVE_CHOICES: &[Cow<'static, str>] = &[
+    Cow::Borrowed("Flat"),
+    Cow::Borrowed("Crescendo"),
+    Cow::Borrowed("Decrescendo"),
+    Cow::Borrowed("Beat Accent"),
+];
+
+fn step_rate_to_index(rate: StepRate) -> f32 {
+    match rate {
+        StepRate::Quarter => 0.0,
+        StepRate::Eighth => 1.0,
+        StepRate::EighthTriplet => 2.0,
+        StepRate::Sixteenth => 3.0,
+        StepRate::SixteenthTriplet => 4.0,
+        StepRate::ThirtySecond => 5.0,
+    }
+}
+
+fn step_rate_from_index(value: f32) -> StepRate {
+    match value.round() as u32 {
+        0 => StepRate::Quarter,
+        1 => StepRate::Eighth,
+        2 => StepRate::EighthTriplet,
+        3 => StepRate::Sixteenth,
+        4 => StepRate::SixteenthTriplet,
+        _ => StepRate::ThirtySecond,
+    }
+}
+
+fn harmonize_interval_to_index(interval: i8) -> f32 {
+    HARMONIZE_INTERVALS
+        .iter()
+        .position(|&v| v == interval)
+        .unwrap_or(8) as f32
+}
+
+fn harmonize_interval_from_index(value: f32) -> i8 {
+    let idx = (value.round() as usize).min(HARMONIZE_INTERVALS.len() - 1);
+    HARMONIZE_INTERVALS[idx]
+}
+
 fn transform_param_value(transform: &NoteTransform, param: ParamId) -> f32 {
     match (transform, param.raw()) {
         (NoteTransform::Swing { percent, .. }, 0) => f32::from(*percent) / 100.0,
@@ -455,6 +634,58 @@ fn transform_param_value(transform: &NoteTransform, param: ParamId) -> f32 {
             }
         }
         (NoteTransform::Ghost { settings }, 6) => settings.max_gap_beats,
+        (NoteTransform::Harmonize { settings }, 0) => match settings.mode {
+            HarmonizeMode::Scale => 0.0,
+            HarmonizeMode::Chord => 1.0,
+            HarmonizeMode::Chromatic => 2.0,
+        },
+        (NoteTransform::Harmonize { settings }, 1) => {
+            harmonize_interval_to_index(settings.interval)
+        }
+        (NoteTransform::Harmonize { settings }, 2) => settings.velocity,
+        (NoteTransform::Harmonize { settings }, 3) => {
+            if settings.keep_original {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        (NoteTransform::Harmonize { settings }, 4) => settings.spread_ms,
+        (NoteTransform::Arpeggiate { settings }, 0) => step_rate_to_index(settings.rate),
+        (NoteTransform::Arpeggiate { settings }, 1) => match settings.pattern {
+            ArpPattern::Up => 0.0,
+            ArpPattern::Down => 1.0,
+            ArpPattern::UpDown => 2.0,
+            ArpPattern::DownUp => 3.0,
+            ArpPattern::Random => 4.0,
+        },
+        (NoteTransform::Arpeggiate { settings }, 2) => f32::from(settings.octaves.clamp(1, 4)),
+        (NoteTransform::Arpeggiate { settings }, 3) => settings.gate,
+        (NoteTransform::Arpeggiate { settings }, 4) => match settings.reset {
+            ArpReset::BeatSync => 0.0,
+            ArpReset::ChordChange => 1.0,
+        },
+        (NoteTransform::NoteRepeat { settings }, 0) => step_rate_to_index(settings.rate),
+        (NoteTransform::NoteRepeat { settings }, 1) => match settings.min_length {
+            RepeatMinLength::All => 0.0,
+            RepeatMinLength::Eighth => 1.0,
+            RepeatMinLength::Quarter => 2.0,
+            RepeatMinLength::Half => 3.0,
+        },
+        (NoteTransform::NoteRepeat { settings }, 2) => settings.gate,
+        (NoteTransform::NoteRepeat { settings }, 3) => match settings.curve {
+            RepeatCurve::Flat => 0.0,
+            RepeatCurve::Crescendo => 1.0,
+            RepeatCurve::Decrescendo => 2.0,
+            RepeatCurve::AccentBeat => 3.0,
+        },
+        (NoteTransform::NoteRepeat { settings }, 4) => {
+            if settings.sync_to_grid {
+                1.0
+            } else {
+                0.0
+            }
+        }
         (NoteTransform::Pitch { settings }, 0) => settings.scoop,
         (NoteTransform::Pitch { settings }, 1) => settings.scoop_ms,
         (NoteTransform::Pitch { settings }, 2) => settings.vibrato,
@@ -541,6 +772,63 @@ fn set_transform_param(transform: &mut NoteTransform, param: ParamId, value: f32
         (NoteTransform::Ghost { settings }, 4) => settings.variation = value,
         (NoteTransform::Ghost { settings }, 5) => settings.preserve_rests = value >= 0.5,
         (NoteTransform::Ghost { settings }, 6) => settings.max_gap_beats = value,
+        (NoteTransform::Harmonize { settings }, 0) => {
+            settings.mode = match value.round() as u32 {
+                0 => HarmonizeMode::Scale,
+                1 => HarmonizeMode::Chord,
+                _ => HarmonizeMode::Chromatic,
+            };
+        }
+        (NoteTransform::Harmonize { settings }, 1) => {
+            settings.interval = harmonize_interval_from_index(value);
+        }
+        (NoteTransform::Harmonize { settings }, 2) => settings.velocity = value,
+        (NoteTransform::Harmonize { settings }, 3) => settings.keep_original = value >= 0.5,
+        (NoteTransform::Harmonize { settings }, 4) => settings.spread_ms = value,
+        (NoteTransform::Arpeggiate { settings }, 0) => {
+            settings.rate = step_rate_from_index(value);
+        }
+        (NoteTransform::Arpeggiate { settings }, 1) => {
+            settings.pattern = match value.round() as u32 {
+                0 => ArpPattern::Up,
+                1 => ArpPattern::Down,
+                2 => ArpPattern::UpDown,
+                3 => ArpPattern::DownUp,
+                _ => ArpPattern::Random,
+            };
+        }
+        (NoteTransform::Arpeggiate { settings }, 2) => {
+            settings.octaves = (value.round() as u8).clamp(1, 4);
+        }
+        (NoteTransform::Arpeggiate { settings }, 3) => settings.gate = value,
+        (NoteTransform::Arpeggiate { settings }, 4) => {
+            settings.reset = if value >= 0.5 {
+                ArpReset::ChordChange
+            } else {
+                ArpReset::BeatSync
+            };
+        }
+        (NoteTransform::NoteRepeat { settings }, 0) => {
+            settings.rate = step_rate_from_index(value);
+        }
+        (NoteTransform::NoteRepeat { settings }, 1) => {
+            settings.min_length = match value.round() as u32 {
+                0 => RepeatMinLength::All,
+                1 => RepeatMinLength::Eighth,
+                2 => RepeatMinLength::Quarter,
+                _ => RepeatMinLength::Half,
+            };
+        }
+        (NoteTransform::NoteRepeat { settings }, 2) => settings.gate = value,
+        (NoteTransform::NoteRepeat { settings }, 3) => {
+            settings.curve = match value.round() as u32 {
+                0 => RepeatCurve::Flat,
+                1 => RepeatCurve::Crescendo,
+                2 => RepeatCurve::Decrescendo,
+                _ => RepeatCurve::AccentBeat,
+            };
+        }
+        (NoteTransform::NoteRepeat { settings }, 4) => settings.sync_to_grid = value >= 0.5,
         (NoteTransform::Pitch { settings }, 0) => settings.scoop = value,
         (NoteTransform::Pitch { settings }, 1) => settings.scoop_ms = value,
         (NoteTransform::Pitch { settings }, 2) => settings.vibrato = value,

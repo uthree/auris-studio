@@ -1563,6 +1563,18 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "空いているグリッド位置に小さなゴーストノートを自動挿入し、リズムにニュアンスを加えます。",
     ),
     (
+        "Adds a harmony voice at a chosen interval following the song's scale, active chord, or fixed semitones.",
+        "曲のスケールやコード進行、または固定半音に沿って、指定した度数のハモリ音を追加します。",
+    ),
+    (
+        "Turns held chords into rhythmic arpeggio patterns on a step grid with full note-level control.",
+        "同時に鳴らしている和音をステップグリッドに沿ってアルペジオに変換します。元のノート単位で細かく制御できます。",
+    ),
+    (
+        "Subdivides sustained notes into rhythmic repetitions, tremolos, or drum rolls.",
+        "一定以上の長さで鳴らしている音を、指定した間隔の連打やロールに変換します。",
+    ),
+    (
         "Generates pitch-bend and brightness gestures such as scoops, vibrato, falls, glides, and intonation drift.",
         "しゃくり・ビブラート・フォール・グライド・音色の明るさ・音程のゆらぎなど、単旋律の表情を自動生成します。",
     ),
@@ -1694,6 +1706,66 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
     (
         "Maximum gap in beats still considered active when preserving rests; longer gaps stay silent.",
         "「休符を守る」がオンのとき、この拍数より長い空白にはゴーストノートを入れません。",
+    ),
+    (
+        "How the harmony pitch is chosen: diatonic scale degrees, active chord tones, or fixed semitones.",
+        "ハモリ音の選び方（曲のスケール、現在のコード構成音、または固定半音）を選びます。",
+    ),
+    (
+        "Musical interval of the added harmony voice above (+) or below (−) each note.",
+        "元の音から上（＋）または下（−）にどれだけの度数でハモリ音を加えるかを設定します。",
+    ),
+    (
+        "Loudness of the harmony voice relative to the original note.",
+        "元の音に対するハモリ音の強さ（音量）の割合です。",
+    ),
+    (
+        "Keep the original notes alongside the harmony voice. Turn off to output only the harmony voice.",
+        "オンで原音とハモリを重ねます。オフにするとハモリ声部だけを出力します。",
+    ),
+    (
+        "Delays the harmony voice slightly in milliseconds for a wider ensemble feel.",
+        "ハモリ音の発音をわずかに遅らせて（ミリ秒）、重なりや厚みを出します。",
+    ),
+    (
+        "Rhythmic step duration of each arpeggiated note.",
+        "アルペジオで1音ずつ鳴らすリズムの細かさ（ステップ幅）を設定します。",
+    ),
+    (
+        "Order in which held pitches are stepped through.",
+        "押さえている和音を鳴らす順番（上昇・下降・往復・ランダム）を選びます。",
+    ),
+    (
+        "Number of octaves the arpeggio spans upward from the held notes.",
+        "元の和音から上方向に何オクターブ分まで展開するかを設定します。",
+    ),
+    (
+        "Fraction of each arpeggio step that is held.",
+        "アルペジオの1ステップに対して音を伸ばす長さの割合です。",
+    ),
+    (
+        "Keep stepping locked to the beat grid, or restart from step 1 whenever the held chord changes.",
+        "拍グリッドに同期して進めるか、押さえている和音が変わるたびに先頭から弾き直すかを選びます。",
+    ),
+    (
+        "Rhythmic interval between repeated strikes.",
+        "連打する音の間隔（リズムの細かさ）を設定します。",
+    ),
+    (
+        "Minimum written note length to subdivide; shorter notes play once unchanged.",
+        "連打に変換する元のノートの最小の長さです。これより短い音はそのまま1回だけ鳴ります。",
+    ),
+    (
+        "Fraction of each repetition step that is held.",
+        "連打1発あたりの音の長さの割合です。",
+    ),
+    (
+        "Dynamic contour across the repetitions: flat, crescendo, decrescendo, or beat accents.",
+        "連打中の強弱の変化（一定・だんだん強く・だんだん弱く・拍頭アクセント）を選びます。",
+    ),
+    (
+        "Align repeated hits to the clip's beat grid rather than spacing from each note's start.",
+        "オンにすると、各ノートの開始位置ではなくクリップの拍グリッドに合わせて連打します。",
     ),
     (
         "How many semitones below the target pitch a note bends up from at its attack.",

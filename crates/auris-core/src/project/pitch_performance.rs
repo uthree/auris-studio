@@ -187,6 +187,7 @@ impl MidiClip {
                 length: self.length,
                 signatures,
                 dynamics: &self.dynamics,
+                harmony: None,
             },
         )
         .into_iter()
@@ -378,6 +379,7 @@ impl MidiClip {
                 length: self.length,
                 signatures,
                 dynamics: &self.dynamics,
+                harmony: None,
             },
         )
         .into_iter()
