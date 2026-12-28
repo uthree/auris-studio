@@ -265,6 +265,7 @@ impl Setup {
                                 if let Some(form) = view.voicevox_setup(track) {
                                     form.set_style(slot, &style);
                                     form.menu = None;
+                                    view.message = form.validated_draft().err().map(Into::into);
                                     cx.notify();
                                 }
                             }))
@@ -312,6 +313,16 @@ impl Setup {
                     .on_click(cx.listener(move |view, _, _, cx| view.save_voicevox(track, cx))),
             )
         })
+    }
+
+    fn validated_draft(&self) -> Result<VoicevoxSetup, String> {
+        let draft = self.draft.parse()?;
+        if let Some(catalog) = &self.catalog {
+            catalog
+                .validate_styles(&draft)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(draft)
     }
 
     fn set_style(&mut self, slot: StyleSlot, selected: &VoicevoxStyle) {
@@ -623,7 +634,7 @@ impl PianoRoll {
                     Field::SampleRate => form.draft.sample_rate = value.into(),
                     Field::FrameRate => form.draft.frame_rate = value.into(),
                 }
-                view.message = form.draft.parse().err().map(Into::into);
+                view.message = form.validated_draft().err().map(Into::into);
                 cx.notify();
             },
             cx,
@@ -665,18 +676,9 @@ impl PianoRoll {
                             form.set_style(StyleSlot::Singing, singing);
                         }
                         form.selection_set = true;
-                        let selection_error = form
-                            .draft
-                            .parse()
-                            .and_then(|draft| {
-                                catalog
-                                    .validate_styles(&draft)
-                                    .map_err(|err| err.to_string())
-                            })
-                            .err();
                         form.policy = Default::default();
                         form.catalog = Some(catalog);
-                        view.message = selection_error.map(|error| error.to_string().into());
+                        view.message = form.validated_draft().err().map(Into::into);
                     }
                     Err(error) => {
                         form.catalog = None;
@@ -699,19 +701,13 @@ impl PianoRoll {
         if form.pending.is_some() || (form.catalog.is_none() && !form.advanced) {
             return;
         }
-        let draft = match form.draft.parse() {
+        let draft = match form.validated_draft() {
             Ok(draft) => draft,
             Err(error) => {
                 self.report_singer_error(error, cx);
                 return;
             }
         };
-        if let Some(catalog) = &form.catalog
-            && let Err(error) = catalog.validate_styles(&draft)
-        {
-            self.report_singer_error(error, cx);
-            return;
-        }
         let identity = Arc::clone(&form.identity);
         form.pending = Some(Key::VoiceSetupRegisteringVoice);
         let shelf = match self.project_library() {
