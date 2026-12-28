@@ -251,9 +251,21 @@ impl AudioExportTarget {
     pub(crate) fn silent_tracks(
         self,
         session: &auris_session::Session,
+        sample_rate: Option<u32>,
     ) -> Vec<auris_session::prelude::SilentTrack> {
-        let mut silent = session.silent_tracks();
         let project = session.project();
+        let mut silent = match self {
+            Self::Mix | Self::Stems => session.silent_tracks(),
+            Self::Cycle => session.silent_tracks_in_ranges(project.loop_region, sample_rate),
+            Self::Sections => session.silent_tracks_in_ranges(
+                project
+                    .sections
+                    .spans_in(auris_session::prelude::Ticks::ZERO, project.end_tick())
+                    .into_iter()
+                    .map(|span| (span.start, span.end)),
+                sample_rate,
+            ),
+        };
         if !silent.is_empty() && self != Self::Stems && project.has_solo() {
             let included: std::collections::HashSet<_> = export_tracks(project, Some(self))
                 .map(|track| track.id)
@@ -1229,6 +1241,43 @@ VOICEVOX:Old voice"
     }
 
     #[test]
+    fn export_warnings_follow_chased_notes_repeats_and_unnamed_gaps() {
+        use super::AudioExportTarget::{Cycle, Mix, Sections, Stems};
+        use auris_session::{
+            Session, SessionOptions,
+            prelude::{Note, SAMPLER_ID, Ticks},
+        };
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let bar = Ticks::QUARTER * 4;
+        let track = session.add_instrument_track("Missing", SAMPLER_ID).unwrap();
+        let clip = session
+            .add_midi_clip(track, "Offset", bar, bar * 4)
+            .unwrap();
+        session.add_note(clip, Note::new(60, bar, bar * 2)).unwrap();
+        // The note sounds on [2, 4), then on [6, 7) in the truncated repeat.
+        session.set_clip_loop(clip, bar * 6).unwrap();
+        for (start, end, count) in [(0, 2, 0), (3, 4, 1), (4, 6, 0), (6, 7, 1), (7, 8, 0)] {
+            session.set_loop_region(bar * start, bar * end);
+            assert_eq!(
+                Cycle.silent_tracks(&session, Some(44_100)).len(),
+                count,
+                "{start}..{end}"
+            );
+        }
+        session.set_section(Ticks::ZERO, Some("A".into()));
+        session.set_section(bar * 2, None);
+        session.set_section(bar * 4, Some("B".into()));
+        session.set_section(bar * 6, None);
+        assert!(Sections.silent_tracks(&session, None).is_empty());
+        assert_eq!(Mix.silent_tracks(&session, None).len(), 1);
+        assert_eq!(Stems.silent_tracks(&session, None).len(), 1);
+        session.set_section(bar * 3, Some("C".into()));
+        assert_eq!(Sections.silent_tracks(&session, None).len(), 1);
+        session.set_clip_muted(clip, true).unwrap();
+        assert!(Sections.silent_tracks(&session, None).is_empty());
+    }
+
+    #[test]
     fn export_warnings_follow_solo_routing_but_stems_ignore_solo() {
         use super::AudioExportTarget::{Cycle, Mix, Sections, Stems};
         use auris_session::{
@@ -1250,17 +1299,19 @@ VOICEVOX:Old voice"
                 .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
                 .unwrap();
         }
-        assert_eq!(Mix.silent_tracks(&session).len(), 2);
+        session.set_loop_region(Ticks::ZERO, Ticks::QUARTER);
+        session.set_section(Ticks::ZERO, Some("Intro".into()));
+        assert_eq!(Mix.silent_tracks(&session, None).len(), 2);
         session.set_track_solo(bus, true).unwrap();
         for target in [Mix, Cycle, Sections] {
-            let warnings = target.silent_tracks(&session);
+            let warnings = target.silent_tracks(&session, None);
             assert_eq!(warnings.len(), 1);
             assert_eq!(warnings[0].track, inside);
         }
-        assert_eq!(Stems.silent_tracks(&session).len(), 2);
+        assert_eq!(Stems.silent_tracks(&session, None).len(), 2);
         session.set_track_mute(inside, true).unwrap();
-        assert!(Mix.silent_tracks(&session).is_empty());
-        let stems = Stems.silent_tracks(&session);
+        assert!(Mix.silent_tracks(&session, None).is_empty());
+        let stems = Stems.silent_tracks(&session, None);
         assert_eq!(stems.len(), 1);
         assert_eq!(stems[0].track, outside);
     }

@@ -37,11 +37,12 @@ impl AurisApp {
     /// Returns `true` when there was nothing to ask about and the caller may go ahead. When it
     /// returns `false` the sheet is open and will finish the command itself.
     pub(crate) fn confirm_silence(&mut self, export: PendingExport) -> bool {
-        let target = match export {
-            PendingExport::Audio(dialog) => dialog.target,
-            PendingExport::Video => crate::app::AudioExportTarget::Mix,
+        let (target, rate) = match export {
+            PendingExport::Audio(dialog) => (dialog.target, dialog.settings.sample_rate),
+            PendingExport::Video => (crate::app::AudioExportTarget::Mix, None),
         };
-        let Some(question) = silence_question(target.silent_tracks(&self.session), export) else {
+        let Some(question) = silence_question(target.silent_tracks(&self.session, rate), export)
+        else {
             return true;
         };
         self.open_prompt(Prompt::ask(self.t(Key::SilentExportTitle), question));
