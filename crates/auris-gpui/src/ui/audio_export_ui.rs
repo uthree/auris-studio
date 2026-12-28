@@ -23,6 +23,30 @@ pub(crate) enum AudioExportTarget {
     Sections,
 }
 
+/// Read long export notes without moving the selection or changing any options.
+pub(super) fn scroll_export(scroll: &gpui::ScrollHandle, key: &str) -> bool {
+    use gpui::px;
+    let mut offset = scroll.offset();
+    let page = scroll.bounds().size.height * 0.85;
+    let line = page.min(px(36.));
+    #[cfg(target_os = "android")]
+    let limit = scroll.max_offset().y;
+    #[cfg(not(target_os = "android"))]
+    let limit = scroll.max_offset().height;
+    offset.y = match key {
+        "home" => px(0.),
+        "end" => -limit,
+        "pageup" => offset.y + page,
+        "pagedown" => offset.y - page,
+        "up" => offset.y + line,
+        "down" => offset.y - line,
+        _ => return false,
+    }
+    .clamp(-limit, px(0.));
+    scroll.set_offset(offset);
+    true
+}
+
 /// One keyboard-selectable choice in the audio export dialog, in visual Tab order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExportDialogControl {

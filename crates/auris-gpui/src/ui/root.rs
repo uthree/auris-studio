@@ -2399,6 +2399,12 @@ impl AurisApp {
         let Some(dialog) = self.export_dialog else {
             return false;
         };
+        if event.keystroke.modifiers.number_of_modifiers() == 0
+            && audio_export_ui::scroll_export(&self.export_scroll, &event.keystroke.key)
+        {
+            cx.notify();
+            return true;
+        }
         let controls = export_dialog_controls(dialog, self.project().sample_rate);
         match event.keystroke.key.as_str() {
             "escape" => self.export_dialog = None,
@@ -4269,6 +4275,26 @@ mod window_tests {
         assert!(dialog.top() > px(0.) && dialog.bottom() < viewport.height);
         let confirm = cx.debug_bounds("export-dialog-confirm").unwrap();
         assert!(confirm.bottom() < dialog.bottom());
+
+        let scroll = app.read_with(cx, |this, _| this.export_scroll.clone());
+        let settings = app.read_with(cx, |this, _| this.export_dialog.unwrap().settings);
+        cx.simulate_keystrokes("end");
+        paint(&app, cx);
+        assert!(scroll.offset().y < px(0.));
+        assert_eq!(scroll.offset().y, -scroll.max_offset().height);
+        cx.simulate_keystrokes("home");
+        paint(&app, cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        cx.simulate_keystrokes("pagedown");
+        paint(&app, cx);
+        assert!(scroll.offset().y < px(0.));
+        cx.simulate_keystrokes("pageup");
+        paint(&app, cx);
+        assert_eq!(scroll.offset().y, px(0.));
+        assert_eq!(
+            settings,
+            app.read_with(cx, |this, _| this.export_dialog.unwrap().settings)
+        );
 
         // From the default action, move back past Cancel and then wrap to the first format.
         cx.simulate_keystrokes("shift-tab shift-tab");

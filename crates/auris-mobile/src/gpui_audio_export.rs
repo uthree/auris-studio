@@ -409,6 +409,7 @@ impl PianoRoll {
                 }
                 None => {}
             },
+            _ if audio_export_ui::scroll_export(&state.scroll, key) => {}
             _ => return,
         }
         cx.stop_propagation();
