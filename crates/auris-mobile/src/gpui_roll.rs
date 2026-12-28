@@ -425,6 +425,8 @@ pub(super) struct PianoRoll {
     #[cfg(target_os = "android")]
     startup_from_editor: bool,
     #[cfg(target_os = "android")]
+    startup_keys: startup::Selection,
+    #[cfg(target_os = "android")]
     android_app: android_activity::AndroidApp,
     #[cfg(target_os = "android")]
     back: back::Navigation,
@@ -855,6 +857,8 @@ impl PianoRoll {
             startup_open: projects.is_some(),
             #[cfg(target_os = "android")]
             startup_from_editor: false,
+            #[cfg(target_os = "android")]
+            startup_keys: startup::Selection::default(),
             #[cfg(target_os = "android")]
             android_app,
             #[cfg(target_os = "android")]
