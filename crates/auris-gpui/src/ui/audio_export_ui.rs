@@ -245,6 +245,25 @@ fn export_tracks(
         })
 }
 
+impl AudioExportTarget {
+    /// Match the export's routing, just as the credit review does. A solo can
+    /// exclude a missing instrument from a mix, but never from separate stems.
+    pub(crate) fn silent_tracks(
+        self,
+        session: &auris_session::Session,
+    ) -> Vec<auris_session::prelude::SilentTrack> {
+        let mut silent = session.silent_tracks();
+        let project = session.project();
+        if !silent.is_empty() && self != Self::Stems && project.has_solo() {
+            let included: std::collections::HashSet<_> = export_tracks(project, Some(self))
+                .map(|track| track.id)
+                .collect();
+            silent.retain(|track| included.contains(&track.track));
+        }
+        silent
+    }
+}
+
 fn credit_tracks(
     project: &Project,
     target: AudioExportTarget,
@@ -738,6 +757,43 @@ mod tests {
     use super::{
         AudioExportTarget, Project, credit_tracks, rendered_voicevox_credit, voicevox_credit_name,
     };
+
+    #[test]
+    fn export_warnings_follow_solo_routing_but_stems_ignore_solo() {
+        use super::AudioExportTarget::{Cycle, Mix, Sections, Stems};
+        use auris_session::{
+            Session, SessionOptions,
+            prelude::{Destination, Note, SAMPLER_ID, Ticks},
+        };
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let bus = session.add_bus_track("Group");
+        let inside = session.add_instrument_track("Inside", SAMPLER_ID).unwrap();
+        let outside = session.add_instrument_track("Outside", SAMPLER_ID).unwrap();
+        session
+            .set_track_output(inside, Destination::Bus(bus))
+            .unwrap();
+        for id in [inside, outside] {
+            let clip = session
+                .add_midi_clip(id, "Test", Ticks::ZERO, Ticks::QUARTER)
+                .unwrap();
+            session
+                .add_note(clip, Note::new(60, Ticks::ZERO, Ticks::QUARTER))
+                .unwrap();
+        }
+        assert_eq!(Mix.silent_tracks(&session).len(), 2);
+        session.set_track_solo(bus, true).unwrap();
+        for target in [Mix, Cycle, Sections] {
+            let warnings = target.silent_tracks(&session);
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(warnings[0].track, inside);
+        }
+        assert_eq!(Stems.silent_tracks(&session).len(), 2);
+        session.set_track_mute(inside, true).unwrap();
+        assert!(Mix.silent_tracks(&session).is_empty());
+        let stems = Stems.silent_tracks(&session);
+        assert_eq!(stems.len(), 1);
+        assert_eq!(stems[0].track, outside);
+    }
 
     #[test]
     fn intro_loop_is_only_available_for_wav_and_ogg_mixes() {

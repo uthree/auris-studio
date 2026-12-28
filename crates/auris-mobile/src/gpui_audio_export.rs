@@ -139,7 +139,7 @@ impl PianoRoll {
                         .editor
                         .as_ref()
                         .map_err(|_| crate::gpui_roll::open_project_first())?;
-                    let silent = editor.silent_tracks();
+                    let silent = request.target.silent_tracks(editor.session());
                     if silent.is_empty() {
                         view.start_audio_export(request, cx)?;
                     } else {

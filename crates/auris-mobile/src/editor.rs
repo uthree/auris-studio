@@ -4200,11 +4200,6 @@ impl Editor {
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn silent_tracks(&self) -> Vec<auris_session::prelude::SilentTrack> {
-        self.session.silent_tracks()
-    }
-
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn prepare_video(
         &mut self,
         style: auris_session::NoteRollStyle,
