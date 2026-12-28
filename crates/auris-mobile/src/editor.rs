@@ -263,6 +263,29 @@ pub(super) enum ClipAction {
     Delete,
 }
 
+#[cfg(any(
+    feature = "gpui-desktop-probe",
+    all(target_os = "android", feature = "gpui-experiment")
+))]
+pub(crate) struct VibrationView {
+    pub(super) gain: f32,
+    pub(super) orbit: (f32, f32),
+    pub(super) last: Option<(f32, f32)>,
+}
+#[cfg(any(
+    feature = "gpui-desktop-probe",
+    all(target_os = "android", feature = "gpui-experiment")
+))]
+impl Default for VibrationView {
+    fn default() -> Self {
+        Self {
+            gain: 24.,
+            orbit: (-32., 34.),
+            last: None,
+        }
+    }
+}
+
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 struct ClipDraft {
     revision: u64,
@@ -278,6 +301,11 @@ pub(super) struct Editor {
     problems: Option<auris_session::lint::LintReport>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) effect_monitor: effect_monitor::EffectMonitor,
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) vibration: VibrationView,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
     selected: TrackId,
@@ -409,6 +437,11 @@ impl Editor {
             problems: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             effect_monitor: Default::default(),
+            #[cfg(any(
+                feature = "gpui-desktop-probe",
+                all(target_os = "android", feature = "gpui-experiment")
+            ))]
+            vibration: Default::default(),
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
@@ -3443,19 +3476,9 @@ impl Editor {
         let effect = insert.and_then(|(owner, slot)| {
             let effect = self.insert(owner, slot).ok()?;
             let id = effect.effect_id.as_str();
-            (matches!(
-                id,
-                "auris.fx.filter"
-                    | "auris.fx.ring_mod"
-                    | "auris.fx.gain"
-                    | "auris.fx.delay"
-                    | "auris.fx.reverb"
-                    | "auris.fx.chorus"
-                    | "auris.fx.pitch_shift"
-                    | "auris.fx.granular"
-            ) || dynamics_kind(id).is_some()
-                || shaper_kind(id).is_some())
-            .then_some((slot, effect.enabled))
+            crate::effect_picture::EffectPicture::of(id)
+                .is_some()
+                .then_some((slot, effect.enabled))
         });
         self.effect_monitor.poll(&mut self.session, effect, false);
     }
@@ -8687,6 +8710,17 @@ mod tests {
         );
         reopened.set_sidechain(Some(bus), slot, None).unwrap();
         assert_eq!(reopened.session.effect_sidechain(Some(bus), slot), None);
+    }
+
+    #[test]
+    fn shaper_previews_cover_every_monitored_shaper() {
+        for (id, picture) in crate::effect_picture::EffectPicture::ALL {
+            assert_eq!(
+                shaper_kind(id).is_some(),
+                picture.kind() == auris_session::ResonanceKind::Shaper,
+                "{id}"
+            );
+        }
     }
 
     #[test]

@@ -116,6 +116,7 @@ pub(crate) mod project_chooser;
 pub mod prompt;
 pub(crate) mod provider_logo;
 pub(crate) mod resonance_view;
+mod resonant_shapes;
 pub(crate) mod rhythm_grid;
 mod roll_drum;
 mod roll_glissando;

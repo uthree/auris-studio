@@ -34,8 +34,8 @@ use atelier::{
 use auris_i18n::Key;
 use auris_session::prelude::*;
 use auris_session::{
-    RESONANCE_CURVE, RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS,
-    RESONANCE_RESPONSE, RESONANCE_STRINGS, ResonanceFrame, response_hz,
+    RESONANCE_HIGH_HZ, RESONANCE_LOW_HZ, RESONANCE_MODES, RESONANCE_POINTS, RESONANCE_STRINGS,
+    ResonanceFrame,
 };
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
@@ -45,11 +45,9 @@ use super::physical_stage::{PLATE, body_surface};
 use super::plugin_window::PluginSubject;
 use crate::{app::AurisApp, theme::Theme};
 
-/// The quietest a string's level is drawn, in decibels re unity.
-const FLOOR_DB: f32 = -72.0;
-/// How far above and below the body's average its response curve is drawn, in decibels.
-const RESPONSE_RANGE: (f32, f32) = (-30.0, 18.0);
-
+use super::resonant_shapes::*;
+#[cfg(test)]
+use auris_session::{RESONANCE_CURVE, RESONANCE_RESPONSE};
 #[path = "effect_monitor.rs"]
 mod effect_monitor;
 use effect_monitor::EffectMonitor;
@@ -77,175 +75,19 @@ impl Default for ResonanceView {
     }
 }
 
-/// A value as it is drawn, from -1 to 1, at the display's `gain`.
-fn shown(value: f32, gain: f32) -> f32 {
-    if value.is_finite() {
-        (value * gain).clamp(-1., 1.)
-    } else {
-        0.
-    }
-}
+#[path = "resonance_plot.rs"]
+mod resonance_plot;
+use resonance_plot::{curve_points, number, span_of};
 
-/// One string's shape along its length, as a lane draws it.
-pub(crate) fn string_points(points: &[f32], gain: f32) -> Vec<f32> {
-    points.iter().map(|point| shown(*point, gain)).collect()
-}
-
-/// A string's level as a height from zero at [`FLOOR_DB`] to one at unity.
-pub(crate) fn level_height(level: f32) -> f32 {
-    if level.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) || !level.is_finite() {
-        return 0.;
-    }
-    (1. - 20. * level.log10() / FLOOR_DB).clamp(0., 1.)
-}
-
-/// How much wider than deep the plate a body is drawn as, by its choice on the effect.
-pub(crate) fn body_aspect(choice: f32) -> f32 {
-    match choice.round() as i32 {
-        // A guitar's waist, a violin's and a cello's longer corpus, a grand's harp shape, a
-        // dulcimer's trapezoid and a cabinet's square front.
-        0 => 1.25,
-        1 | 2 => 1.7,
-        3 => 1.6,
-        4 => 2.2,
-        _ => 1.0,
-    }
-}
-
-/// The response curve on a logarithmic frequency axis, as `(log10 Hz, dB)`.
-pub(crate) fn response_points(response: &[f32; RESONANCE_RESPONSE]) -> Vec<(f32, f32)> {
-    response
-        .iter()
-        .enumerate()
-        .map(|(index, db)| {
-            let db = if db.is_finite() {
-                *db
-            } else {
-                RESPONSE_RANGE.0
-            };
-            (
-                response_hz(index).log10(),
-                db.clamp(RESPONSE_RANGE.0, RESPONSE_RANGE.1),
-            )
-        })
-        .collect()
-}
-
-/// The pitch classes a bank is tuned to, root first and then upwards: "D · D F# A".
-pub(crate) fn tuning_text(root: i32, classes: u16) -> Option<String> {
-    if !(0..12).contains(&root) || classes & 0x0FFF == 0 {
-        return None;
-    }
-    let names: Vec<&str> = (0..12)
-        .map(|step| (root + step) % 12)
-        .filter(|class| classes & (1 << class) != 0)
-        .map(|class| PitchClass::new(class).sharp_name())
-        .collect();
-    Some(format!(
-        "{} · {}",
-        PitchClass::new(root).sharp_name(),
-        names.join(" ")
-    ))
-}
-
-/// A frame's curve or trace as plot points, leaving out what is not a number.
-pub(crate) fn curve_points(points: &[[f32; 2]], len: usize) -> Vec<(f32, f32)> {
-    points[..len.min(points.len())]
-        .iter()
-        .filter(|[x, y]| x.is_finite() && y.is_finite())
-        .map(|[x, y]| (*x, *y))
-        .collect()
-}
-
-/// A bank of strings nothing is ringing: as many as there are, each on the note it is tuned to.
 pub(super) fn strings_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let setting = ["tuning", "root", "scale"].map(|key| knobs.get(key));
-    (frame.root, frame.classes) = sympathetic_tuning(setting, knobs.harmony.as_ref());
-    let notes = sympathetic_notes(frame.classes, knobs.get("octave"));
-    frame.string_count = (knobs.get("strings").round() as usize).min(notes.len());
-    for (string, note) in frame.strings[..frame.string_count].iter_mut().zip(notes) {
-        string.pitch = note;
-    }
+    resting_strings(frame, knobs.harmony.as_ref(), |key| knobs.get(key));
 }
-
-/// A tank of springs nothing is shaking.
 pub(super) fn springs_at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let [length, dispersion, drive] =
-        ["length", "dispersion", "drive_db"].map(|key| knobs.get(key));
-    let transits = spring_transits(length);
-    frame.string_count = transits.len();
-    for (spring, seconds) in frame.strings.iter_mut().zip(transits) {
-        spring.pitch = seconds;
-    }
-    frame.curve = spring_delay(length, dispersion, knobs.sample_rate);
-    frame.curve_len = RESONANCE_CURVE;
-    // The curve goes as far as the springs carry anything.
-    frame.values[..2].copy_from_slice(&[frame.curve[RESONANCE_CURVE - 1][0], drive]);
+    resting_springs(frame, knobs.sample_rate, |key| knobs.get(key));
 }
-
-/// The smallest range holding every `y`, and at least `floor` either side of the middle.
-pub(crate) fn span_of(points: &[(f32, f32)], floor: f32) -> (f32, f32) {
-    let (low, high) = points
-        .iter()
-        .fold((f32::MAX, f32::MIN), |(low, high), (_, y)| {
-            (low.min(*y), high.max(*y))
-        });
-    if low > high {
-        return (-floor, floor);
-    }
-    let middle = 0.5 * (low + high);
-    let half = (0.5 * (high - low) * 1.1).max(floor);
-    (middle - half, middle + half)
-}
-
-/// The plate's sheet as a surface over [`RESONANCE_POINTS`] by [`RESONANCE_STRINGS`], row by
-/// row from the near edge.
-pub(crate) fn plate_surface(frame: &ResonanceFrame, gain: f32) -> Vec<f32> {
-    let rows = frame.string_count.min(RESONANCE_STRINGS);
-    frame.strings[..rows]
-        .iter()
-        .flat_map(|row| row.points.iter().map(|point| shown(*point, gain)))
-        .collect()
-}
-
-/// How much wider than deep a plate reverb's sheet is: two metres by one.
-const PLATE_ASPECT: f32 = 2.0;
-
-/// The rotary cabinet from above, listener at the bottom: the horn as a line through the
-/// centre, the drum as a shorter one with its opening at one end, and the two microphones.
-/// An angle of zero faces the listener.
-pub(crate) fn rotary_top(values: &[f32]) -> [Vec<(f32, f32)>; 3] {
-    let at = |angle: f32, radius: f32| (radius * angle.sin(), -radius * angle.cos());
-    let (horn, drum) = (values[0], values[1]);
-    let spread = values[6].to_radians();
-    let horn_line = vec![
-        at(horn + std::f32::consts::PI, 0.75),
-        (0., 0.),
-        at(horn, 1.),
-    ];
-    let drum_line = vec![(0., 0.), at(drum, 0.6)];
-    let mics = vec![at(-0.5 * spread, 1.45), at(0.5 * spread, 1.45)];
-    [horn_line, drum_line, mics]
-}
-
-/// The outline of a circle of `radius` about the centre, as a closed line.
-fn circle(radius: f32) -> Vec<(f32, f32)> {
-    (0..=48)
-        .map(|step| {
-            let angle = std::f32::consts::TAU * step as f32 / 48.;
-            (radius * angle.cos(), radius * angle.sin())
-        })
-        .collect()
-}
-
-/// A number for a status line: one decimal place, and nothing if it is not a number.
-fn number(value: f32, places: usize) -> String {
-    if value.is_finite() {
-        format!("{value:.places$}")
-    } else {
-        "–".into()
-    }
-}
+use resonance_plot::circle;
+#[cfg(test)]
+use resonance_plot::rotary_top;
 
 impl AurisApp {
     /// The effect `subject` names, its picture and whether it is switched on, or `None` when it
@@ -362,11 +204,7 @@ impl AurisApp {
         .ghost()
         .size(ControlSize::Small)
         .on_click(cx.listener(|this, _, _, cx| {
-            this.resonance_view.gain = match this.resonance_view.gain as u32 {
-                6 => 24.,
-                24 => 96.,
-                _ => 6.,
-            };
+            this.resonance_view.gain = next_gain(this.resonance_view.gain);
             cx.notify();
         }))
     }
@@ -398,11 +236,7 @@ impl AurisApp {
                     ),
                 )
         };
-        let output = if picture.rings() {
-            Key::ResonanceOutput
-        } else {
-            Key::EffectOutput
-        };
+        let output = picture.output();
         div()
             .flex()
             .gap(spacing.lg)
@@ -603,11 +437,7 @@ impl AurisApp {
     ) -> AnyElement {
         let spacing = theme.atelier.spacing;
         let (id, title, hint) = picture.card();
-        let note = match activity {
-            Activity::Bypassed => Key::EffectBypassedHint,
-            _ if picture.rings() => Key::ResonanceWaiting,
-            _ => Key::EffectWaiting,
-        };
+        let note = activity.note(picture);
         // One line whatever it says, and there while it has nothing to say: in a narrow window
         // the parameters are under the card, and must not move whenever the music stops.
         let note = div()
@@ -815,8 +645,15 @@ impl AurisApp {
 
     fn resonance_tape(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
-        let trace = curve_points(&frame.trace, frame.trace_len);
-        let field = trace.iter().map(|(h, _)| h.abs()).fold(0.5, f32::max) * 1.1;
+        let resonance_plot::Tape {
+            trace,
+            field,
+            head,
+            speed,
+            low,
+            high,
+            status,
+        } = resonance_plot::tape(frame, self.t(Key::ResonanceTapeStatus));
         let faint = tokens.colors.text_faint;
         let loop_plot = LinePlot::new()
             .x_range(-field, field)
@@ -828,21 +665,13 @@ impl AurisApp {
             )
             .series(Series::line(vec![(0., -1.), (0., 1.)]).color(faint).faint())
             .series(Series::line(trace).color(tokens.colors.accent))
-            .series(
-                Series::markers(vec![(frame.values[7], frame.values[6])])
-                    .color(tokens.colors.accent),
-            );
-        let speed = curve_points(&frame.curve, frame.curve_len);
-        let (low, high) = span_of(&speed, 0.2);
+            .series(Series::markers(vec![head]).color(tokens.colors.accent));
         let speed_plot = LinePlot::new()
             .x_range(-2., 0.)
             .y_range(low, high)
             .series(Series::line(vec![(-2., 0.), (0., 0.)]).color(faint).faint())
             .series(Series::line(speed).color(tokens.colors.accent));
-        let status = self
-            .t(Key::ResonanceTapeStatus)
-            .replace("{speed}", &number(frame.values[3], 1))
-            .replace("{offset}", &format!("{:+.2}", frame.values[0]));
+
         vec![
             Label::new(status)
                 .size(TextSize::Small)
@@ -857,14 +686,15 @@ impl AurisApp {
 
     fn resonance_tube(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
-        let curve = curve_points(&frame.curve, frame.curve_len);
-        let trace = curve_points(&frame.trace, frame.trace_len);
-        let supply = if frame.values[4] > 0. {
-            frame.values[4]
-        } else {
-            300.
-        };
-        let (bias, rest) = (frame.values[0], frame.values[1]);
+        let resonance_plot::Tube {
+            curve,
+            trace,
+            supply,
+            bias,
+            rest,
+            status,
+            conducting,
+        } = resonance_plot::tube(frame, self.t(Key::ResonanceTubeStatus));
         let plot = LinePlot::new()
             .x_range(-8., 2.)
             .y_range(0., supply)
@@ -876,14 +706,6 @@ impl AurisApp {
             .series(Series::line(curve).color(tokens.colors.text_muted))
             .series(Series::markers(trace).color(tokens.colors.accent))
             .series(Series::markers(vec![(bias, rest)]).color(tokens.colors.text_faint));
-        // Every number as wide as it gets, so that what is after them stays where it is.
-        let status = self
-            .t(Key::ResonanceTubeStatus)
-            .replace("{bias}", &format!("{:>5}", number(bias, 2)))
-            .replace("{plate}", &format!("{:>3}", number(rest, 0)))
-            .replace("{cathode}", &format!("{:>4}", number(frame.values[2], 2)));
-        // The grid conducts for parts of a cycle, so this lights up and goes out in its place.
-        let conducting = frame.values[6] > 0.5;
         let line = div()
             .flex()
             .flex_wrap()
@@ -913,7 +735,15 @@ impl AurisApp {
     fn resonance_rotary(&self, frame: &ResonanceFrame, theme: &Theme) -> Vec<AnyElement> {
         let tokens = &theme.atelier;
         let faint = tokens.colors.text_faint;
-        let [horn, drum, mics] = rotary_top(&frame.values);
+        let resonance_plot::Rotary {
+            horn,
+            drum,
+            mics,
+            horn_speeds,
+            drum_speeds,
+            start,
+            status,
+        } = resonance_plot::rotary(frame, self.t(Key::ResonanceRotaryStatus));
         let top = LinePlot::new()
             .x_range(-1.7, 1.7)
             .y_range(-1.7, 1.7)
@@ -923,9 +753,6 @@ impl AurisApp {
             .series(Series::line(drum).color(tokens.colors.text_muted))
             .series(Series::line(horn).color(tokens.colors.accent))
             .series(Series::markers(mics).color(tokens.colors.text_muted));
-        let horn_speeds = curve_points(&frame.curve, frame.curve_len);
-        let drum_speeds = curve_points(&frame.trace, frame.trace_len);
-        let start = horn_speeds.first().map_or(-6., |(time, _)| *time);
         let speeds = LinePlot::new()
             .x_range(start.min(-0.1), 0.)
             .y_range(0., 7.5)
@@ -940,12 +767,6 @@ impl AurisApp {
                     .color(tokens.colors.text_muted)
                     .name(self.t(Key::ResonanceDrum)),
             );
-        let status = self
-            .t(Key::ResonanceRotaryStatus)
-            .replace("{horn}", &number(frame.values[2], 2))
-            .replace("{horn_target}", &number(frame.values[4], 2))
-            .replace("{drum}", &number(frame.values[3], 2))
-            .replace("{drum_target}", &number(frame.values[5], 2));
         let spacing = tokens.spacing;
         vec![
             Label::new(status)

@@ -15,6 +15,9 @@ mod agent_selection;
 #[allow(dead_code)]
 mod editor;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
+#[path = "../../auris-gpui/src/ui/effect_view/effect_picture.rs"]
+mod effect_picture;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 #[path = "../../auris-gpui/src/glass_palette.rs"]
 mod glass_palette;
 #[cfg(any(target_os = "windows", target_os = "macos"))]

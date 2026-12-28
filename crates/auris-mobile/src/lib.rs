@@ -7,6 +7,9 @@ mod android_cpu;
 
 #[cfg(any(target_os = "android", test))]
 mod editor;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/effect_view/effect_picture.rs"]
+mod effect_picture;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[path = "../../auris-gpui/src/ui/agent_arguments.rs"]
@@ -119,11 +122,17 @@ mod motion;
 #[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
 mod numbers;
 #[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/resonance_plot.rs"]
+mod resonance_plot;
+#[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
 mod ring;
 #[cfg(all(test, not(target_os = "android")))]
 #[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
 mod stereo_field;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "gpui_vibration_orbit.rs"]
+mod vibration_orbit;
 
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
 #[path = "gpui_ruler_labels.rs"]

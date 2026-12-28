@@ -167,6 +167,11 @@ mod audio;
 mod automation;
 #[path = "../../auris-gpui/src/ui/automation_geometry.rs"]
 mod automation_geometry;
+#[path = "../../auris-gpui/src/ui/effect_view/cabinet_shape.rs"]
+mod cabinet_shape;
+use cabinet_ui::Drawing as CabinetGraph;
+#[path = "gpui_cabinet.rs"]
+mod cabinet_ui;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/colour_swatch.rs"]
 mod colour_swatch;
@@ -217,6 +222,12 @@ mod problems;
 pub(crate) mod problems_ui;
 #[path = "../../auris-gpui/src/ui/progression_ui.rs"]
 mod progression_ui;
+#[path = "../../auris-gpui/src/ui/resonance_plot.rs"]
+mod resonance_plot;
+#[path = "gpui_resonance.rs"]
+mod resonance_ui;
+#[path = "../../auris-gpui/src/ui/resonant_shapes.rs"]
+mod resonant_shapes;
 #[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
 mod ring;
 #[path = "gpui_ring.rs"]
@@ -225,6 +236,9 @@ mod ring_ui;
 mod shaper_ui;
 #[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
 mod stereo_field;
+use crate::effect_picture;
+#[path = "gpui_spatial.rs"]
+mod spatial_ui;
 #[path = "gpui_stereo.rs"]
 mod stereo_ui;
 #[path = "gpui_transfer.rs"]
@@ -233,6 +247,10 @@ mod transfer_ui;
 mod tuning;
 #[path = "../../auris-gpui/src/ui/tuning_ui.rs"]
 mod tuning_ui;
+#[path = "gpui_vibration.rs"]
+pub(crate) mod vibration;
+#[path = "gpui_vibration_orbit.rs"]
+mod vibration_orbit;
 #[cfg(target_os = "android")]
 #[path = "gpui_workshop.rs"]
 mod workshop;

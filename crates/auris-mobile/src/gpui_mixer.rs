@@ -492,8 +492,13 @@ pub(super) fn effect_editor(
             let graph = editor.insert(track, slot).ok().and_then(|effect| {
                 let id = effect.effect_id.as_str();
                 let target = |param| ParamTarget::Effect { track, slot, param };
-                let live = editor.effect_monitor.frame.as_ref();
-                if id == "auris.fx.filter" {
+                let picture = crate::effect_picture::EffectPicture::of(id)?;
+                let live = editor
+                    .effect_monitor
+                    .frame
+                    .as_ref()
+                    .filter(|frame| effect.enabled && frame.kind == picture.kind());
+                let graph = if id == "auris.fx.filter" {
                     super::filter_ui::graph(
                         &parameters,
                         editor.session().sample_rate(),
@@ -501,6 +506,28 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     )
+                } else if let Some(kind) = super::vibration::kind(id) {
+                    let knob = |key: &str| {
+                        parameters
+                            .iter()
+                            .find(|(d, _)| d.key == key)
+                            .map_or(0., |(d, value)| {
+                                preview
+                                    .filter(|(active, _)| *active == target(d.id))
+                                    .map_or(*value, |(_, v)| v)
+                            })
+                    };
+                    Some(super::vibration::graph(
+                        kind,
+                        editor,
+                        live.filter(|_| preview.is_none()),
+                        knob,
+                        cx,
+                    ))
+                } else if id == "auris.fx.cabinet" {
+                    Some(super::cabinet_ui::graph(&parameters, live, target, preview))
+                } else if matches!(id, "auris.fx.tape" | "auris.fx.tube" | "auris.fx.rotary") {
+                    Some(super::resonance_ui::graph(id, live))
                 } else if id == "auris.fx.granular" {
                     let bpm = editor
                         .project()
@@ -530,6 +557,8 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     ))
+                } else if id == "auris.fx.spatial" {
+                    Some(super::spatial_ui::graph(&parameters, live, target, preview))
                 } else if id == "auris.fx.gain" {
                     Some(super::stereo_ui::graph(&parameters, live, target, preview))
                 } else if id == "auris.fx.ring_mod" {
@@ -552,7 +581,8 @@ pub(super) fn effect_editor(
                         target,
                         preview,
                     ))
-                }
+                }?;
+                Some(effect_card(picture, effect.enabled, live, graph))
             });
             let panel = panel
                 .child(name)
@@ -583,4 +613,92 @@ pub(super) fn effect_editor(
         }
         Err(error) => panel.child(error.to_string()),
     }
+}
+
+fn effect_card(
+    picture: crate::effect_picture::EffectPicture,
+    enabled: bool,
+    live: Option<&auris_session::ResonanceFrame>,
+    graph: Div,
+) -> Div {
+    use crate::effect_picture::Activity;
+    let t = |key: Key| key.get(super::ui_language());
+    let activity = Activity::of(enabled, live);
+    let (_, title, hint) = picture.card();
+    let color = match activity {
+        Activity::Live => palette().accent,
+        Activity::Waiting => palette().muted,
+        Activity::Bypassed => palette().warning,
+    };
+    let meter = |key, peak: f32| {
+        div()
+            .flex()
+            .flex_1()
+            .min_w(px(152.))
+            .items_center()
+            .gap(px(6.))
+            .child(t(key))
+            .child(div().flex_1().min_w_0().h(px(6.)).child(channel_meter(
+                MeterReading {
+                    peaks: [peak; 2],
+                    stereo: false,
+                },
+                peak > 1.,
+                Axis::Horizontal,
+                px(6.),
+                meter_look(),
+            )))
+    };
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(8.))
+        .rounded(px(10.))
+        .bg(rgb(palette().surface))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_between()
+                .gap(px(6.))
+                .child(t(title))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .text_color(rgb(color))
+                        .child(t(activity.label()))
+                        // Reserve the widest translated badge so the graph stays under the finger.
+                        .children(
+                            [Activity::Live, Activity::Waiting, Activity::Bypassed]
+                                .map(|a| div().h_0().invisible().child(t(a.label()))),
+                        ),
+                ),
+        )
+        .child(div().text_color(rgb(palette().muted)).child(t(hint)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .when(!enabled, |d| d.opacity(0.55))
+                .child(graph)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(10.))
+                        .child(meter(Key::ResonanceInput, live.map_or(0., |f| f.input)))
+                        .child(meter(picture.output(), live.map_or(0., |f| f.output))),
+                ),
+        )
+        .child(
+            div()
+                .text_color(rgb(palette().muted))
+                .when(activity == Activity::Live, |d| d.opacity(0.))
+                .child(t(activity.note(picture))),
+        )
 }

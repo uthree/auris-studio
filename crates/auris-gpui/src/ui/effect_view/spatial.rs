@@ -1,49 +1,19 @@
 //! 3D spatial position around the listener: top-down X/Y map and height Z gauge.
 
+use super::effect_picture::spatial_position::{self, RANGE_M};
 use super::plot::{Axis, Graph};
 use super::{Knobs, Scene, number};
 use auris_i18n::Key;
 use auris_session::ResonanceFrame;
-use auris_session::prelude::cartesian_to_spherical;
 use gpui::AnyElement;
 
-const RANGE_M: f32 = 10.0;
-
 pub(super) fn at_rest(frame: &mut ResonanceFrame, knobs: &Knobs) {
-    let x = knobs.get("x");
-    let y = knobs.get("y");
-    let z = knobs.get("z");
-    let dir = cartesian_to_spherical(x, y, z);
-    frame.values = [
-        x,
-        y,
-        z,
-        dir.distance_m,
-        0.0,
-        0.0,
-        dir.azimuth_deg,
-        dir.elevation_deg,
-    ];
+    spatial_position::at_rest(frame, |key| knobs.get(key));
 }
 
 impl Scene<'_> {
     pub(super) fn spatial(&self) -> Vec<AnyElement> {
-        let [x, y, z, distance, _, _, azimuth, elevation] = self.frame.values;
-        let x = if x.is_finite() {
-            x.clamp(-RANGE_M, RANGE_M)
-        } else {
-            0.0
-        };
-        let y = if y.is_finite() {
-            y.clamp(-RANGE_M, RANGE_M)
-        } else {
-            0.0
-        };
-        let z = if z.is_finite() {
-            z.clamp(-RANGE_M, RANGE_M)
-        } else {
-            0.0
-        };
+        let [x, y, z, distance, signed_az, elevation] = spatial_position::readings(self.frame);
         let colors = self.colors();
         let origin = (0.0, 0.0);
         let source = (x, y);
@@ -79,19 +49,6 @@ impl Scene<'_> {
         )
         .thin_line([(0.0, 0.0), (1.0, 0.0)], colors.grid)
         .block((0.25, 0.0), (0.75, z), colors.accent);
-
-        // Display azimuth in [-180, 180] where positive is right (+X) and negative is left (-X)
-        // for intuitive reading alongside the X/Y plot.
-        let signed_az = if azimuth.is_finite() {
-            let wrapped = azimuth.rem_euclid(360.0);
-            if wrapped > 180.0 {
-                360.0 - wrapped
-            } else {
-                -wrapped
-            }
-        } else {
-            f32::NAN
-        };
 
         vec![
             self.figures([
