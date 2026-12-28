@@ -683,6 +683,51 @@ mod tests {
     }
 
     #[test]
+    fn harmonize_arpeggiate_and_note_repeat_are_exposed_in_live_tool_schema_and_help() {
+        let tools = definitions();
+        let schema = &tools
+            .iter()
+            .find(|t| t.name == "set_performance")
+            .unwrap()
+            .parameters;
+        let settings = &schema["properties"]["settings"]["properties"];
+        assert!(settings.get("harmonize").is_some());
+        assert!(settings.get("arpeggiate").is_some());
+        assert!(settings.get("note_repeat").is_some());
+
+        for payload in [
+            serde_json::json!({"clip":1,"settings":{"harmonize":{"mode":"scale","interval":-3,"velocity":0.75}}}),
+            serde_json::json!({"clip":1,"settings":{"arpeggiate":{"rate":"sixteenth","pattern":"up_down","octaves":2}}}),
+            serde_json::json!({"clip":1,"settings":{"note_repeat":{"rate":"thirty_second","min_length":"quarter","curve":"crescendo"}}}),
+        ] {
+            let parsed = command("set_performance", &payload).unwrap().unwrap();
+            assert!(matches!(parsed, Command::SetPerformance { .. }));
+        }
+
+        for tool_name in ["set_performance", "inspect_performance"] {
+            let help_json = crate::catalog::tool_help::run(&crate::catalog::tool_help::Args {
+                name: tool_name.into(),
+                operation: None,
+            })
+            .unwrap();
+            let help: serde_json::Value = serde_json::from_str(&help_json).unwrap();
+            let stages = &help["stages"];
+            for stage in ["harmonize", "arpeggiate", "note_repeat"] {
+                assert!(
+                    stages.get(stage).is_some(),
+                    "{tool_name} help missing stage {stage}"
+                );
+                assert!(
+                    stages[stage]["parameters"]
+                        .as_object()
+                        .is_some_and(|p| !p.is_empty()),
+                    "{tool_name} help stage {stage} has no parameter descriptions"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn generated_phrases_are_available_as_flat_live_commands() {
         let args = serde_json::json!({"track":1,"part":"lead","start_bar":3,"bars":4,"seed":42});
         assert!(command("generate_phrase", &args).unwrap().is_some());
