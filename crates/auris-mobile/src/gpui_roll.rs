@@ -1434,7 +1434,11 @@ impl Render for PianoRoll {
             return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]
-        if let Some(dialog) = self.render_video_dialog(cx) {
+        if let Some(dialog) = self.render_video_dialog(
+            window.viewport_size().height - top - bottom - px(24.),
+            window.rem_size(),
+            cx,
+        ) {
             return panel.items_center().justify_center().child(dialog);
         }
         #[cfg(target_os = "android")]
