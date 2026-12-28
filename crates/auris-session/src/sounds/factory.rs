@@ -460,6 +460,51 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             ],
                         ),
                         ("Guitar harmonics", &[("technique", 1.0), ("level", -5.5)]),
+                        (
+                            "Rock rhythm DI",
+                            &[
+                                ("pickup_position", 0.07),
+                                ("coil_spacing", 18.0),
+                                ("position", 0.105),
+                                ("hardness", 0.68),
+                                ("tone", 3800.0),
+                                ("pickup_q", 1.15),
+                                ("fret_buzz", 0.24),
+                                ("release", 0.045),
+                                ("width", 0.0),
+                                ("level", -8.85),
+                            ],
+                        ),
+                        (
+                            "Palm muted DI",
+                            &[
+                                ("pickup_position", 0.07),
+                                ("coil_spacing", 18.0),
+                                ("position", 0.105),
+                                ("hardness", 0.72),
+                                ("tone", 3800.0),
+                                ("pickup_q", 1.15),
+                                ("palm_mute", 0.44),
+                                ("release", 0.035),
+                                ("width", 0.0),
+                                ("level", 0.98),
+                            ],
+                        ),
+                        (
+                            "Rock lead DI",
+                            &[
+                                ("pickup_position", 0.24),
+                                ("coil_spacing", 18.0),
+                                ("position", 0.16),
+                                ("hardness", 0.5),
+                                ("tone", 2900.0),
+                                ("pickup_q", 1.2),
+                                ("decay", 13.0),
+                                ("release", 0.14),
+                                ("width", 0.0),
+                                ("level", -12.54),
+                            ],
+                        ),
                     ],
                 ),
                 &[
@@ -1190,6 +1235,9 @@ pub(crate) fn factory_sound_tags(name: &str) -> &'static str {
     match name {
         "Natural drum kit" => "drum drums acoustic jazz studio overhead organic",
         "Rock drum kit" => "drum drums rock band punchy tight acoustic kit",
+        "Rock rhythm DI" => "electric guitar dry bridge humbucker rock metal power chords",
+        "Palm muted DI" => "electric guitar dry bridge humbucker rock metal chug rhythm",
+        "Rock lead DI" => "electric guitar dry neck humbucker rock solo sustain",
         "Tight pop kit" => "drum drums pop jpop anime fast tight modern punchy kit",
         "Dry drum kit" => "drum drums dry funk indie tight studio",
         "Resonant drum kit" => "drum drums ballad ambient arena live resonant big",
@@ -1330,6 +1378,42 @@ mod tests {
             "Glockenspiel" | "Celesta" | "Music box" | "Toy piano" => 72,
             _ => auris_synth::level_reference::register(id),
         }
+    }
+
+    #[test]
+    fn a_driven_amp_keeps_the_muted_power_chord_shorter() {
+        use auris_core::{NoteEvent, PrepareContext};
+        let registry = crate::plugin_catalogue();
+        let patches = factory_sounds();
+        let decay = |name: &str| {
+            let mut sound = patches.iter().find(|s| s.name == name).unwrap().clone();
+            assert!(sound.effects.is_empty());
+            sound.effects.push(insert_effect(
+                auris_dsp::GuitarAmp::new(),
+                &[("drive_db", 30.0)],
+            ));
+            let mut chain = crate::session::sound_search::native::build_builtin_patch(
+                &sound,
+                &registry,
+                &PrepareContext::new(48_000.0, 256, 2),
+            )
+            .unwrap();
+            let chord = [40, 47, 52].map(|key| NoteEvent::note_on(0, key, 0.85));
+            let audio = auris_synth::level_reference::render(&mut chain, &chord);
+            let samples = audio.channel(0);
+            assert!(samples.iter().all(|x| x.is_finite()));
+            let energy = |start| {
+                samples[start..start + 4800]
+                    .iter()
+                    .map(|x| x * x)
+                    .sum::<f32>()
+            };
+            assert!(energy(0) > 1.0);
+            energy(43200) / energy(0)
+        };
+        let open = decay("Rock rhythm DI");
+        let muted = decay("Palm muted DI");
+        assert!(muted < open * 0.5, "{muted} vs {open}");
     }
 
     #[test]

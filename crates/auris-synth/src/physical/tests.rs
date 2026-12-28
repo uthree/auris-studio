@@ -1345,6 +1345,34 @@ fn a_plucked_string_follows_the_bend_and_comes_back_to_pitch_as_it_calms() {
 }
 
 #[test]
+fn electric_di_coils_average_string_velocity_and_the_palm_shortens_sustain() {
+    let take = |spacing, palm| {
+        let mut guitar = rig(Model::ElectricGuitar, 48_000.0);
+        guitar.set_param("pickup_position", 0.07);
+        guitar.set_param("hardness", 0.8);
+        guitar.set_param("coil_spacing", spacing);
+        guitar.set_param("palm_mute", palm);
+        guitar.render(24_000, &[on(40, 0.85)])
+    };
+    let single = take(0.0, 0.0);
+    let pair = take(24.0, 0.0);
+    // On the open string, 24 mm spacing halves the 18th partial.
+    for (n, expected) in [(1.0, 1.0), (18.0, 0.5)] {
+        let at = |audio: &[f32]| partial(&audio[960..4800], hz(40), n);
+        let ratio = at(&pair) / at(&single);
+        assert!((ratio - expected).abs() < 0.06, "partial {n}: {ratio}");
+    }
+    let muted = take(24.0, 0.72);
+    let tail = |audio: &[f32]| level_db(&audio[18000..]) - level_db(&audio[..2400]);
+    assert!(
+        tail(&muted) < tail(&pair) - 10.0,
+        "{} vs {}",
+        tail(&muted),
+        tail(&pair)
+    );
+}
+
+#[test]
 fn a_pickup_hears_a_comb_that_moves_with_it_and_not_with_the_pick() {
     let mut guitar = rig(Model::ElectricGuitar, 48_000.0);
     guitar.set_param("position", 0.14);

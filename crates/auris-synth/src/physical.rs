@@ -1367,6 +1367,10 @@ impl Physical {
             )
             .with_choices(Quality::CHOICES),
         );
+        // Keep the existing level, width and quality IDs stable for automation.
+        if model == Model::ElectricGuitar {
+            plucked::electric_controls(&mut descriptors);
+        }
         let params = ParamBank::new(descriptors);
         let mut engine = model.engine();
         engine.configure(&params);
@@ -1629,7 +1633,7 @@ impl Parameterized for Physical {
         } else if id.0 == self.width_param {
             self.performance.width = self.params.at(self.width_param);
             self.engine.perform(&self.performance);
-        } else if id.0 < self.level_param {
+        } else if id.0 != self.quality_param {
             self.engine.configure(&self.params);
         }
     }

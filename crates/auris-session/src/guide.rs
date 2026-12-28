@@ -1527,7 +1527,11 @@ pub mod plugins {
     //!
     //! [`Model::ElectricGuitar`](auris_synth::Model::ElectricGuitar) supplies a sample-free
     //! pickup DI, sharing the plucked-string primitive with the acoustic guitar. Its
-    //! independent observation and electrical response stay in the instrument. The separate
+    //! independent observation and electrical response stay in the instrument. The dry mono
+    //! Rock rhythm DI and Palm muted DI patches use a bridge humbucker, Rock lead DI a neck
+    //! humbucker. Set `coil_spacing` to zero for a single coil. The spacing in millimetres
+    //! and pickup position affect new notes. The `palm_mute` floor also damps sounding
+    //! strings, and CC75 can add pressure. The separate
     //! [`GuitarAmp`](auris_dsp::GuitarAmp) effect owns oversampled saturation, tone controls
     //! and analytic speaker coloration. Registry discovery makes both available in every
     //! frontend; saved state and automation use the ordinary plugin parameter contract.

@@ -82,6 +82,30 @@ const P_RELEASE: u32 = 5;
 const P_PICKUP: u32 = 6;
 const P_TONE: u32 = 6;
 const P_PICKUP_Q: u32 = 7;
+const P_COIL_SPACING: u32 = 17;
+const P_PALM: u32 = 18;
+
+pub(super) fn electric_controls(params: &mut Vec<ParamDescriptor>) {
+    debug_assert_eq!(params.len(), P_COIL_SPACING as usize);
+    params.push(
+        ParamDescriptor::new(
+            P_COIL_SPACING,
+            "coil_spacing",
+            "Coil Spacing (mm)",
+            0.0,
+            24.0,
+            0.0,
+        )
+        .with_description(
+            "Distance between the two coils of a humbucker. Zero selects a single coil.",
+        ),
+    );
+    params.push(
+        ParamDescriptor::percent(P_PALM, "palm_mute", "Palm Mute", 0.0).with_description(
+            "Minimum palm pressure at the bridge. Performance controls can press harder.",
+        ),
+    );
+}
 /// How the instrument is played, after its other controls: plucked, a harmonic, and on the
 /// bass slapped.
 const fn technique_param(model: Model) -> u32 {
@@ -473,6 +497,8 @@ struct Settings {
     /// The acoustic guitar's saddle pickup, heard instead of its body.
     saddle: f32,
     pickup_position: f32,
+    coil_spacing: f32,
+    palm: f32,
     tone: f32,
     pickup_q: f32,
     decay_ratio: f32,
@@ -939,7 +965,10 @@ impl Plucked {
         let scale = self.body_scale();
         let release = self.settings.release;
         let lets_ring = self.model == Model::Harp && release >= super::LET_RING;
-        let (palm, palm_at) = (self.performance.palm(), self.palm_at());
+        let (palm, palm_at) = (
+            self.performance.palm().max(self.settings.palm),
+            self.palm_at(),
+        );
         let mute_grip = decay_rate(self.build.mute_grip);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
@@ -1324,6 +1353,12 @@ impl Engine for Plucked {
                 params.at(P_TONE)
             },
             pickup_q: if electric { params.at(P_PICKUP_Q) } else { 1.2 },
+            coil_spacing: if electric {
+                params.at(P_COIL_SPACING)
+            } else {
+                0.0
+            },
+            palm: if electric { params.at(P_PALM) } else { 0.0 },
             decay_ratio: if electric {
                 params.at(P_DECAY_RATIO)
             } else {
@@ -1406,6 +1441,9 @@ impl Engine for Plucked {
             None => (settings.position * fret.sqrt() * wobble).clamp(0.02, 0.43),
         };
         let pickup = (settings.pickup_position * fret).clamp(0.02, 0.9);
+        // Two coils sample the string on either side of the pickup centre.
+        // Average their signed velocities using sin(a ± b), with a 648 mm scale.
+        let half_gap = (settings.coil_spacing * fret / (2.0 * 648.0)).min(1.0 - pickup);
         // The pad rolls off a lightly plucked bass string. IDMT's thumb
         // strikes and pops do not benefit from the same softer release.
         let softness = if self.model == Model::Bass
@@ -1622,6 +1660,11 @@ impl Engine for Plucked {
             // The bridge feels the string's slope, which is every partial alike; a magnet
             // feels its velocity where it sits, and so a comb.
             let magnet = magnetic * (PI * order * pickup).sin();
+            let magnet = if half_gap > 0.0 {
+                magnet * (PI * order * half_gap).cos()
+            } else {
+                magnet
+            };
             voice.rotors.set(
                 across,
                 Rotor {
