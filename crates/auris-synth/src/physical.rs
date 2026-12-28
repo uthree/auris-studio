@@ -1500,6 +1500,11 @@ impl Physical {
         }
         // Which keys are down is kept whether or not the line is slurred, so the footswitch
         // can go down over a key already held and slur from it.
+        if self.model == Model::ElectricGuitar && self.legato.held(key) {
+            for index in self.allocator.note_off(key) {
+                self.engine.silence(index);
+            }
+        }
         self.legato.note_on(key, pitch, velocity);
         match self.legato.voice.filter(|_| self.is_legato()) {
             Some(index) => self.carry_on(index, key, pitch, velocity),
@@ -1510,6 +1515,11 @@ impl Physical {
     fn note_off(&mut self, key: u8) {
         let key = key.min(127);
         let counted = self.legato.note_off(key);
+        // A repeated pick replaced the old voice. Its late release belongs
+        // to the old pick, even after its short fade has finished.
+        if self.model == Model::ElectricGuitar && self.legato.held(key) {
+            return;
+        }
         if self.is_legato() {
             if !counted {
                 return;

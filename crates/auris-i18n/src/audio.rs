@@ -920,6 +920,8 @@ const PARAMETERS: &[(&str, &str)] = &[
     ("Pickup Q", "ピックアップQ"),
     ("Coil Spacing (mm)", "コイル間隔 (mm)"),
     ("Palm Mute", "パームミュート"),
+    ("Palm Velocity", "パームミュートの強さの境界"),
+    ("String Spread (cents)", "弦ごとの音程差 (セント)"),
     ("Decay per Octave", "オクターブごとの減衰"),
     ("Notes Only", "記譜音のみ"),
     ("Finger Noise", "フィンガーノイズ"),

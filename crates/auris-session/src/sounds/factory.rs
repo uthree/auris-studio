@@ -465,6 +465,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             &[
                                 ("pickup_position", 0.07),
                                 ("coil_spacing", 18.0),
+                                ("finger_noise", 0.0),
                                 ("position", 0.105),
                                 ("hardness", 0.68),
                                 ("tone", 3800.0),
@@ -480,14 +481,15 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             &[
                                 ("pickup_position", 0.07),
                                 ("coil_spacing", 18.0),
+                                ("finger_noise", 0.0),
                                 ("position", 0.105),
                                 ("hardness", 0.72),
                                 ("tone", 3800.0),
                                 ("pickup_q", 1.15),
-                                ("palm_mute", 0.44),
+                                ("palm_mute", 0.6),
                                 ("release", 0.035),
                                 ("width", 0.0),
-                                ("level", 0.98),
+                                ("level", -8.85),
                             ],
                         ),
                         (
@@ -495,6 +497,7 @@ pub fn factory_sound_families() -> &'static [SoundFamily] {
                             &[
                                 ("pickup_position", 0.24),
                                 ("coil_spacing", 18.0),
+                                ("finger_noise", 0.0),
                                 ("position", 0.16),
                                 ("hardness", 0.5),
                                 ("tone", 2900.0),
@@ -1385,20 +1388,22 @@ mod tests {
         use auris_core::{NoteEvent, PrepareContext};
         let registry = crate::plugin_catalogue();
         let patches = factory_sounds();
-        let decay = |name: &str| {
+        let decay = |name: &str, root: u8, drive: bool| {
             let mut sound = patches.iter().find(|s| s.name == name).unwrap().clone();
             assert!(sound.effects.is_empty());
-            sound.effects.push(insert_effect(
-                auris_dsp::GuitarAmp::new(),
-                &[("drive_db", 30.0)],
-            ));
+            if drive {
+                sound.effects.push(insert_effect(
+                    auris_dsp::GuitarAmp::new(),
+                    &[("drive_db", 24.0)],
+                ));
+            }
             let mut chain = crate::session::sound_search::native::build_builtin_patch(
                 &sound,
                 &registry,
                 &PrepareContext::new(48_000.0, 256, 2),
             )
             .unwrap();
-            let chord = [40, 47, 52].map(|key| NoteEvent::note_on(0, key, 0.85));
+            let chord = [root, root + 7, root + 12].map(|key| NoteEvent::note_on(0, key, 0.85));
             let audio = auris_synth::level_reference::render(&mut chain, &chord);
             let samples = audio.channel(0);
             assert!(samples.iter().all(|x| x.is_finite()));
@@ -1409,11 +1414,18 @@ mod tests {
                     .sum::<f32>()
             };
             assert!(energy(0) > 1.0);
-            energy(43200) / energy(0)
+            (
+                samples.iter().copied().map(f32::abs).fold(0.0, f32::max),
+                energy(9600) / energy(0),
+            )
         };
-        let open = decay("Rock rhythm DI");
-        let muted = decay("Palm muted DI");
-        assert!(muted < open * 0.5, "{muted} vs {open}");
+        for root in [40, 45] {
+            let peak = |name| decay(name, root, false).0;
+            let delta = 20.0 * (peak("Palm muted DI") / peak("Rock rhythm DI")).log10();
+            let tail = decay("Palm muted DI", root, true).1;
+            println!("root {root}: {delta} dB peak, {tail} tail");
+            assert!(delta.abs() < 2.0 && tail < 0.1, "{delta}, {tail}");
+        }
     }
 
     #[test]
@@ -1428,6 +1440,11 @@ mod tests {
         let mut table = String::new();
         let mut outliers = Vec::new();
         for sound in factory_sounds() {
+            // Match the muted attack to the open DI above. Matching integrated
+            // loudness would overdrive the amp and undo the short decay.
+            if sound.name == "Palm muted DI" {
+                continue;
+            }
             let mut chain = crate::session::sound_search::native::build_builtin_patch(
                 &sound,
                 &registry,

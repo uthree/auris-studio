@@ -1345,6 +1345,53 @@ fn a_plucked_string_follows_the_bend_and_comes_back_to_pitch_as_it_calms() {
 }
 
 #[test]
+fn electric_accents_share_the_first_pick_and_spread_tracks_the_string() {
+    let take = |threshold, gap, spread| {
+        let mut guitar = rig(Model::ElectricGuitar, 48_000.0);
+        guitar.set_param("palm_mute", 0.65);
+        guitar.set_param("palm_velocity", threshold);
+        guitar.set_param("string_spread", spread);
+        guitar.render(24000, &[on(40, 0.6), NoteEvent::note_on(gap, 47, 0.95)])
+    };
+    assert_eq!(take(0.8, 672, 0.0), take(1.0, 672, 0.0));
+    let accent = take(0.8, 4800, 0.0);
+    assert!(rms(&accent[18000..]) > 2.0 * rms(&take(1.0, 4800, 0.0)[18000..]));
+    let pitch = |spread| {
+        peak_cents(
+            &take(0.8, 4800, spread)[9600..],
+            48_000.0,
+            hz(47),
+            -100..=100,
+        )
+    };
+    assert!((pitch(3.0) - pitch(0.0) - 1.65).abs() < 0.4);
+}
+
+#[test]
+fn electric_repicks_clear_the_old_string_and_ignore_its_late_release() {
+    let take = |key, release| {
+        let mut guitar = rig(Model::ElectricGuitar, 48_000.0);
+        guitar.set_param("finger_noise", 0.0);
+        guitar.render(
+            24000,
+            &[
+                on(40, 0.9),
+                NoteEvent::note_on(6000, key, 0.8),
+                off(release, 40),
+                off(18000, key),
+            ],
+        )
+    };
+    for key in [40, 43] {
+        let early = take(key, 6200);
+        let late = take(key, 12000);
+        assert_eq!(&early[7000..17000], &late[7000..17000]);
+        assert!(rms(&early[14000..17000]) > 0.001);
+        assert!(rms(&early[23000..]) < rms(&early[14000..17000]) * 0.1);
+    }
+}
+
+#[test]
 fn electric_di_coils_average_string_velocity_and_the_palm_shortens_sustain() {
     let take = |spacing, palm| {
         let mut guitar = rig(Model::ElectricGuitar, 48_000.0);

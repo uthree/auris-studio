@@ -1531,7 +1531,10 @@ pub mod plugins {
     //! Rock rhythm DI and Palm muted DI patches use a bridge humbucker, Rock lead DI a neck
     //! humbucker. Set `coil_spacing` to zero for a single coil. The spacing in millimetres
     //! and pickup position affect new notes. The `palm_mute` floor also damps sounding
-    //! strings, and CC75 can add pressure. The separate
+    //! strings, and CC75 can add pressure. Lower `palm_velocity` to let harder accents
+    //! bypass the floor. The first pick decides for a 30 ms strum. `string_spread`
+    //! adds a fixed tuning offset per string in cents. Palm muted DI matches the open
+    //! rhythm patch's attack level so its shorter sustain survives distortion. The separate
     //! [`GuitarAmp`](auris_dsp::GuitarAmp) effect owns oversampled saturation, tone controls
     //! and analytic speaker coloration. Registry discovery makes both available in every
     //! frontend; saved state and automation use the ordinary plugin parameter contract.
