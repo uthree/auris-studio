@@ -130,25 +130,16 @@ impl PianoRoll {
             }))
     }
 
-    pub(super) fn render_curve_menu(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn render_curve_menu(&self, rem: Pixels, cx: &Context<Self>) -> Div {
         let selected: Vec<_> = self.grid.curves().ordered().collect();
         let carried: Vec<_> = self
             .editor
             .as_ref()
             .ok()
             .and_then(|editor| editor.session().midi_clip(editor.roll_clip()?))
-            .map_or_else(Vec::new, |clip| {
-                let mut lanes: Vec<_> = clip
-                    .controllers
-                    .keys()
-                    .copied()
-                    .map(ClipCurve::Controller)
-                    .collect();
-                if !clip.tension.is_empty() {
-                    lanes.push(ClipCurve::Tension);
-                }
-                lanes
-            });
+            .map(|clip| clip.curves().collect())
+            .unwrap_or_default();
+        let (font, row_height) = super::ruler_labels::event_metrics(rem.into());
         let include_tension = self.editor.as_ref().is_ok_and(|editor| editor.is_singer());
         let mut choices = curve_lane_choices_for(&selected, &carried, include_tension);
         for number in 0..=CONTROLLER_MAX {
@@ -164,13 +155,16 @@ impl PianoRoll {
                 range
                     .map(|row| {
                         let which = choices[row];
+                        let shown = selected.contains(&which);
+                        let label = shared::curve_menu_label(which, &carried, ui_language());
                         button(
-                            ("midi-curve-choice", row),
-                            curve_label(which, ui_language()),
+                            ("midi-curve-choice", lane_id(which)),
+                            if shown { format!("✓ {label}") } else { label },
                         )
                         .w_full()
-                        .h(px(38.))
-                        .bg(rgb(if selected.contains(&which) {
+                        .text_size(px(font))
+                        .h(px(row_height))
+                        .bg(rgb(if shown {
                             palette().selected
                         } else {
                             palette().raised
@@ -199,12 +193,12 @@ impl PianoRoll {
                     .items_center()
                     .gap(px(6.))
                     .child(
-                        button("close-curve-picker", super::Panel::Roll.label()).on_click(
-                            cx.listener(|view, _, _, cx| {
+                        button("close-curve-picker", super::Panel::Roll.label())
+                            .min_h(px(row_height))
+                            .on_click(cx.listener(|view, _, _, cx| {
                                 view.curve_lane.menu = false;
                                 cx.notify();
-                            }),
-                        ),
+                            })),
                     )
                     .child(Key::CurveLanes.get(ui_language())),
             )
@@ -411,6 +405,7 @@ impl PianoRoll {
             cx.notify();
         });
         let (high, low) = curve_scale(which);
+        let (font, height) = super::ruler_labels::event_metrics(view.rem.into());
         let tools = div()
             .flex()
             .flex_wrap()
@@ -418,9 +413,9 @@ impl PianoRoll {
             .gap(px(4.))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .flex_grow(1.)
+                    .flex_shrink_0()
+                    .max_w_full()
                     .child(curve_label(which, ui_language())),
             )
             .children(selected.map(|at| {
@@ -428,7 +423,9 @@ impl PianoRoll {
                     ("delete-curve-point", id),
                     Key::MenuDelete.get(ui_language()),
                 )
-                .h(px(28.))
+                .min_h(px(height))
+                .min_w(px(48.))
+                .flex_shrink_0()
                 .on_click(cx.listener(move |host, _, _, cx| {
                     host.edit(
                         |editor| editor.erase_roll_curve(view.clip, which, Some(at)),
@@ -439,7 +436,9 @@ impl PianoRoll {
             }))
             .children(has_points.then(|| {
                 button(("clear-curve", id), Key::StraightenCurve.get(ui_language()))
-                    .h(px(28.))
+                    .min_h(px(height))
+                    .min_w(px(48.))
+                    .flex_shrink_0()
                     .on_click(cx.listener(move |host, _, _, cx| {
                         host.edit(|editor| editor.erase_roll_curve(view.clip, which, None), cx);
                         if selected.is_some() {
@@ -449,7 +448,9 @@ impl PianoRoll {
             }))
             .child(
                 button(("close-curve-lane", id), Key::Close.get(ui_language()))
-                    .h(px(28.))
+                    .min_h(px(height))
+                    .min_w(px(48.))
+                    .flex_shrink_0()
                     .on_click(cx.listener(move |host, _, _, cx| {
                         host.show_strip(which, false);
                         cx.notify();
@@ -461,7 +462,7 @@ impl PianoRoll {
                 .flex_col()
                 .flex_shrink_0()
                 .gap(px(3.))
-                .text_size((view.rem * 0.75).clamp(px(12.), px(16.)))
+                .text_size(px(font))
                 .child(tools)
                 .child(
                     div()

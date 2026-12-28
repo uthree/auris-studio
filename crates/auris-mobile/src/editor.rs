@@ -1149,7 +1149,7 @@ impl Editor {
         Ok(self.session.edit_clip_event(clip, event, edit)?)
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn edit_roll_curve(
         &mut self,
         clip: ClipId,

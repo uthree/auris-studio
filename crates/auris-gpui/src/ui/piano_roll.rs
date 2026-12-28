@@ -1141,10 +1141,7 @@ impl AurisApp {
             .into_iter()
             .fold(menu, |menu, which| {
                 let shown = self.panels.curve_lane(which);
-                let label = match carried.contains(&which) {
-                    true => format!("{} •", curve_label(which, language)),
-                    false => curve_label(which, language),
-                };
+                let label = curve_ui::curve_menu_label(which, &carried, language);
                 menu.toggle(
                     label,
                     MenuCommand::ShowCurveLane {

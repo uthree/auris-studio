@@ -38,6 +38,38 @@ pub fn curve_label(which: ClipCurve, language: Language) -> String {
     }
 }
 
+/// A dot marks recorded points independently of whether the strip is visible.
+pub(super) fn curve_menu_label(
+    which: ClipCurve,
+    carried: &[ClipCurve],
+    language: Language,
+) -> String {
+    let mut label = curve_label(which, language);
+    if carried.contains(&which) {
+        label.push_str(" •");
+    }
+    label
+}
+
+#[test]
+fn curve_menu_marks_only_material_in_the_clip() {
+    use ClipCurve::{Bend, Controller, Tension};
+    let carried = [Bend, Tension, Controller(85)];
+    for lang in [Language::Japanese, Language::English] {
+        for which in carried {
+            assert_eq!(
+                curve_menu_label(which, &carried, lang),
+                format!("{} •", curve_label(which, lang))
+            );
+        }
+        let empty = Controller(11);
+        assert_eq!(
+            curve_menu_label(empty, &carried, lang),
+            curve_label(empty, lang)
+        );
+    }
+}
+
 /// What a strip is called in its own gutter, which is a keyboard wide and no wider.
 ///
 /// The number rather than the name, for everything but the bend and tension. Fifty-six pixels does
