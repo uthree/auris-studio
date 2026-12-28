@@ -1470,7 +1470,7 @@ impl Render for PianoRoll {
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.curve_lane.menu {
             return panel
-                .child(self.render_curve_menu(cx))
+                .child(self.render_curve_menu(window.rem_size(), cx))
                 .children(self.message.clone().map(panel_message));
         }
         #[cfg(target_os = "android")]
@@ -1489,7 +1489,13 @@ impl Render for PianoRoll {
                 && window.viewport_size().height - top - bottom < px(600.));
         #[cfg(target_os = "android")]
         if self.panel == Panel::Roll && self.grid.source_curves_visible() && compact {
+            let (font, height) = ruler_labels::event_metrics(window.rem_size().into());
             let tools = div()
+                .id("curve-navigation")
+                .min_w_0()
+                .flex_shrink_0()
+                .overflow_x_scroll()
+                .text_size(px(font))
                 .flex()
                 .items_center()
                 .gap(px(6.))
@@ -1499,12 +1505,15 @@ impl Render for PianoRoll {
                         "curve-projects",
                         auris_i18n::Key::MobileProjects.get(ui_language()),
                     )
-                    .rounded(px(5.))
+                    .flex_shrink_0()
+                    .min_h(px(height))
                     .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                 )
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .child(auris_i18n::Key::PianoRoll.get(ui_language())),
                 )
                 .child(
@@ -1516,11 +1525,15 @@ impl Render for PianoRoll {
                             auris_i18n::Key::MobilePlay.get(ui_language())
                         },
                     )
+                    .flex_shrink_0()
+                    .min_h(px(height))
                     .on_click(cx.listener(|view, _, _, cx| view.toggle_playback(cx))),
                 )
                 .child(
                     button("curve-save", auris_i18n::Key::CmdSave.get(ui_language()))
-                        .on_click(cx.listener(|view, _, _, cx| view.save_current_project(cx))),
+                        .flex_shrink_0()
+                        .min_h(px(height))
+                        .on_click(cx.listener(|view, _, _, cx| view.save_from_toolbar(cx))),
                 );
             return panel
                 .child(tools)
