@@ -1449,11 +1449,7 @@ impl PianoRoll {
                         .gap(LANE_GAP)
                         .flex_shrink_0()
                         .child(strip)
-                        .children(
-                            plots
-                                .get(&track.id)
-                                .map(|plot| plot.label(range.title_font, cx)),
-                        );
+                        .children(plots.get(&track.id).map(|plot| plot.label(cx)));
                 }
                 let id = track.id;
                 let status = header_state::Switches {
@@ -1535,11 +1531,12 @@ impl PianoRoll {
                             .px(px(6.))
                         }),
                 );
-                div().flex().flex_col().gap(LANE_GAP).child(label).children(
-                    plots
-                        .get(&track.id)
-                        .map(|plot| plot.label(range.title_font, cx)),
-                )
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(LANE_GAP)
+                    .child(label)
+                    .children(plots.get(&track.id).map(|plot| plot.label(cx)))
             }));
         let group: std::collections::BTreeSet<_> =
             editor.drag_selection().iter().copied().collect();
@@ -2090,7 +2087,6 @@ impl PianoRoll {
                                 editor,
                                 (range.start, range.end),
                                 key_width,
-                                range.song_font(),
                                 state.listen_chords,
                                 !harmony.keys.is_constant(),
                                 cx,
@@ -2364,7 +2360,6 @@ impl PianoRoll {
                             editor,
                             (range.start, range.end),
                             key_width,
-                            range.song_font(),
                             state.listen_chords,
                             true,
                             cx,
