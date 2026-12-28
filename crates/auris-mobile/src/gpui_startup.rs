@@ -5,7 +5,7 @@ use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 use super::{Panel, PianoRoll, button, ui_language};
 
 #[path = "../../auris-gpui/src/ui/start_navigation.rs"]
-mod navigation;
+pub(super) mod navigation;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Choice {
