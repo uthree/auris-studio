@@ -531,15 +531,7 @@ pub(super) fn panel(
             );
         }
     }
-    rows.when(!stack.is_empty(), |rows| {
-        rows.child(
-            button("perform-freeze", Key::PerformFreeze.get(lang))
-                .flex_shrink_0()
-                .on_click(cx.listener(move |view, _, _, cx| {
-                    view.edit(|editor| editor.freeze_performance(clip), cx)
-                })),
-        )
-    })
+    rows
 }
 
 #[cfg(test)]

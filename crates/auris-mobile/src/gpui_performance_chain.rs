@@ -212,7 +212,19 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
             )));
         }
     }
-    rows
+    rows.when(!slots.is_empty(), |rows| {
+        rows.child(
+            action("perform-freeze", Key::PerformFreeze.get(lang).into()).on_click(cx.listener(
+                move |view, _, _, cx| view.edit(|editor| editor.freeze_performance(clip), cx),
+            )),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .child(Key::PerformFreezeTip.get(lang)),
+        )
+    })
 }
 
 fn parameter(
@@ -429,6 +441,40 @@ mod tests {
         assert_eq!(saved.id, id);
         assert!(!saved.enabled);
         assert_eq!(saved.transform, scope);
+    }
+
+    #[test]
+    fn freezing_only_bypassed_processors_preserves_notes_and_undo_restores_the_chain() {
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.toggle(0, 60).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let session = editor.performance_session();
+        session
+            .set_clip_transforms(clip, vec![NoteTransform::Gate { amount: 0.5 }])
+            .unwrap();
+        let slot = session.clip_performance_slots(clip).unwrap()[0].id;
+        session
+            .set_performance_slot_enabled(clip, slot, false)
+            .unwrap();
+        let before = session.clip_performance_slots(clip).unwrap().to_vec();
+        let notes = session.midi_clip(clip).unwrap().notes.clone();
+        assert!(session.clip_transforms(clip).unwrap().is_empty());
+        editor.freeze_performance(clip).unwrap();
+        assert!(
+            editor
+                .session()
+                .clip_performance_slots(clip)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(editor.session().midi_clip(clip).unwrap().notes, notes);
+        editor.undo();
+        assert_eq!(
+            editor.session().clip_performance_slots(clip).unwrap(),
+            before
+        );
     }
 
     #[test]
