@@ -450,7 +450,12 @@ pub fn with_dial(
             })
         {
             let mut out = stack.to_vec();
-            out.retain(|t| !matches!(t, NoteTransform::Expression { .. }));
+            if let Some(index) = out
+                .iter()
+                .position(|t| matches!(t, NoteTransform::Expression { .. }))
+            {
+                out.remove(index);
+            }
             return out;
         }
         return with_expression_settings(stack, settings);
@@ -560,6 +565,7 @@ pub fn with_swing_grid(stack: &[NoteTransform], subdivision: Subdivision) -> Vec
         } = transform
         {
             *grid = subdivision;
+            break;
         }
     }
     out

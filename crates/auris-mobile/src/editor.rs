@@ -3799,7 +3799,7 @@ impl Editor {
         // A touch drag previews locally and commits once on release.
         self.session
             .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
-        let result = self.session.set_clip_transforms(clip, stack);
+        let result = self.session.edit_active_transforms(clip, stack);
         self.session.end_transaction();
         result?;
         Ok(())

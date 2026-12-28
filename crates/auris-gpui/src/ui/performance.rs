@@ -537,7 +537,7 @@ impl AurisApp {
             return;
         };
         let next = adjusted_stack(&stack, dial, fraction, clip, self.clip_preset_family(clip));
-        let _ = self.session.set_clip_transforms(clip, next);
+        let _ = self.session.edit_active_transforms(clip, next);
     }
 
     /// Applies a performance dial drag, measured in pixels from where it began.
@@ -561,7 +561,7 @@ impl AurisApp {
             return;
         };
         let next = with_swing_grid(&stack, subdivision);
-        let _ = self.session.set_clip_transforms(clip, next);
+        let _ = self.session.edit_active_transforms(clip, next);
     }
 
     fn perform_stroke_menu(&self, anchor: Point<Pixels>, clip: ClipId) -> ContextMenu {
@@ -595,7 +595,7 @@ impl AurisApp {
             return;
         };
         let next = with_direction(&stack, direction);
-        let _ = self.session.set_clip_transforms(clip, next);
+        let _ = self.session.edit_active_transforms(clip, next);
     }
 }
 
@@ -1243,6 +1243,20 @@ mod tests {
         assert_eq!(swing_grid(&pointed), Subdivision::Eighth);
         assert_eq!(swing_percent(&pointed), swing_percent(&stack));
         assert!(with_swing_grid(&[], Subdivision::Eighth).is_empty());
+    }
+
+    #[test]
+    fn quick_controls_edit_only_the_first_matching_processor() {
+        let swing = with_dial(&[], PerformDial::Swing, 0.6, 7);
+        let swing = with_swing_grid(&swing, Subdivision::Sixteenth);
+        let pair = [swing[0].clone(), swing[0].clone()];
+        let changed = with_swing_grid(&pair, Subdivision::Eighth);
+        assert_eq!(swing_grid(&changed), Subdivision::Eighth);
+        assert_eq!(changed[1], pair[1]);
+
+        let expression = with_dial(&[], PerformDial::Humanize, 0.6, 7);
+        let pair = [expression[0].clone(), expression[0].clone()];
+        assert_eq!(with_dial(&pair, PerformDial::Humanize, 0., 7), expression);
     }
 
     #[test]

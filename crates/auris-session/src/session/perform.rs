@@ -69,6 +69,81 @@ impl Session {
         Ok(())
     }
 
+    /// Apply an edit made to the enabled stages returned by [Self::clip_transforms].
+    ///
+    /// Dials can insert or remove stages, but never reorder them. Keep bypassed slots
+    /// in the chain and retain the IDs of surviving stages. Use [Self::move_performance_slot]
+    /// for reordering and [Self::set_clip_transforms] for a deliberate full replacement.
+    pub fn edit_active_transforms(
+        &mut self,
+        clip: ClipId,
+        transforms: Vec<NoteTransform>,
+    ) -> Result<(), SessionError> {
+        let slots = self.clip_performance_slots(clip)?;
+        if slots
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| &s.transform)
+            .eq(&transforms)
+        {
+            return Ok(());
+        }
+        // The first stage of a kind is the dial target. Match from the end so
+        // neutralising it does not transfer its identity to a later duplicate.
+        let mut positions = std::collections::HashMap::<_, Vec<usize>>::new();
+        for (index, slot) in slots.iter().enumerate().filter(|(_, s)| s.enabled) {
+            positions
+                .entry(std::mem::discriminant(&slot.transform))
+                .or_default()
+                .push(index);
+        }
+        let mut matches = transforms
+            .iter()
+            .rev()
+            .map(|t| {
+                positions
+                    .get_mut(&std::mem::discriminant(t))
+                    .and_then(Vec::pop)
+            })
+            .collect::<Vec<_>>();
+        let mut chain = Vec::with_capacity(slots.len());
+        let mut cursor = 0;
+        let mut highest = slots.iter().map(|s| s.id.0).max().unwrap_or(0);
+        for transform in transforms {
+            let id = if let Some(index) = matches.pop().flatten() {
+                chain.extend(
+                    slots[cursor..index.max(cursor)]
+                        .iter()
+                        .filter(|s| !s.enabled)
+                        .cloned(),
+                );
+                cursor = cursor.max(index + 1);
+                slots[index].id
+            } else {
+                highest = highest.wrapping_add(1);
+                while highest == 0 || slots.iter().any(|s| s.id.0 == highest) {
+                    highest = highest.wrapping_add(1);
+                }
+                PerformanceSlotId(highest)
+            };
+            chain.push(PerformanceSlot::new(id, transform));
+        }
+        chain.extend(slots[cursor..].iter().filter(|s| !s.enabled).cloned());
+        let mut candidate = self
+            .midi_clip(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))?
+            .clone();
+        candidate.transforms = chain;
+        candidate.looped_note_instances()?;
+        self.record_repeating(Edit::SetClipTransforms(clip));
+        *self
+            .project
+            .midi_clip_mut(clip)
+            .ok_or(SessionError::UnknownClip(clip.0))? = candidate;
+        self.invalidate_graph();
+        Ok(())
+    }
+
     /// Appends a new enabled performance processor of `kind` to `clip` and returns its slot id.
     pub fn add_performance_slot(
         &mut self,
@@ -486,6 +561,59 @@ mod tests {
 
         assert_eq!(session.undo(), Some(Edit::SetClipTransforms(clip)));
         assert!(session.clip_transforms(clip).unwrap().is_empty());
+    }
+
+    #[test]
+    fn active_edits_preserve_bypassed_slots_ids_and_undo() {
+        let (mut session, _, clip) = session_with_clip();
+        let gate = session
+            .add_performance_slot(clip, PerformanceKind::Gate)
+            .unwrap();
+        let first = session
+            .add_performance_slot(clip, PerformanceKind::Swing)
+            .unwrap();
+        let second = session
+            .add_performance_slot(clip, PerformanceKind::Swing)
+            .unwrap();
+        session.move_performance_slot(clip, gate, 1).unwrap();
+        session
+            .set_performance_slot_enabled(clip, gate, false)
+            .unwrap();
+        let original = session.clip_performance_slots(clip).unwrap().to_vec();
+        let revision = session.revision();
+        session
+            .edit_active_transforms(clip, session.clip_transforms(clip).unwrap())
+            .unwrap();
+        assert_eq!(session.revision(), revision);
+        session.begin_transaction(Edit::SetClipTransforms(clip));
+        session
+            .edit_active_transforms(clip, vec![swing(), original[2].transform.clone()])
+            .unwrap();
+        session.end_transaction();
+        let edited = session.clip_performance_slots(clip).unwrap().to_vec();
+        assert_eq!(edited[0].id, first);
+        assert_eq!(&edited[1..], &original[1..]);
+        session.begin_transaction(Edit::SetClipTransforms(clip));
+        session
+            .edit_active_transforms(
+                clip,
+                vec![
+                    original[2].transform.clone(),
+                    NoteTransform::Gate { amount: 0.6 },
+                ],
+            )
+            .unwrap();
+        session.end_transaction();
+        let result = session.clip_performance_slots(clip).unwrap();
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[0], original[1]);
+        assert_eq!(result[1].id, second);
+        assert!(result[2].id.0 > second.0);
+        assert!(result[2].enabled);
+        session.undo();
+        assert_eq!(session.clip_performance_slots(clip).unwrap(), edited);
+        session.undo();
+        assert_eq!(session.clip_performance_slots(clip).unwrap(), original);
     }
 
     #[test]
