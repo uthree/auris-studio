@@ -280,8 +280,20 @@ impl PianoRoll {
             .children(self.arrangement.automation.choices.iter().enumerate().map(
                 |(index, (target, label))| {
                     let target = *target;
-                    button(("automation-target", index), label.clone())
+                    super::button_frame(("automation-target", index))
+                        .w_full()
+                        .h_auto()
+                        .min_h(px(44.))
                         .flex_shrink_0()
+                        .rounded_lg()
+                        .py(px(6.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_normal()
+                                .child(label.clone()),
+                        )
                         .when(
                             target
                                 .track()
