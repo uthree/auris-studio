@@ -192,6 +192,7 @@ impl Setup {
                 button("voicevox-check", Key::VoiceSetupCheck.get(ui_language()))
                     .on_click(cx.listener(move |view, _, _, cx| view.check_voicevox(track, cx))),
             );
+        let mut advanced_teacher = None;
         let pane = if let Some(catalog) = &self.catalog {
             let style = |id: &'static str, slot: StyleSlot, selected: &str| {
                 let current = voicevox_form::selected_style(slot.list(catalog), selected);
@@ -213,6 +214,33 @@ impl Setup {
                                 }
                             })),
                     )
+                    .children((self.menu == Some(slot)).then(|| {
+                        voicevox_form::style_list(
+                            "voicevox-setup-style-list",
+                            slot.list(catalog),
+                            selected,
+                            216.,
+                            |style, active| {
+                                let style = style.clone();
+                                button(("voicevox-setup-style", style.id as usize), style.label())
+                                    .when(active, |row| {
+                                        row.bg(crate::gpui::rgb(palette().selected))
+                                    })
+                                    .min_h(px(44.))
+                                    .mb(px(4.))
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        if let Some(form) = view.voicevox_setup(track) {
+                                            form.set_style(slot, &style);
+                                            form.menu = None;
+                                            view.message =
+                                                form.validated_draft().err().map(Into::into);
+                                            cx.notify();
+                                        }
+                                    }))
+                            },
+                        )
+                    }))
                     .children(current.map(|style| {
                         let style = style.clone();
                         button((id, 0usize), Key::VoicePolicyOpen.get(ui_language()))
@@ -231,47 +259,21 @@ impl Setup {
                 StyleSlot::Singing,
                 &self.draft.decode,
             ))
-            .when(
-                voicevox_form::query_in_basic(&catalog.query, &self.draft.query)
-                    || (self.advanced && !catalog.query.is_empty()),
-                |pane| {
-                    pane.child(style(
-                        "voicevox-melody",
-                        StyleSlot::Melody,
-                        &self.draft.query,
-                    ))
-                    .child(Key::VoiceSetupQueryVoiceNote.get(ui_language()))
-                },
-            )
+            .when(!catalog.query.is_empty(), |pane| {
+                let basic = voicevox_form::query_in_basic(&catalog.query, &self.draft.query);
+                if !basic && !self.advanced {
+                    return pane;
+                }
+                let teacher = style("voicevox-melody", StyleSlot::Melody, &self.draft.query)
+                    .child(Key::VoiceSetupQueryVoiceNote.get(ui_language()));
+                if basic {
+                    pane.child(teacher)
+                } else {
+                    advanced_teacher = Some(teacher);
+                    pane
+                }
+            })
             .children(self.policy.render(&self.draft.url, ui_language()))
-            .children(self.menu.map(|slot| {
-                let input = match slot {
-                    StyleSlot::Melody => &self.draft.query,
-                    StyleSlot::Singing => &self.draft.decode,
-                };
-                voicevox_form::style_list(
-                    "voicevox-setup-style-list",
-                    slot.list(catalog),
-                    input,
-                    216.,
-                    |style, active| {
-                        let style = style.clone();
-                        button(("voicevox-setup-style", style.id as usize), style.label())
-                            .when(active, |row| row.bg(crate::gpui::rgb(palette().selected)))
-                            .min_h(px(44.))
-                            .mb(px(4.))
-                            .flex_shrink_0()
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                if let Some(form) = view.voicevox_setup(track) {
-                                    form.set_style(slot, &style);
-                                    form.menu = None;
-                                    view.message = form.validated_draft().err().map(Into::into);
-                                    cx.notify();
-                                }
-                            }))
-                    },
-                )
-            }))
         } else {
             pane
         };
@@ -292,20 +294,21 @@ impl Setup {
                 })),
             )
             .when(self.advanced, |pane| {
-                pane.children(Field::ADVANCED.map(|item| {
-                    field(
-                        match item {
-                            Field::Style => "voicevox-style-name",
-                            Field::Query => "voicevox-query-id",
-                            Field::Decode => "voicevox-decode-id",
-                            Field::SampleRate => "voicevox-sample-rate",
-                            Field::FrameRate => "voicevox-frame-rate",
-                            Field::Name => "voicevox-name",
-                            Field::Url => "voicevox-url",
-                        },
-                        item,
-                    )
-                }))
+                pane.children(advanced_teacher)
+                    .children(Field::ADVANCED.map(|item| {
+                        field(
+                            match item {
+                                Field::Style => "voicevox-style-name",
+                                Field::Query => "voicevox-query-id",
+                                Field::Decode => "voicevox-decode-id",
+                                Field::SampleRate => "voicevox-sample-rate",
+                                Field::FrameRate => "voicevox-frame-rate",
+                                Field::Name => "voicevox-name",
+                                Field::Url => "voicevox-url",
+                            },
+                            item,
+                        )
+                    }))
             });
         pane.when(self.advanced || self.catalog.is_some(), |pane| {
             pane.child(
