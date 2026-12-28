@@ -436,6 +436,12 @@ impl AurisApp {
                 .min_w_0()
                 .gap_1()
                 .child(header);
+            if expanded && kind.is_none() {
+                for label in super::performance_slots::drum_contents(self.language(), slot) {
+                    slot_box =
+                        slot_box.child(div().pl_2().text_xs().whitespace_normal().child(label));
+                }
+            }
             if let Some(body) = inline_body {
                 slot_box = slot_box.child(
                     div()

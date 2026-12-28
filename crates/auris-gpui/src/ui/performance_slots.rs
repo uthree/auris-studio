@@ -36,16 +36,35 @@ pub(crate) fn performance_kind_label(language: Language, kind: PerformanceKind) 
 
 /// Display name for one performance slot, including drum-voice scopes.
 pub(crate) fn performance_slot_label(language: Language, slot: &PerformanceSlot) -> String {
-    if let Some(kind) = slot.kind() {
+    transform_label(language, &slot.transform)
+}
+
+fn transform_label(language: Language, transform: &NoteTransform) -> String {
+    if let Some(kind) = PerformanceKind::of(transform) {
         return performance_kind_label(language, kind).to_string();
     }
-    match &slot.transform {
+    match transform {
         NoteTransform::ForDrumVoice { voice, .. } => match language {
             Language::Japanese => format!("ドラムパート: {voice}"),
             Language::English => format!("Drum Voice: {voice}"),
         },
         _ => String::new(),
     }
+}
+
+/// Ordered, read-only contents of a named drum writer.
+pub(crate) fn drum_contents(language: Language, slot: &PerformanceSlot) -> Vec<String> {
+    let NoteTransform::ForDrumVoice { transforms, .. } = &slot.transform else {
+        return Vec::new();
+    };
+    transforms
+        .iter()
+        .enumerate()
+        .map(|(i, transform)| {
+            let label = transform_label(language, transform);
+            format!("{}. {label}", i + 1)
+        })
+        .collect()
 }
 
 /// Display label for one parameter of a performance processor.

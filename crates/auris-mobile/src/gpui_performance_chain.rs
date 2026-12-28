@@ -172,6 +172,10 @@ pub(super) fn panel(editor: &Editor, clip: ClipId, state: &State, cx: &Context<P
                         .map_or_else(|| slot.param_value(descriptor.id), |(_, v)| v);
                     card = card.child(parameter(target, kind, descriptor, value, cx));
                 }
+            } else {
+                for label in labels::drum_contents(lang, slot) {
+                    card = card.child(div().pl_2().whitespace_normal().child(label));
+                }
             }
         }
         rows = rows.child(card);
@@ -376,6 +380,55 @@ mod tests {
             reopened.session().clip_performance_slots(clip).unwrap(),
             &expected[1..]
         );
+    }
+
+    #[test]
+    fn bypassed_drum_writer_retains_order_and_settings_on_desktop() {
+        use auris_i18n::Language;
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        editor.toggle(0, 36).unwrap();
+        let clip = editor.roll_clip().unwrap();
+        let scope = NoteTransform::ForDrumVoice {
+            voice: "kick".into(),
+            transforms: vec![
+                NoteTransform::Gate { amount: 0.5 },
+                NoteTransform::Swing {
+                    percent: 62,
+                    subdivision: Subdivision::Sixteenth,
+                },
+            ],
+        };
+        editor
+            .performance_session()
+            .set_clip_transforms(clip, vec![scope.clone()])
+            .unwrap();
+        let slot = &editor.session().clip_performance_slots(clip).unwrap()[0];
+        assert_eq!(
+            labels::drum_contents(Language::Japanese, slot),
+            ["1. ゲート", "2. スイング"]
+        );
+        assert_eq!(
+            labels::drum_contents(Language::English, slot),
+            ["1. Gate", "2. Swing"]
+        );
+        let id = slot.id;
+        let session = editor.performance_session();
+        session
+            .set_performance_slot_enabled(clip, id, false)
+            .unwrap();
+        session
+            .add_performance_slot(clip, PerformanceKind::Gate)
+            .unwrap();
+        session.move_performance_slot(clip, id, 1).unwrap();
+        editor.save().unwrap();
+        let mut desktop = Session::new(SessionOptions::headless()).unwrap();
+        desktop.open(editor.document()).unwrap();
+        let saved = &desktop.clip_performance_slots(clip).unwrap()[1];
+        assert_eq!(saved.id, id);
+        assert!(!saved.enabled);
+        assert_eq!(saved.transform, scope);
     }
 
     #[test]
