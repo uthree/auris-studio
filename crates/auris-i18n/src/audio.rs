@@ -420,6 +420,21 @@ const PLUGIN_NAMES: &[(&str, &str)] = &[
     ("Woodblock", "ウッドブロック"),
     ("Jazz brush kit", "ジャズ・ブラシキット"),
     ("Orchestral percussion kit", "オーケストラ打楽器キット"),
+    ("Prism", "プリズム（ウェーブテーブルシンセ）"),
+    ("Prism Init", "プリズム・初期パッチ"),
+    ("Prism Hyper Supersaw", "プリズム・ハイパースーパーソー"),
+    ("Prism Wobble Reese", "プリズム・ウォブルリースベース"),
+    ("Prism Future Chord", "プリズム・フューチャーコード"),
+    ("Prism Cyber Pluck", "プリズム・サイバープラック"),
+    ("Prism Liquid Acid", "プリズム・リキッドアシッド"),
+    ("Prism Formant Growl", "プリズム・フォルマントグロウル"),
+    ("Prism Glass Shimmer", "プリズム・グラスシマー"),
+    ("Prism Deep Sub 808", "プリズム・ディープサブ808"),
+    ("Prism Dreamscape Pad", "プリズム・ドリームスケープパッド"),
+    ("Multiband Comp", "マルチバンド・コンプ（OTT）"),
+    ("Hyper Dimension", "ハイパー・ディメンション"),
+    ("Phaser", "フェイザー"),
+    ("Flanger", "フランジャー"),
 ];
 
 /// Japanese versions of the one-line descriptions shown in the plugin browser.

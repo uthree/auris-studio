@@ -1289,8 +1289,11 @@ impl SegmentRenderer for Prism {
                         let reach = (voice_hz_est * osc_pitch_mult[i] / nyquist)
                             * osc_layouts[i].top_ratio
                             * bandwidth_stretch(osc_warp_mode[i], osc_warp[i]);
+                        let table = compiled.custom_tables[i]
+                            .as_deref()
+                            .unwrap_or_else(|| tables.get(osc_table_idx[i]));
                         self.spectral.render_cycle(
-                            tables.get(osc_table_idx[i]),
+                            table,
                             osc_pos[i],
                             osc_spec_mode[i],
                             osc_spec_amt[i],
@@ -1443,9 +1446,11 @@ impl SegmentRenderer for Prism {
                                 voice.oscs[i].phases[slot] = next_p - next_p.floor();
                             }
                         } else {
-                            let reader = tables
-                                .get(osc_table_idx[i])
-                                .reader(osc_pos[i], reach * layout.top_ratio * stretch);
+                            let table = compiled.custom_tables[i]
+                                .as_deref()
+                                .unwrap_or_else(|| tables.get(osc_table_idx[i]));
+                            let reader =
+                                table.reader(osc_pos[i], reach * layout.top_ratio * stretch);
                             for slot in 0..layout.count {
                                 let phase = voice.oscs[i].phases[slot];
                                 let s = render_warped(
@@ -2527,6 +2532,7 @@ mod tests {
             lfo_shapes: matrix::default_lfo_shapes(),
             modulations: vec![],
             fx_order: matrix::default_fx_order(),
+            custom_tables: Default::default(),
         };
         synth.set_patch(flat_patch);
 
@@ -2542,6 +2548,7 @@ mod tests {
             ],
             modulations: vec![ModRoute::new(ModSource::Macro1, "filter1_cutoff", 0.85)],
             fx_order: matrix::default_fx_order(),
+            custom_tables: Default::default(),
         };
         let extra = bright_patch.to_extra();
         let runtime = rig.instrument.build_runtime_patch(&extra).unwrap();
@@ -2598,6 +2605,7 @@ mod tests {
             lfo_shapes: matrix::default_lfo_shapes(),
             modulations: vec![ModRoute::new(ModSource::Macro1, "fx_dist_mix", 1.0)],
             fx_order: order,
+            custom_tables: Default::default(),
         });
 
         let mut rig = Rig::new(Box::new(synth), SR, 256, 2);
@@ -2660,6 +2668,7 @@ mod tests {
             ],
             modulations: vec![ModRoute::new(ModSource::Lfo1, "osc1_position", 0.65)],
             fx_order,
+            custom_tables: Default::default(),
         };
         synth.set_patch(custom.clone());
         let saved = synth.save_state();

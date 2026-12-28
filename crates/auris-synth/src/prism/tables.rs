@@ -7,9 +7,11 @@
 
 use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
+use std::fmt;
 use std::sync::OnceLock;
 
 use realfft::RealFftPlanner;
+use serde::{Deserialize, Serialize};
 
 /// Samples per stored cycle; eight points per period of the highest harmonic leaves linear
 /// interpolation images more than 80 dB below the fundamental.
@@ -54,11 +56,264 @@ pub const FACTORY_TABLE_CHOICES: &[Cow<'static, str>] = &[
 /// interpolation.
 pub type Cycle = [f32; TABLE_SIZE + 1];
 
+/// Maximum harmonics stored in a serialisable [`CustomWaveTableData`] frame.
+pub const CUSTOM_MAX_HARMONICS: usize = 128;
+
 /// One complete wavetable containing `FRAMES * MIP_LEVELS` band-limited cycles plus normalised
 /// harmonic amplitudes per frame for real-time frequency-domain spectral warping.
 pub struct WaveTable {
     cycles: Vec<Cycle>,
     partials: Vec<[f32; MAX_HARMONICS]>,
+}
+
+impl fmt::Debug for WaveTable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WaveTable")
+            .field("frames", &self.partials.len())
+            .field("mip_levels", &MIP_LEVELS)
+            .finish()
+    }
+}
+
+/// Serialisable user wavetable imported from a WAV/audio file or sculpted in the harmonic editor.
+///
+/// Stores up to [`FRAMES`] keyframes of sine-phase harmonic amplitudes (`frames[f][h]` is
+/// harmonic `h + 1`). Compiles into a full band-limited mipmapped [`WaveTable`] off the audio
+/// thread so playback and spectral warping are allocation-free and alias-free.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomWaveTableData {
+    /// Display name (typically the imported file stem or `"Custom"`).
+    pub name: String,
+    /// Per-frame harmonic amplitudes (`1..=CUSTOM_MAX_HARMONICS`), trailing zeros trimmed.
+    pub frames: Vec<Vec<f32>>,
+}
+
+impl CustomWaveTableData {
+    /// Extracts a [`FRAMES`]-frame harmonic wavetable from mono PCM samples.
+    ///
+    /// Automatically uses exact single-cycle slicing when `samples.len()` is a multiple of
+    /// `frame_size` (default `2048`, matching Serum/Vital wavetable WAVs), and falls back to
+    /// Hann-windowed evenly spaced spectral snapshots for arbitrary audio recordings.
+    pub fn from_pcm(name: impl Into<String>, samples: &[f32], frame_size: Option<usize>) -> Self {
+        let label = name.into();
+        let name = if label.trim().is_empty() {
+            "Custom".to_string()
+        } else {
+            label.trim().to_string()
+        };
+        if samples.is_empty() {
+            return Self::from_factory(0).with_name(name);
+        }
+
+        let cycle_len = frame_size
+            .unwrap_or(TABLE_SIZE)
+            .clamp(64, TABLE_SIZE)
+            .next_power_of_two()
+            .min(TABLE_SIZE);
+        let exact_serum = samples.len() >= cycle_len && samples.len().is_multiple_of(cycle_len);
+
+        let mut planner = RealFftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(cycle_len);
+        let mut input = fft.make_input_vec();
+        let mut spectrum = fft.make_output_vec();
+        let mut scratch = fft.make_scratch_vec();
+
+        let source_frames = if exact_serum {
+            (samples.len() / cycle_len).max(1)
+        } else {
+            FRAMES
+        };
+        let mut frames = Vec::with_capacity(FRAMES);
+        let max_bin = (cycle_len / 2).min(CUSTOM_MAX_HARMONICS);
+
+        for out_idx in 0..FRAMES {
+            let pos = if FRAMES > 1 {
+                out_idx as f32 / (FRAMES - 1) as f32
+            } else {
+                0.0
+            };
+
+            // Fill `input` with one window of length `cycle_len`.
+            if samples.len() < cycle_len {
+                // Resample short single-cycle recording linearly across `cycle_len`.
+                let n = samples.len();
+                for (i, slot) in input.iter_mut().enumerate() {
+                    let p = i as f32 / cycle_len as f32 * n as f32;
+                    let idx = (p as usize) % n;
+                    let next = (idx + 1) % n;
+                    let frac = p - p.floor();
+                    let s = samples[idx] + (samples[next] - samples[idx]) * frac;
+                    *slot = if s.is_finite() { s } else { 0.0 };
+                }
+            } else if exact_serum {
+                let src_frame =
+                    ((pos * (source_frames - 1) as f32).round() as usize).min(source_frames - 1);
+                let start = src_frame * cycle_len;
+                for (i, slot) in input.iter_mut().enumerate() {
+                    let s = samples[start + i];
+                    *slot = if s.is_finite() { s } else { 0.0 };
+                }
+            } else {
+                let max_start = samples.len() - cycle_len;
+                let start = (pos * max_start as f32).round() as usize;
+                let denom = (cycle_len - 1).max(1) as f32;
+                for (i, slot) in input.iter_mut().enumerate() {
+                    let s = samples[start + i];
+                    let win = 0.5 - 0.5 * (TAU * i as f32 / denom).cos();
+                    *slot = if s.is_finite() { s * win } else { 0.0 };
+                }
+            }
+
+            // Remove DC offset before spectral extraction.
+            let mean = input.iter().sum::<f32>() / cycle_len as f32;
+            for x in &mut input {
+                *x -= mean;
+            }
+
+            let _ = fft.process_with_scratch(&mut input, &mut spectrum, &mut scratch);
+
+            let mut amps = vec![0.0f32; max_bin];
+            let mut power = 0.0f32;
+            for (h_idx, slot) in amps.iter_mut().enumerate() {
+                let bin = h_idx + 1;
+                if bin < spectrum.len() {
+                    let mag = spectrum[bin].norm();
+                    if mag.is_finite() {
+                        *slot = mag;
+                        power += mag * mag * 0.5;
+                    }
+                }
+            }
+            if power > 1e-12 {
+                let gain = FRAME_RMS / power.sqrt();
+                for a in &mut amps {
+                    let v = *a * gain;
+                    *a = if v.abs() < 1e-4 {
+                        0.0
+                    } else {
+                        (v * 10_000.0).round() * 1e-4
+                    };
+                }
+            } else {
+                amps[0] = FRAME_RMS * 2.0f32.sqrt();
+            }
+            while amps.len() > 1 && amps.last().copied().unwrap_or(0.0) == 0.0 {
+                amps.pop();
+            }
+            frames.push(amps);
+        }
+
+        Self { name, frames }
+    }
+
+    /// Copies a built-in factory wavetable into an editable [`CustomWaveTableData`].
+    pub fn from_factory(table_index: usize) -> Self {
+        let clamped = table_index.min(FACTORY_TABLE_COUNT - 1);
+        let table = FactoryTables::shared().get(clamped);
+        let mut frames = Vec::with_capacity(FRAMES);
+        for row in table.partials.iter().take(FRAMES) {
+            let mut amps: Vec<f32> = row
+                .iter()
+                .take(CUSTOM_MAX_HARMONICS)
+                .map(|&v| {
+                    if v.abs() < 1e-4 {
+                        0.0
+                    } else {
+                        (v * 10_000.0).round() * 1e-4
+                    }
+                })
+                .collect();
+            while amps.len() > 1 && amps.last().copied().unwrap_or(0.0) == 0.0 {
+                amps.pop();
+            }
+            frames.push(amps);
+        }
+        Self {
+            name: FACTORY_TABLE_CHOICES[clamped].to_string(),
+            frames,
+        }
+    }
+
+    /// Renames this table, returning `self` for chaining.
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Reads the amplitude of `harmonic` (0-based: `0` = fundamental) in `frame`.
+    pub fn harmonic_at(&self, frame: usize, harmonic: usize) -> f32 {
+        if self.frames.is_empty() {
+            return if harmonic == 0 { 1.0 } else { 0.0 };
+        }
+        let idx = frame.min(self.frames.len() - 1);
+        self.frames[idx].get(harmonic).copied().unwrap_or(0.0)
+    }
+
+    /// Sets the amplitude of `harmonic` (0-based: `0` = fundamental) in `frame`.
+    pub fn set_harmonic(&mut self, frame: usize, harmonic: usize, amp: f32) {
+        if harmonic >= CUSTOM_MAX_HARMONICS {
+            return;
+        }
+        if self.frames.len() < FRAMES {
+            let template = self
+                .frames
+                .last()
+                .cloned()
+                .unwrap_or_else(|| vec![FRAME_RMS * 2.0f32.sqrt()]);
+            self.frames.resize(FRAMES, template);
+        }
+        let f_idx = frame.min(self.frames.len() - 1);
+        let row = &mut self.frames[f_idx];
+        if row.len() <= harmonic {
+            row.resize(harmonic + 1, 0.0);
+        }
+        row[harmonic] = if amp.is_finite() {
+            amp.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Compiles this custom wavetable into a band-limited mipmapped [`WaveTable`].
+    pub fn to_wavetable(&self) -> WaveTable {
+        if self.frames.is_empty() {
+            return WaveTable::from_partials(|_, h| if h == 1 { 1.0 } else { 0.0 });
+        }
+        let src_len = self.frames.len();
+        WaveTable::from_partials(|frame, harmonic| {
+            let h_idx = harmonic - 1;
+            if src_len == 1 {
+                return self.frames[0].get(h_idx).copied().unwrap_or(0.0);
+            }
+            let pos = frame as f32 / (FRAMES - 1) as f32 * (src_len - 1) as f32;
+            let lo = (pos as usize).min(src_len - 2);
+            let frac = pos - lo as f32;
+            let a = self.frames[lo].get(h_idx).copied().unwrap_or(0.0);
+            let b = self.frames[lo + 1].get(h_idx).copied().unwrap_or(0.0);
+            let v = a + (b - a) * frac;
+            if v.is_finite() { v } else { 0.0 }
+        })
+    }
+}
+
+/// Evaluates `points` samples of one waveform cycle at `position` (`0..=1`) for UI rendering.
+///
+/// Uses `custom` when present, otherwise reads the shared factory wavetable at `table_index`.
+pub fn sample_cycle_preview(
+    table_index: usize,
+    position: f32,
+    custom: Option<&CustomWaveTableData>,
+    points: usize,
+) -> Vec<f32> {
+    let n = points.max(2);
+    if let Some(custom_data) = custom {
+        let table = custom_data.to_wavetable();
+        let reader = table.reader(position, 0.01);
+        return (0..n).map(|i| reader.read(i as f32 / n as f32)).collect();
+    }
+    let table = FactoryTables::shared().get(table_index);
+    let reader = table.reader(position, 0.01);
+    (0..n).map(|i| reader.read(i as f32 / n as f32)).collect()
 }
 
 impl WaveTable {
@@ -482,5 +737,39 @@ mod tests {
                 assert_eq!(level, MIP_LEVELS - 1);
             }
         }
+    }
+
+    #[test]
+    fn custom_wavetable_imports_serum_and_arbitrary_pcm_cleanly() {
+        // Two exact 2048-sample cycles: fundamental sine followed by 3rd harmonic.
+        let mut pcm = Vec::with_capacity(TABLE_SIZE * 2);
+        for i in 0..TABLE_SIZE {
+            pcm.push((TAU * i as f32 / TABLE_SIZE as f32).sin());
+        }
+        for i in 0..TABLE_SIZE {
+            pcm.push((TAU * 3.0 * i as f32 / TABLE_SIZE as f32).sin());
+        }
+        let custom = CustomWaveTableData::from_pcm("Test Import", &pcm, None);
+        assert_eq!(custom.name, "Test Import");
+        assert_eq!(custom.frames.len(), FRAMES);
+        assert!(custom.harmonic_at(0, 0) > 0.5);
+        assert!(custom.harmonic_at(FRAMES - 1, 2) > 0.5);
+
+        let table = custom.to_wavetable();
+        let reader = table.reader(0.5, 0.01);
+        let peak = (0..128)
+            .map(|i| reader.read(i as f32 / 128.0).abs())
+            .fold(0.0f32, f32::max);
+        assert!(peak > 0.3 && peak.is_finite());
+
+        // Non-aligned short slice and empty slice never panic.
+        let short = CustomWaveTableData::from_pcm("", &[0.0, 0.5, 0.0, -0.5], None);
+        assert_eq!(short.frames.len(), FRAMES);
+        let empty = CustomWaveTableData::from_pcm("Empty", &[], None);
+        assert_eq!(empty.frames.len(), FRAMES);
+
+        let preview = sample_cycle_preview(0, 0.25, Some(&custom), 64);
+        assert_eq!(preview.len(), 64);
+        assert!(preview.iter().all(|s| s.is_finite()));
     }
 }

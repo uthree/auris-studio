@@ -1844,6 +1844,22 @@ impl Session {
                 {
                     report["sample_map"] = self.agent_sample_map_report(track)["zones"].take();
                 }
+                if offset == 0
+                    && self
+                        .project()
+                        .track(track)
+                        .and_then(|t| t.kind.as_instrument())
+                        .is_some_and(|i| i.instrument_id == crate::prism::PRISM_ID)
+                {
+                    let patch = self.prism_patch(track);
+                    report["prism_patch"] = serde_json::json!({
+                        "modulations": patch.modulations,
+                        "fx_order": patch.fx_order,
+                        "lfo_point_counts": patch.lfo_shapes.iter().map(|s| s.points.len()).collect::<Vec<_>>(),
+                        "custom_tables": patch.custom_tables.iter().map(|t| t.as_ref().map(|d| &d.name)).collect::<Vec<_>>(),
+                        "hint": "Use plugin_state (read/write UTF-8 JSON) to edit Prism modulations, MSEG LFO shapes, FX rack order, or custom wavetables."
+                    });
+                }
                 let techniques: Vec<_> = descriptors
                     .iter()
                     .filter(|d| technique_control(d))

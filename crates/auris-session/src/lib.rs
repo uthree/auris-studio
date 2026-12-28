@@ -91,6 +91,7 @@ pub mod lint;
 pub mod mixer_graph;
 pub mod param;
 pub mod performance_presets;
+pub mod prism;
 pub mod progressions;
 pub mod registry;
 pub mod render;

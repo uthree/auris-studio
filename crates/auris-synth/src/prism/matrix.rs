@@ -7,13 +7,14 @@
 
 use std::sync::Arc;
 
-use auris_core::synth_monitor::{SYNTH_LFO_COUNT, SYNTH_MOD_SLOTS};
+use auris_core::synth_monitor::{SYNTH_LFO_COUNT, SYNTH_MOD_SLOTS, SYNTH_OSC_COUNT};
 use auris_core::{ParamDescriptor, ParamId, RuntimePatch};
 use serde::{Deserialize, Serialize};
 
 use super::envelope::shape_curve;
 use super::fx_rack::{FX_SLOT_COUNT, FxKind, normalise_fx_order};
 use super::lfo::{CompiledMseg, MsegPreset, MsegShape};
+use super::tables::{CustomWaveTableData, WaveTable};
 
 /// Maximum active modulation routes evaluated on the audio thread.
 pub const MAX_MOD_ROUTES: usize = SYNTH_MOD_SLOTS;
@@ -65,6 +66,81 @@ pub enum ModSource {
 impl ModSource {
     /// Total distinct modulation sources.
     pub const COUNT: usize = 19;
+
+    /// All modulation sources in canonical UI and table order.
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Env1,
+        Self::Env2,
+        Self::Env3,
+        Self::Lfo1,
+        Self::Lfo2,
+        Self::Lfo3,
+        Self::Lfo4,
+        Self::Random1,
+        Self::Random2,
+        Self::Macro1,
+        Self::Macro2,
+        Self::Macro3,
+        Self::Macro4,
+        Self::Velocity,
+        Self::Note,
+        Self::ModWheel,
+        Self::Expression,
+        Self::PitchBend,
+        Self::NoteRandom,
+    ];
+
+    /// Human-readable name for menus and tooltips.
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Env1 => "Env 1",
+            Self::Env2 => "Env 2",
+            Self::Env3 => "Env 3",
+            Self::Lfo1 => "LFO 1",
+            Self::Lfo2 => "LFO 2",
+            Self::Lfo3 => "LFO 3",
+            Self::Lfo4 => "LFO 4",
+            Self::Random1 => "Random 1",
+            Self::Random2 => "Random 2",
+            Self::Macro1 => "Macro 1",
+            Self::Macro2 => "Macro 2",
+            Self::Macro3 => "Macro 3",
+            Self::Macro4 => "Macro 4",
+            Self::Velocity => "Velocity",
+            Self::Note => "Note",
+            Self::ModWheel => "Mod Wheel",
+            Self::Expression => "Expression",
+            Self::PitchBend => "Pitch Bend",
+            Self::NoteRandom => "Note Random",
+        }
+    }
+
+    /// Compact badge label for drag-and-drop source chips.
+    #[inline]
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Env1 => "ENV 1",
+            Self::Env2 => "ENV 2",
+            Self::Env3 => "ENV 3",
+            Self::Lfo1 => "LFO 1",
+            Self::Lfo2 => "LFO 2",
+            Self::Lfo3 => "LFO 3",
+            Self::Lfo4 => "LFO 4",
+            Self::Random1 => "RND 1",
+            Self::Random2 => "RND 2",
+            Self::Macro1 => "M1",
+            Self::Macro2 => "M2",
+            Self::Macro3 => "M3",
+            Self::Macro4 => "M4",
+            Self::Velocity => "VEL",
+            Self::Note => "NOTE",
+            Self::ModWheel => "MW",
+            Self::Expression => "EXPR",
+            Self::PitchBend => "PB",
+            Self::NoteRandom => "NRND",
+        }
+    }
 
     /// Stable array index for fast table lookup on the audio thread.
     #[inline]
@@ -152,6 +228,9 @@ pub struct PrismPatch {
     /// Processing order of the 8 internal effects rack slots.
     #[serde(default = "default_fx_order")]
     pub fx_order: [FxKind; FX_SLOT_COUNT],
+    /// Optional custom wavetables per oscillator (OSC 1–3), overriding the factory bank when set.
+    #[serde(default)]
+    pub custom_tables: [Option<CustomWaveTableData>; SYNTH_OSC_COUNT],
 }
 
 /// Default FX rack order.
@@ -189,6 +268,7 @@ impl Default for PrismPatch {
                 },
             ],
             fx_order: default_fx_order(),
+            custom_tables: Default::default(),
         }
     }
 }
@@ -243,11 +323,18 @@ impl PrismPatch {
             route_count += 1;
         }
 
+        let custom_tables = std::array::from_fn(|osc| {
+            self.custom_tables[osc]
+                .as_ref()
+                .map(|data| Arc::new(data.to_wavetable()))
+        });
+
         CompiledPatch {
             lfo_shapes,
             routes,
             route_count,
             fx_order: normalise_fx_order(&self.fx_order),
+            custom_tables,
         }
     }
 
@@ -299,6 +386,8 @@ pub struct CompiledPatch {
     pub route_count: usize,
     /// Normalised processing order for the internal FX rack.
     pub fx_order: [FxKind; FX_SLOT_COUNT],
+    /// Compiled custom wavetables per oscillator (OSC 1–3).
+    pub custom_tables: [Option<Arc<WaveTable>>; SYNTH_OSC_COUNT],
 }
 
 impl CompiledPatch {
@@ -383,6 +472,7 @@ mod tests {
                 ModRoute::new(ModSource::Env2, "pos", 0.4),
             ],
             fx_order: default_fx_order(),
+            custom_tables: Default::default(),
         };
         let extra = patch.to_extra();
         let restored = PrismPatch::from_extra(&extra);
