@@ -1072,7 +1072,7 @@ impl AurisApp {
                     let next = crate::ui::expression::with_expression_settings(&stack, settings);
                     self.session
                         .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
-                    let _ = self.session.set_clip_transforms(clip, next);
+                    let _ = self.session.edit_active_transforms(clip, next);
                     self.session.end_transaction();
                 }
             }
@@ -1081,7 +1081,7 @@ impl AurisApp {
                     let next = crate::ui::strum::with_strum_settings(&stack, settings);
                     self.session
                         .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
-                    let _ = self.session.set_clip_transforms(clip, next);
+                    let _ = self.session.edit_active_transforms(clip, next);
                     self.session.end_transaction();
                 }
             }
@@ -1090,7 +1090,7 @@ impl AurisApp {
                     let next = crate::ui::performance::with_ghost_settings(&stack, settings);
                     self.session
                         .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
-                    let _ = self.session.set_clip_transforms(clip, next);
+                    let _ = self.session.edit_active_transforms(clip, next);
                     self.session.end_transaction();
                 }
             }
