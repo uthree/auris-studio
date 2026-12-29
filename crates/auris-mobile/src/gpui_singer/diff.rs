@@ -52,14 +52,7 @@ impl Form {
                     .map(|error| div().text_color(gpui::rgb(palette().danger)).child(error)),
             )
             .child(Key::VoiceSetupDiffSingerHelp.get(lang))
-            .child(
-                button("diff-close", Key::Cancel.get(lang)).on_click(cx.listener(
-                    |view, _, _, cx| {
-                        view.singer.menu = Menu::Voices(view.voice_choices());
-                        cx.notify();
-                    },
-                )),
-            );
+            .child(setup_folder_actions(self.track, ImportMode::Diff, cx));
         let inputs: [(&str, Option<Input>); 8] = [
             (&f.folder, None),
             (&f.phonemes, Some(|f| &mut f.phonemes)),

@@ -938,6 +938,36 @@ enum ImportMode {
     Leap,
 }
 
+/// Keep the current staged form until a replacement folder has loaded successfully.
+fn setup_folder_actions(track: TrackId, mode: ImportMode, cx: &Context<PianoRoll>) -> Div {
+    let lang = ui_language();
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .child(
+            button("voice-setup-folder", Key::VoiceSetupChooseFolder.get(lang))
+                .h_auto()
+                .min_h(px(44.))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Err(error) = view.start_voice_import(track, mode, cx) {
+                        view.report_singer_error(error, cx);
+                    }
+                })),
+        )
+        .child(
+            button("voice-setup-close", Key::Cancel.get(lang))
+                .h_auto()
+                .min_h(px(44.))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    if view.document_transfer.is_none() {
+                        view.singer.menu = Menu::Voices(view.voice_choices());
+                        cx.notify();
+                    }
+                })),
+        )
+}
+
 enum ImportedVoice {
     Diff(Box<diff::Form>),
     Leap(Box<leap::Form>),

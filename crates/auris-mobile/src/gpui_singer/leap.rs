@@ -64,12 +64,9 @@ impl Form {
         if let Some(key) = self.pending {
             return pane.child(key.get(lang));
         }
-        pane = pane.child(Key::VoiceSetupLeapSingerNote.get(lang)).child(
-            button("leap-close", Key::Cancel.get(lang)).on_click(cx.listener(|v, _, _, cx| {
-                v.singer.menu = Menu::Voices(v.voice_choices());
-                cx.notify();
-            })),
-        );
+        pane = pane
+            .child(Key::VoiceSetupLeapSingerNote.get(lang))
+            .child(setup_folder_actions(self.track, ImportMode::Leap, cx));
         let Some(setup) = &self.setup else {
             pane = pane
                 .child(Key::MobileLeapChooseEntry.get(lang))
