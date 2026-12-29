@@ -39,6 +39,15 @@ pub(super) struct State {
     pub(super) settings_scroll: ScrollHandle,
 }
 
+// Recreate the bridge on layout changes so the wrapped toolbar cannot
+// inherit the compact strip's horizontal offset or pending scroll events.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Vertical,
+    WrappedToolbar,
+    CompactToolbar,
+}
+
 impl State {
     pub(super) fn frame(
         &mut self,
@@ -46,13 +55,40 @@ impl State {
         scroll: ScrollHandle,
         cx: &Context<PianoRoll>,
     ) -> Frame {
+        self.surface(page, scroll, Layout::Vertical, cx)
+    }
+
+    pub(super) fn editor(&mut self, compact: bool, cx: &Context<PianoRoll>) -> Frame {
+        self.surface(
+            None,
+            Default::default(),
+            if compact {
+                Layout::CompactToolbar
+            } else {
+                Layout::WrappedToolbar
+            },
+            cx,
+        )
+    }
+
+    fn surface(
+        &mut self,
+        page: Option<Page>,
+        scroll: ScrollHandle,
+        layout: Layout,
+        cx: &Context<PianoRoll>,
+    ) -> Frame {
         self.rendered = true;
-        if self.bridge.as_ref().is_some_and(|old| old.page != page) {
+        if self
+            .bridge
+            .as_ref()
+            .is_some_and(|old| old.page != page || old.layout != layout)
+        {
             self.bridge.take();
         }
         let bridge = self
             .bridge
-            .get_or_insert_with(|| Bridge::new(page, scroll, cx));
+            .get_or_insert_with(|| Bridge::new(page, scroll, layout, cx));
         bridge.frame()
     }
 }
@@ -61,6 +97,7 @@ type Handler = Rc<dyn Fn(&mut PianoRoll, &mut Context<PianoRoll>)>;
 type Actions = Rc<RefCell<std::collections::HashMap<usize, Handler>>>;
 
 pub(super) struct Bridge {
+    layout: Layout,
     actions: Actions,
     page: Option<Page>,
     scroll: ScrollHandle,
@@ -70,7 +107,12 @@ pub(super) struct Bridge {
 }
 
 impl Bridge {
-    fn new(page: Option<Page>, scroll: ScrollHandle, cx: &Context<PianoRoll>) -> Self {
+    fn new(
+        page: Option<Page>,
+        scroll: ScrollHandle,
+        layout: Layout,
+        cx: &Context<PianoRoll>,
+    ) -> Self {
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
         let listener = cx.spawn(async move |view, cx| {
             while let Ok((source, action)) = ACTION.1.recv().await {
@@ -88,18 +130,23 @@ impl Bridge {
                         if matches!(action, -1 | -2) {
                             let scroll = &bridge.scroll;
                             let mut offset = scroll.offset();
-                            let page = scroll.bounds().size.height * 0.8;
-                            offset.y += if action == -1 { page } else { -page };
+                            let step = if action == -1 { 0.8 } else { -0.8 };
+                            let size = scroll.bounds().size;
+                            if layout == Layout::CompactToolbar {
+                                offset.x += size.width * step;
+                            } else {
+                                offset.y += size.height * step;
+                            }
                             scroll.set_offset(offset);
                             cx.notify();
-                        } else if let Some(page) = page {
+                        } else if page.is_some() || layout != Layout::Vertical {
                             let handler = bridge.actions.borrow().get(&(action as usize)).cloned();
                             if let Some(run) = handler {
                                 // Wait for a fresh paint before accepting another form action.
                                 bridge.actions.borrow_mut().clear();
                                 run(view, cx);
                                 cx.notify();
-                            } else {
+                            } else if let Some(page) = page {
                                 view.settings_access_action(page, action as usize, cx);
                             }
                         } else {
@@ -114,6 +161,7 @@ impl Bridge {
         });
         Self {
             token,
+            layout,
             page,
             scroll,
             actions: Default::default(),
@@ -124,6 +172,7 @@ impl Bridge {
 
     pub(super) fn frame(&self) -> Frame {
         Frame {
+            horizontal: self.layout == Layout::CompactToolbar,
             scroll: self.scroll.clone(),
             token: self.token,
             last: self.last.clone(),
@@ -156,6 +205,7 @@ fn send(token: i64, data: &str) -> Result<(), String> {
 }
 
 pub(crate) struct Frame {
+    horizontal: bool,
     actions: Actions,
     visible: Actions,
     pub(crate) scroll: ScrollHandle,
@@ -255,6 +305,7 @@ impl Frame {
         let actions = self.actions.clone();
         let visible = self.visible.clone();
         let scroll = self.scroll.clone();
+        let horizontal = self.horizontal;
         let token = self.token;
         let last = self.last.clone();
         let nodes = self.nodes.clone();
@@ -262,10 +313,16 @@ impl Frame {
             |_, _, _| (),
             move |_, (), _, _| {
                 *actions.borrow_mut() = std::mem::take(&mut *visible.borrow_mut());
-                let y = -scroll.offset().y;
+                let offset = scroll.offset();
+                let limit = scroll.max_offset();
+                let (position, end) = if horizontal {
+                    (-offset.x, limit.x)
+                } else {
+                    (-offset.y, limit.y)
+                };
                 let data = serde_json::json!([
-                    y > px(1.),
-                    y + px(1.) < scroll.max_offset().y,
+                    position > px(1.),
+                    position + px(1.) < end,
                     *nodes.borrow()
                 ])
                 .to_string();

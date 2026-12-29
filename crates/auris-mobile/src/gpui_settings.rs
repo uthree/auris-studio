@@ -28,24 +28,35 @@ impl PianoRoll {
         self.settings_page == Some(Page::Agent)
     }
 
-    pub(super) fn settings_button(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub(super) fn settings_button(
+        &self,
+        access: Option<&super::access::Frame>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         // SVG avoids missing gear glyphs on Android fonts.
         let icon: &'static [u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2h4l.6 2.6 2.1.9 2.3-1.4 2.9 2.9-1.4 2.3.9 2.1L24 12v4l-2.6.6-.9 2.1 1.4 2.3-2.9 2.9-2.3-1.4-2.1.9L14 26h-4l-.6-2.6-2.1-.9L5 23.9 2.1 21l1.4-2.3-.9-2.1L0 16v-4l2.6-.6.9-2.1L2.1 7 5 4.1l2.3 1.4 2.1-.9Z" transform="translate(2 .33) scale(.8333)"/><circle cx="12" cy="12" r="3.5"/></svg>"#;
-        button("app-settings", "")
-            .size(px(44.))
-            .px_0()
-            .flex_none()
-            .justify_center()
-            .child(
-                crate::gpui::svg()
-                    .data(icon)
-                    .size(px(23.))
-                    .text_color(rgb(palette().text)),
-            )
-            .on_click(cx.listener(|view, _, _, cx| {
+        super::access::control(
+            access,
+            button("app-settings", "")
+                .size(px(44.))
+                .px_0()
+                .flex_none()
+                .justify_center()
+                .child(
+                    crate::gpui::svg()
+                        .data(icon)
+                        .size(px(23.))
+                        .text_color(rgb(palette().text)),
+                ),
+            Key::Settings as usize,
+            Key::Settings.get(ui_language()).to_owned(),
+            false,
+            cx,
+            |view, cx| {
                 view.settings_page = Some(Page::General);
                 cx.notify();
-            }))
+            },
+        )
     }
 
     pub(super) fn leave_settings(&mut self, page: Page, cx: &mut Context<Self>) {

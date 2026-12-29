@@ -62,6 +62,7 @@ fn entry(
 impl PianoRoll {
     pub(super) fn editor_start_button(
         &self,
+        access: &super::access::Frame,
         label: Key,
         cx: &Context<Self>,
     ) -> Option<Stateful<Div>> {
@@ -70,9 +71,15 @@ impl PianoRoll {
             && !self.workshop.open
             && self.document_transfer.is_none())
         .then(|| {
-            button("editor-start", label.get(ui_language()))
-                .flex_none()
-                .on_click(cx.listener(|view, _, _, cx| view.show_editor_start(cx)))
+            super::access::control(
+                Some(access),
+                button("editor-start", label.get(ui_language())).flex_none(),
+                label as usize,
+                label.get(ui_language()).to_owned(),
+                false,
+                cx,
+                |view, cx| view.show_editor_start(cx),
+            )
         })
     }
 
@@ -273,7 +280,7 @@ impl PianoRoll {
                                         .child(Key::ChooseProject.get(lang)),
                                 )
                                 .child(mark(
-                                    self.settings_button(cx).size(px(48.)),
+                                    self.settings_button(None, cx).size(px(48.)),
                                     Choice::Settings,
                                 )),
                         )
