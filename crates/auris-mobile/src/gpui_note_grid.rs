@@ -65,7 +65,7 @@ fn shelf_height(rem: Pixels, compact: bool, menu: Option<RollMenu>) -> Pixels {
         (true, Some(_)) => 3.,
         (false, _) => 4.,
     };
-    let height = px(super::BUTTON_HEIGHT_PX).max(rem * super::BUTTON_MIN_REMS);
+    let height = super::button_height(rem);
     height * rows + px(4.) * (rows - 1.)
 }
 
@@ -1000,7 +1000,7 @@ impl PianoRoll {
                 next.zoom_step(zoom_in);
                 constrain_timeline(&mut next, body_width, clip_bars);
                 button(id, key.get(ui_language()))
-                    .min_h(px(44.))
+                    .min_h(px(super::TOUCH_TARGET))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.grid.cancel_grid_gesture();
                         view.grid.timeline = Some((clip, next.clone()));
@@ -1015,7 +1015,7 @@ impl PianoRoll {
                 .child(step("roll-zoom-in", Key::CmdZoomIn, true))
                 .child(
                     button("roll-fit-bar", Key::MobileFitBar.get(ui_language()))
-                        .min_h(px(44.))
+                        .min_h(px(super::TOUCH_TARGET))
                         .on_click(cx.listener(move |view, _, _, cx| {
                             view.grid.cancel_grid_gesture();
                             view.grid.bar = visible_bar;
@@ -2403,7 +2403,7 @@ impl PianoRoll {
                         .when(cfg!(target_os = "android"), |row| {
                             row.child(
                                 button("note-haptics", Key::MobileNoteHaptics.get(ui_language()))
-                                    .min_h(px(44.))
+                                    .min_h(px(super::TOUCH_TARGET))
                                     .when(self.grid.preferences.note_haptics, |b| {
                                         b.bg(rgb(palette().selected))
                                     })
@@ -3653,9 +3653,9 @@ mod run_tests {
 
     #[test]
     fn shelf_fits_whole_button_rows_and_scales_with_the_font() {
-        assert_eq!(shelf_height(px(16.), true, None), px(76.));
-        assert_eq!(shelf_height(px(16.), true, Some(RollMenu::Edit)), px(116.));
-        assert_eq!(shelf_height(px(16.), false, None), px(156.));
+        assert_eq!(shelf_height(px(16.), true, None), px(100.));
+        assert_eq!(shelf_height(px(16.), true, Some(RollMenu::Edit)), px(152.));
+        assert_eq!(shelf_height(px(16.), false, None), px(204.));
         assert_eq!(shelf_height(px(40.), true, None), px(136.));
     }
 

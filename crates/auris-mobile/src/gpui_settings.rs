@@ -26,7 +26,7 @@ impl PianoRoll {
         // SVG avoids missing gear glyphs on Android fonts.
         let icon: &'static [u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linejoin="round"><path d="M10 2h4l.6 2.6 2.1.9 2.3-1.4 2.9 2.9-1.4 2.3.9 2.1L24 12v4l-2.6.6-.9 2.1 1.4 2.3-2.9 2.9-2.3-1.4-2.1.9L14 26h-4l-.6-2.6-2.1-.9L5 23.9 2.1 21l1.4-2.3-.9-2.1L0 16v-4l2.6-.6.9-2.1L2.1 7 5 4.1l2.3 1.4 2.1-.9Z" transform="translate(2 .33) scale(.8333)"/><circle cx="12" cy="12" r="3.5"/></svg>"#;
         button("app-settings", "")
-            .size(px(44.))
+            .size(px(super::TOUCH_TARGET))
             .px_0()
             .flex_none()
             .justify_center()
@@ -61,7 +61,7 @@ impl PianoRoll {
             .gap(px(12.))
             .child(
                 button("settings-back", Key::WorkshopBack.get(lang))
-                    .min_h(px(44.))
+                    .min_h(px(super::TOUCH_TARGET))
                     .flex_none()
                     .on_click(cx.listener(move |view, _, _, cx| view.leave_settings(page, cx))),
             )
