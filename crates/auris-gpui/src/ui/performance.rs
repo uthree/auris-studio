@@ -382,6 +382,9 @@ impl AurisApp {
                         }),
                     )
                     .flex_shrink_0()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .tooltip(self.tip(
                         if enabled {
                             Key::MenuEnabled
@@ -906,6 +909,74 @@ mod tests {
             assert!(this.expanded_performance_slots.contains(&(clip, s1)));
             assert!(this.expanded_performance_slots.contains(&(clip, s2)));
         });
+    }
+
+    #[gpui::test]
+    fn toggling_slot_enabled_does_not_toggle_inline_expansion(cx: &mut TestAppContext) {
+        let (app, cx, track, clip) = crate::harness::with_a_synth_clip(cx);
+        let (slot, fx) = app.update(cx, |this, _| {
+            this.panels = crate::dock::PanelLayout::default();
+            this.select_track(track);
+            this.select_clip(Some(clip));
+            let slot = this
+                .session
+                .add_performance_slot(clip, PerformanceKind::Ghost)
+                .unwrap();
+            let fx = this
+                .session
+                .add_effect(Some(track), "auris.fx.delay")
+                .unwrap();
+            (slot, fx)
+        });
+        crate::harness::resize(&app, cx, gpui::size(px(1920.0), px(3000.0)));
+        paint(&app, cx);
+
+        let perf_key = ((clip.0 as usize) << 16) ^ (slot.0 as usize);
+        let perf_enabled_sel: &'static str = Box::leak(
+            gpui::ElementId::from(("perf-enabled", perf_key))
+                .to_string()
+                .into_boxed_str(),
+        );
+        let fx_key = crate::ui::inspector::insert_element_key(Some(fx));
+        let fx_enabled_sel: &'static str = Box::leak(
+            gpui::ElementId::from(("fx-enabled", fx_key))
+                .to_string()
+                .into_boxed_str(),
+        );
+
+        // Collapsed performance slot: toggling enabled must not expand its details.
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_none());
+        click(perf_enabled_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let slots = this.session.clip_performance_slots(clip).unwrap();
+            assert!(!slots.iter().find(|s| s.id == slot).unwrap().enabled);
+            assert!(!this.expanded_performance_slots.contains(&(clip, slot)));
+        });
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_none());
+
+        // Expanded performance slot: toggling enabled must keep its details expanded.
+        click("perf-expand-1", cx);
+        paint(&app, cx);
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+        click(perf_enabled_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            let slots = this.session.clip_performance_slots(clip).unwrap();
+            assert!(slots.iter().find(|s| s.id == slot).unwrap().enabled);
+            assert!(this.expanded_performance_slots.contains(&(clip, slot)));
+        });
+        assert!(cx.debug_bounds("perf-slot-1-param-0").is_some());
+
+        // Collapsed effect slot: toggling enabled must not expand its details either.
+        assert!(cx.debug_bounds("fx-inline-param-0").is_none());
+        click(fx_enabled_sel, cx);
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(this.session.effect_enabled(Some(track), fx), Some(false));
+            assert!(!this.expanded_effect_slots.contains(&fx));
+        });
+        assert!(cx.debug_bounds("fx-inline-param-0").is_none());
     }
 
     #[gpui::test]
