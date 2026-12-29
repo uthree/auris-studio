@@ -4,6 +4,26 @@ use crate::gpui::{Context, Div, Stateful, div, prelude::*, px, rgb};
 
 use super::{Panel, PianoRoll, button, ui_language};
 
+#[path = "../../auris-gpui/src/ui/start_navigation.rs"]
+pub(super) mod navigation;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Choice {
+    Settings,
+    #[default]
+    Empty,
+    Workshop,
+    Projects,
+    Recent,
+    Resume,
+}
+
+#[derive(Default)]
+pub(super) struct Selection {
+    current: Choice,
+    scroll: crate::gpui::ScrollHandle,
+}
+
 fn entry(
     id: &'static str,
     title: Key,
@@ -72,6 +92,7 @@ impl PianoRoll {
         self.watch_signal_flow(false);
         self.grid.cancel_paste();
         self.message = None;
+        self.startup_keys = Selection::default();
         self.startup_from_editor = true;
         self.startup_open = true;
         cx.notify();
@@ -84,12 +105,67 @@ impl PianoRoll {
         cx.notify();
     }
 
+    fn startup_key(
+        &mut self,
+        event: &crate::gpui::KeyDownEvent,
+        window: &mut crate::gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
+        use Choice::*;
+        if !self.roll_focus.is_focused(window) || self.document_transfer.is_some() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        let order = [Settings, Empty, Workshop, Projects, Recent, Resume];
+        let count = order.len() - usize::from(self.editor.is_err());
+        let current = order[..count]
+            .iter()
+            .position(|choice| *choice == self.startup_keys.current)
+            .unwrap_or(1);
+        if let Some(next) =
+            navigation::next(current, count, key, mods.shift, mods.number_of_modifiers())
+        {
+            self.startup_keys.current = order[next];
+            // The help paragraph follows the settings header.
+            self.startup_keys
+                .scroll
+                .scroll_to_item(if next == 0 { 0 } else { next + 1 });
+        } else if !event.is_held && mods.number_of_modifiers() == 0 {
+            match key {
+                "escape" if self.startup_from_editor => self.resume_editor(cx),
+                "enter" => match order[current] {
+                    Settings => self.settings_page = Some(super::settings::Page::General),
+                    Empty => self.new_empty_project(cx),
+                    Workshop => self.open_workshop(cx),
+                    Projects => self.show_projects(cx),
+                    Recent => self.show_recent(cx),
+                    Resume => self.resume_editor(cx),
+                },
+                _ => return,
+            }
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     pub(super) fn render_startup(
         &self,
         colors: crate::glass_palette::GlassPalette,
         cx: &Context<Self>,
     ) -> Div {
         let lang = ui_language();
+        let mark = |button: Stateful<Div>, choice| {
+            button
+                .border_2()
+                .border_color(if self.startup_keys.current == choice {
+                    crate::gpui::rgba((colors.accent << 8) | 0xff)
+                } else {
+                    crate::gpui::rgba(0)
+                })
+        };
         let resume = self.editor.as_ref().ok().map(|editor| {
             let name = editor
                 .document()
@@ -100,32 +176,42 @@ impl PianoRoll {
                 .items_center()
                 .gap(px(8.))
                 .child(
-                    button("startup-resume", Key::ResumeProject.get(lang))
-                        .bg(rgb(colors.raised))
-                        .text_color(rgb(colors.text))
-                        .flex_none()
-                        .h(px(44.))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.resume_editor(cx);
-                        })),
+                    mark(
+                        button("startup-resume", Key::ResumeProject.get(lang)),
+                        Choice::Resume,
+                    )
+                    .bg(rgb(colors.raised))
+                    .text_color(rgb(colors.text))
+                    .flex_none()
+                    .h_auto()
+                    .min_h(px(48.))
+                    .py_1()
+                    .whitespace_normal()
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.resume_editor(cx);
+                    })),
                 )
                 .children(name.map(|name| div().min_w_0().truncate().child(name.into_owned())))
         });
         div().flex().flex_col().flex_1().min_h_0().child(
             div()
-                .id("startup")
+                .track_focus(&self.roll_focus)
+                .on_key_down(cx.listener(Self::startup_key))
                 .flex()
                 .flex_col()
                 .items_center()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .w_full()
                         .max_w(px(520.))
+                        .max_h_full()
+                        .id("startup")
+                        .track_scroll(&self.startup_keys.scroll)
+                        .overflow_y_scroll()
                         .flex_none()
                         .gap(px(12.))
                         .p(px(8.))
@@ -141,42 +227,63 @@ impl PianoRoll {
                                         .text_base()
                                         .child(Key::ChooseProject.get(lang)),
                                 )
-                                .child(self.settings_button(cx)),
+                                .child(mark(
+                                    self.settings_button(cx).size(px(48.)),
+                                    Choice::Settings,
+                                )),
                         )
                         .child(div().text_sm().child(Key::ChooseStartHelp.get(lang)))
                         .child(
-                            entry(
-                                "startup-empty",
-                                Key::ChooseEmpty,
-                                Key::ChooseEmptyHelp,
-                                colors.surface,
-                                colors.muted,
+                            mark(
+                                entry(
+                                    "startup-empty",
+                                    Key::ChooseEmpty,
+                                    Key::ChooseEmptyHelp,
+                                    colors.surface,
+                                    colors.muted,
+                                ),
+                                Choice::Empty,
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.new_empty_project(cx))),
                         )
                         .child(
-                            entry(
-                                "startup-workshop",
-                                Key::WorkshopTitle,
-                                Key::ChooseAiHelp,
-                                colors.soft,
-                                colors.text,
+                            mark(
+                                entry(
+                                    "startup-workshop",
+                                    Key::WorkshopTitle,
+                                    Key::ChooseAiHelp,
+                                    colors.soft,
+                                    colors.text,
+                                ),
+                                Choice::Workshop,
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.open_workshop(cx))),
                         )
                         .child(
-                            button("startup-projects", Key::MobileProjects.get(lang))
-                                .bg(rgb(colors.raised))
-                                .text_color(rgb(colors.text))
-                                .h(px(44.))
-                                .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
+                            mark(
+                                button("startup-projects", Key::MobileProjects.get(lang)),
+                                Choice::Projects,
+                            )
+                            .bg(rgb(colors.raised))
+                            .text_color(rgb(colors.text))
+                            .h_auto()
+                            .min_h(px(48.))
+                            .py_1()
+                            .whitespace_normal()
+                            .on_click(cx.listener(|view, _, _, cx| view.show_projects(cx))),
                         )
                         .child(
-                            button("startup-recent", Key::ChooseRecent.get(lang))
-                                .bg(rgb(colors.raised))
-                                .text_color(rgb(colors.text))
-                                .h(px(44.))
-                                .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
+                            mark(
+                                button("startup-recent", Key::ChooseRecent.get(lang)),
+                                Choice::Recent,
+                            )
+                            .bg(rgb(colors.raised))
+                            .text_color(rgb(colors.text))
+                            .h_auto()
+                            .min_h(px(48.))
+                            .py_1()
+                            .whitespace_normal()
+                            .on_click(cx.listener(|view, _, _, cx| view.show_recent(cx))),
                         )
                         .children(resume)
                         .children(self.message.clone()),

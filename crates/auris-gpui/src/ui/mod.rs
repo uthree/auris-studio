@@ -130,6 +130,7 @@ mod score_preview;
 pub(crate) mod session_error;
 mod sfx_designer;
 mod sfx_designer_ui;
+mod start_navigation;
 mod technique_choices;
 mod track_edits;
 mod tuning_ui;
