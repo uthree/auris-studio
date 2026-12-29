@@ -166,6 +166,7 @@ pub(super) fn schedule_clip(
     shape: Option<&LayerShape>,
     tempo_map: &TempoMap,
     signatures: &SignatureMap,
+    harmony: &auris_core::Harmony,
     sample_rate: f64,
     out: &mut Vec<ScheduledEvent>,
 ) -> Result<(), EngineError> {
@@ -191,8 +192,11 @@ pub(super) fn schedule_clip(
         // milliseconds meet ticks.
         // A layer's shape is applied to what the clip sounds, never to what it stores, and it only
         // ever keeps or moves notes — so the reservation above still bounds what is pushed here.
-        let sounding =
-            clip.sounding_notes_with_meter(tempo_map.bpm_at(clip.start), signatures.clone());
+        let sounding = clip.sounding_notes_with_harmony(
+            tempo_map.bpm_at(clip.start),
+            signatures.clone(),
+            Some(harmony.clone()),
+        );
         let notes: Vec<_> = match shape {
             Some(shape) => shape.apply(sounding.collect()),
             None => sounding.collect(),
@@ -524,7 +528,8 @@ mod tests {
         let meter = SignatureMap::constant(TimeSignature::new(6, 8));
         let tempo = TempoMap::default();
         let mut events = Vec::new();
-        schedule_clip(&clip, None, &tempo, &meter, 48_000.0, &mut events).unwrap();
+        let harmony = auris_core::Harmony::default();
+        schedule_clip(&clip, None, &tempo, &meter, &harmony, 48_000.0, &mut events).unwrap();
         let notes: Vec<_> = clip.sounding_notes_with_meter(120.0, meter).collect();
         assert_eq!(events.len(), notes.len() * 2);
         assert!(notes.len() > clip.notes.len() * 2);

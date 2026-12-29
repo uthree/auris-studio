@@ -117,9 +117,6 @@ impl MidiClip {
     /// Whether this curve has an enabled non-destructive generator.
     pub fn has_generated_curve(&self, which: ClipCurve) -> bool {
         let active = self.active_transforms();
-        if which == ClipCurve::SUSTAIN {
-            return pedal_stage(&active).is_some();
-        }
         if which == ClipCurve::EXPRESSION {
             return !self.dynamics.is_empty() && dynamics_continuous_stage(&active).is_some();
         }
@@ -170,9 +167,6 @@ impl MidiClip {
         if !self.has_generated_curve(which) {
             return self.curve(which).to_vec();
         }
-        if which == ClipCurve::SUSTAIN {
-            return self.performed_pedal_points(tempo, signatures, pass, offset, span);
-        }
         if which == ClipCurve::EXPRESSION {
             return self.performed_dynamics_expression_points(span);
         }
@@ -187,6 +181,7 @@ impl MidiClip {
                 length: self.length,
                 signatures,
                 dynamics: &self.dynamics,
+                harmony: None,
             },
         )
         .into_iter()
@@ -337,75 +332,7 @@ fn dynamics_continuous_stage(stack: &[NoteTransform]) -> Option<&super::Dynamics
     })
 }
 
-/// The last pedal stage at the top of `stack` that pedals at all: where it stands, and how far.
-///
-/// A pedal inside a drum writer's scope is not one: a kit has no dampers to lift.
-fn pedal_stage(stack: &[NoteTransform]) -> Option<(usize, f32)> {
-    stack
-        .iter()
-        .enumerate()
-        .rev()
-        .find_map(|(index, stage)| match stage {
-            NoteTransform::Pedal { amount } if *amount > 0.0 => Some((index, *amount)),
-            _ => None,
-        })
-}
-
 impl MidiClip {
-    /// The sustain pedal for one performance pass: the pedal stage's, read from the notes as
-    /// that stage sees them, and wherever the authored lane is further down, the authored one.
-    fn performed_pedal_points(
-        &self,
-        tempo: &TempoMap,
-        signatures: &SignatureMap,
-        pass: u64,
-        offset: Ticks,
-        span: Ticks,
-    ) -> Vec<CurvePoint> {
-        let authored = self.curve(ClipCurve::SUSTAIN);
-        let active = self.active_transforms();
-        let Some((index, amount)) = pedal_stage(&active) else {
-            return authored.to_vec();
-        };
-        let bpm = tempo.bpm_at(self.start);
-        let notes: Vec<Note> = performed_notes(
-            self.source_notes(),
-            &active[..index],
-            PerformanceContext {
-                bpm,
-                pass,
-                start: self.start + offset,
-                length: self.length,
-                signatures,
-                dynamics: &self.dynamics,
-            },
-        )
-        .into_iter()
-        .filter(|n| n.start < span)
-        .collect();
-        let generated = super::interpretation::pedal_points(&notes, amount, bpm, span);
-        let ticks: BTreeSet<Ticks> = generated
-            .iter()
-            .chain(
-                authored
-                    .iter()
-                    .filter(|p| p.at >= Ticks::ZERO && p.at <= span),
-            )
-            .map(|p| p.at)
-            .collect();
-        ticks
-            .into_iter()
-            .map(|at| CurvePoint {
-                at,
-                value: super::curve_at(&generated, at).max(if authored.is_empty() {
-                    0.0
-                } else {
-                    super::curve_at(authored, at)
-                }),
-            })
-            .collect()
-    }
-
     /// Combined authored and dynamics-derived CC11 (Expression) points for one performance pass.
     fn performed_dynamics_expression_points(&self, span: Ticks) -> Vec<CurvePoint> {
         let authored = self.curve(ClipCurve::EXPRESSION);
@@ -904,37 +831,17 @@ mod tests {
     }
 
     #[test]
-    fn a_pedalled_clip_writes_its_pedal_and_an_authored_one_still_counts() {
+    fn legato_does_not_generate_sustain_pedal_and_keeps_authored_cc64() {
         let mut clip = MidiClip {
             notes: vec![
                 Note::new(48, Ticks(0), Ticks(480)),
-                Note::new(64, Ticks(0), Ticks(480)),
                 Note::new(53, Ticks(1920), Ticks(480)),
-                Note::new(69, Ticks(1920), Ticks(480)),
             ],
-            transforms: crate::slots_from_transforms([NoteTransform::Pedal { amount: 1.0 }]),
+            transforms: crate::slots_from_transforms([NoteTransform::Legato { amount: 1.0 }]),
             ..MidiClip::new(ClipId(1), "Piano", Ticks::ZERO, Ticks(7680))
         };
-        assert!(clip.performance_curves().any(|c| c == ClipCurve::SUSTAIN));
-        let pedal = |clip: &MidiClip| {
-            clip.performed_curve_points(
-                ClipCurve::SUSTAIN,
-                &TempoMap::constant(120.0),
-                &SignatureMap::default(),
-                0,
-                Ticks::ZERO,
-                clip.length,
-            )
-        };
-        let points = pedal(&clip);
-        assert_eq!(curve_at(&points, Ticks(960)), 1.0);
-        assert_eq!(curve_at(&points, Ticks(1920 + 58)), 0.0);
-        assert_eq!(curve_at(&points, Ticks(1920 + 116)), 1.0);
-        assert!(
-            clip.notes.iter().all(|n| n.length == Ticks(480)),
-            "the text is untouched"
-        );
-        // An authored pedal held through the change keeps the dampers up there.
+        assert!(!clip.has_generated_curve(ClipCurve::SUSTAIN));
+        assert!(!clip.performance_curves().any(|c| c == ClipCurve::SUSTAIN));
         clip.controllers.insert(
             64,
             vec![
@@ -944,14 +851,18 @@ mod tests {
                 },
                 CurvePoint {
                     at: Ticks(3840),
-                    value: 1.0,
+                    value: 0.0,
                 },
             ],
         );
-        assert_eq!(curve_at(&pedal(&clip), Ticks(1920 + 58)), 1.0);
-        // No pedal stage, no generated pedal: the lane is the authored one.
-        clip.transforms.clear();
-        assert!(!clip.has_generated_curve(ClipCurve::SUSTAIN));
-        assert_eq!(pedal(&clip), clip.controllers[&64]);
+        let points = clip.performed_curve_points(
+            ClipCurve::SUSTAIN,
+            &TempoMap::constant(120.0),
+            &SignatureMap::default(),
+            0,
+            Ticks::ZERO,
+            clip.length,
+        );
+        assert_eq!(points, clip.controllers[&64]);
     }
 }

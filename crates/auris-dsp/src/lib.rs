@@ -58,12 +58,14 @@ pub mod chorus;
 pub mod compressor;
 pub mod delay;
 pub mod delay_line;
+pub mod dimension;
 pub mod distortion;
 pub mod drum_analysis;
 pub mod envelope;
 pub mod envelope_measure;
 pub mod eq;
 pub mod filter;
+pub mod flanger;
 pub mod gain;
 pub mod gate;
 pub mod granular;
@@ -72,12 +74,15 @@ pub mod limiter;
 pub mod loudness;
 pub mod mel;
 pub mod modulation;
+pub mod multiband;
 pub mod pack;
+pub mod phaser;
 pub mod pitch_shift;
 pub mod reference_features;
 pub mod reverb;
 pub mod ring_mod;
 pub mod smooth;
+pub mod spatial;
 pub mod spectrogram;
 pub mod spectrum;
 pub mod stretch;
@@ -92,6 +97,7 @@ pub use chorus::{Chorus, chorus_cycle, chorus_detune_cents};
 pub use compressor::{Compressor, compressor_curve_db};
 pub use delay::{Delay, delay_time_ms, echo_taps};
 pub use delay_line::DelayLine;
+pub use dimension::HyperDimension;
 pub use distortion::{Distortion, DistortionMode, distortion_curve};
 pub use envelope::{EnvelopeFollower, EnvelopeMode};
 pub use envelope_measure::{EnvelopeProbe, MeasuredEnvelope};
@@ -100,17 +106,24 @@ pub use eq::{
     ID as EQUALIZER_ID, LAYOUT as EQ_LAYOUT, response_db as eq_response_db,
 };
 pub use filter::{Filter, filter_response_db};
+pub use flanger::Flanger;
 pub use gain::{GainPan, stereo_matrix};
 pub use gate::{Gate, gate_curve_db};
 pub use granular::{GranularCloud, GranularMode, grain_pitches, grain_rate};
 pub use guitar_amp::{GuitarAmp, guitar_amp_curve, guitar_amp_response_db};
 pub use limiter::{Limiter, limiter_curve_db};
 pub use loudness::{LoudnessMeter, integrated_lufs, k_weighting, loudness_quantile};
+pub use multiband::MultibandCompressor;
 pub use pack::DspPack;
+pub use phaser::Phaser;
 pub use pitch_shift::{PitchShifter, pitch_shift_fade};
 pub use reverb::{Reverb, reverb_combs_ms, reverb_decay};
 pub use ring_mod::{RingModulator, ring_mod_cycle, ring_mod_sidebands};
 pub use smooth::{DcBlocker, SmoothedValue, one_pole_coefficient};
+pub use spatial::{
+    Spatial, SphericalDirection, air_absorption_cutoff_hz, cartesian_to_spherical,
+    distance_attenuation,
+};
 pub use spectrogram::Spectrogram;
 pub use spectrum::{
     SILENCE_DB, SpectrumAnalyzer, bands_from_bins, bands_from_bins_interpolated, chroma_from_bins,

@@ -733,6 +733,14 @@ pub(super) fn turn_failure(error: PromptError, token: &str) -> TurnFailure {
     if let Some(status) = status {
         diagnostic.push_str(&format!(" HTTP {status}."));
     }
+    if matches!(status, Some(400 | 422))
+        && let Some(text) = detail.get("message").and_then(Value::as_str)
+    {
+        let hint = diagnostics::hint(text);
+        if hint != "unknown" {
+            diagnostic.push_str(&format!(" Hint {hint}."));
+        }
+    }
     // Provider replies can echo credentials. Only surface bounded diagnostic identifiers.
     for (label, value) in [
         ("Code", code),
@@ -1091,6 +1099,26 @@ mod tests {
             );
             assert!(request.body.get("max_output_tokens").is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn bad_request_without_code_or_param_shows_only_a_safe_hint() {
+        let reply = Response::builder()
+            .status(StatusCode::BAD_REQUEST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(
+                json!({"error":{"type":"invalid_request_error",
+                "message":format!("Duplicate item found {TOKEN}")}})
+                .to_string(),
+            )
+            .unwrap();
+        let (base, captured) = mock(vec![reply]).await;
+        let options = options(&prefs(), TOKEN.into()).unwrap();
+        let agent = builder_at(&options, &base).unwrap().build();
+        let message = complete_text(&agent, "Hello", TOKEN).await.unwrap_err();
+        assert!(message.contains("Hint duplicate."), "{message}");
+        assert!(!message.contains(TOKEN));
+        assert_eq!(captured.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

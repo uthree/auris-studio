@@ -176,8 +176,24 @@ impl Session {
             .unwrap_or_default())
     }
 
-    /// Reads a hosted CLAP instrument's complete state.
+    /// Reads a hosted CLAP instrument's complete state, or Prism's structured JSON patch
+    /// (`lfo_shapes`, `modulations`, `fx_order`, `custom_tables`).
     pub fn plugin_state(&mut self, track: TrackId) -> Result<PluginStateReport, SessionError> {
+        if self.is_prism_track(track) {
+            let patch = self.prism_patch(track);
+            let json = serde_json::to_string_pretty(&patch)
+                .map_err(|error| SessionError::PluginState(error.to_string()))?;
+            let bytes = json.as_bytes();
+            return Ok(PluginStateReport {
+                track: track.0,
+                plugin: crate::prism::PRISM_ID.into(),
+                name: Some("Prism".into()),
+                encoding: StateEncoding::Utf8,
+                state: json.clone(),
+                bytes: bytes.len(),
+                revision: revision(bytes),
+            });
+        }
         let plugin = self.hosted_clap_instrument(track)?;
         let bytes = self.current_plugin_state(track)?;
         if bytes.len() > PLUGIN_STATE_LIMIT {
@@ -198,7 +214,8 @@ impl Session {
         })
     }
 
-    /// Replaces a hosted CLAP instrument's complete state as one undo step.
+    /// Replaces a hosted CLAP instrument's complete state, or Prism's structured JSON patch, as
+    /// one undo step.
     ///
     /// The plugin loads the bytes before the document changes; a plugin that refuses them leaves
     /// both the sound and the history as they were.
@@ -210,6 +227,9 @@ impl Session {
     ) -> Result<PluginStateWrite, SessionError> {
         if self.transaction.is_some() {
             return Err(SessionError::EditInProgress);
+        }
+        if self.is_prism_track(track) {
+            return self.set_prism_plugin_state(track, state, expected_revision);
         }
         self.hosted_clap_instrument(track)?;
         if state.len() > PLUGIN_STATE_LIMIT {
@@ -291,6 +311,54 @@ impl Session {
         if let Err(error) = self.hosted.load_instrument_state(track, bytes) {
             log::warn!("could not restore the previous plugin state on track {track:?}: {error}");
         }
+    }
+
+    fn is_prism_track(&self, track: TrackId) -> bool {
+        self.project
+            .track(track)
+            .and_then(|entry| entry.kind.as_instrument())
+            .is_some_and(|inner| inner.instrument_id == crate::prism::PRISM_ID)
+    }
+
+    fn set_prism_plugin_state(
+        &mut self,
+        track: TrackId,
+        state: &[u8],
+        expected_revision: &str,
+    ) -> Result<PluginStateWrite, SessionError> {
+        if state.len() > PLUGIN_STATE_LIMIT {
+            return Err(SessionError::PluginState(format!(
+                "the state is {} bytes, over the {PLUGIN_STATE_LIMIT}-byte limit",
+                state.len()
+            )));
+        }
+        let current_patch = self.prism_patch(track);
+        let current_json = serde_json::to_string_pretty(&current_patch)
+            .map_err(|error| SessionError::PluginState(error.to_string()))?;
+        let current_rev = revision(current_json.as_bytes());
+        if current_rev != expected_revision {
+            return Err(SessionError::PluginState(format!(
+                "the state changed since it was read (revision is now {current_rev}); read it again and reapply the edit"
+            )));
+        }
+        let mut parsed: crate::prism::PrismPatch =
+            serde_json::from_slice(state).map_err(|error| {
+                SessionError::PluginState(format!(
+                    "invalid Prism patch JSON, nothing changed: {error}"
+                ))
+            })?;
+        parsed.fx_order = auris_synth::prism::fx_rack::normalise_fx_order(&parsed.fx_order);
+        let changed = self.set_prism_patch(track, &parsed)?;
+        let readback_json = serde_json::to_string_pretty(&parsed)
+            .map_err(|error| SessionError::PluginState(error.to_string()))?;
+        let readback = readback_json.as_bytes();
+        Ok(PluginStateWrite {
+            track: track.0,
+            changed,
+            revision: revision(readback),
+            bytes: readback.len(),
+            exact_readback: readback == state,
+        })
     }
 }
 
@@ -452,5 +520,44 @@ mod tests {
             session.plugin_state(track),
             Err(SessionError::PluginState(ref m)) if m.contains("not a hosted CLAP plugin")
         ));
+    }
+
+    #[test]
+    fn prism_plugin_state_reads_writes_and_validates_through_json() {
+        let mut session = session();
+        let track = session
+            .add_instrument_track("Prism", crate::prism::PRISM_ID)
+            .unwrap();
+        let read = session.plugin_state(track).unwrap();
+        assert_eq!(read.plugin, crate::prism::PRISM_ID);
+        assert_eq!(read.encoding, StateEncoding::Utf8);
+
+        let mut patch: crate::prism::PrismPatch = serde_json::from_str(&read.state).unwrap();
+        patch.modulations.push(crate::prism::ModRoute::new(
+            crate::prism::ModSource::Macro2,
+            "osc1_warp",
+            0.5,
+        ));
+        let payload = serde_json::to_vec_pretty(&patch).unwrap();
+        let write = session
+            .set_plugin_state(track, &payload, &read.revision)
+            .unwrap();
+        assert!(write.changed);
+        assert_eq!(
+            session.prism_patch(track).modulations.len(),
+            patch.modulations.len()
+        );
+
+        // Malformed JSON is rejected without altering the document.
+        assert!(
+            session
+                .set_plugin_state(track, b"{not valid", &write.revision)
+                .is_err()
+        );
+        assert_eq!(session.undo(), Some(Edit::SetPluginState));
+        assert_eq!(
+            session.prism_patch(track).modulations.len(),
+            crate::prism::PrismPatch::default().modulations.len()
+        );
     }
 }

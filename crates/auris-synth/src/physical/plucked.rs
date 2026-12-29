@@ -82,6 +82,45 @@ const P_RELEASE: u32 = 5;
 const P_PICKUP: u32 = 6;
 const P_TONE: u32 = 6;
 const P_PICKUP_Q: u32 = 7;
+const P_COIL_SPACING: u32 = 17;
+const P_PALM: u32 = 18;
+const P_PALM_VELOCITY: u32 = 19;
+const P_STRING_DRIFT: u32 = 20;
+
+pub(super) fn electric_controls(params: &mut Vec<ParamDescriptor>) {
+    debug_assert_eq!(params.len(), P_COIL_SPACING as usize);
+    params.push(
+        ParamDescriptor::new(
+            P_COIL_SPACING,
+            "coil_spacing",
+            "Coil Spacing (mm)",
+            0.0,
+            24.0,
+            0.0,
+        )
+        .with_description(
+            "Distance between the two coils of a humbucker. Zero selects a single coil.",
+        ),
+    );
+    params.push(
+        ParamDescriptor::percent(P_PALM, "palm_mute", "Palm Mute", 0.0).with_description(
+            "Minimum palm pressure at the bridge. Performance controls can press harder.",
+        ),
+    );
+    params.push(ParamDescriptor::percent(P_PALM_VELOCITY, "palm_velocity", "Palm Velocity", 1.0)
+        .with_description("Pick harder than this threshold to play an open accent. The first pick sets the whole strum."));
+    params.push(
+        ParamDescriptor::new(
+            P_STRING_DRIFT,
+            "string_spread",
+            "String Spread (cents)",
+            0.0,
+            3.0,
+            0.0,
+        )
+        .with_description("Small tuning offsets fixed per string, with the high E kept in tune."),
+    );
+}
 /// How the instrument is played, after its other controls: plucked, a harmonic, and on the
 /// bass slapped.
 const fn technique_param(model: Model) -> u32 {
@@ -473,6 +512,10 @@ struct Settings {
     /// The acoustic guitar's saddle pickup, heard instead of its body.
     saddle: f32,
     pickup_position: f32,
+    coil_spacing: f32,
+    palm: f32,
+    palm_velocity: f32,
+    string_spread: f32,
     tone: f32,
     pickup_q: f32,
     decay_ratio: f32,
@@ -712,6 +755,9 @@ struct Voice {
     paired: usize,
     pitch: f32,
     velocity: f32,
+    palm_enabled: bool,
+    strum_leader: bool,
+    tuning_offset: f32,
     fundamental: f32,
     stiffness: f32,
     /// Sounding length as a fraction of the open string's.
@@ -785,7 +831,7 @@ impl Voice {
 
     /// Recomputes every pole for a pitch `cents` away from the note.
     fn retune(&mut self, cents: f32, rate: f32) {
-        let factor = (cents / 1200.0).exp2();
+        let factor = ((cents + self.tuning_offset) / 1200.0).exp2();
         for index in 0..self.count {
             let (Some(hz), Some(nepers)) = (self.hz.get(index), self.nepers.get(index)) else {
                 break;
@@ -939,11 +985,17 @@ impl Plucked {
         let scale = self.body_scale();
         let release = self.settings.release;
         let lets_ring = self.model == Model::Harp && release >= super::LET_RING;
-        let (palm, palm_at) = (self.performance.palm(), self.palm_at());
+        let palm_at = self.palm_at();
         let mute_grip = decay_rate(self.build.mute_grip);
         let Some(voice) = self.voices.get_mut(index) else {
             return;
         };
+        let floor = if voice.palm_enabled {
+            self.settings.palm
+        } else {
+            0.0
+        };
+        let palm = self.performance.palm().max(floor);
         // The palm stays at the saddle while the fretting hand shortens the string, so it lies
         // further along the sounding one. Above the middle strings, cap the frequency scaling so
         // upper notes keep a tight muted thump instead of collapsing into a pure sine.
@@ -1324,6 +1376,22 @@ impl Engine for Plucked {
                 params.at(P_TONE)
             },
             pickup_q: if electric { params.at(P_PICKUP_Q) } else { 1.2 },
+            coil_spacing: if electric {
+                params.at(P_COIL_SPACING)
+            } else {
+                0.0
+            },
+            palm: if electric { params.at(P_PALM) } else { 0.0 },
+            palm_velocity: if electric {
+                params.at(P_PALM_VELOCITY)
+            } else {
+                1.0
+            },
+            string_spread: if electric {
+                params.at(P_STRING_DRIFT)
+            } else {
+                0.0
+            },
             decay_ratio: if electric {
                 params.at(P_DECAY_RATIO)
             } else {
@@ -1393,7 +1461,55 @@ impl Engine for Plucked {
             note.pitch
         };
         let fundamental = hertz(pitch);
-        let (string, fret) = fretted(pitch, self.build.strings);
+        let (mut string, mut fret) = fretted(pitch, self.build.strings);
+        let mut palm_enabled = note.velocity <= settings.palm_velocity;
+        let mut strum_leader = true;
+        let mut tuning_offset = 0.0;
+        if self.is_electric() {
+            self.squeak.damp(rate);
+            if let Some(first) = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(i, v)| {
+                    *i != index
+                        && v.sounding
+                        && v.held
+                        && v.strum_leader
+                        && v.age as f32 <= 0.03 * rate
+                })
+                .max_by_key(|(_, v)| v.age)
+            {
+                palm_enabled = first.1.palm_enabled;
+                strum_leader = false;
+            }
+            // Keep a chord on separate playable strings when possible. A
+            // delayed pick on an occupied low string ends the previous note.
+            let mut occupied = [false; GUITAR_STRINGS.len()];
+            for (i, v) in self.voices.iter().enumerate() {
+                if i != index && v.sounding && v.held {
+                    occupied[v.course] = true;
+                }
+            }
+            if occupied[string]
+                && let Some(free) = (0..string)
+                    .rev()
+                    .find(|&s| !occupied[s] && pitch - f32::from(GUITAR_STRINGS[s]) <= 24.0)
+            {
+                (string, fret) = fretted(pitch, &GUITAR_STRINGS[..=free]);
+            }
+            tuning_offset = settings.string_spread * [-1.0, 0.55, -0.3, 0.85, -0.65, 0.0][string];
+            for i in 0..self.voices.len() {
+                let v = &self.voices[i];
+                if i != index
+                    && v.sounding
+                    && v.course == string
+                    && (!v.held || v.age as f32 > 0.03 * rate)
+                {
+                    self.silence(i);
+                }
+            }
+        }
         let stiffness =
             (self.build.stiffness.get(string).copied().unwrap_or(4.0e-5) * fret * fret).min(5.0e-3);
         // The plucking hand stays mostly over the soundhole/pickups while the fretting hand
@@ -1406,6 +1522,9 @@ impl Engine for Plucked {
             None => (settings.position * fret.sqrt() * wobble).clamp(0.02, 0.43),
         };
         let pickup = (settings.pickup_position * fret).clamp(0.02, 0.9);
+        // Two coils sample the string on either side of the pickup centre.
+        // Average their signed velocities using sin(a ± b), with a 648 mm scale.
+        let half_gap = (settings.coil_spacing * fret / (2.0 * 648.0)).min(1.0 - pickup);
         // The pad rolls off a lightly plucked bass string. IDMT's thumb
         // strikes and pops do not benefit from the same softer release.
         let softness = if self.model == Model::Bass
@@ -1511,6 +1630,9 @@ impl Engine for Plucked {
         voice.mute.open();
         voice.pitch = pitch;
         voice.velocity = note.velocity;
+        voice.palm_enabled = palm_enabled;
+        voice.strum_leader = strum_leader;
+        voice.tuning_offset = tuning_offset;
         voice.fundamental = fundamental;
         voice.stiffness = stiffness;
         voice.fret = fret;
@@ -1622,6 +1744,11 @@ impl Engine for Plucked {
             // The bridge feels the string's slope, which is every partial alike; a magnet
             // feels its velocity where it sits, and so a comb.
             let magnet = magnetic * (PI * order * pickup).sin();
+            let magnet = if half_gap > 0.0 {
+                magnet * (PI * order * half_gap).cos()
+            } else {
+                magnet
+            };
             voice.rotors.set(
                 across,
                 Rotor {

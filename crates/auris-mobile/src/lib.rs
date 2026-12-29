@@ -7,6 +7,9 @@ mod android_cpu;
 
 #[cfg(any(target_os = "android", test))]
 mod editor;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/effect_view/effect_picture.rs"]
+mod effect_picture;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[path = "../../auris-gpui/src/ui/agent_arguments.rs"]
@@ -22,6 +25,9 @@ mod agent_midi;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_modes;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+#[path = "../../auris-gpui/src/ui/agent_provider_ui.rs"]
+mod agent_provider_ui;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_reply;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 #[path = "../../auris-gpui/src/ui/agent_selection.rs"]
@@ -36,6 +42,8 @@ mod agent_tool_events;
 mod agent_tool_history;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod auto_sing;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod leap_bank;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod preview_gate;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
@@ -58,6 +66,8 @@ mod dictionary;
 mod document_result;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod projects;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod voice_import;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod workspace_files;
 
@@ -109,8 +119,36 @@ mod gpui_microphone;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_project_picker;
 
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/echo.rs"]
+mod echo;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/filter_plot.rs"]
+mod filter_plot;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_roll;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/grains.rs"]
+mod grains;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
+mod motion;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/numbers.rs"]
+mod numbers;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/resonance_plot.rs"]
+mod resonance_plot;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/ring.rs"]
+mod ring;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "../../auris-gpui/src/ui/effect_view/stereo_field.rs"]
+mod stereo_field;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "gpui_vibration_orbit.rs"]
+mod vibration_orbit;
+
 #[cfg(all(test, not(target_os = "android"), not(feature = "gpui-desktop-probe")))]
 #[path = "gpui_ruler_labels.rs"]
 mod ruler_labels;
@@ -121,5 +159,17 @@ mod track_viewport;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_text_input;
 
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod dialog_title;
+
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 use gpui_mobile::gpui;
+
+// Host library tests compile the editor without an Android window or the example binary.
+#[cfg(all(
+    test,
+    not(target_os = "android"),
+    any(feature = "gpui-experiment", feature = "gpui-desktop-probe")
+))]
+#[path = "gpui_editor_tests.rs"]
+mod gpui_roll;

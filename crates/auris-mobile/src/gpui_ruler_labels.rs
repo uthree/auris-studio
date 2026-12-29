@@ -113,6 +113,18 @@ fn tracks_leave_room_for_clips_and_stack_touch_controls_on_phones() {
     assert!(track_layout(840., 24.).2);
 }
 
+/// Full-size lyrics use the body font and retain nine pixels of padding on either side.
+pub(super) fn caption_line(rem: f32) -> f32 {
+    (rem * 1.5).max(24.)
+}
+
+#[test]
+fn lyrics_keep_the_default_height_and_grow_with_body_text() {
+    for (rem, height) in [(12., 42.), (16., 42.), (24., 54.), (32., 66.)] {
+        assert_eq!(caption_line(rem) + 18., height);
+    }
+}
+
 /// Grow the common track gutter with text while leaving room to edit in split view.
 pub(super) fn track_gutter(pane: f32, rem: f32) -> f32 {
     (76. * (rem / 16.).clamp(1., 1.5)).min((pane * 0.30).max(0.))
@@ -253,6 +265,232 @@ fn meter_changes_survive_overview_and_partial_bars() {
     );
 }
 
+#[path = "../../auris-gpui/src/ui/tempo_label.rs"]
+mod tempo_label;
+
+/// Keep the extra row stable while scrolling, even across stretches without changes.
+pub(super) fn tempo_row_height(points: usize, rem: f32) -> f32 {
+    if points > 1 {
+        (rem * 1.125).max(18.)
+    } else {
+        0.
+    }
+}
+
+/// Limit work to the viewport. A ramp at the right edge still points to its offscreen target.
+pub(super) fn tempo_labels(
+    points: &[auris_session::prelude::TempoPoint],
+    start: Ticks,
+    end: Ticks,
+) -> Vec<(Ticks, String)> {
+    if points.len() < 2 || start >= end {
+        return Vec::new();
+    }
+    let first = points.partition_point(|point| point.tick < start);
+    let stop = points.partition_point(|point| point.tick < end);
+    (first..stop)
+        .map(|i| (points[i].tick, tempo_label::tempo_mark(points, i)))
+        .collect()
+}
+
+#[test]
+fn tempo_ruler_follows_the_visible_range_and_keeps_ramp_context() {
+    let mut map = auris_session::prelude::TempoMap::constant(120.);
+    assert!(tempo_labels(map.points(), Ticks::ZERO, Ticks(960)).is_empty());
+    assert_eq!(tempo_row_height(map.points().len(), 24.), 0.);
+    map.set_point(Ticks(480), 97.5);
+    map.set_point(Ticks(960), 80.);
+    map.set_ramp(Ticks(480), true);
+    let points = map.points();
+    assert_eq!(
+        tempo_labels(points, Ticks(480), Ticks(960)),
+        [(Ticks(480), "97.5 →".to_owned())]
+    );
+    assert_eq!(
+        tempo_labels(points, Ticks(960), Ticks(1920)),
+        [(Ticks(960), "80".to_owned())]
+    );
+    assert!(tempo_labels(points, Ticks(481), Ticks(960)).is_empty());
+    assert!(tempo_row_height(points.len(), 24.) > tempo_row_height(points.len(), 16.));
+}
+
+#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+#[derive(Default)]
+pub(super) struct TempoRow {
+    height: crate::gpui::Pixels,
+    labels: Vec<(Ticks, String)>,
+    visible: (Ticks, Ticks),
+}
+
+#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+impl TempoRow {
+    pub(super) fn new(
+        points: &[auris_session::prelude::TempoPoint],
+        visible: (Ticks, Ticks),
+        rem: crate::gpui::Pixels,
+    ) -> Self {
+        Self {
+            height: crate::gpui::px(tempo_row_height(points.len(), f32::from(rem))),
+            labels: tempo_labels(points, visible.0, visible.1),
+            visible,
+        }
+    }
+
+    pub(super) fn height(&self) -> crate::gpui::Pixels {
+        self.height
+    }
+
+    /// Paint below the bar or beat labels and return the space left for them.
+    pub(super) fn paint(
+        &self,
+        window: &mut crate::gpui::Window,
+        cx: &mut crate::gpui::App,
+        area: crate::gpui::Bounds<crate::gpui::Pixels>,
+    ) -> crate::gpui::Bounds<crate::gpui::Pixels> {
+        use crate::gpui::{self, Bounds, fill, point, px, rgb, size};
+        use crate::gpui_roll::palette;
+        let tempo_height = self.height;
+        let mut bars = area;
+        bars.size.height -= tempo_height;
+        let (start, end) = self.visible;
+        let x_at = |tick: Ticks| {
+            area.origin.x
+                + area.size.width * ((tick - start).raw() as f32 / (end - start).raw() as f32)
+        };
+        if !self.labels.is_empty() {
+            use super::canvas_text::{LINE_HEIGHT, label, measure_label};
+            let top = area.origin.y + bars.size.height;
+            let font = (tempo_height - px(2.)) * (1. / LINE_HEIGHT);
+            let color = rgb(palette().accent_text);
+            let right = area.origin.x + area.size.width;
+            for (index, (tick, text)) in self.labels.iter().enumerate() {
+                let x = x_at(*tick);
+                let edge = self
+                    .labels
+                    .get(index + 1)
+                    .map_or(right, |(next, _)| x_at(*next));
+                window.paint_quad(fill(
+                    Bounds {
+                        origin: point(x, top),
+                        size: size(px(2.).min(right - x), tempo_height),
+                    },
+                    color,
+                ));
+                // Keep the tick even if its BPM cannot fit before the next change.
+                let mut text: gpui::SharedString = text.clone().into();
+                let available = edge - x - px(6.);
+                if available <= px(0.) {
+                    continue;
+                }
+                let mut width = measure_label(window, text.clone(), font);
+                if width > available && text.contains(' ') {
+                    text = text.replace(' ', "").into();
+                    width = measure_label(window, text.clone(), font);
+                }
+                // Leave at least ten scaled pixels for legibility.
+                let small = (window.rem_size() * 0.625).min(font);
+                let font = if width <= available {
+                    font
+                } else if measure_label(window, text.clone(), small) <= available {
+                    small
+                } else {
+                    continue;
+                };
+                let y = top + (tempo_height - font * LINE_HEIGHT) * 0.5;
+                label(window, cx, point(x + px(4.), y), text, font, color.into());
+            }
+        }
+        bars
+    }
+}
+
+/// Use song positions across bars and beat numbers within a single bar.
+/// The right edge is exclusive, including when it lands on a meter change.
+pub(super) enum RollLabels {
+    Bars(Vec<SignatureSpan>),
+    Beats(Vec<(f32, u32, Option<TimeSignature>)>),
+}
+
+impl RollLabels {
+    pub(super) fn new(
+        map: &auris_session::prelude::SignatureMap,
+        (start, end): (Ticks, Ticks),
+        beats: impl Iterator<Item = (Ticks, u32)>,
+    ) -> Self {
+        if end > start && map.bar_floor(start) != map.bar_floor(end - Ticks(1)) {
+            return Self::Bars(map.spans());
+        }
+        let length = (end - start).raw().max(1) as f32;
+        let change = map.change_at(start);
+        Self::Beats(
+            beats
+                .map(|(at, number)| {
+                    let meter = (at == start && at == change && at > Ticks::ZERO)
+                        .then(|| map.signature_at(at));
+                    ((at - start).raw().max(0) as f32 / length, number, meter)
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+    pub(super) fn paint(
+        &self,
+        window: &mut crate::gpui::Window,
+        cx: &mut crate::gpui::App,
+        area: crate::gpui::Bounds<crate::gpui::Pixels>,
+        (start, end): (Ticks, Ticks),
+    ) {
+        match self {
+            Self::Bars(spans) => paint_bars(window, cx, area, spans, start, end),
+            Self::Beats(beats) => paint_marks(window, cx, area, beats, true),
+        }
+    }
+}
+
+#[test]
+fn roll_labels_keep_a_meter_at_the_bar_start_and_switch_to_song_positions() {
+    use auris_session::prelude::{SignatureMap, SignaturePoint};
+    let change = Ticks(3840);
+    let three = TimeSignature::new(3, 4);
+    let map = SignatureMap::from_points(vec![
+        SignaturePoint {
+            tick: Ticks::ZERO,
+            signature: TimeSignature::new(4, 4),
+        },
+        SignaturePoint {
+            tick: change,
+            signature: three,
+        },
+    ]);
+    let end = change + three.ticks_per_bar();
+    let beats = [
+        (change, 1),
+        (change + Ticks(960), 2),
+        (change + Ticks(1920), 3),
+    ];
+    let RollLabels::Beats(full) = RollLabels::new(&map, (change, end), beats.into_iter()) else {
+        panic!()
+    };
+    assert_eq!(full[0], (0., 1, Some(three)));
+    assert_eq!(full[2].1, 3);
+    let RollLabels::Beats(part) =
+        RollLabels::new(&map, (change + Ticks(480), end), beats.into_iter())
+    else {
+        panic!()
+    };
+    assert_eq!(part[0], (0., 1, None));
+    assert_eq!(part[1], (0.2, 2, None));
+    let RollLabels::Bars(spans) = RollLabels::new(&map, (Ticks::ZERO, end), beats.into_iter())
+    else {
+        panic!()
+    };
+    assert_eq!(
+        marks(&spans, Ticks::ZERO, end, 700.)[1],
+        (400., 2, Some(three))
+    );
+}
+
 #[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
 pub(super) fn paint_bars(
     window: &mut crate::gpui::Window,
@@ -262,25 +500,41 @@ pub(super) fn paint_bars(
     start: Ticks,
     end: Ticks,
 ) {
+    let bars = marks(spans, start, end, f32::from(area.size.width));
+    paint_marks(window, cx, area, &bars, false);
+}
+
+#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
+fn paint_marks(
+    window: &mut crate::gpui::Window,
+    cx: &mut crate::gpui::App,
+    area: crate::gpui::Bounds<crate::gpui::Pixels>,
+    bars: &[(f32, u32, Option<TimeSignature>)],
+    beat_cells: bool,
+) {
     use super::canvas_text::{LINE_HEIGHT, label, measure_label};
     use crate::gpui::{point, px, rgb};
     use crate::gpui_roll::palette;
     let font = (window.rem_size() * 0.75).min((area.size.height - px(2.)) * (1. / LINE_HEIGHT));
     let y = area.origin.y + (area.size.height - font * LINE_HEIGHT) * 0.5;
     let width = f32::from(area.size.width);
-    let bars = marks(spans, start, end, width);
+    let scale = if beat_cells { width } else { 1. };
     let mut changes = bars.iter().filter(|m| m.2.is_some()).peekable();
     let mut free = 0.;
     let color = window.text_style().color;
-    for &(left, bar, meter) in &bars {
+    for (index, &(left, bar, meter)) in bars.iter().enumerate() {
         if meter.is_some() {
             changes.next();
         }
-        let x = left + 4.;
+        let x = left * scale + 4.;
         if x < free {
             continue;
         }
-        let edge = changes.peek().map_or(width, |m| m.0);
+        let edge = if beat_cells && meter.is_none() {
+            bars.get(index + 1).map_or(width, |m| m.0 * scale)
+        } else {
+            changes.peek().map_or(width, |m| m.0 * scale)
+        };
         let number: crate::gpui::SharedString = bar.to_string().into();
         let size = f32::from(measure_label(window, number.clone(), font));
         let origin = point(area.origin.x + px(x), y);
@@ -314,41 +568,6 @@ pub(super) fn paint_bars(
 
 fn fits(start: f32, width: f32, next_free: f32, edge: f32) -> bool {
     start >= next_free && start + width + 4.0 <= edge
-}
-
-#[cfg(any(target_os = "android", feature = "gpui-desktop-probe"))]
-pub(super) fn paint(
-    window: &mut crate::gpui::Window,
-    cx: &mut crate::gpui::App,
-    area: crate::gpui::Bounds<crate::gpui::Pixels>,
-    labels: impl Iterator<Item = (f32, f32, u32)>,
-) {
-    use super::canvas_text::{LINE_HEIGHT, label, measure_label};
-    use crate::gpui::{point, px};
-    let font = (window.rem_size() * 0.75).min((area.size.height - px(2.)) * (1.0 / LINE_HEIGHT));
-    let y = area.origin.y + (area.size.height - font * LINE_HEIGHT) * 0.5;
-    let width = f32::from(area.size.width);
-    let mut next_free = 0.;
-    let color = window.text_style().color;
-    for (fraction, limit, number) in labels {
-        let x = fraction * width + 4.;
-        if fraction < 0. || x < next_free || fraction >= 1. {
-            continue;
-        }
-        let text: crate::gpui::SharedString = number.to_string().into();
-        let size = f32::from(measure_label(window, text.clone(), font));
-        if fits(x, size, next_free, width * limit.min(1.)) {
-            label(
-                window,
-                cx,
-                point(area.origin.x + px(x), y),
-                text,
-                font,
-                color,
-            );
-            next_free = x + size + 8.;
-        }
-    }
 }
 
 #[cfg(test)]

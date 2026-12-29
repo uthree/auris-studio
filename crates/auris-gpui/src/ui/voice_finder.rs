@@ -308,6 +308,8 @@ pub(crate) fn axis_summary(language: Language, point: &VoicePoint) -> String {
 /// A control event for the surface that owns the finder.
 #[derive(Clone, Copy)]
 pub(crate) enum VoiceFinderAction {
+    /// Open singing settings without losing the finder.
+    SingingSettings,
     /// Change one timbre target, by axis index and choice index.
     Target(usize, usize),
     /// Change the source of the melody.
@@ -372,6 +374,20 @@ pub(crate) struct VoiceFinderButton {
     pub(crate) enabled: bool,
     /// Additional help for the control.
     pub(crate) tooltip: Option<&'static str>,
+}
+
+/// Provide a way to configure voices before asking for another scan.
+pub(crate) fn setup_button(controls: &impl VoiceFinderControls, language: Language) -> AnyElement {
+    controls.button(
+        VoiceFinderButton {
+            id: "voice-finder-setup".into(),
+            label: Key::VoiceSetupTitle.get(language).into(),
+            kind: VoiceFinderButtonKind::Plain,
+            enabled: true,
+            tooltip: None,
+        },
+        VoiceFinderAction::SingingSettings,
+    )
 }
 
 /// A result, with either a range fit or a timbre distance at its trailing edge.

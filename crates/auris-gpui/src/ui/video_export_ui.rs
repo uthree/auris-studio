@@ -149,6 +149,74 @@ impl VideoColourSlot {
     }
 }
 
+/// One group of overlays that share a colour in the exported frame.
+pub(super) struct Overlay {
+    pub(super) title: Key,
+    pub(super) switches: &'static [(&'static str, VideoToggle)],
+    pub(super) slot: VideoColourSlot,
+    pub(super) colour: Key,
+    pub(super) hint: Key,
+}
+
+/// Both dialogs present the same controls in the same order, even when a
+/// disabled overlay hides its colour picker. Keep its explanation visible.
+pub(super) const OVERLAYS: [Overlay; 4] = [
+    Overlay {
+        title: Key::VideoChordSection,
+        switches: &[("video-chords", CHORDS)],
+        slot: VideoColourSlot::Chords,
+        colour: Key::VideoChordColour,
+        hint: Key::VideoChordsHint,
+    },
+    Overlay {
+        title: Key::VideoLyricSection,
+        switches: &[("video-lyrics", LYRICS)],
+        slot: VideoColourSlot::Lyrics,
+        colour: Key::VideoLyricColour,
+        hint: Key::VideoLyricsHint,
+    },
+    Overlay {
+        title: Key::VideoMeterSection,
+        switches: &[("video-tempo", TEMPO), ("video-beat-counter", BEAT_COUNTER)],
+        slot: VideoColourSlot::Meter,
+        colour: Key::VideoChordColour,
+        hint: Key::VideoMeterHint,
+    },
+    Overlay {
+        title: Key::VideoVisualizerSection,
+        switches: &[
+            ("video-spectrum", SPECTRUM),
+            ("video-stereogram", STEREOGRAM),
+        ],
+        slot: VideoColourSlot::Visualizer,
+        colour: Key::VideoVisualizerColour,
+        hint: Key::VideoVisualizerHint,
+    },
+];
+
+#[test]
+fn each_overlay_switch_independently_reveals_its_colour() {
+    let mut ids = std::collections::HashSet::new();
+    for overlay in OVERLAYS {
+        let mut style = NoteRollStyle::default();
+        for &(id, switch) in overlay.switches {
+            assert!(ids.insert(id));
+            if (switch.on)(&style) {
+                (switch.toggle)(&mut style);
+            }
+        }
+        assert!(!overlay.slot.shown(&style));
+        for &(id, switch) in overlay.switches {
+            (switch.toggle)(&mut style);
+            assert!(overlay.slot.shown(&style), "{id}");
+            assert!(overlay.slot.get(&style).is_some());
+            (switch.toggle)(&mut style);
+            assert!(!overlay.slot.shown(&style));
+        }
+    }
+    assert_eq!(ids.len(), 6);
+}
+
 /// A labelled switch in the note-roll style.
 #[derive(Clone, Copy)]
 pub(super) struct VideoToggle {

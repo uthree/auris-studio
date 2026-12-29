@@ -433,6 +433,83 @@ mod tests {
     }
 
     #[test]
+    fn harmonize_arpeggiate_and_note_repeat_round_trip_through_saved_dispatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("PerformTools.auris");
+        let mut session = crate::headless().unwrap();
+        let track = session.add_default_instrument_track("Synth").unwrap();
+        let clip = session
+            .add_midi_clip(track, "Chord", Ticks::ZERO, Ticks(3840))
+            .unwrap();
+        for pitch in [60, 64, 67] {
+            session
+                .add_note(
+                    clip,
+                    auris_session::prelude::Note::new(pitch, Ticks(0), Ticks(1920)),
+                )
+                .unwrap();
+        }
+        session.save(&path).unwrap();
+
+        let call = |name, args| {
+            crate::runtime::call_saved(&crate::ToolGroups::default(), name, args)
+                .map(|text| serde_json::from_str::<Value>(&text).unwrap())
+        };
+
+        // Apply Harmonizer + Arpeggiator + Note Repeat through the saved agent dispatch path.
+        let set_resp = call(
+            "set_performance",
+            json!({
+                "project": path,
+                "clip": clip.0,
+                "settings": {
+                    "harmonize": {"mode": "scale", "interval": -3, "velocity": 0.7},
+                    "arpeggiate": {"rate": "eighth", "pattern": "up", "octaves": 2},
+                    "note_repeat": {"rate": "sixteenth", "min_length": "quarter", "curve": "crescendo"}
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(set_resp["settings"]["harmonize"]["interval"], -3);
+        assert_eq!(set_resp["settings"]["arpeggiate"]["octaves"], 2);
+        assert_eq!(set_resp["settings"]["note_repeat"]["curve"], "crescendo");
+
+        // Re-open via inspect_performance to confirm persistence across save/load (FORMAT_VERSION 46).
+        let inspected = call(
+            "inspect_performance",
+            json!({"project": path, "clip": clip.0}),
+        )
+        .unwrap();
+        assert_eq!(inspected["settings"]["harmonize"]["mode"], "scale");
+        assert_eq!(inspected["settings"]["harmonize"]["interval"], -3);
+        assert_eq!(inspected["settings"]["arpeggiate"]["rate"], "eighth");
+        assert_eq!(inspected["settings"]["arpeggiate"]["pattern"], "up");
+        assert_eq!(inspected["settings"]["note_repeat"]["rate"], "sixteenth");
+        assert_eq!(
+            inspected["settings"]["note_repeat"]["min_length"],
+            "quarter"
+        );
+        assert_eq!(
+            inspected["stage_order"],
+            json!(["harmonize", "arpeggiate", "note_repeat"])
+        );
+
+        // Reset all three via set_performance and confirm they clear cleanly.
+        let cleared = call(
+            "set_performance",
+            json!({
+                "project": path,
+                "clip": clip.0,
+                "settings": {"reset": ["harmonize", "arpeggiate", "note_repeat"]}
+            }),
+        )
+        .unwrap();
+        assert!(cleared["settings"]["harmonize"].is_null());
+        assert!(cleared["settings"]["arpeggiate"].is_null());
+        assert!(cleared["settings"]["note_repeat"].is_null());
+    }
+
+    #[test]
     fn a_glissando_is_drawn_read_back_reshaped_and_baked_through_saved_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("Run.auris");

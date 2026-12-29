@@ -237,6 +237,34 @@ if (!$appPid) { throw 'Start Auris GPUI before capturing logs.' }
 adb -s $serial logcat "--pid=$appPid" -v threadtime
 ```
 
+### Test LeapSinger on an x86_64 emulator
+
+ARM64 links ONNX Runtime directly. The x86_64 build loads it on demand.
+For local debugging only, extract `jni/x86_64/libonnxruntime.so` from the
+Microsoft `com.microsoft.onnxruntime:onnxruntime-android:1.31.1` AAR into
+`target/libonnxruntime.so`. Use a trusted runtime matching the API level
+in the locked Rust bindings. Keep the library and test APK local.
+
+After building the x86_64 debug APK above, repackage the same native build
+from the repository root in PowerShell. This replaces the debug APK.
+Pass the same dictionary directory if needed.
+
+```powershell
+$base = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+./tools/mobile-probe/package-android.ps1 -Gpui -Abi x86_64 `
+    -NativeLibrary "$base/x86_64-linux-android/debug/libauris_mobile.so" `
+    -EmulatorOnnxRuntime target/libonnxruntime.so
+```
+
+Install the resulting APK on a disposable emulator. Copy only `full.onnx`,
+`vocoder.onnx` and `ja.phonemes` from
+`crates/auris-singer/tests/fixtures/leapsinger` into one new folder
+under Downloads. Open LeapSinger setup from a singing track, select the
+folder, keep Full and hop 256, then run Test synthesis. Expect one speaker
+at 44100 Hz. Register voice writes the manifest into the private library.
+These graphs exercise inference without trained weights. They cannot
+evaluate singing quality. Omit the runtime option to restore normal packaging.
+
 ## Host tests
 
 Run the same editor and preview tests as the x86_64 CI job without a

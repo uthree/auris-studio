@@ -1471,6 +1471,33 @@ pub(crate) struct DiskWatchTaskState {
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Latch state for feeding an open chord prompt from a MIDI keyboard.
+///
+/// Tracks the highest simultaneous note count seen during the current press gesture so releasing
+/// keys one by one never overwrites a detected four-note chord with a partial triad or dyad.
+#[derive(Default, Debug, Clone)]
+pub(crate) struct MidiChordLatch {
+    /// Highest simultaneous note count seen in the current gesture.
+    pub(crate) peak_notes: usize,
+    /// Last chord symbol written into the open prompt.
+    pub(crate) last_written: Option<String>,
+}
+
+impl MidiChordLatch {
+    /// Clears the latch after all keys have been released.
+    pub(crate) fn reset(&mut self) {
+        self.peak_notes = 0;
+        self.last_written = None;
+    }
+
+    /// Resets the latch when a new prompt opens; if keys are already held, requires either
+    /// releasing them or adding another note before overwriting the initial text.
+    pub(crate) fn reset_with_held(&mut self, held_notes: usize) {
+        self.peak_notes = if held_notes > 0 { held_notes + 1 } else { 0 };
+        self.last_written = None;
+    }
+}
+
 /// One project tab, its session and its editing state.
 pub struct AurisApp {
     /// Whether this owner edits a conversational note reference rather than a song.
@@ -1626,6 +1653,8 @@ pub struct AurisApp {
     /// The note-roll video window: whether it is open, its preview and what ffmpeg was found.
     pub(crate) video_export: crate::ui::video_export::VideoExportState,
     pub(crate) physical_view: crate::ui::physical_model::PhysicalView,
+    /// Live state for the dedicated Prism synthesiser window.
+    pub(crate) prism_view: crate::ui::prism_ui::PrismView,
     /// The live picture of a resonating effect's strings or body.
     pub(crate) resonance_view: crate::ui::resonance_view::ResonanceView,
     pub(crate) track_grid: crate::ui::track_grid::TrackGrid,
@@ -1715,6 +1744,11 @@ pub struct AurisApp {
     pub(crate) menu_title_bounds: crate::ui::menu_bar::MenuTitleBounds,
     /// The open rename sheet, if any.
     pub(crate) prompt: Option<Prompt>,
+    /// Notes currently held on a MIDI keyboard, mirrored each tick for live chord display and
+    /// chord prompt entry.
+    pub(crate) midi_live_notes: Vec<u8>,
+    /// Latch state preventing key-release transitions from overwriting a MIDI-entered chord.
+    pub(crate) midi_chord_latch: MidiChordLatch,
     /// Background release check, verified download, or an update awaiting application.
     pub(crate) update_phase: crate::ui::updates::UpdatePhase,
     /// Rejects late results from update work that was canceled or superseded.
@@ -2121,6 +2155,7 @@ impl AurisApp {
                         this.poll_midi_input(cx);
                         this.poll_visualizer();
                         this.poll_physical_view();
+                        this.poll_prism_view();
                         this.poll_resonance_view();
                         this.poll_track_grid();
                         this.poll_mixer_signals();
@@ -2240,6 +2275,7 @@ impl AurisApp {
             visualizer: Default::default(),
             video_export: Default::default(),
             physical_view: Default::default(),
+            prism_view: Default::default(),
             resonance_view: Default::default(),
             track_grid: Default::default(),
             timbre_map: Default::default(),
@@ -2256,6 +2292,8 @@ impl AurisApp {
             focus: cx.focus_handle(),
             menu_focus: cx.focus_handle(),
             prompt_input: crate::ui::inline_edit::PromptInput::new(cx),
+            midi_live_notes: Vec::new(),
+            midi_chord_latch: MidiChordLatch::default(),
             menu_activation: None,
             transport_space_window: None,
             modal_focus: ModalFocus::new(cx),
@@ -2980,6 +3018,9 @@ impl AurisApp {
         let listening = !cfg!(test) && self.settings.midi.enabled && self.listens_to_midi(cx);
         self.session.set_midi_input(listening);
         if !listening {
+            if !self.midi_live_notes.is_empty() {
+                self.update_midi_live_notes(Vec::new());
+            }
             return;
         }
         if self.session.take_midi_activity() && self.session.audio_suspended() {
@@ -2995,6 +3036,51 @@ impl AurisApp {
         // MIDI Learn takes the note a hardware key sends, as it takes one typed.
         if let Some(&pitch) = self.session.take_midi_struck().last() {
             self.accept_drum_learn(pitch);
+        }
+        let sounding = self.session.midi_sounding();
+        self.update_midi_live_notes(sounding);
+    }
+
+    /// Updates the live MIDI notes snapshot and, when a chord prompt is open, fills it from the
+    /// held chord without letting partial key releases clobber the entered symbol.
+    pub(crate) fn update_midi_live_notes(&mut self, pitches: Vec<u8>) {
+        self.midi_live_notes = pitches;
+        self.feed_chord_prompt_from_midi();
+    }
+
+    /// The chord currently held on a MIDI keyboard, spelled in the key at the playhead.
+    pub(crate) fn live_midi_chord(&self) -> Option<(Chord, String)> {
+        let chord = Chord::identify(&self.midi_live_notes)?;
+        let key = self.project().harmony.keys.key_at(self.playhead_ticks());
+        Some((chord, chord.name_in(key)))
+    }
+
+    /// Feeds an open chord prompt from simultaneously held MIDI keyboard notes.
+    fn feed_chord_prompt_from_midi(&mut self) {
+        let Some(crate::ui::prompt::PromptTarget::Chord(at)) =
+            self.prompt.as_ref().and_then(Prompt::target)
+        else {
+            return;
+        };
+        if self.midi_live_notes.is_empty() {
+            self.midi_chord_latch.reset();
+            return;
+        }
+        if self.midi_live_notes.len() < self.midi_chord_latch.peak_notes {
+            return;
+        }
+        let Some(chord) = Chord::identify(&self.midi_live_notes) else {
+            return;
+        };
+        let snapped = self.session.snap_harmony(at);
+        let key = self.project().harmony.keys.key_at(snapped);
+        let name = chord.name_in(key);
+        self.midi_chord_latch.peak_notes = self.midi_live_notes.len();
+        if self.midi_chord_latch.last_written.as_deref() != Some(name.as_str()) {
+            if let Some(prompt) = self.prompt.as_mut() {
+                prompt.replace_text(&name);
+            }
+            self.midi_chord_latch.last_written = Some(name);
         }
     }
 

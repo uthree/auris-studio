@@ -23,7 +23,7 @@ pub(crate) fn all_voice_terms_checked(checks: &[bool], entries: usize) -> bool {
 pub(crate) struct CopyOptions {
     pub(crate) workspace: bool,
     pub(crate) connections: bool,
-    pub(crate) models: bool,
+    pub(crate) model_terms: Vec<bool>,
 }
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
@@ -44,11 +44,7 @@ impl CopyOptions {
             job.without_voice_connections()
         };
         let cancelled = std::sync::atomic::AtomicBool::new(false);
-        Ok(if self.models {
-            job.write_copy(&cancelled)
-        } else {
-            job.write_copy_without_voice_banks(&cancelled)
-        }?)
+        Ok(job.write_copy_with_reviewed_voice_banks(&self.model_terms, &cancelled)?)
     }
 }
 
@@ -497,7 +493,7 @@ impl ProjectLibrary {
             return editor.rename_document(&destination);
         }
         if destination.try_exists()? {
-            return Err("That project name is already in use".into());
+            return Err(NameIssue::Taken.into());
         }
         fs::rename(&entry.document, destination)?;
         Ok(())
@@ -515,15 +511,34 @@ impl ProjectLibrary {
         Ok(())
     }
 
-    pub(super) fn restore(&self, id: &str) -> Result<()> {
+    /// Restore the original slot so recent entries and project assets remain valid.
+    pub(super) fn restore(&self, id: &str, replacement: Option<&str>) -> Result<()> {
         let entry = self.find(id, true)?;
-        self.available_name(entry.name(), None)?;
+        let name = self.available_name(replacement.unwrap_or_else(|| entry.name()), None)?;
         fs::create_dir_all(self.root.join(PROJECTS))?;
         let destination = self.slot(id);
         if destination.try_exists()? {
             return Err("The original project location is already in use".into());
         }
-        fs::rename(self.root.join(TRASH).join(id), destination)?;
+        let source = self.root.join(TRASH).join(id);
+        if name == entry.name() {
+            fs::rename(source, destination)?;
+            return Ok(());
+        }
+
+        // Rename only the document inside the private trash slot. Publishing the
+        // entire slot last keeps a failed restore out of the live project list.
+        let renamed = entry.document.with_file_name(format!("{name}.auris"));
+        match fs::symlink_metadata(&renamed) {
+            Ok(_) => return Err(NameIssue::Taken.into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        fs::rename(&entry.document, &renamed)?;
+        if let Err(error) = fs::rename(source, destination) {
+            fs::rename(renamed, &entry.document)?;
+            return Err(error.into());
+        }
         Ok(())
     }
 
@@ -592,7 +607,11 @@ impl ProjectLibrary {
         Ok(())
     }
 
-    fn available_name<'a>(&self, name: &'a str, except: Option<&str>) -> Result<&'a str> {
+    pub(super) fn available_name<'a>(
+        &self,
+        name: &'a str,
+        except: Option<&str>,
+    ) -> Result<&'a str> {
         let name = project_name(name)?;
         let folded = name.to_lowercase();
         if self
@@ -600,7 +619,7 @@ impl ProjectLibrary {
             .iter()
             .any(|entry| Some(entry.id.as_str()) != except && entry.name().to_lowercase() == folded)
         {
-            return Err("That project name is already in use".into());
+            return Err(NameIssue::Taken.into());
         }
         Ok(name)
     }
@@ -744,6 +763,34 @@ pub(super) fn singer_frames_name(title: &str) -> String {
 }
 
 /// Keep names usable on the desktop as well as on the Android filesystem.
+/// Only name validation errors should return to the editor with the draft intact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NameIssue {
+    Empty,
+    Taken,
+    Long,
+    Invalid,
+}
+
+impl NameIssue {
+    pub(super) fn key(self) -> auris_i18n::Key {
+        use auris_i18n::Key;
+        match self {
+            Self::Empty => Key::MobileProjectNameEmpty,
+            Self::Taken => Key::MobileProjectNameTaken,
+            Self::Long => Key::MobileProjectNameLong,
+            Self::Invalid => Key::MobileProjectNameInvalid,
+        }
+    }
+}
+
+impl std::fmt::Display for NameIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.key().get(auris_i18n::Language::English))
+    }
+}
+impl std::error::Error for NameIssue {}
+
 fn project_name(name: &str) -> Result<&str> {
     let name = name.trim();
     let stem = name
@@ -756,16 +803,20 @@ fn project_name(name: &str) -> Result<&str> {
         || (["COM", "LPT"].iter().any(|prefix| stem.starts_with(prefix))
             && stem.len() == 4
             && stem.as_bytes()[3].is_ascii_digit());
-    if name.is_empty()
-        || name.len() > 180
-        || name.starts_with('.')
+    if name.is_empty() {
+        return Err(NameIssue::Empty.into());
+    }
+    if name.len() > 180 {
+        return Err(NameIssue::Long.into());
+    }
+    if name.starts_with('.')
         || name.ends_with('.')
         || reserved
         || name
             .chars()
             .any(|ch| ch.is_control() || "/\\:*?\"<>|".contains(ch))
     {
-        return Err("Enter a project name that can be used as a file name".into());
+        return Err(NameIssue::Invalid.into());
     }
     Ok(name)
 }
@@ -820,6 +871,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restore_as_keeps_the_active_namesake_and_deleted_assets_separate() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
+        let old = library.create("Song").unwrap();
+        let old_id = library.entries(false).unwrap()[0].id.clone();
+        let old_bytes = fs::read(old.document()).unwrap();
+        let audio = old.document().parent().unwrap().join("Audio");
+        fs::create_dir_all(&audio).unwrap();
+        fs::write(audio.join("original.wav"), b"original").unwrap();
+        drop(old);
+        library.delete(&old_id).unwrap();
+        let current = library.create("song").unwrap();
+        let current_bytes = fs::read(current.document()).unwrap();
+        for replacement in [None, Some(" SONG "), Some("../outside"), Some("AUX")] {
+            let error = library.restore(&old_id, replacement).unwrap_err();
+            assert!(error.is::<NameIssue>());
+            assert_eq!(library.find(&old_id, true).unwrap().name(), "Song");
+            assert_eq!(library.entries(false).unwrap().len(), 1);
+        }
+        library.restore(&old_id, Some(" Original ")).unwrap();
+        assert!(library.entries(true).unwrap().is_empty());
+        let restored = library.find(&old_id, false).unwrap();
+        assert_eq!(restored.name(), "Original");
+        assert_eq!(fs::read(&restored.document).unwrap(), old_bytes);
+        assert_eq!(
+            fs::read(
+                restored
+                    .document
+                    .parent()
+                    .unwrap()
+                    .join("Audio/original.wav")
+            )
+            .unwrap(),
+            b"original"
+        );
+        assert_eq!(fs::read(current.document()).unwrap(), current_bytes);
+        assert_eq!(library.startup().unwrap().document(), current.document());
+        assert_eq!(library.open(&old_id).unwrap().document(), restored.document);
+    }
+
+    #[test]
     fn recent_projects_follow_slots_and_forgetting_keeps_the_active_song() {
         let root = tempfile::tempdir().unwrap();
         let library = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
@@ -844,7 +936,7 @@ mod tests {
         library.delete(&first_id).unwrap();
         library.set_active("").unwrap();
         assert_eq!(names(), ["Second"]);
-        library.restore(&first_id).unwrap();
+        library.restore(&first_id, None).unwrap();
         library.set_active(&first_id).unwrap();
         library.forget_recent().unwrap();
         let reopened = ProjectLibrary::new(root.path().into(), SessionOptions::headless());
@@ -1281,7 +1373,7 @@ mod tests {
         assert!(!asset.exists());
         assert!(library.open(duplicate.id()).is_err());
         assert_eq!(library.entries(true).unwrap()[0].name(), "Second Draft");
-        library.restore(duplicate.id()).unwrap();
+        library.restore(duplicate.id(), None).unwrap();
         assert!(asset.exists());
         assert_eq!(library.entries(true).unwrap().len(), 0);
         assert_eq!(score(&library.open(LEGACY).unwrap()), original);
@@ -1761,6 +1853,33 @@ mod tests {
     }
 
     #[test]
+    fn name_retry_distinguishes_invalid_and_taken_without_creating_a_slot() {
+        let root = tempfile::tempdir().unwrap();
+        let library = ProjectLibrary::new(root.path().to_owned(), SessionOptions::headless());
+        let editor = library.create("Song").unwrap();
+        let entries = library.entries(false).unwrap();
+        let id = &entries[0].id;
+        for (input, expected) in [
+            ("  ".to_owned(), NameIssue::Empty),
+            ("song ".to_owned(), NameIssue::Taken),
+            ("曲".repeat(61), NameIssue::Long),
+            ("AUX.wav".to_owned(), NameIssue::Invalid),
+            ("A/B".to_owned(), NameIssue::Invalid),
+        ] {
+            let error = library.available_name(&input, None).unwrap_err();
+            assert_eq!(error.downcast_ref::<NameIssue>(), Some(&expected));
+            assert_ne!(
+                expected.key().get(auris_i18n::Language::Japanese),
+                error.to_string()
+            );
+        }
+        assert_eq!(library.available_name(" Song ", Some(id)).unwrap(), "Song");
+        assert!(library.available_name(&"曲".repeat(60), None).is_ok());
+        assert_eq!(library.entries(false).unwrap().len(), 1);
+        assert!(library.find(id, false).unwrap().is_open(&editor));
+    }
+
+    #[test]
     fn invalid_names_and_outside_paths_cannot_be_project_targets() {
         let root = tempfile::tempdir().unwrap();
         let library = ProjectLibrary::new(root.path().to_owned(), SessionOptions::headless());
@@ -1776,7 +1895,7 @@ mod tests {
             assert!(library.create(name).is_err(), "accepted {name:?}");
         }
         assert!(library.delete("../outside").is_err());
-        assert!(library.restore("../outside").is_err());
+        assert!(library.restore("../outside", None).is_err());
         assert!(library.entries(false).unwrap().is_empty());
     }
 }

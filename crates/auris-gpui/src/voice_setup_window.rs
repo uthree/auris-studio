@@ -454,13 +454,9 @@ impl VoiceSetupWindow {
 
     fn render_voicevox(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme.clone();
-        // Official VOICEVOX Engines expose a single singing-teacher style (ID 6000) for every
-        // voice, so only show the teacher picker in the main section when there is a choice to
-        // make; single-teacher Engines still expose it under Advanced for inspection.
-        let show_query_in_basic = self
-            .catalog
-            .as_ref()
-            .is_some_and(|catalog| catalog.query.len() > 1);
+        let show_query_in_basic = self.catalog.as_ref().is_some_and(|catalog| {
+            voicevox_form::query_in_basic(&catalog.query, self.voicevox.query.content())
+        });
         div()
             .flex()
             .flex_col()
@@ -852,43 +848,22 @@ impl VoiceSetupWindow {
                     }),
                 )
             }));
-        let speakers = if manifest.speakers.is_empty() {
-            self.t(Key::VoiceSetupBakedSpeaker).to_string()
-        } else {
-            manifest
-                .speakers
-                .iter()
-                .map(|speaker| speaker.name.as_str())
-                .collect::<Vec<_>>()
-                .join(" / ")
-        };
+        let speakers = singer_labels::leap_speakers(&manifest.speakers, self.language);
         let gap = theme.atelier.spacing.xxs;
         view.child(group_title(self.t(Key::VoiceSetupModel), &theme))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .child(field_label(self.t(Key::VoiceSetupModelFormat), &theme))
-                    .child(variants),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .child(field_label(self.t(Key::VoiceSetupHopSize), &theme))
-                    .child(hops),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(gap)
-                    .child(field_label(self.t(Key::VoiceSetupSpeakers), &theme))
-                    .child(div().min_w_0().child(speakers))
-                    .child(note(self.t(Key::VoiceSetupLeapSpeakerNote), &theme)),
-            )
+            .children(singer_labels::leap_fields(
+                |key| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(gap)
+                        .child(field_label(self.t(key), &theme))
+                },
+                variants,
+                hops,
+                speakers,
+                note(self.t(Key::VoiceSetupLeapSpeakerNote), &theme),
+            ))
             .into_any_element()
     }
 

@@ -6,8 +6,8 @@ use auris_session::{live_agent::performance::ResetStage, prelude::*};
 /// One technique a clip may use, with the dials and details that belong to it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Technique {
-    /// Releases carried to the next change of harmony.
-    Pedal,
+    /// Releases extended toward the next onset.
+    Legato,
     /// Written-legato connections played by what they connect.
     Articulate,
     /// Each chord's top voice brought out.
@@ -27,14 +27,14 @@ impl Technique {
         Technique::Voicing,
         Technique::Ghost,
         Technique::Strum,
-        Technique::Pedal,
+        Technique::Legato,
         Technique::Pitch,
     ];
 
     /// What the technique is called in the add menu.
     pub fn label(self) -> Key {
         match self {
-            Technique::Pedal => Key::PerformPedal,
+            Technique::Legato => Key::PerformLegato,
             Technique::Articulate => Key::PerformArticulate,
             Technique::Voicing => Key::PerformVoicing,
             Technique::Ghost => Key::PerformTechniqueGhost,
@@ -46,7 +46,7 @@ impl Technique {
     /// The stage families the technique installs.
     pub fn stages(self) -> &'static [ResetStage] {
         match self {
-            Technique::Pedal => &[ResetStage::Pedal],
+            Technique::Legato => &[ResetStage::Legato],
             Technique::Articulate | Technique::Voicing => &[ResetStage::Interpretation],
             Technique::Ghost => &[ResetStage::Ghost],
             Technique::Strum => &[ResetStage::Strum],
@@ -58,7 +58,7 @@ impl Technique {
     /// to start, so it only opens.
     pub fn start(self) -> Option<(PerformDial, f32)> {
         Some(match self {
-            Technique::Pedal => (PerformDial::Pedal, 0.7),
+            Technique::Legato => (PerformDial::Legato, 1.0),
             Technique::Articulate => (PerformDial::Articulate, 0.5),
             Technique::Voicing => (PerformDial::Voicing, 0.5),
             Technique::Ghost => (PerformDial::GhostDensity, 0.5),

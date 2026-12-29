@@ -967,6 +967,9 @@ impl AurisApp {
                         }),
                     )
                     .flex_shrink_0()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .tooltip(self.tip(
                         if enabled {
                             Key::MenuEnabled
@@ -987,7 +990,12 @@ impl AurisApp {
                         .child(name.clone())
                         .tooltip(crate::ui::tooltip::text_tip(name.clone())),
                 )
-                .child(self.plugin_editor_button(("insert-open", slot_index), subject, cx))
+                .child(
+                    self.plugin_editor_button(("insert-open", slot_index), subject, cx)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        }),
+                )
                 .child(self.plugin_menu_button(("insert-menu", slot_index), subject, name, cx));
 
             let mut slot_box = div()
@@ -1696,9 +1704,7 @@ impl AurisApp {
         clip: ClipId,
         slot: PerformanceSlotId,
     ) {
-        if !self.expanded_performance_slots.remove(&(clip, slot)) {
-            self.expanded_performance_slots.insert((clip, slot));
-        }
+        super::performance_slots::toggle_expanded(&mut self.expanded_performance_slots, clip, slot);
     }
 
     /// Appends a new performance processor to `clip` and expands it inline for immediate editing.

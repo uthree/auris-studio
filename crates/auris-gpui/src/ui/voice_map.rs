@@ -412,6 +412,9 @@ impl AurisApp {
 
     fn handle_voice_finder_action(&mut self, action: VoiceFinderAction, cx: &mut Context<Self>) {
         match action {
+            VoiceFinderAction::SingingSettings => {
+                self.open_settings_tab(crate::settings_window::SettingsTab::Singing, cx)
+            }
             VoiceFinderAction::Target(axis, choice) => self.voice_map.targets[axis] = choice,
             VoiceFinderAction::RangeSource(source) => {
                 if source == 2 && self.voice_map.manual == (0, 0) {
@@ -882,6 +885,12 @@ impl AurisApp {
         if let Some(map) = &self.voice_map.map {
             if map.points().is_empty() {
                 content = content.child(EmptyState::new(IconName::Mic, self.t(Key::VoiceMapEmpty)));
+                if !busy {
+                    content = content.child(voice_finder::setup_button(
+                        &self.voice_finder_controls(cx),
+                        self.language(),
+                    ));
+                }
             } else {
                 let targets = voice_targets(self.voice_map.targets);
                 let mut rows = voice_finder::scoped_rows(

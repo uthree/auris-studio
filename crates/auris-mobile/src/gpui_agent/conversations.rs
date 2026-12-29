@@ -120,6 +120,7 @@ pub(super) enum HistoryUpdate {
     Send(Box<Prepared>),
     Compact(Box<HistorySnapshot>),
     Opened,
+    Deleted { id: String, opened: bool },
     Enqueued { wake: bool, clear_draft: bool },
     Prioritized,
     ShowLatest,
@@ -479,13 +480,9 @@ fn run(
                     .recv()
                     .map_err(|error| error.to_string())??;
                 store.delete(&target)?;
-                if target == id {
-                    update = HistoryUpdate::Opened;
-                    most_recent(&store)?
-                } else {
-                    update = HistoryUpdate::KeepScroll;
-                    active
-                }
+                let opened = target == id;
+                update = HistoryUpdate::Deleted { id: target, opened };
+                if opened { most_recent(&store)? } else { active }
             }
             Operation::ToggleChoice { message, option } => {
                 let (card, picked, _) = open_choice(&mut active, message)?;

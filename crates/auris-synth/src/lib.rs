@@ -86,6 +86,7 @@ pub mod pads;
 pub mod params;
 pub mod percussion;
 pub mod physical;
+pub mod prism;
 pub mod render;
 pub mod resonators;
 pub mod sfx;
@@ -125,6 +126,7 @@ pub use pads::{KitPad, kit_pads};
 pub use params::ParamBank;
 pub use percussion::AuxPercussion;
 pub use physical::{Model, Physical, Quality};
+pub use prism::{Prism, matrix::PrismPatch};
 pub use render::{SegmentRenderer, render_segments, spread_to_all_channels};
 pub use resonators::{
     BodyKind, BodyResonance, CabinetKind, GuitarCabinet, PlateReverb, RotarySpeaker, SpringReverb,

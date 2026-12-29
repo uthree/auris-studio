@@ -64,3 +64,29 @@ pub(crate) fn matching(
             .is_ok_and(|(candidate, _)| candidate == stack)
     })
 }
+
+/// Family suggested by the instrument playing the clip.
+pub(crate) fn suggested_family(session: &Session, clip: ClipId) -> PresetFamily {
+    let project = session.project();
+    project
+        .midi_clip(clip)
+        .and_then(|(track, _)| project.track(track))
+        .map_or(
+            PresetFamily::Other,
+            auris_session::performance_presets::family_hint,
+        )
+}
+
+/// Show the name of an exact match, distinguishing empty and edited performances.
+pub(crate) fn current_label(
+    session: &Session,
+    clip: ClipId,
+    stack: &[NoteTransform],
+    language: Language,
+) -> String {
+    match matching(session, clip, stack) {
+        Some(listed) => label(&listed, language),
+        None if stack.is_empty() => Key::PerformPresetNone.get(language).to_owned(),
+        None => Key::PerformPresetCustom.get(language).to_owned(),
+    }
+}

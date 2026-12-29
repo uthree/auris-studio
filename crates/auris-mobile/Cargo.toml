@@ -34,7 +34,7 @@ android_logger = { version = "0.15", optional = true }
 android-activity = { version = "0.6", features = ["native-activity"], optional = true }
 async-channel = { version = "2.5", optional = true }
 auris-agent = { workspace = true, optional = true }
-auris-i18n = { workspace = true, optional = true }
+auris-i18n.workspace = true
 auris-session.workspace = true
 auris-toolbox = { workspace = true, optional = true }
 gpui-flow = { path = "../../vendor/gpui-flow", optional = true }

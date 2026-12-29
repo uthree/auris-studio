@@ -218,9 +218,9 @@ pub(crate) fn copy_private_text(value: &str) -> std::result::Result<(), String> 
 
 /// Dispatch only a tapped Markdown action. Android owns URL confirmation and clipboard feedback.
 pub(crate) fn markdown_action(value: &str, open: bool) {
+    use crate::dialog_title::DialogTitle;
     use ::jni::objects::JValue;
     use auris_i18n::Key;
-    let language = crate::gpui_roll::ui_language();
     let label = if open {
         Key::AgentOpenLink
     } else {
@@ -230,10 +230,10 @@ pub(crate) fn markdown_action(value: &str, open: bool) {
         let activity = jni::activity(env)?;
         let text = env.new_string(value).map_err(|e| e.to_string())?;
         let title = env
-            .new_string(label.get(language))
+            .new_string(&DialogTitle::from(label).0)
             .map_err(|e| e.to_string())?;
         let failure = env
-            .new_string(Key::AgentActionFailed.get(language))
+            .new_string(&DialogTitle::from(Key::AgentActionFailed).0)
             .map_err(|e| e.to_string())?;
         env.call_method(
             &activity,
@@ -256,16 +256,16 @@ pub(crate) fn markdown_action(value: &str, open: bool) {
 
 /// Present one read-only snapshot so selection handles can span multiple messages.
 pub(crate) fn select_text(value: &str) -> std::result::Result<(), String> {
+    use crate::dialog_title::DialogTitle;
     use ::jni::objects::JValue;
     use auris_i18n::Key;
-    let language = crate::gpui_roll::ui_language();
     jni::with_env(|env| {
         let activity = jni::activity(env)?;
         let mut string = |value: &str| env.new_string(value).map_err(|e| e.to_string());
         let text = string(value)?;
-        let title = string(Key::AgentSelectText.get(language))?;
-        let close = string(Key::Close.get(language))?;
-        let failure = string(Key::AgentActionFailed.get(language))?;
+        let title = string(&DialogTitle::from(Key::AgentSelectText).0)?;
+        let close = string(&DialogTitle::from(Key::Close).0)?;
+        let failure = string(&DialogTitle::from(Key::AgentActionFailed).0)?;
         env.call_method(
             &activity,
             jni_str!("selectTranscript"),
@@ -532,4 +532,40 @@ pub(crate) fn body_size() -> f32 {
 
 pub(crate) fn text_changes() -> async_channel::Receiver<()> {
     TEXT_CHANGES.1.clone()
+}
+
+// Read the Activity locale directly, including changes received before GPUI redraws.
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_planLabels<'local>(
+    mut env: ::jni::EnvUnowned<'local>,
+    _class: ::jni::objects::JClass<'local>,
+    tag: JString<'local>,
+) -> ::jni::sys::jstring {
+    use auris_i18n::{Key, Language};
+    env.with_env(|env| -> ::jni::errors::Result<_> {
+        let lang = Language::from_locale(&tag.try_to_string(env)?).unwrap_or_default();
+        let labels = serde_json::json!({
+        "title": Key::ChatGptPlanTitle.get(lang),
+        "message":Key::ChatGptUsage.get(lang),
+        "manage": Key::ChatGptManageUsage.get(lang),
+        "dismiss":Key::ChatGptPlanDismiss.get(lang),
+        "failure":Key::ChatGptBrowserUnavailable.get(lang),
+        });
+        Ok(env.new_string(labels.to_string())?.into_raw())
+    })
+    .resolve::<::jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+pub(crate) fn show_chatgpt_plan() -> std::result::Result<(), String> {
+    jni::with_env(|env| {
+        let activity = jni::activity(env)?;
+        env.call_method(
+            &activity,
+            jni_str!("showChatGptPlan"),
+            jni_sig!("(Z)V"),
+            &[::jni::objects::JValue::Bool(false.into())],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }

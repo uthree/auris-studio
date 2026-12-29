@@ -233,7 +233,7 @@ fn pick_figure(rng: &mut Rng, busy: f32, style: Option<PerformanceStyle>) -> Com
 /// "more" means to a chord that is not struck more often. Never fewer than the chord has: a
 /// thinner chord is asked for with the note count, not drifted into by a dial set for the rhythm.
 fn auto_voices(chord: Chord, doubled: bool) -> usize {
-    let own = chord.quality.intervals().len();
+    let own = chord.intervals().len();
     if doubled { (own + 1).min(6) } else { own }
 }
 
@@ -947,11 +947,10 @@ mod tests {
     #[test]
     fn a_power_chord_follows_the_centre_but_not_off_the_bottom_of_a_guitar() {
         for semitones in 0..12 {
-            let chord = Chord {
-                root: PitchClass::new(semitones),
-                quality: crate::theory::chord::Quality::Major,
-                bass: None,
-            };
+            let chord = Chord::new(
+                PitchClass::new(semitones),
+                crate::theory::chord::Quality::Major,
+            );
             for voices in [0, 2] {
                 for centre in [52, 55, 65, 72, 84] {
                     let pitches = power_chord(chord, centre, voices);

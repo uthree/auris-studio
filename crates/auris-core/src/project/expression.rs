@@ -142,6 +142,7 @@ mod tests {
                 pass,
                 signatures: &SignatureMap::default(),
                 dynamics: &[],
+                harmony: None,
             },
         )
     }
@@ -162,6 +163,7 @@ mod tests {
             length: Ticks(1920),
             signatures: &meter,
             dynamics: &[],
+            harmony: None,
         };
         let source = vec![note(60, 0), note(60, 480)];
         let shifted = performed_notes(

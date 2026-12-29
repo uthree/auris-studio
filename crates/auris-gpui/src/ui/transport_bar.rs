@@ -513,6 +513,11 @@ impl AurisApp {
             degree,
         } = super::transport_position::playhead_context(self.project(), playhead);
         let chord_color = degree.map_or(theme.text_faint, |degree| theme.chord_color(degree));
+        let (chord, chord_color) = super::transport_position::displayed_chord(
+            (chord, chord_color),
+            self.live_midi_chord().map(|(_, name)| name),
+            theme.accent_text,
+        );
         let grid_label = self.grid_label();
         let master = self.master_meter();
         let master_clipped = self.session.meters().master_clipped();

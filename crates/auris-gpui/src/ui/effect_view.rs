@@ -17,240 +17,41 @@
 //! [`super::resonance_view`]; so is the card every picture sits in.
 
 mod cabinet;
+mod cabinet_shape;
+use plot::Graph as CabinetGraph;
 mod dynamics;
+mod frequency;
+mod grains;
+mod motion;
+mod numbers;
 mod plot;
 mod shape;
+use numbers::{change, number};
+mod echo;
+mod spatial;
 mod stereo;
+mod stereo_field;
 mod time;
 
 use std::borrow::Cow;
 
 use atelier::{Badge, Colors, Label, Stat, TextColor, TextSize, Tone};
 use auris_i18n::{Key, Language};
-use auris_session::{HarmonySpan, ResonanceFrame, ResonanceKind, history_seconds};
+use auris_session::{HarmonySpan, ResonanceFrame, history_seconds};
 use gpui::{AnyElement, Div, Hsla, div, prelude::*, px, rems};
 
 use super::resonance_view::{springs_at_rest, strings_at_rest};
 use crate::theme::Theme;
 use plot::{Axis, Graph, Place, hertz_text};
 
-/// Level under which an effect counts as hearing nothing.
-const AUDIBLE: f32 = 1.0e-4;
-
 /// What the effects publish for the level of silence, in dBFS.
-const SILENT_DB: f32 = -84.0;
+use dynamics::transfer::SILENT_DB;
 
-/// Which picture an effect's window draws.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum EffectPicture {
-    Strings,
-    Body,
-    Plate,
-    Springs,
-    Tape,
-    Valve,
-    Rotary,
-    Cabinet,
-    Compressor,
-    Limiter,
-    Gate,
-    TranceGate,
-    Transient,
-    Delay,
-    Reverb,
-    Chorus,
-    Granular,
-    PitchShift,
-    RingMod,
-    Distortion,
-    GuitarAmp,
-    Filter,
-    Stereo,
-}
-
+#[cfg(test)]
+use auris_session::ResonanceKind;
+mod effect_picture;
+pub(crate) use effect_picture::{Activity, EffectPicture};
 impl EffectPicture {
-    /// Every effect with a picture, by its id.
-    const ALL: [(&'static str, Self); 23] = [
-        ("auris.fx.sympathetic", Self::Strings),
-        ("auris.fx.body", Self::Body),
-        ("auris.fx.plate", Self::Plate),
-        ("auris.fx.spring", Self::Springs),
-        ("auris.fx.tape", Self::Tape),
-        ("auris.fx.tube", Self::Valve),
-        ("auris.fx.rotary", Self::Rotary),
-        ("auris.fx.cabinet", Self::Cabinet),
-        ("auris.fx.compressor", Self::Compressor),
-        ("auris.fx.limiter", Self::Limiter),
-        ("auris.fx.gate", Self::Gate),
-        ("auris.fx.trance_gate", Self::TranceGate),
-        ("auris.fx.transient", Self::Transient),
-        ("auris.fx.delay", Self::Delay),
-        ("auris.fx.reverb", Self::Reverb),
-        ("auris.fx.chorus", Self::Chorus),
-        ("auris.fx.granular", Self::Granular),
-        ("auris.fx.pitch_shift", Self::PitchShift),
-        ("auris.fx.ring_mod", Self::RingMod),
-        ("auris.fx.distortion", Self::Distortion),
-        ("auris.fx.guitar_amp", Self::GuitarAmp),
-        ("auris.fx.filter", Self::Filter),
-        ("auris.fx.gain", Self::Stereo),
-    ];
-
-    /// The picture of the effect called `id`, or `None` for one that has none here.
-    pub(crate) fn of(id: &str) -> Option<Self> {
-        Self::ALL
-            .iter()
-            .find(|(effect, _)| *effect == id)
-            .map(|(_, picture)| *picture)
-    }
-
-    /// The kind of frame it is drawn from.
-    pub(crate) fn kind(self) -> ResonanceKind {
-        match self {
-            Self::Strings => ResonanceKind::Strings,
-            Self::Body => ResonanceKind::Body,
-            Self::Plate => ResonanceKind::Plate,
-            Self::Springs => ResonanceKind::Spring,
-            Self::Tape => ResonanceKind::Tape,
-            Self::Valve => ResonanceKind::Tube,
-            Self::Rotary => ResonanceKind::Rotary,
-            Self::Cabinet => ResonanceKind::Cabinet,
-            Self::Compressor | Self::Limiter | Self::Gate | Self::TranceGate | Self::Transient => {
-                ResonanceKind::Dynamics
-            }
-            Self::Delay => ResonanceKind::Echo,
-            Self::Reverb => ResonanceKind::Space,
-            Self::Chorus => ResonanceKind::Modulation,
-            Self::Granular => ResonanceKind::Grains,
-            Self::PitchShift => ResonanceKind::Heads,
-            Self::RingMod => ResonanceKind::Carrier,
-            Self::Distortion | Self::GuitarAmp => ResonanceKind::Shaper,
-            Self::Filter => ResonanceKind::Filter,
-            Self::Stereo => ResonanceKind::Stereo,
-        }
-    }
-
-    /// Whether it goes on by itself once the track has set it ringing.
-    pub(crate) fn rings(self) -> bool {
-        matches!(
-            self,
-            Self::Strings | Self::Body | Self::Plate | Self::Springs
-        )
-    }
-
-    /// The card it is drawn in: its element id, its heading and the line under that.
-    pub(crate) fn card(self) -> (&'static str, Key, Key) {
-        match self {
-            Self::Strings => (
-                "resonance-strings-card",
-                Key::ResonanceStrings,
-                Key::ResonanceStringsHint,
-            ),
-            Self::Body => (
-                "resonance-body-card",
-                Key::ResonanceBody,
-                Key::PhysicalResonanceHint,
-            ),
-            Self::Plate => (
-                "resonance-plate-card",
-                Key::ResonancePlate,
-                Key::PhysicalResonanceHint,
-            ),
-            Self::Springs => (
-                "resonance-springs-card",
-                Key::ResonanceSprings,
-                Key::ResonanceSpringsHint,
-            ),
-            Self::Tape => (
-                "resonance-tape-card",
-                Key::ResonanceTape,
-                Key::ResonanceTapeHint,
-            ),
-            Self::Valve => (
-                "resonance-tube-card",
-                Key::ResonanceTube,
-                Key::ResonanceTubeHint,
-            ),
-            Self::Rotary => (
-                "resonance-rotary-card",
-                Key::ResonanceRotary,
-                Key::ResonanceRotaryHint,
-            ),
-            Self::Cabinet => (
-                "effect-cabinet-card",
-                Key::EffectCabinet,
-                Key::EffectCabinetHint,
-            ),
-            Self::Compressor => (
-                "effect-compressor-card",
-                Key::EffectCompressor,
-                Key::EffectCompressorHint,
-            ),
-            Self::Limiter => (
-                "effect-limiter-card",
-                Key::EffectLimiter,
-                Key::EffectLimiterHint,
-            ),
-            Self::Gate => ("effect-gate-card", Key::EffectGate, Key::EffectGateHint),
-            Self::TranceGate => (
-                "effect-trance-gate-card",
-                Key::EffectTranceGate,
-                Key::EffectTranceGateHint,
-            ),
-            Self::Transient => (
-                "effect-transient-card",
-                Key::EffectTransient,
-                Key::EffectTransientHint,
-            ),
-            Self::Delay => ("effect-delay-card", Key::EffectDelay, Key::EffectDelayHint),
-            Self::Reverb => (
-                "effect-reverb-card",
-                Key::EffectReverb,
-                Key::EffectReverbHint,
-            ),
-            Self::Chorus => (
-                "effect-chorus-card",
-                Key::EffectChorus,
-                Key::EffectChorusHint,
-            ),
-            Self::Granular => (
-                "effect-granular-card",
-                Key::EffectGranular,
-                Key::EffectGranularHint,
-            ),
-            Self::PitchShift => (
-                "effect-pitch-shift-card",
-                Key::EffectPitchShift,
-                Key::EffectPitchShiftHint,
-            ),
-            Self::RingMod => (
-                "effect-ring-mod-card",
-                Key::EffectRingMod,
-                Key::EffectRingModHint,
-            ),
-            Self::Distortion => (
-                "effect-distortion-card",
-                Key::EffectDistortion,
-                Key::EffectDistortionHint,
-            ),
-            Self::GuitarAmp => (
-                "effect-guitar-amp-card",
-                Key::EffectGuitarAmp,
-                Key::EffectGuitarAmpHint,
-            ),
-            Self::Filter => (
-                "effect-filter-card",
-                Key::EffectFilter,
-                Key::EffectFilterHint,
-            ),
-            Self::Stereo => (
-                "effect-stereo-card",
-                Key::EffectStereo,
-                Key::EffectStereoHint,
-            ),
-        }
-    }
-
     /// The frame to draw while nothing runs the effect: its parameters where they are, and
     /// silence.
     ///
@@ -268,11 +69,21 @@ impl EffectPicture {
             Self::Springs => springs_at_rest(&mut frame, knobs),
             Self::Body | Self::Plate | Self::Tape | Self::Valve | Self::Rotary => {}
             Self::Cabinet => cabinet::at_rest(&mut frame, knobs),
-            Self::Compressor => dynamics::compressor_at_rest(&mut frame, knobs),
-            Self::Limiter => dynamics::limiter_at_rest(&mut frame, knobs),
-            Self::Gate => dynamics::gate_at_rest(&mut frame, knobs),
-            Self::TranceGate => dynamics::trance_gate_at_rest(&mut frame, knobs),
-            Self::Transient => dynamics::transient_at_rest(&mut frame, knobs),
+            Self::Compressor => {
+                dynamics::transfer::Transfer::Compressor.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Limiter => {
+                dynamics::transfer::Transfer::Limiter.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Gate => {
+                dynamics::transfer::Transfer::Gate.at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::TranceGate => {
+                dynamics::transfer::trance_gate_at_rest(&mut frame, |key| knobs.get(key))
+            }
+            Self::Transient => {
+                dynamics::transfer::transient_at_rest(&mut frame, |key| knobs.get(key))
+            }
             Self::Delay => time::delay_at_rest(&mut frame, knobs),
             Self::Reverb => time::reverb_at_rest(&mut frame, knobs),
             Self::Chorus => time::chorus_at_rest(&mut frame, knobs),
@@ -282,6 +93,7 @@ impl EffectPicture {
             Self::Distortion => shape::distortion_at_rest(&mut frame, knobs),
             Self::GuitarAmp => shape::guitar_amp_at_rest(&mut frame, knobs),
             Self::Filter => shape::filter_at_rest(&mut frame, knobs),
+            Self::Spatial => spatial::at_rest(&mut frame, knobs),
             Self::Stereo => stereo::at_rest(&mut frame, knobs),
         }
         frame
@@ -312,32 +124,13 @@ impl EffectPicture {
             Self::Distortion => scene.distortion(),
             Self::GuitarAmp => scene.guitar_amp(),
             Self::Filter => scene.filter(),
+            Self::Spatial => scene.spatial(),
             Self::Stereo => scene.stereo(),
         }
     }
 }
 
-/// Whether what a picture shows is happening.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Activity {
-    /// The effect is at work on a signal.
-    Live,
-    /// It is on, and there is nothing to work on.
-    Waiting,
-    /// It is switched off, and the signal goes past it.
-    Bypassed,
-}
-
 impl Activity {
-    /// What an effect is doing, from whether it is on and the last frame known to be current.
-    pub(crate) fn of(enabled: bool, frame: Option<&ResonanceFrame>) -> Self {
-        match frame {
-            _ if !enabled => Self::Bypassed,
-            Some(frame) if frame.input > AUDIBLE || frame.output > AUDIBLE => Self::Live,
-            _ => Self::Waiting,
-        }
-    }
-
     /// The word for it, in the corner of the card. It takes the same room whichever it is, so
     /// that the line beside it is never broken in another place.
     pub(crate) fn badge(self, language: Language) -> AnyElement {
@@ -355,12 +148,12 @@ impl Activity {
     }
 
     fn word(self, language: Language) -> Badge {
-        let (key, tone) = match self {
-            Self::Live => (Key::PhysicalLive, Tone::Success),
-            Self::Waiting => (Key::VisualizerWaiting, Tone::Neutral),
-            Self::Bypassed => (Key::PluginBypassed, Tone::Warning),
+        let tone = match self {
+            Self::Live => Tone::Success,
+            Self::Waiting => Tone::Neutral,
+            Self::Bypassed => Tone::Warning,
         };
-        let badge = Badge::new(key.get(language)).tone(tone);
+        let badge = Badge::new(self.label().get(language)).tone(tone);
         if self == Self::Live {
             badge.dot()
         } else {
@@ -549,29 +342,6 @@ fn history(points: &[[f32; 2]], len: usize, reading: usize) -> impl Iterator<Ite
         .map(move |(index, point)| (history_seconds(index, points.len()), point[reading]))
 }
 
-/// A number with a minus that is as wide as a plus, to so many decimal places.
-fn number(value: f32, places: usize) -> String {
-    let text = format!("{value:.places$}");
-    // Nought is not negative, however little was rounded off to reach it.
-    match text.strip_prefix('-') {
-        Some(rest) if rest.chars().any(|digit| ('1'..='9').contains(&digit)) => {
-            format!("−{rest}")
-        }
-        Some(rest) => rest.into(),
-        None => text,
-    }
-}
-
-/// A change: a number that says which way it goes.
-fn change(value: f32, places: usize) -> String {
-    let text = number(value, places);
-    if text.starts_with('−') || !text.chars().any(|digit| ('1'..='9').contains(&digit)) {
-        text
-    } else {
-        format!("+{text}")
-    }
-}
-
 /// A level in decibels as a figure, and nothing for silence.
 fn level(db: f32) -> Option<String> {
     (db.is_finite() && db > SILENT_DB).then(|| number(db, 1))
@@ -582,30 +352,7 @@ fn frequency(hz: f32) -> Option<String> {
     (hz.is_finite() && hz > 0.0).then(|| hertz_text(hz))
 }
 
-/// How tall a level is drawn where there is no axis to read it on: nought sixty decibels down,
-/// one at full scale.
-fn height(level: f32) -> f32 {
-    if level > 0.0 {
-        (1.0 + level.log10() / 3.0).clamp(0.0, 1.0)
-    } else {
-        0.0
-    }
-}
-
-/// The smallest of one, two and five times a power of ten that is no smaller than `wanted`: the
-/// end of an axis that has to move with a parameter, and does it in steps so that the parameter
-/// is seen to move.
-fn round_up(wanted: f32) -> f32 {
-    if !(wanted.is_finite() && wanted > 0.0) {
-        return 1.0;
-    }
-    let decade = 10f32.powf(wanted.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .map(|digit| digit * decade)
-        .into_iter()
-        .find(|round| *round >= wanted * 0.999)
-        .unwrap_or(10.0 * decade)
-}
+use echo::{height, round_up};
 
 /// An even axis from nought to at least `wanted`, with four or five lines across it.
 fn up_to(wanted: f32, unit: &str) -> Axis {

@@ -4,20 +4,33 @@ use gpui_mobile::android::jni as mobile_jni;
 use jni::{
     EnvUnowned, jni_sig, jni_str,
     objects::{JClass, JValue},
-    sys::jlong,
+    sys::{jint, jlong},
 };
 
 static NEXT_REQUEST: AtomicI64 = AtomicI64::new(1);
 static LAST_LOST: AtomicI64 = AtomicI64::new(0);
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_org_auris_studio_gpui_SketchActivity_loseOutputFocus<'local>(
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_outputFocusChanged<'local>(
     _env: EnvUnowned<'local>,
     _class: JClass<'local>,
     request: jlong,
+    change: jint,
 ) {
-    // Callbacks for an abandoned request can still be queued on the Android thread.
-    LAST_LOST.fetch_max(request, Ordering::Relaxed);
+    // Java serializes changes and filters out callbacks from superseded requests.
+    let reason = match change {
+        0 => "released",
+        1 => "gain",
+        -3 => "duck_requested",
+        loss => {
+            LAST_LOST.fetch_max(request, Ordering::Relaxed);
+            if loss == -2 { "transient" } else { "loss" }
+        }
+    };
+    if change >= 0 || change == -3 {
+        auris_session::set_android_output_ducked(change == -3);
+    }
+    log::info!("Android audio focus (request={request}, reason={reason})");
 }
 
 pub(super) struct OutputFocus(jlong);

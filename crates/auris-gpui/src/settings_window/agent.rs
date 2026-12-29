@@ -458,8 +458,14 @@ impl SettingsWindow {
             (Key::AgentProviderCheckNeeded, atelier::Tone::Neutral)
         } else if let Some(status) = status {
             match (status.error.is_some(), status.models) {
-                (false, Some(0)) => (Key::AgentProviderNoModels, atelier::Tone::Warning),
-                (false, Some(_)) => (Key::AgentProviderConnected, atelier::Tone::Success),
+                (false, Some(count)) => (
+                    crate::ui::agent_provider_ui::connected(count),
+                    if count == 0 {
+                        atelier::Tone::Warning
+                    } else {
+                        atelier::Tone::Success
+                    },
+                ),
                 // A CLI that was not found is a choice not taken yet, not a fault.
                 _ if row < 4 && status.executable.is_none() => {
                     (Key::AgentProviderNotInstalled, atelier::Tone::Neutral)
@@ -499,11 +505,11 @@ impl SettingsWindow {
             if let Some(version) = &status.version {
                 facts.push(short_version(version));
             }
-            if let Some(count) = status.models.filter(|_| status.error.is_none()) {
-                facts.push(
-                    self.t(Key::AgentProviderModelCount)
-                        .replace("{count}", &count.to_string()),
-                );
+            if let Some(count) = status.models.filter(|n| *n > 0 && status.error.is_none()) {
+                facts.push(crate::ui::agent_provider_ui::model_count(
+                    count,
+                    self.language,
+                ));
             }
             if !facts.is_empty() {
                 line = line.child(div().child(facts.join(" · ")));

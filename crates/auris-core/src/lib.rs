@@ -40,6 +40,7 @@ pub mod resonance;
 pub mod rng;
 pub mod structure;
 pub mod style;
+pub mod synth_monitor;
 pub mod synthesis;
 pub mod theory;
 pub mod time;
@@ -55,25 +56,27 @@ pub use param::{ParamDescriptor, ParamId, ParamTarget, ParamUnit, ParamValueCurv
 pub use plugin::{
     CC_BRIGHTNESS, CC_EXPRESSION, CC_MODULATION, CONTROLLER_MAX, Effect, Instrument, NoteEvent,
     Parameterized, PluginCategory, PluginDescriptor, PluginKind, PluginState, PrepareContext,
-    ProcessContext, TailContext,
+    ProcessContext, RuntimePatch, TailContext,
 };
 pub use project::{
-    AudioClip, AudioSource, AudioSourceBank, AudioTrack, CHORD_VOICES, Carry, ClipId, ClipPreset,
-    ClipRecipe, Color, Comment, CommentId, Comments, ConsonantLevels, ConsonantWidths,
-    DEFAULT_CHORD_CENTRE, Destination, DrumMap, DrumRole, DrumVoiceRecipe, DynamicKind,
-    DynamicLevel, DynamicMark, DynamicMarkId, Dynamics, EffectSlot, EffectSlotId, Excerpt,
-    ExcerptAssets, Expression, FadeCurve, Fall, GhostNotes, GhostPattern, Glissando, GlissandoId,
-    InstrumentTrack, Interpretation, JoinRefusal, LayerShape, LayerVoice, MAX_EXCERPT_TRACKS,
-    MAX_LAYER_OFFSET, MAX_STRING_MS, MidiClip, MixerStrip, NoAssets, Note, NoteSource,
-    NoteTransform, Output, PerformanceContext, PerformanceKind, PerformancePreset, PerformanceSlot,
+    ArpPattern, ArpReset, Arpeggiate, AudioClip, AudioSource, AudioSourceBank, AudioTrack,
+    CHORD_VOICES, Carry, ClipId, ClipPreset, ClipRecipe, Color, Comment, CommentId, Comments,
+    ConsonantLevels, ConsonantWidths, DEFAULT_CHORD_CENTRE, Destination, DrumMap, DrumRole,
+    DrumVoiceRecipe, DynamicKind, DynamicLevel, DynamicMark, DynamicMarkId, Dynamics, EffectSlot,
+    EffectSlotId, Excerpt, ExcerptAssets, Expression, FadeCurve, Fall, GhostNotes, GhostPattern,
+    Glissando, GlissandoId, HARMONIZE_INTERVALS, Harmonize, HarmonizeMode, InstrumentTrack,
+    Interpretation, JoinRefusal, LayerShape, LayerVoice, MAX_EXCERPT_TRACKS, MAX_LAYER_OFFSET,
+    MAX_STRING_MS, MidiClip, MixerStrip, NoAssets, Note, NoteRepeat, NoteSource, NoteTransform,
+    Output, PerformanceContext, PerformanceKind, PerformancePreset, PerformanceSlot,
     PerformanceSlotId, PerformanceStyle, PitchClasses, PitchPerformance, PlaceOptions, PlacedTrack,
-    Placement, PlayedClips, PresetFamily, PresetRef, Project, STRUM_VALUES, Scoop, SingerPitch,
-    SingerTake, SingerTrack, SingerVoice, SkippedPart, SoundFontId, SoundFontRef, SourceId,
-    StrokeDirection, Strum, StrumClock, Subdivision, Tap, Track, TrackId, TrackKind, Vibrato,
-    active_transforms, builtin_performance_preset, builtin_performance_presets, default_frame_hop,
-    default_loop_end, dynamic_level_at, loop_passes, migrate_transforms_json, notes_digest,
-    notes_trimmed_from_front, performed, performed_note_slots, performed_notes,
-    slots_from_transforms, sounding_length, strum_ticks, swing_position,
+    Placement, PlayedClips, PresetFamily, PresetRef, Project, RepeatCurve, RepeatMinLength,
+    STRUM_VALUES, Scoop, SingerPitch, SingerTake, SingerTrack, SingerVoice, SkippedPart,
+    SoundFontId, SoundFontRef, SourceId, StepRate, StrokeDirection, Strum, StrumClock, Subdivision,
+    Tap, Track, TrackId, TrackKind, Vibrato, active_transforms, builtin_performance_preset,
+    builtin_performance_presets, default_frame_hop, default_loop_end, dynamic_level_at,
+    loop_passes, migrate_transforms_json, notes_digest, notes_trimmed_from_front, performed,
+    performed_note_slots, performed_notes, slots_from_transforms, sounding_length, strum_ticks,
+    swing_position,
 };
 pub use registry::{PluginPack, PluginRegistry};
 pub use structure::{SectionMap, SectionPoint, SectionSpan};
@@ -90,7 +93,7 @@ pub mod prelude {
     pub use crate::plugin::{
         CC_BRIGHTNESS, CC_EXPRESSION, CC_MODULATION, CONTROLLER_MAX, Effect, Instrument, NoteEvent,
         Parameterized, PluginCategory, PluginDescriptor, PluginKind, PluginState, PrepareContext,
-        ProcessContext, TailContext,
+        ProcessContext, RuntimePatch, TailContext,
     };
     pub use crate::registry::PluginRegistry;
 }
