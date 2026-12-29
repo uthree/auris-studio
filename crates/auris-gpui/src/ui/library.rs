@@ -2225,11 +2225,7 @@ impl AurisApp {
 
     /// What a bank of a font is called: its number, or the name MIDI gives bank 128.
     fn bank_label(&self, bank: i32) -> String {
-        if bank == PERCUSSION_BANK {
-            self.t(Key::BrowserPercussionBank).to_string()
-        } else {
-            format!("{} {bank}", self.t(Key::BrowserBank))
-        }
+        crate::ui::soundfont_picker::bank_label(bank, self.language())
     }
 
     /// One of the top-level sections.

@@ -59,6 +59,28 @@ impl PianoRoll {
         )
     }
 
+    pub(super) fn assign_timbre_group(&mut self, index: usize, target: Option<usize>) -> bool {
+        let Ok(editor) = &self.editor else {
+            return false;
+        };
+        if self.current_timbre_map(editor.session()).is_none() {
+            return false;
+        }
+        let Some((_, map)) = &mut self.timbre_colours.map else {
+            return false;
+        };
+        if index >= map.sounds.len()
+            || target.is_some_and(|id| {
+                map.clusters()[index] == id
+                    || !map.cluster_summaries().iter().any(|group| group.id == id)
+            })
+        {
+            return false;
+        }
+        map.assign_cluster(index, target);
+        true
+    }
+
     pub(super) fn current_timbre_map(&self, session: &Session) -> Option<&TimbreMap> {
         self.timbre_colours
             .map
@@ -201,16 +223,7 @@ impl PianoRoll {
 
     pub(super) fn timbre_scan_progress(&self, cx: &Context<Self>) -> Option<Div> {
         let control = self.timbre_colours.control.as_ref()?;
-        let progress = if control.total() == 0 {
-            Key::TimbreMapListing.get(ui_language()).to_owned()
-        } else {
-            format!(
-                "{} {}/{}",
-                Key::AnalysisRunning.get(ui_language()),
-                control.completed(),
-                control.total()
-            )
-        };
+        let progress = crate::sound_scan::Scan::Instruments.summary(control, ui_language());
         Some(
             div()
                 .flex()

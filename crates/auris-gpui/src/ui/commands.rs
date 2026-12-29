@@ -1358,21 +1358,7 @@ impl AurisApp {
     /// the ordinary one-singer song never asks which. Two singers with neither selected is a
     /// genuine question, answered with `None` — the caller's status line says what to do.
     pub(crate) fn singer_target(&self) -> Option<TrackId> {
-        self.selected_track
-            .filter(|track| {
-                self.project()
-                    .track(*track)
-                    .is_some_and(|track| track.kind.is_singer())
-            })
-            .or_else(|| {
-                let mut singers = self
-                    .project()
-                    .tracks
-                    .iter()
-                    .filter(|track| track.kind.is_singer());
-                let only = singers.next().map(|track| track.id);
-                singers.next().is_none().then_some(only).flatten()
-            })
+        super::voice_finder::singer_target(self.project(), self.selected_track)
     }
 
     /// How a singer track's take stands against its notes, cached against the document.

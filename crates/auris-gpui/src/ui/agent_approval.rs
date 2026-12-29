@@ -997,6 +997,69 @@ fn note_edit_summary(
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
+/// Render a search without reading the reference audio or scanning the library.
+fn instrument_search_details(
+    value: &serde_json::Value,
+    refresh: bool,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    let request: auris_session::SoundSearch = serde_json::from_value(value.clone()).ok()?;
+    let t = |key: Key| key.get(language);
+    let mut parts = vec![t(Key::TimbreMap).to_owned()];
+    if !request.name.is_empty() {
+        parts.push(vocal_excerpt(&request.name));
+    }
+    if let Some(source) = value["source"].as_str() {
+        parts.push(vocal_excerpt(source));
+    }
+    for (key, field) in [
+        (Key::Library, request.filter.library),
+        (Key::TimbreMapNearest, request.like),
+        (Key::AgentPhraseReference, request.audio),
+    ] {
+        if let Some(text) = field {
+            parts.push(format!("{} {}", t(key), vocal_excerpt(&text)));
+        }
+    }
+    let targets = request.targets;
+    for (key, target) in [
+        (Key::TimbreAxisBrightness, targets.brightness),
+        (Key::TimbreAxisAttack, targets.attack),
+        (Key::TimbreAxisSustain, targets.sustain),
+        (Key::TimbreAxisNoise, targets.noise),
+    ] {
+        if let Some(number) = target {
+            parts.push(format!("{} {number}", t(key)));
+        }
+    }
+    let env = request.envelope;
+    for (key, bounds, unit) in [
+        (Key::EnvelopeAttack, env.attack_ms, "ms"),
+        (Key::EnvelopeDecay, env.decay_ms, "ms"),
+        (Key::EnvelopeSustain, env.sustain_db, "dB"),
+        (Key::EnvelopeRelease, env.release_ms, "ms"),
+    ] {
+        if let Some(bounds) = bounds {
+            let range = match (bounds.min, bounds.max) {
+                (Some(min), Some(max)) => format!("{min}…{max}"),
+                (Some(min), None) => format!("≥ {min}"),
+                (None, Some(max)) => format!("≤ {max}"),
+                _ => continue,
+            };
+            parts.push(format!("{} {range} {unit}", t(key)));
+        }
+    }
+    parts.push(
+        t(Key::AgentAudioResults)
+            .replace("{first}", &request.offset.saturating_add(1).to_string())
+            .replace("{count}", &request.limit.to_string()),
+    );
+    if refresh {
+        parts.push(t(Key::TimbreMapRescan).to_owned());
+    }
+    Some(parts.join(" · "))
+}
+
 /// Show all affected targets without changing the command submitted for approval.
 pub(crate) fn edit_details(
     session: &auris_session::Session,
@@ -1005,6 +1068,22 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "lint_project" => {
+            // Bar filters apply to findings, even when the audio pass is cached.
+            let scope = match (command["start_bar"].as_u64(), command["bars"].as_u64()) {
+                (None, None) => t(Key::MobileWholeSong).to_owned(),
+                (Some(first), Some(count)) => approval_bars(first, count, language)?,
+                (Some(first), None) => format!("{}…", approval_bars(first, 1, language)?),
+                (None, Some(_)) => return None,
+            };
+            let check = if command["audio"] == true {
+                t(Key::AgentLintAudioScope)
+            } else {
+                t(Key::ProblemsTab)
+            };
+            let findings = t(Key::AgentLintFindings).replace("{range}", &scope);
+            Some(format!("{check} · {findings}"))
+        }
         "automation" | "edit_timeline" | "edit_clip" | "edit_clip_curve" | "edit_glissando"
         | "mixer_graph" | "edit_recipe" | "accompaniment" | "suggest_harmony" => {
             super::agent_arguments::details(command, language)
@@ -1146,6 +1225,36 @@ pub(crate) fn edit_details(
             }
             Some(lines.join("\n"))
         }
+        "search_drums" => {
+            let mut parts = vec![t(Key::DrumMap).to_owned()];
+            for field in ["name", "source", "library"] {
+                if let Some(value) = command[field].as_str() {
+                    parts.push(vocal_excerpt(value));
+                }
+            }
+            if let Some(id) = command["like"].as_str() {
+                parts.push(t(Key::DrumMapGroupLike).replace("{name}", &vocal_excerpt(id)));
+            }
+            for (field, key) in [
+                ("brightness", Key::DrumAxisBrightness),
+                ("weight", Key::DrumAxisWeight),
+                ("decay", Key::DrumAxisDecay),
+                ("noise", Key::DrumAxisNoise),
+            ] {
+                if let Some(value) = command["targets"][field].as_f64() {
+                    parts.push(format!("{} {value}", t(key)));
+                }
+            }
+            let limit = command["limit"].as_u64().unwrap_or(10).clamp(1, 50);
+            parts.push(format!("{} ≤ {limit}", t(Key::DrumMapKits)));
+            if command["refresh"] == true {
+                parts.push(t(Key::DrumMapRescan).to_owned());
+            }
+            Some(parts.join(" · "))
+        }
+        "search_instruments" => {
+            instrument_search_details(&command["request"], command["refresh"] == true, language)
+        }
         "search_instruments_batch" => {
             let requests = command["requests"].as_array()?;
             if !(1..=8).contains(&requests.len()) {
@@ -1153,18 +1262,12 @@ pub(crate) fn edit_details(
             }
             let mut lines = Vec::new();
             for (index, request) in requests.iter().enumerate() {
-                let name = request["name"].as_str().unwrap_or_default();
-                let limit = request["limit"].as_u64().unwrap_or(10);
-                let mut line = format!("{}. {} · {limit}", index + 1, vocal_excerpt(name));
-                for field in ["like", "source", "library"] {
-                    if let Some(value) = request[field].as_str() {
-                        line.push_str(&format!(" · {}", vocal_excerpt(value)));
-                    }
-                }
-                if index == 0 && command["refresh"] == true {
-                    line.push_str(&format!(" · {}", t(Key::AgentModelsFetch)));
-                }
-                lines.push(line);
+                let details = instrument_search_details(
+                    request,
+                    index == 0 && command["refresh"] == true,
+                    language,
+                )?;
+                lines.push(format!("{}. {details}", index + 1));
             }
             Some(lines.join("\n"))
         }
@@ -1970,6 +2073,78 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn instrument_cards_keep_reference_ranges_and_paging_in_each_request() {
+        use auris_i18n::Language::Japanese;
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let card = |cmd| edit_details(&session, &cmd, Japanese).unwrap();
+        let request = json!({"audio":"samples/ref.wav","targets":{"attack":0.35,"noise":0.9},
+            "envelope":{"attack_ms":{"max":12},"release_ms":{"min":800},
+            "sustain_db":{"min":-12,"max":-4}}});
+        let single = card(json!({"action":"search_instruments","request":request,"refresh":true}));
+        for expected in [
+            "samples/ref.wav",
+            "0.35",
+            "0.9",
+            "≤ 12 ms",
+            "≥ 800 ms",
+            "-12…-4 dB",
+            "1件目から最大10件",
+            Key::TimbreMapRescan.get(Japanese),
+        ] {
+            assert!(single.contains(expected), "{single}");
+        }
+        let batch = card(json!({"action":"search_instruments_batch","refresh":true,
+            "requests":[request, {"like":"patch-1","library":"Bank","limit":5}]}));
+        assert_eq!(batch.lines().next().unwrap(), format!("1. {single}"));
+        assert_eq!(batch.matches(Key::TimbreMapRescan.get(Japanese)).count(), 1);
+        let next = card(json!({"action":"search_instruments","request":{"offset":10,"limit":5}}));
+        assert!(next.contains("11件目から最大5件"));
+    }
+
+    #[test]
+    fn drum_search_card_shows_source_and_all_acoustic_targets() {
+        use auris_i18n::Language::Japanese;
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let cmd = json!({"action":"search_drums","source":"builtin","refresh":true,
+            "targets":{"brightness":0.1,"weight":0.2,"decay":0.3,"noise":0.4}});
+        let text = edit_details(&session, &cmd, Japanese).unwrap();
+        for part in [
+            "builtin",
+            "0.1",
+            "0.2",
+            "0.3",
+            "ノイズ感 0.4",
+            "≤ 10",
+            Key::DrumMapRescan.get(Japanese),
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+    }
+
+    #[test]
+    fn lint_cards_distinguish_the_audio_pass_from_the_report_filter() {
+        use auris_i18n::Language::{English, Japanese};
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let mut cmd = json!({"action":"lint_project", "audio":true, "start_bar":3, "bars":2});
+        let text = edit_details(&session, &cmd, English).unwrap();
+        assert!(text.contains("whole song") && text.contains("bars 3–4"));
+        cmd["bars"] = json!(null);
+        let text = edit_details(&session, &cmd, Japanese).unwrap();
+        assert!(text.contains("曲全体") && text.contains("3小節…"));
+        cmd["audio"] = json!(false);
+        assert!(
+            !edit_details(&session, &cmd, Japanese)
+                .unwrap()
+                .contains("音声解析")
+        );
+        cmd["bars"] = json!(0);
+        assert!(edit_details(&session, &cmd, English).is_none());
+    }
+
+    #[test]
     fn configured_rules_keep_stable_ids_and_respect_one_time_operations() {
         let mut policy = auris_session::agent_policy::Policy::default();
         let audio = "export_audio_attachment";
@@ -2413,7 +2588,12 @@ mod tests {
         assert_eq!(searches.lines().count(), 2);
         assert!(searches.lines().next().unwrap().contains("bass"));
         assert!(searches.lines().last().unwrap().contains("builtin"));
-        assert_eq!(searches.matches("Refresh").count(), 1);
+        assert_eq!(
+            searches
+                .matches(Key::TimbreMapRescan.get(auris_i18n::Language::English))
+                .count(),
+            1
+        );
         let balance = card(
             json!({"action":"mix_balance","section":"Chorus","instance":2,"compare_section":"Verse","foreground_tracks":[9]}),
         );

@@ -395,6 +395,10 @@ impl VoiceRangeScanJob {
                     result.cancelled = true;
                     break;
                 }
+                Err(error) if error.is_cancellation() => {
+                    result.cancelled = true;
+                    break;
+                }
                 Err(error) => {
                     result.failures.push(RangeScanFailure {
                         voice: voice.name,
@@ -417,7 +421,14 @@ impl VoiceRangeScanJob {
                 control.finished();
                 match measured {
                     Ok(Some(entries)) => result.entries.extend(entries),
-                    Ok(None) => result.cancelled = true,
+                    Ok(None) => {
+                        result.cancelled = true;
+                        break;
+                    }
+                    Err(error) if error.is_cancellation() => {
+                        result.cancelled = true;
+                        break;
+                    }
                     Err(error) => result.failures.push(RangeScanFailure {
                         voice: voice.name.clone(),
                         speaker: Some(speaker),
@@ -452,6 +463,39 @@ mod tests {
                 comfortable: Some(usable),
             },
         }
+    }
+
+    #[test]
+    fn cancelled_range_scan_keeps_completed_speakers_without_editing_the_project() {
+        use crate::prelude::{Session, SessionOptions};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice_ranges.json");
+        let open = || Session::new(SessionOptions::headless().with_voice_ranges(&path)).unwrap();
+        let mut session = open();
+        let revision = session.revision();
+        let voice = "/v/a.voicevox.json";
+        let report = session.finish_voice_range_scan(VoiceRangeScanResult {
+            entries: vec![entry(voice, "Alto", 0, (52, 79))],
+            loaded: vec![],
+            failures: vec![],
+            cancelled: true,
+        });
+        assert!(report.cancelled && report.unsaved.is_none() && report.failures.is_empty());
+        assert_eq!(report.measured, 1);
+        assert_eq!(session.revision(), revision);
+        drop(session);
+        let reopened = open();
+        let saved = reopened
+            .voice_ranges()
+            .get(Path::new(voice), Some("Alto"))
+            .unwrap();
+        assert_eq!(saved.range.usable, Some((52, 79)));
+        assert!(
+            reopened
+                .voice_ranges()
+                .get(Path::new(voice), Some("Bass"))
+                .is_none()
+        );
     }
 
     #[test]

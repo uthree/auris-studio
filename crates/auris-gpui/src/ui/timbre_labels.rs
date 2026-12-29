@@ -4,6 +4,40 @@ use auris_agent::timbre_names::ClusterName;
 use auris_i18n::Key;
 use auris_session::{SoundIcon, TimbreMap};
 
+/// A singleton is unclassified even when a previous scan suggested a name.
+pub(super) fn group_name(
+    group: &auris_session::TimbreCluster,
+    names: &[ClusterName],
+    language: auris_i18n::Language,
+) -> String {
+    if group.sound_count == 1 {
+        return format!(
+            "{} · {}",
+            Key::TimbreUnclassified.get(language),
+            group.representative.name
+        );
+    }
+    names.iter().find(|name| name.id == group.id).map_or_else(
+        || auris_i18n::audio::plugin_name(&group.representative.name, language).to_string(),
+        |name| name.name.clone(),
+    )
+}
+
+/// The first entry restores the automatic assignment for this scan.
+pub(super) fn group_choices(
+    map: &TimbreMap,
+    names: &[ClusterName],
+    language: auris_i18n::Language,
+) -> Vec<(Option<usize>, String)> {
+    std::iter::once((None, Key::TimbreRestoreGroup.get(language).to_owned()))
+        .chain(
+            map.cluster_summaries()
+                .iter()
+                .map(|group| (Some(group.id), group_name(group, names, language))),
+        )
+        .collect()
+}
+
 pub(super) fn sound_icon_label(icon: SoundIcon) -> Key {
     match icon {
         SoundIcon::Sound => Key::SoundIconSound,

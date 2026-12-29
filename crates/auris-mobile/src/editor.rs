@@ -100,6 +100,7 @@ pub(super) struct Row {
 pub(super) struct TrackRow<'a> {
     pub(super) id: TrackId,
     pub(super) name: &'a str,
+    pub(super) untuned: bool,
     pub(super) color: u32,
     pub(super) selected: bool,
 }
@@ -293,10 +294,16 @@ struct ClipDraft {
     joining: bool,
 }
 
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/untuned.rs"]
+mod untuned;
+
 pub(super) struct Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) drum_mode: DrumRowsMode,
     session: Session,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    untuned: untuned::UntunedTracks,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -314,7 +321,7 @@ pub(super) struct Editor {
     clip_draft: Option<ClipDraft>,
     document: PathBuf,
     missing_assets: Vec<auris_session::MissingAsset>,
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     clipped_strips: std::collections::HashSet<Option<TrackId>>,
 }
 
@@ -445,6 +452,8 @@ impl Editor {
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            untuned: Default::default(),
             selected,
             selected_clip: None,
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -453,7 +462,7 @@ impl Editor {
             clip_draft: None,
             document,
             missing_assets: Vec::new(),
-            #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             clipped_strips: Default::default(),
         }
     }
@@ -852,10 +861,21 @@ impl Editor {
         path: Option<&Path>,
         edit: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<()> {
-        let old_track = self.track();
+        self.edit_drum_source_at(path, None, edit)
+    }
+
+    /// A kit picker can target the sole drum track without changing the roll selection.
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+    pub(super) fn edit_drum_source_at(
+        &mut self,
+        path: Option<&Path>,
+        target: Option<TrackId>,
+        edit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let old_track = target.unwrap_or_else(|| self.track());
         let before = self.session.drum_map_source(old_track);
         edit(self)?;
-        let track = self.track();
+        let track = target.unwrap_or_else(|| self.track());
         let Some(source) = self.session.drum_map_source(track) else {
             return Ok(());
         };
@@ -1233,7 +1253,7 @@ impl Editor {
         Ok(self.session.edit_clip_event(clip, event, edit)?)
     }
 
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+    #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     pub(super) fn edit_roll_curve(
         &mut self,
         clip: ClipId,
@@ -1441,9 +1461,9 @@ impl Editor {
         Ok(())
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
-    pub(super) fn untuned_track_count(&mut self) -> usize {
-        self.session.tracks_playing_untuned().len()
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn refresh_tuning_warnings(&mut self) -> usize {
+        self.untuned.refresh(&mut self.session).len()
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -2731,6 +2751,7 @@ impl Editor {
             .map(move |track| TrackRow {
                 id: track.id,
                 name: &track.name,
+                untuned: self.untuned.contains(self.session.revision(), track.id),
                 color: track.color.0,
                 selected: track.id == selected,
             })
@@ -2738,7 +2759,9 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn move_track(&mut self, track: TrackId, index: usize) -> Result<()> {
+        let revision = self.session.revision();
         self.session.move_track(track, index)?;
+        self.retain_clip_selection(revision);
         Ok(())
     }
 
@@ -3135,18 +3158,42 @@ impl Editor {
             None => (
                 [meters.master_channel_peak(0), meters.master_channel_peak(1)],
                 meters.master_stereo(),
-                meters.master_clipped() || self.clipped_strips.contains(&None),
+                self.master_clipped(),
             ),
         }
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn master_clipped(&self) -> bool {
+        self.session.meters().master_clipped() || self.clipped_strips.contains(&None)
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn clipped_tracks(&self) -> impl Iterator<Item = (usize, &str)> {
+        let meters = self.session.meters();
+        self.session
+            .project()
+            .tracks
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, track)| {
+                (meters.track_clipped(index) || self.clipped_strips.contains(&Some(track.id)))
+                    .then_some((index + 1, track.name.as_str()))
+            })
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn output_clipped(&self) -> bool {
+        self.master_clipped() || self.clipped_tracks().next().is_some()
+    }
+
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn clear_meter_clips(&mut self) {
         self.clipped_strips.clear();
         self.session.meters().clear_clipped();
     }
 
-    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     fn remember_meter_clips(&mut self) {
         let meters = self.session.meters();
         if meters.master_clipped() {
@@ -3397,14 +3444,18 @@ impl Editor {
             TrackSwitch::Solo => self.session.set_track_solo(track, !strip.solo)?,
         }
         self.select_header(track)?;
-        // Mute and solo leave all clips untouched. Carry only a current selection
-        // across this edit, never one invalidated by a previous document change.
+        self.retain_clip_selection(revision);
+        Ok(())
+    }
+
+    // Only for edits that leave all clips untouched. Never revive stale selections.
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    fn retain_clip_selection(&mut self, revision: u64) {
         if let Some(draft) = &mut self.clip_draft
             && draft.revision == revision
         {
             draft.revision = self.session.revision();
         }
-        Ok(())
     }
 
     #[cfg(any(test, target_os = "android"))]
@@ -4603,6 +4654,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn moving_tracks_preserves_only_live_clip_selections() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.track();
+        let a = editor.clip().unwrap().id;
+        editor.add_track(false).unwrap();
+        let second = editor.track();
+        let b = editor.clip().unwrap().id;
+        editor.begin_clip_selection(b).unwrap();
+        editor.toggle_clip_target(b, a).unwrap();
+        editor.move_track(first, 1).unwrap();
+        assert_eq!(editor.session().project().tracks[0].id, second);
+        assert_eq!(editor.track(), second);
+        assert_eq!(editor.clip().unwrap().id, b);
+        assert_eq!(editor.drag_selection(), &[b, a]);
+        editor.undo();
+        assert_eq!(editor.session().project().tracks[0].id, first);
+        editor.move_track(second, 0).unwrap();
+        assert!(editor.drag_selection().is_empty());
+    }
+
+    #[test]
     fn track_switches_preserve_current_selection_and_follow_ids_after_reorder() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -5352,6 +5425,42 @@ mod tests {
     }
 
     #[test]
+    fn clipping_summary_follows_tracks_across_meter_replacement_and_reordering() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let first = editor.track();
+        editor.rename_track(first, "Signal").unwrap();
+        editor.add_track(true).unwrap();
+        let meters = editor.session.meters();
+        meters.report_track(0, [1.2, 0.], true, 32, 48_000.);
+        assert!(editor.output_clipped());
+        assert!(!editor.master_clipped());
+        editor.remember_meter_clips();
+        editor.session.meters().clear_clipped();
+        editor.move_track(first, 1).unwrap();
+        assert_eq!(editor.clipped_tracks().collect::<Vec<_>>(), [(2, "Signal")]);
+        editor.session.meters().report_master(0, 1.2, 32, 48_000.);
+        assert!(editor.master_clipped());
+        editor.clear_meter_clips();
+        assert!(!editor.output_clipped());
+        assert!(editor.clipped_tracks().next().is_none());
+    }
+
+    #[test]
+    fn built_in_tracks_have_no_tuning_warning_in_31_edo() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        editor
+            .session
+            .set_tuning_preset(auris_session::prelude::TuningPreset::Edo(31))
+            .unwrap();
+        assert_eq!(editor.refresh_tuning_warnings(), 0);
+        assert!(editor.track_rows().len() >= 2);
+        assert!(editor.track_rows().all(|row| !row.untuned));
+    }
+
+    #[test]
     fn track_order_and_names_round_trip_without_changing_selection() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -5376,6 +5485,41 @@ mod tests {
             (drums, "Kit", drum_color)
         );
         assert!(first.selected);
+    }
+
+    #[test]
+    fn kit_on_another_track_recalls_its_saved_map_without_moving_selection() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("maps.json");
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let piano = editor.track();
+        editor.add_track(true).unwrap();
+        let drums = editor.track();
+        let kit = auris_session::TimbreSound::builtin("EDM", "auris.synth.edm_kit");
+        editor.session.use_drum_kit_sound(drums, &kit).unwrap();
+        let lane = editor.session.learn_drum_lane(drums, None, 90).unwrap();
+        editor.rename_drum_lane(drums, lane, "Custom").unwrap();
+        editor.remember_drum_map(drums, &path).unwrap();
+        let expected = editor.session.drum_assignments(drums);
+        editor.set_instrument("auris.synth.electro_kit").unwrap();
+        editor.select(0).unwrap();
+        let before = editor.session.project().clone();
+        editor
+            .edit_drum_source_at(Some(&path), Some(drums), |e| {
+                e.session.use_drum_kit_sound(drums, &kit)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(editor.track(), piano);
+        assert_eq!(editor.session.project().track(piano), before.track(piano));
+        assert_eq!(editor.session.drum_assignments(drums), expected);
+        let after = editor.session.project().clone();
+        assert_ne!(before, after);
+        editor.undo();
+        assert_eq!(editor.session.project(), &before);
+        editor.redo();
+        assert_eq!(editor.session.project(), &after);
+        assert_eq!(editor.track(), piano);
     }
 
     #[test]

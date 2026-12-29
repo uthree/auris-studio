@@ -4,12 +4,84 @@ use crate::gpui;
 use std::path::Path;
 
 use auris_i18n::{Key, Language};
-use auris_session::prelude::{Session, midi_name};
+use auris_session::prelude::{Project, Session, TrackId, midi_name};
 use auris_session::voice_ranges::{RangeFit, RangeScanReport, range_fit, range_offset};
 use auris_session::voice_timbres::{
     PREVIEW_PITCH, VoiceMap, VoiceMapControl, VoicePoint, VoiceTargets,
 };
 use gpui::{AnyElement, IntoElement, Pixels, SharedString, div, prelude::*};
+
+/// Prefer the selected singer and fall back only to a unique singer.
+pub(crate) fn singer_target(project: &Project, selected: Option<TrackId>) -> Option<TrackId> {
+    if let Some(id) = selected
+        && project.track(id).is_some_and(|t| t.kind.is_singer())
+    {
+        return Some(id);
+    }
+    let mut singers = project.tracks.iter().filter(|t| t.kind.is_singer());
+    let only = singers.next()?.id;
+    singers.next().is_none().then_some(only)
+}
+
+/// Keep catalog discovery distinct from a scan with a known speaker count.
+pub(crate) fn scan_summary(lang: Language, done: usize, total: usize) -> String {
+    if total == 0 {
+        Key::VoiceMapListing.get(lang).to_owned()
+    } else {
+        format!("{} {done}/{total}", Key::AnalysisRunning.get(lang))
+    }
+}
+
+/// Include skipped speakers even when the remaining voices form a usable map.
+pub(crate) fn map_summary(lang: Language, map: &VoiceMap) -> String {
+    let mut parts = vec![format!(
+        "{}: {}",
+        Key::VoiceMapVoices.get(lang),
+        map.points().len()
+    )];
+    if !map.failures().is_empty() {
+        parts.push(format!(
+            "{}: {}",
+            Key::TimbreMapSkipped.get(lang),
+            map.failures().len()
+        ));
+    }
+    if map.limited() {
+        parts.push(Key::VoiceMapLimited.get(lang).to_owned());
+    }
+    parts.join(" · ")
+}
+
+/// Identify a failed speaker separately from a bank that could not be opened.
+pub(crate) fn failure_line(failure: &auris_session::voice_timbres::VoiceMapFailure) -> String {
+    match &failure.speaker {
+        Some(speaker) => format!("{} / {speaker}: {}", failure.voice, failure.reason),
+        None => format!("{}: {}", failure.voice, failure.reason),
+    }
+}
+
+#[test]
+fn failure_details_identify_the_failed_speaker_or_the_whole_bank() {
+    let mut failure = auris_session::voice_timbres::VoiceMapFailure {
+        voice: "Bank".into(),
+        speaker: Some("Style".into()),
+        reason: "silent".into(),
+    };
+    assert_eq!(failure_line(&failure), "Bank / Style: silent");
+    failure.speaker = None;
+    assert_eq!(failure_line(&failure), "Bank: silent");
+}
+
+#[test]
+fn scan_summary_waits_for_the_speaker_count() {
+    for lang in [Language::English, Language::Japanese] {
+        assert_eq!(scan_summary(lang, 0, 0), Key::VoiceMapListing.get(lang));
+        assert_eq!(
+            scan_summary(lang, 2, 7),
+            format!("{} 2/7", Key::AnalysisRunning.get(lang))
+        );
+    }
+}
 
 /// Highlight the best five matches only when a timbre or range filter ranks the list.
 pub(crate) fn highlighted_voices(
@@ -454,10 +526,53 @@ pub(crate) struct RangeControls<'a> {
     pub(crate) track_span: Option<(u8, u8)>,
     /// The range measurement currently in progress.
     pub(crate) scan: Option<&'a VoiceMapControl>,
+    /// The host renders progress and cancellation in its fixed toolbar.
+    pub(crate) progress_in_header: bool,
     /// Results from the last range measurement.
     pub(crate) report: Option<&'a RangeScanReport>,
     /// Range fits of the mapped voices, if filtering the list.
     pub(crate) fits: Option<&'a RangeFits>,
+}
+
+/// Keep cancellation accessible when the finder body scrolls independently.
+pub(crate) fn render_range_progress(
+    controls: &impl VoiceFinderControls,
+    language: Language,
+    control: &VoiceMapControl,
+    gap: Pixels,
+) -> AnyElement {
+    let t = |key: Key| key.get(language);
+    let muted = |text: String| controls.text(text, VoiceFinderText::Caption);
+    let completed = control.completed();
+    let total = control.total();
+    if control.is_cancelled() {
+        return muted(format!("{} {completed}/{total}", t(Key::ExportCancelling)));
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(gap)
+        .child(
+            div()
+                .w(gpui::rems(6.))
+                .child(controls.progress(completed as f32 / total.max(1) as f32)),
+        )
+        .child(muted(format!(
+            "{} {completed}/{total}",
+            t(Key::VoiceRangeMeasuring)
+        )))
+        .child(controls.button(
+            button(
+                "voice-range-cancel",
+                t(Key::Cancel),
+                VoiceFinderButtonKind::Ghost,
+                true,
+                None,
+            ),
+            VoiceFinderAction::CancelRangeScan,
+        ))
+        .into_any_element()
 }
 
 /// The melody source, manual pitch controls and range scan status.
@@ -533,35 +648,10 @@ pub(crate) fn render_range(
         _ => {}
     }
     if let Some(control) = range.scan {
-        let completed = control.completed();
-        let total = control.total();
         column = column
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(gap)
-                    .child(
-                        div()
-                            .w(gpui::rems(6.))
-                            .child(controls.progress(completed as f32 / total.max(1) as f32)),
-                    )
-                    .child(muted(format!(
-                        "{} {completed}/{total}",
-                        t(Key::VoiceRangeMeasuring)
-                    )))
-                    .child(controls.button(
-                        button(
-                            "voice-range-cancel",
-                            t(Key::Cancel),
-                            VoiceFinderButtonKind::Ghost,
-                            true,
-                            None,
-                        ),
-                        VoiceFinderAction::CancelRangeScan,
-                    )),
-            )
+            .when(!range.progress_in_header, |row| {
+                row.child(render_range_progress(controls, language, control, gap))
+            })
             .child(muted(t(Key::VoiceRangeSlow).to_owned()));
     } else if let Some(fits) = range.fits {
         let unmeasured = fits
@@ -587,6 +677,9 @@ pub(crate) fn render_range(
         }
     }
     if let Some(report) = range.report {
+        if report.cancelled {
+            column = column.child(muted(t(Key::AnalysisCancelled).to_owned()));
+        }
         if let Some(error) = &report.unsaved {
             column = column.child(controls.text(format!("! {error}"), VoiceFinderText::Danger));
         }
@@ -833,6 +926,23 @@ pub(crate) fn render_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn singer_destination_requires_a_selection_only_for_multiple_singers() {
+        use auris_session::{Session, SessionOptions};
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let keys = session.add_default_instrument_track("Keys").unwrap();
+        let target = super::singer_target;
+        assert_eq!(target(session.project(), Some(keys)), None);
+        let lead = session.add_singer_track("Lead");
+        assert_eq!(target(session.project(), Some(keys)), Some(lead));
+        assert_eq!(target(session.project(), None), Some(lead));
+        let backing = session.add_singer_track("Backing");
+        assert_eq!(target(session.project(), Some(keys)), None);
+        assert_eq!(target(session.project(), None), None);
+        assert_eq!(target(session.project(), Some(backing)), Some(backing));
+        assert_eq!(target(session.project(), Some(lead)), Some(lead));
+    }
+
     use super::highlighted_voices;
 
     #[test]

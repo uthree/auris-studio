@@ -1,13 +1,35 @@
-//! Drum map search and adoption rules shared by the desktop and Android editors.
-
-use auris_session::prelude::{Project, TrackId};
+//! Shared kit ordering and acoustic cluster filtering.
+use auris_i18n::{Key, Language};
 use auris_session::{DrumKitMap, DrumTargets};
 
-use auris_i18n::Key;
+use auris_session::prelude::{Project, TrackId};
 
-/// Axis names and choices, in the order consumed by drum_targets.
-pub(crate) const AXES: [(&str, Key, [Key; 4]); 3] = [
+/// Prefer the selected drum track. Never guess between multiple unselected kits.
+pub(crate) fn target(project: &Project, selected: Option<TrackId>) -> Option<TrackId> {
+    if let Some(id) = selected
+        && project.track(id).is_some_and(|track| track.kind.is_drum())
+    {
+        return Some(id);
+    }
+    let mut drums = project.tracks.iter().filter(|track| track.kind.is_drum());
+    let only = drums.next()?.id;
+    drums.next().is_none().then_some(only)
+}
+
+pub(crate) fn target_hint(
+    project: &Project,
+    target: Option<TrackId>,
+    language: Language,
+) -> String {
+    match target.and_then(|id| project.track(id)) {
+        Some(track) => format!("→ {}", track.name),
+        None => Key::ErrorNoDrumTrack.get(language).to_owned(),
+    }
+}
+
+pub(crate) const AXES: [(usize, &str, Key, [Key; 4]); 4] = [
     (
+        0usize,
         "drum-axis-brightness",
         Key::DrumAxisBrightness,
         [
@@ -18,6 +40,7 @@ pub(crate) const AXES: [(&str, Key, [Key; 4]); 3] = [
         ],
     ),
     (
+        1usize,
         "drum-axis-weight",
         Key::DrumAxisWeight,
         [
@@ -28,6 +51,7 @@ pub(crate) const AXES: [(&str, Key, [Key; 4]); 3] = [
         ],
     ),
     (
+        2usize,
         "drum-axis-decay",
         Key::DrumAxisDecay,
         [
@@ -37,10 +61,29 @@ pub(crate) const AXES: [(&str, Key, [Key; 4]); 3] = [
             Key::DrumTargetLong,
         ],
     ),
+    (
+        3usize,
+        "drum-axis-noise",
+        Key::DrumAxisNoise,
+        [
+            Key::EnvelopeAny,
+            Key::DrumTargetTonal,
+            Key::VoiceTargetMiddle,
+            Key::DrumTargetNoisy,
+        ],
+    ),
 ];
 
-/// The translation compiler turns doubled braces into one placeholder.
-pub(crate) fn group_label(language: auris_i18n::Language, representative: &str) -> String {
+pub(crate) type Choices = [usize; AXES.len()];
+
+pub(crate) fn group_name(map: &DrumKitMap, group: usize, language: Language) -> String {
+    let representative = map
+        .cluster_summaries()
+        .iter()
+        .find(|summary| summary.id == group)
+        .and_then(|summary| map.points().get(summary.representative))
+        .map(|point| point.sound.name.as_str())
+        .unwrap_or("—");
     Key::DrumMapGroupLike
         .get(language)
         .replace("{name}", representative)
@@ -55,38 +98,16 @@ fn target_value(choice: usize) -> Option<f64> {
     }
 }
 
-/// Translate the three acoustic preference selectors into search targets.
-pub(crate) fn drum_targets(choices: [usize; 3]) -> DrumTargets {
+pub(crate) fn drum_targets(choices: Choices) -> DrumTargets {
     DrumTargets {
         brightness: target_value(choices[0]),
         weight: target_value(choices[1]),
         decay: target_value(choices[2]),
-        noise: None,
+        noise: target_value(choices[3]),
     }
 }
 
-/// The drum track Find Drums would apply a kit to: the selected track if it is a drum track,
-/// otherwise the sole drum track in the project.
-pub(crate) fn drum_target(project: &Project, selected: Option<TrackId>) -> Option<TrackId> {
-    selected
-        .filter(|track| {
-            project
-                .track(*track)
-                .is_some_and(|track| track.kind.is_drum())
-        })
-        .or_else(|| {
-            let mut drums = project
-                .tracks
-                .iter()
-                .filter(|track| track.kind.is_drum())
-                .map(|track| track.id);
-            let only = drums.next()?;
-            drums.next().is_none().then_some(only)
-        })
-}
-
-/// Rank available kits by similarity or character, then apply the acoustic cluster filter.
-pub(crate) fn drum_scoped_rows(
+pub(crate) fn rows(
     map: &DrumKitMap,
     targets: &DrumTargets,
     similar_to: Option<usize>,
@@ -117,15 +138,24 @@ pub(crate) fn drum_scoped_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn group_label_inserts_the_kit_name() {
-        use auris_i18n::Language;
-        for language in [Language::English, Language::Japanese] {
-            let label = group_label(language, "EDM Kit");
-            assert!(label.contains("EDM Kit"));
-            assert!(!label.contains("{name}"));
-        }
+    fn kit_destination_is_unambiguous_or_requires_selection() {
+        use auris_session::{Session, SessionOptions};
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let piano = session.add_default_instrument_track("Keys").unwrap();
+        assert_eq!(target(session.project(), Some(piano)), None);
+        let first = session.add_default_drum_track("Kit A").unwrap();
+        assert_eq!(target(session.project(), Some(piano)), Some(first));
+        assert_eq!(target(session.project(), None), Some(first));
+        assert_eq!(
+            target_hint(session.project(), Some(first), Language::Japanese),
+            "→ Kit A"
+        );
+        let second = session.add_default_drum_track("Kit B").unwrap();
+        assert_eq!(target(session.project(), Some(piano)), None);
+        assert_eq!(target(session.project(), None), None);
+        assert_eq!(target(session.project(), Some(second)), Some(second));
+        assert_eq!(target(session.project(), Some(first)), Some(first));
     }
 
     #[test]
@@ -133,10 +163,45 @@ mod tests {
         assert_eq!(target_value(0), None);
         assert!(target_value(1).unwrap() < target_value(2).unwrap());
         assert!(target_value(2).unwrap() < target_value(3).unwrap());
-        let targets = drum_targets([3, 1, 2]);
+        let targets = drum_targets([3, 1, 2, 1]);
         assert_eq!(targets.brightness, target_value(3));
         assert_eq!(targets.weight, target_value(1));
         assert_eq!(targets.decay, target_value(2));
-        assert_eq!(targets.noise, None);
+        assert_eq!(targets.noise, target_value(1));
+        assert!(drum_targets(Choices::default()).is_empty());
+    }
+
+    #[test]
+    fn grouping_preserves_nearest_order_and_localizes_the_anchor() {
+        use auris_session::{Session, SessionOptions};
+        let session = Session::new(SessionOptions::headless()).unwrap();
+        let map = session
+            .portable_drum_map_job()
+            .run(&Default::default())
+            .unwrap();
+        let noisy = rows(&map, &drum_targets([0, 0, 0, 3]), None, None);
+        assert_eq!(noisy.len(), map.points().len());
+        for &(i, distance) in &noisy {
+            let expected = (map.points()[i].character.noise - 0.85).abs();
+            assert!((distance.unwrap() - expected).abs() < 1e-9);
+        }
+        assert!(noisy.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        let group = &map.cluster_summaries()[0];
+        let anchor = group.representative;
+        for language in [Language::English, Language::Japanese] {
+            let name = group_name(&map, group.id, language);
+            assert!(name.contains(&map.points()[anchor].sound.name));
+            assert!(!name.contains('{'));
+        }
+        let all = rows(&map, &Default::default(), None, Some(group.id));
+        assert_eq!(all.len(), group.kit_count);
+        let ranked = rows(&map, &Default::default(), Some(anchor), Some(group.id));
+        assert_eq!(ranked.len(), group.kit_count - 1);
+        assert!(
+            ranked
+                .iter()
+                .all(|(i, _)| *i != anchor && map.clusters()[*i] == group.id)
+        );
+        assert!(ranked.windows(2).all(|pair| pair[0].1 <= pair[1].1));
     }
 }

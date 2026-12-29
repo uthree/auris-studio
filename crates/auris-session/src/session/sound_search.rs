@@ -297,6 +297,30 @@ impl IndexState {
         }
     }
 }
+pub(super) struct DrumCatalog {
+    pub(super) entries: Vec<DrumCatalogEntry>,
+    pub(super) sample_rate: f64,
+    snapshot: Arc<Catalog>,
+}
+
+impl DrumCatalog {
+    pub(super) fn registry(&self) -> Arc<PluginRegistry> {
+        Arc::clone(&self.snapshot.registry)
+    }
+
+    pub(super) fn issue(&self, ids: HashSet<&str>) -> Result<(), String> {
+        let catalog = &self.snapshot;
+        issue_sounds(
+            &catalog.key,
+            &catalog.generation,
+            catalog
+                .sounds
+                .iter()
+                .filter(|sound| ids.contains(sound.id.as_str())),
+        )
+    }
+}
+
 struct Catalog {
     key: String,
     fingerprint: String,
@@ -1460,14 +1484,12 @@ impl SoundLibraryJob {
 
     /// Lists every drum kit in the catalog, reusing or refreshing the shared snapshot.
     ///
-    /// Returns the catalog entries (with their stable `sound:...` IDs so search results can be
-    /// passed directly to `set_instrument` or `setup_tracks`), the prepared registry and the
-    /// sample rate.
+    /// Keep the measured generation available to issue only the selected search page.
     pub(super) fn drum_catalog(
         self,
         control: &TimbreMapControl,
         refresh: bool,
-    ) -> Result<(Vec<DrumCatalogEntry>, Arc<PluginRegistry>, f64), String> {
+    ) -> Result<DrumCatalog, String> {
         let sample_rate = self.sample_rate;
         let started = Instant::now();
         let catalog = loop {
@@ -1522,7 +1544,11 @@ impl SoundLibraryJob {
             Source::Font(_) => 2,
             Source::Clap { .. } | Source::Vst3 { .. } => 3,
         });
-        Ok((entries, Arc::clone(&catalog.registry), sample_rate))
+        Ok(DrumCatalog {
+            entries,
+            snapshot: catalog,
+            sample_rate,
+        })
     }
 
     /// Reads bounded scan or measurement diagnostics from the existing snapshot only.

@@ -232,12 +232,7 @@ impl AurisApp {
 
     fn stop_voice_map_scan(&mut self) {
         if let Some(control) = &self.voice_map.control {
-            let entries = control.cancel_and_take_measurements();
-            if !entries.is_empty()
-                && let Err(error) = self.session.keep_voice_timbres(entries)
-            {
-                log::warn!("could not save partial voice scan: {error}");
-            }
+            self.session.cancel_voice_map_scan(control);
         }
         self.voice_map.cancel();
     }
@@ -732,6 +727,7 @@ impl AurisApp {
         let similar_to = self.voice_map.similar_to;
         let list_id = voice_finder::voice_list_id(similar_to);
         let range = RangeControls {
+            progress_in_header: false,
             source: self.voice_map.range_source,
             manual: self.voice_map.manual,
             track: target.map(|track| {
@@ -968,27 +964,13 @@ impl AurisApp {
             content = content.child(EmptyState::new(IconName::Mic, self.t(Key::VoiceMapReady)));
         }
         let summary = match (&self.voice_map.control, &self.voice_map.map) {
-            (Some(control), _) if control.total() == 0 => self.t(Key::VoiceMapListing).to_owned(),
-            (Some(control), _) => format!(
-                "{} {}/{}",
-                self.t(Key::AnalysisRunning),
-                control.completed(),
-                control.total()
-            ),
-            (None, Some(map)) => {
-                let mut line = format!(
-                    "{}: {}",
-                    self.t(Key::TimbreMapSkipped),
-                    map.failures().len()
-                );
-                if map.limited() {
-                    line = format!("{line} · {}", self.t(Key::VoiceMapLimited));
-                }
-                line
+            (Some(control), _) => {
+                voice_finder::scan_summary(self.language(), control.completed(), control.total())
             }
+            (None, Some(map)) => voice_finder::map_summary(self.language(), map),
             (None, None) => String::new(),
         };
-        // Singing a probe costs seconds a speaker the first time; say so while it runs.
+        // The first probe may take a while; say so while it runs.
         let singing_notice = self
             .voice_map
             .control
@@ -1018,12 +1000,7 @@ impl AurisApp {
                 let lines: Vec<String> = map
                     .failures()
                     .iter()
-                    .map(|failure| match &failure.speaker {
-                        Some(speaker) => {
-                            format!("{} / {speaker}: {}", failure.voice, failure.reason)
-                        }
-                        None => format!("{}: {}", failure.voice, failure.reason),
-                    })
+                    .map(voice_finder::failure_line)
                     .collect();
                 div()
                     .id("voice-failures")

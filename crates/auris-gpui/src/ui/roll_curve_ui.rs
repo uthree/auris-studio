@@ -1,7 +1,29 @@
 //! Clip-curve labels and geometry used by both piano rolls.
 
 use auris_i18n::{Key, Language};
-use auris_session::prelude::{ClipCurve, CurvePoint, Ticks};
+use auris_session::prelude::{CONTROLLER_MAX, ClipCurve, CurvePoint, Ticks};
+
+/// A number that tells one strip's elements from another's.
+///
+/// gpui needs an id per interactive element, and two strips sharing one would share their scroll
+/// state and their hover. Bend and tension use the first two IDs above the MIDI range.
+pub(super) fn lane_id(which: ClipCurve) -> usize {
+    match which {
+        ClipCurve::Bend => usize::from(CONTROLLER_MAX) + 1,
+        ClipCurve::Tension => usize::from(CONTROLLER_MAX) + 2,
+        ClipCurve::Controller(number) => usize::from(number),
+    }
+}
+
+#[test]
+fn bend_tension_and_all_controller_strips_have_distinct_widget_ids() {
+    let ids = [ClipCurve::Bend, ClipCurve::Tension]
+        .into_iter()
+        .chain((0..=CONTROLLER_MAX).map(ClipCurve::Controller))
+        .map(lane_id)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), usize::from(CONTROLLER_MAX) + 3);
+}
 
 /// What a strip is called, in the gutter and in the menu that opens it.
 ///
@@ -13,6 +35,38 @@ pub fn curve_label(which: ClipCurve, language: Language) -> String {
         ClipCurve::Bend => Key::BendLane.get(language).to_string(),
         ClipCurve::Tension => Key::TensionLane.get(language).to_string(),
         ClipCurve::Controller(number) => auris_i18n::controller::controller_label(number, language),
+    }
+}
+
+/// A dot marks recorded points independently of whether the strip is visible.
+pub(super) fn curve_menu_label(
+    which: ClipCurve,
+    carried: &[ClipCurve],
+    language: Language,
+) -> String {
+    let mut label = curve_label(which, language);
+    if carried.contains(&which) {
+        label.push_str(" •");
+    }
+    label
+}
+
+#[test]
+fn curve_menu_marks_only_material_in_the_clip() {
+    use ClipCurve::{Bend, Controller, Tension};
+    let carried = [Bend, Tension, Controller(85)];
+    for lang in [Language::Japanese, Language::English] {
+        for which in carried {
+            assert_eq!(
+                curve_menu_label(which, &carried, lang),
+                format!("{} •", curve_label(which, lang))
+            );
+        }
+        let empty = Controller(11);
+        assert_eq!(
+            curve_menu_label(empty, &carried, lang),
+            curve_label(empty, lang)
+        );
     }
 }
 

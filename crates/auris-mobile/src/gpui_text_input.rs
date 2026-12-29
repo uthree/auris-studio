@@ -56,9 +56,10 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
 
 enum Entry {
     Text,
+    PlaybackTiming,
     MidiNote,
     Secret,
-    Lyric { has_next: bool },
+    Advancing { has_next: bool },
 }
 
 pub(super) use crate::dialog_title::DialogTitle;
@@ -69,6 +70,20 @@ pub(super) fn request_text(
     multiline: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
     request(&title.into().0, value, multiline, Entry::Text, None)
+}
+
+/// The timing dialog temporarily takes window focus while the transport keeps running.
+pub(super) fn request_playback_timing(
+    title: Key,
+    value: &str,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(
+        &DialogTitle::from(title).0,
+        value,
+        false,
+        Entry::PlaybackTiming,
+        None,
+    )
 }
 
 pub(super) fn request_midi_note(
@@ -196,6 +211,9 @@ fn composer_labels(
                 "keepDraft": Key::MobileComposerKeepDraft.get(lang),
                 "suggest": suggest.map_or("", |key| key.get(lang)),
                 "confirm": Key::MobileBriefConfirm.get(lang),
+                "cancelSuggestion": Key::MobileBriefCancel.get(lang),
+                "retrySuggestion": Key::MobileBriefRetry.get(lang),
+                "insertSuggestion": Key::MobileBriefInsert.get(lang),
                 "descriptions": commands.iter().map(|(_, key)| key.get(lang)).collect::<Vec<_>>(),
             }),
         );
@@ -240,9 +258,9 @@ pub(super) fn focus_composer(
 
 // A follow-up dialog takes PENDING synchronously before the edit callback
 // returns. Only release the held native window when the walk actually stops.
-pub(super) struct LyricAdvance;
+pub(super) struct FieldAdvance;
 
-impl Drop for LyricAdvance {
+impl Drop for FieldAdvance {
     fn drop(&mut self) {
         if PENDING
             .lock()
@@ -253,23 +271,23 @@ impl Drop for LyricAdvance {
         }
         if mobile_jni::with_env(|env| {
             let activity = mobile_jni::activity(env)?;
-            env.call_method(&activity, jni_str!("endLyricAdvance"), jni_sig!("()V"), &[])
+            env.call_method(&activity, jni_str!("endFieldAdvance"), jni_sig!("()V"), &[])
                 .map_err(|error| error.to_string())?;
             Ok(())
         })
         .is_err()
         {
-            log::warn!("Could not close the Android lyric editor");
+            log::warn!("Could not close the Android field editor");
         }
     }
 }
 
-pub(super) fn request_lyric(
+pub(super) fn request_advancing_field(
     title: DialogTitle,
     value: &str,
     has_next: bool,
 ) -> Result<mpsc::Receiver<Option<String>>, String> {
-    request(&title.0, value, false, Entry::Lyric { has_next }, None)
+    request(&title.0, value, false, Entry::Advancing { has_next }, None)
 }
 
 fn request(
@@ -331,6 +349,11 @@ fn request(
                 )?;
                 return Ok(());
             }
+            if matches!(entry, Entry::PlaybackTiming) {
+                // Only suppress the dialog's LostFocus. Activity pause and audio focus loss
+                // still stop playback. finishTextInput and the error path clear the flag.
+                mobile_jni::set_live_input_overlay(true);
+            }
             env.call_method(
                 &activity,
                 jni_str!("requestTextInput"),
@@ -340,8 +363,8 @@ fn request(
                     JValue::Object(&value),
                     JValue::Bool(multiline),
                     JValue::Bool(matches!(entry, Entry::Secret)),
-                    JValue::Bool(matches!(entry, Entry::Lyric { .. })),
-                    JValue::Bool(matches!(entry, Entry::Lyric { has_next: true })),
+                    JValue::Bool(matches!(entry, Entry::Advancing { .. })),
+                    JValue::Bool(matches!(entry, Entry::Advancing { has_next: true })),
                 ],
             )?;
             Ok(())

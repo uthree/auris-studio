@@ -6,8 +6,8 @@
 //!
 //! Note: Several helper modules still live in this directory without being declared here because
 //! `crates/auris-mobile` includes them directly via `#[path = "../../auris-gpui/src/ui/..."]`
-//! (e.g. `agent_approval`, `agent_chat/model_search`, `agent_messages`, `agent_selection`,
-//! `agent_stream`, `agent_tool_events`, `agent_transcript`, `agent_usage`,
+//! (e.g. `agent_selection`,
+//! `agent_stream`, `agent_tool_events`, `agent_usage`,
 //! `agent_vocal_progress`, `attachment_feedback`, `workshop_ui`).
 
 mod about;
@@ -19,6 +19,16 @@ pub(crate) mod agent_provider_ui;
 #[allow(dead_code)]
 pub(crate) mod agent_messages;
 pub(crate) mod agent_terminal;
+// Exercise Android approval and transcript helpers without linking them into the desktop app.
+#[cfg(test)]
+#[allow(dead_code)]
+mod agent_approval;
+#[cfg(test)]
+#[allow(dead_code)]
+mod agent_arguments;
+#[cfg(test)]
+#[allow(dead_code)]
+mod agent_transcript;
 // Shared with `crates/auris-mobile` via `#[path]`; desktop uses translated effort labels for CLI pickers.
 #[allow(dead_code)]
 pub(crate) mod reasoning_options;
@@ -153,6 +163,7 @@ pub mod singer;
 pub(crate) mod singer_labels;
 pub(crate) mod singer_portrait;
 pub(crate) mod singer_schedule;
+mod sound_scan;
 mod soundfont_picker;
 pub(crate) mod spectrogram;
 mod spectrogram_ui;
@@ -177,6 +188,7 @@ pub mod transport_bar;
 mod transport_position;
 mod tuning;
 pub mod typing_panel;
+pub(crate) mod untuned;
 pub(crate) mod updates;
 pub(crate) mod video_export;
 pub(crate) mod visualizer;

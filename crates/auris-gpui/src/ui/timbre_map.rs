@@ -418,29 +418,15 @@ impl AurisApp {
     }
 
     fn timbre_cluster_name(&self, cluster: usize) -> String {
-        if let Some(summary) = self.timbre_map.map.as_ref().and_then(|map| {
-            map.cluster_summaries()
-                .iter()
-                .find(|s| s.id == cluster && s.sound_count == 1)
-        }) {
-            return format!(
-                "{} · {}",
-                self.t(Key::TimbreUnclassified),
-                summary.representative.name
-            );
-        }
-        if let Some(name) = self.timbre_map.names.iter().find(|name| name.id == cluster) {
-            return name.name.clone();
-        }
         self.timbre_map
             .map
             .as_ref()
             .and_then(|map| {
                 map.cluster_summaries()
                     .iter()
-                    .find(|summary| summary.id == cluster)
+                    .find(|group| group.id == cluster)
             })
-            .map(|summary| super::inspector::audio_name(self, &summary.representative.name))
+            .map(|group| labels::group_name(group, &self.timbre_map.names, self.language))
             .unwrap_or_default()
     }
 
@@ -984,7 +970,8 @@ impl AurisApp {
                     }
                     Err(error) => {
                         if !error.contains("cancelled") {
-                            this.timbre_map.error = Some(error);
+                            this.timbre_map.error =
+                                Some(search::audio_error(&error, this.language));
                         }
                     }
                 }
@@ -1031,35 +1018,12 @@ impl AurisApp {
     /// `search_instruments` treats its `name`. How a sound sounds is read off the map instead.
     fn timbre_results(&self, map: &TimbreMap) -> (Option<Vec<(usize, f64)>>, String) {
         if self.timbre_map.audio_query.is_some() && !self.timbre_map.audio_ranking.is_empty() {
-            let query = self.timbre_map.search.trim();
-            let envelope = self.timbre_map.envelope.targets();
-            let lowered = query.to_lowercase();
-            let names: Vec<&str> = lowered.split_whitespace().collect();
-            let mut results: Vec<(usize, f64)> = self
-                .timbre_map
-                .audio_ranking
-                .iter()
-                .copied()
-                .filter(|(i, _)| *i < map.sounds.len())
-                .filter(|(i, _)| {
-                    let name = map.sounds[*i].name.to_lowercase();
-                    names.iter().all(|word| name.contains(word))
-                })
-                .map(|(i, audio_dist)| {
-                    if envelope.is_empty() {
-                        (i, audio_dist)
-                    } else {
-                        let env_dist = map.envelopes()[i]
-                            .as_ref()
-                            .map_or(1.0, |e| envelope.distance(&e.summary));
-                        let d = audio_dist.powi(2);
-                        (i, 0.7 * env_dist + 0.3 * d / (1.0 + d))
-                    }
-                })
-                .collect();
-            if !envelope.is_empty() {
-                results.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-            }
+            let results = search::ranked_audio(
+                map,
+                &self.timbre_map.audio_ranking,
+                &self.timbre_map.search,
+                &self.timbre_map.envelope.targets(),
+            );
             return (Some(results), self.t(Key::TimbreSearchHint).to_owned());
         }
         (
@@ -1198,20 +1162,7 @@ impl AurisApp {
                         })),
                 );
             }
-            let notes_text = self
-                .t(Key::TimbreAudioNotes)
-                .replace("{count}", &query.note_count.to_string());
-            let summary = match query.pitch_range {
-                Some((low, high)) if low == high => {
-                    format!("{notes_text} · {}", envelope::pitch_name(low))
-                }
-                Some((low, high)) => format!(
-                    "{notes_text} · {}–{}",
-                    envelope::pitch_name(low),
-                    envelope::pitch_name(high)
-                ),
-                None => notes_text,
-            };
+            let summary = search::audio_summary(query, self.language);
             chips = chips.child(
                 Label::new(summary)
                     .size(TextSize::XSmall)
@@ -1856,12 +1807,9 @@ impl AurisApp {
                         })),
                     );
                     if self.timbre_map.editing_group {
-                        for target in std::iter::once(None)
-                            .chain(map.cluster_summaries().iter().map(|s| Some(s.id)))
+                        for (target, label) in
+                            labels::group_choices(map, &self.timbre_map.names, self.language)
                         {
-                            let label = target
-                                .map(|id| self.timbre_cluster_name(id))
-                                .unwrap_or_else(|| self.t(Key::TimbreRestoreGroup).to_owned());
                             inspector = inspector.child(
                                 Button::new(
                                     SharedString::from(format!("timbre-group-{target:?}")),
@@ -1949,13 +1897,9 @@ impl AurisApp {
         // Everything the window reports, on the one line made for it: the scan's progress while
         // it runs, then what the map keeps and leaves out.
         let summary = match (&self.timbre_map.control, &self.timbre_map.map) {
-            (Some(control), _) if control.total() == 0 => self.t(Key::TimbreMapListing).to_owned(),
-            (Some(control), _) => format!(
-                "{} {}/{}",
-                self.t(Key::AnalysisRunning),
-                control.completed(),
-                control.total()
-            ),
+            (Some(control), _) => {
+                super::sound_scan::Scan::Instruments.summary(control, self.language())
+            }
             (None, Some(map)) if map.limited => format!(
                 "{}: {} · {}",
                 self.t(Key::TimbreMapSkipped),
@@ -2457,6 +2401,16 @@ mod tests {
         cx.run_until_parked();
         app.update(cx, |this, cx| {
             let map = this.timbre_map.map.clone().expect("the scan finished");
+            let choices = labels::group_choices(&map, &[], this.language);
+            assert_eq!(
+                choices[0],
+                (None, this.t(Key::TimbreRestoreGroup).to_owned())
+            );
+            assert_eq!(choices.len(), map.cluster_summaries().len() + 1);
+            for ((target, label), group) in choices[1..].iter().zip(map.cluster_summaries()) {
+                assert_eq!(*target, Some(group.id));
+                assert!(!label.is_empty());
+            }
             let clusters = this.session.timbre_track_clusters(&map);
             let tint = |id| {
                 let cluster = clusters

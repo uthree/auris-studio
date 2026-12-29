@@ -16,7 +16,7 @@ use super::{
     button,
     meter_widget::MeterReading,
     mixer::level_meter,
-    recording_ui::{input_choices, input_label, monitoring_summary, recording_summary},
+    recording_ui::{self, input_choices, input_label, monitoring_summary, recording_summary},
 };
 
 #[derive(Default)]
@@ -27,7 +27,7 @@ pub(super) struct RecordingState {
     outputs: Vec<AudioDeviceInfo>,
     checked_output: Option<auris_session::AudioStatus>,
     requesting: bool,
-    pub(super) peak: f32,
+    pub(super) meters: recording_ui::InputMeters,
     pub(super) monitor_gaps: u64,
 }
 
@@ -369,7 +369,7 @@ impl PianoRoll {
         if let Some(cue) = cue {
             self.playhead = Some(cue);
         }
-        self.recording.peak = 0.;
+        self.recording.meters.level = 0.;
         self.audio.set_playing(true);
         self.ensure_audio_poll(cx);
         Ok(())
@@ -581,6 +581,36 @@ pub(super) fn monitor_button(
         .on_click(cx.listener(move |view, _, _, cx| view.toggle_monitor(track, cx)))
 }
 
+impl RecordingState {
+    pub(super) fn track_meter(&self, editor: &Editor, track: TrackId) -> Option<Div> {
+        let (level, clipped) = self.meters.for_track(editor.session(), track)?;
+        Some(super::mixer::vertical_meter(
+            MeterReading {
+                peaks: [level; 2],
+                stereo: false,
+            },
+            clipped,
+        ))
+    }
+}
+
+fn input_meter(state: &RecordingState, live: bool, cx: &Context<PianoRoll>) -> Div {
+    let meters = &state.meters;
+    level_meter(
+        Key::MobileInputLevel.get(ui_language()),
+        MeterReading {
+            peaks: [if live { meters.level } else { 0. }, 0.],
+            stereo: false,
+        },
+        meters.clipped,
+    )
+    .children(
+        meters
+            .clipped
+            .then(|| super::mixer::clear_clips_button("input-clear-clips", cx)),
+    )
+}
+
 pub(super) fn recording_controls(
     editor: &mut Editor,
     state: &RecordingState,
@@ -654,16 +684,10 @@ pub(super) fn recording_controls(
             })
             .children(trouble)
             .child(output)
-            .children((!session.recording_notes()).then(|| {
-                level_meter(
-                    Key::MobileInputLevel.get(lang),
-                    MeterReading {
-                        peaks: [state.peak, 0.],
-                        stereo: false,
-                    },
-                    state.peak >= 1.,
-                )
-            }))
+            .children(
+                (!session.recording_notes())
+                    .then(|| input_meter(state, session.input_is_open(), cx)),
+            )
             .child(
                 button(
                     "stop-recording",
@@ -792,16 +816,10 @@ pub(super) fn recording_controls(
                 )
             }
         }))
-        .children(session.monitoring().then(|| {
-            level_meter(
-                Key::MobileInputLevel.get(lang),
-                MeterReading {
-                    peaks: [state.peak, 0.],
-                    stereo: false,
-                },
-                state.peak >= 1.,
-            )
-        }))
+        .children(
+            (session.monitoring() || state.meters.clipped)
+                .then(|| input_meter(state, session.input_is_open(), cx)),
+        )
         .child(
             button("refresh-record-devices", Key::RefreshAudioDevices.get(lang)).on_click(
                 cx.listener(|view, _, _, cx| {

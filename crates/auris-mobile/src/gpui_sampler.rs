@@ -85,9 +85,8 @@ pub(super) fn map(
     if !recording {
         return Some(
             panel.child(
-                editor
-                    .selected_preset_name()
-                    .unwrap_or_else(|| "SoundFont".into()),
+                super::soundfonts::preset_label(editor)
+                    .unwrap_or_else(|| text(Key::BrowserSoundFonts).into()),
             ),
         );
     }

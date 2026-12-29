@@ -16,7 +16,7 @@ use auris_dsp::drum_analysis::{AcousticCharacter, DrumAcoustics, analyze_drum_au
 use auris_dsp::timbre::{MAX_GROUPED_TIMBRES, TimbreGroups, timbre_features};
 use serde::{Deserialize, Serialize};
 
-use super::sound_search::DrumCatalogEntry;
+use super::sound_search::{DrumCatalog, DrumCatalogEntry};
 use super::timbre::{TimbreMapControl, TimbreSound, TimbreSource, level_match};
 use super::{Session, SoundLibraryJob};
 use crate::SessionError;
@@ -278,9 +278,23 @@ impl Session {
         {
             return Err(failure("choose a drum track"));
         }
-        self.use_timbre_sound(track, sound)?;
-        self.adopt_source_drum_map(track)?;
-        Ok(())
+        // Installing a kit and resetting its reference patch can each record an edit.
+        // Keep those changes and the source mapping together for a single Undo.
+        let own = self.transaction.is_none();
+        if own {
+            self.begin_transaction(crate::Edit::ChangeInstrument);
+        }
+        let result = self
+            .use_timbre_sound(track, sound)
+            .and_then(|()| self.adopt_source_drum_map(track));
+        if own {
+            if result.is_ok() {
+                self.end_transaction();
+            } else {
+                self.revert_transaction();
+            }
+        }
+        result
     }
 
     /// Searches and ranks drum kits acoustically for agent and MCP clients.
@@ -289,16 +303,37 @@ impl Session {
         query: DrumSearchQuery<'_>,
         plugin_paths: &[std::path::PathBuf],
     ) -> Result<String, String> {
+        self.drum_map_job(plugin_paths)
+            .search(query, &TimbreMapControl::default())
+    }
+
+    /// Captures only the catalog whose sound IDs portable frontends can adopt.
+    pub fn portable_drum_map_job(&self) -> DrumMapJob {
+        DrumMapJob {
+            library: self.portable_sound_library_job(),
+            refresh: false,
+        }
+    }
+}
+
+impl DrumMapJob {
+    /// Measures and ranks kits on a worker, using the caller's cancellation control.
+    pub fn search(
+        self,
+        query: DrumSearchQuery<'_>,
+        control: &TimbreMapControl,
+    ) -> Result<String, String> {
+        control.check().map_err(|e| e.to_string())?;
         let limit = query.limit.clamp(1, 50);
         if query.like.is_some() && !query.targets.is_empty() {
             return Err("like cannot be combined with targets".into());
         }
-        let mut job = self.drum_map_job(plugin_paths);
-        if query.refresh {
-            job = job.refreshed();
-        }
-        let control = TimbreMapControl::default();
-        let map = job.run(&control).map_err(|e| e.to_string())?;
+        let job = if query.refresh {
+            self.refreshed()
+        } else {
+            self
+        };
+        let (map, catalog) = job.measure(control).map_err(|e| e.to_string())?;
         let points = map.points();
         let ranked: Vec<(usize, Option<f64>)> = match query.like {
             Some(id) => {
@@ -356,6 +391,14 @@ impl Session {
                 true
             })
             .collect();
+        control.check().map_err(|e| e.to_string())?;
+        catalog.issue(
+            matching
+                .iter()
+                .take(limit)
+                .map(|(i, _)| points[*i].id.as_str())
+                .collect(),
+        )?;
         let summaries = map.cluster_summaries();
         let round = |v: f64| (v * 100.0).round() / 100.0;
         let results: Vec<_> = matching
@@ -404,9 +447,7 @@ impl Session {
         })
         .to_string())
     }
-}
 
-impl DrumMapJob {
     /// Skips third-party plugin discovery; useful in tests that must not spawn workers.
     pub fn without_plugins(self) -> Self {
         Self {
@@ -425,11 +466,21 @@ impl DrumMapJob {
 
     /// Lists and measures every drum kit, then builds standardized clusters and 3-D coordinates.
     pub fn run(self, control: &TimbreMapControl) -> Result<DrumKitMap, SessionError> {
-        let (entries, registry, sample_rate) = self
+        self.measure(control).map(|(map, _)| map)
+    }
+
+    fn measure(
+        self,
+        control: &TimbreMapControl,
+    ) -> Result<(DrumKitMap, DrumCatalog), SessionError> {
+        let mut catalog = self
             .library
             .drum_catalog(control, self.refresh)
             .map_err(|e| control.check().err().unwrap_or_else(|| failure(e)))?;
         control.check()?;
+        let registry = catalog.registry();
+        let sample_rate = catalog.sample_rate;
+        let entries = std::mem::take(&mut catalog.entries);
         let limited = entries.len() > MAX_GROUPED_TIMBRES;
         let total = entries.len().min(MAX_GROUPED_TIMBRES);
         control.report(0, total);
@@ -456,15 +507,18 @@ impl DrumMapJob {
         }
         let groups = crate::probe_groups::group(rows, &kit_weights()).map_err(failure)?;
         let summaries = build_cluster_summaries(&points, &groups);
-        Ok(DrumKitMap {
-            points,
-            skipped,
-            limited,
-            groups,
-            summaries,
-            sample_rate,
-            registry,
-        })
+        Ok((
+            DrumKitMap {
+                points,
+                skipped,
+                limited,
+                groups,
+                summaries,
+                sample_rate,
+                registry,
+            },
+            catalog,
+        ))
     }
 }
 

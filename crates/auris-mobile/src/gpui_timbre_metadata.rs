@@ -134,16 +134,65 @@ impl PianoRoll {
             .items_center()
             .gap(px(4.))
             .child(icon(family, color))
-            .child(suggested.map_or_else(
-                || group.representative.name.clone(),
-                |name| name.name.clone(),
+            .child(labels::group_name(
+                group,
+                &self.timbre_finder.metadata.names,
+                super::ui_language(),
             ))
-            .children(suggested.map(|_| {
+            .children(suggested.filter(|_| group.sound_count != 1).map(|_| {
                 div()
                     .text_xs()
                     .text_color(rgb(palette().accent_text))
                     .child("AI")
             }))
+    }
+
+    pub(super) fn render_timbre_groups(
+        &self,
+        map: &TimbreMap,
+        index: usize,
+        cx: &Context<Self>,
+    ) -> Div {
+        let state = &self.timbre_finder;
+        let title = if state.editing_group {
+            Key::TimbreCloseGroups
+        } else {
+            Key::TimbreAssignGroup
+        };
+        let mut rows = div().flex().flex_col().gap(px(5.)).child(
+            button("timbre-edit-group", t(title)).on_click(cx.listener(|view, _, _, cx| {
+                view.timbre_finder.editing_group = !view.timbre_finder.editing_group;
+                cx.notify();
+            })),
+        );
+        if state.editing_group {
+            for (row, (target, label)) in
+                labels::group_choices(map, &state.metadata.names, super::ui_language())
+                    .into_iter()
+                    .enumerate()
+            {
+                let current = target == Some(map.clusters()[index]);
+                let item = button(("timbre-group", row), label)
+                    .min_h(px(44.))
+                    .max_w_full()
+                    .overflow_hidden();
+                rows = rows.child(if current {
+                    item.bg(rgb(palette().selected)).opacity(0.6)
+                } else {
+                    item.on_click(cx.listener(move |view, _, _, cx| {
+                        if view.timbre_finder.selected == Some(index)
+                            && view.timbre_finder.editing_group
+                            && view.assign_timbre_group(index, target)
+                        {
+                            view.timbre_finder.metadata.reset_names();
+                            view.timbre_finder.editing_group = false;
+                            cx.notify();
+                        }
+                    }))
+                });
+            }
+        }
+        rows
     }
 
     pub(super) fn timbre_category(&self, map: &TimbreMap, index: usize) -> SoundIcon {

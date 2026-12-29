@@ -7,6 +7,25 @@ use crate::gpui::{Context, Div, Pixels, Stateful, div, prelude::*, px, rgb};
 
 use super::{PianoRoll, button, pointer_input::Pointer, transport_position::format_position};
 
+pub(super) fn grid_button(id: &'static str, grid: Ticks, cx: &Context<PianoRoll>) -> Stateful<Div> {
+    use super::roll_grid::{grid_label_for, next_grid};
+
+    let language = ui_language();
+    let value = grid_label_for(grid.raw(), Key::GridFree.get(language));
+    button(id, format!("{} {value}", Key::Grid.get(language)))
+        .px(px(7.))
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.edit(
+                |editor| {
+                    let current = editor.project().grid;
+                    editor.set_project_grid(Ticks(next_grid(current.raw())));
+                    Ok(())
+                },
+                cx,
+            );
+        }))
+}
+
 #[derive(Clone, Copy)]
 struct RulerDrag {
     x: Pixels,
@@ -153,6 +172,17 @@ impl PianoRoll {
         )
     }
 
+    fn input_clipped(&self) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            self.recording.meters.clipped
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            false
+        }
+    }
+
     pub(super) fn transport_readout(&self, cx: &Context<Self>) -> Stateful<Div> {
         let label = if self.count_in_beats > 0 {
             Key::MobileCountBeat
@@ -161,7 +191,24 @@ impl PianoRoll {
         } else {
             self.position_label()
         };
+        let clipped = self.input_clipped()
+            || self
+                .editor
+                .as_ref()
+                .is_ok_and(|editor| editor.output_clipped());
         button("transport-position", label)
+            .relative()
+            .when(clipped, |button| {
+                button.child(
+                    div()
+                        .absolute()
+                        .right(px(2.))
+                        .top(px(2.))
+                        .size(px(8.))
+                        .rounded_full()
+                        .bg(rgb(palette().danger)),
+                )
+            })
             .min_w(px(84.))
             .justify_center()
             .bg(rgb(toggle_color(
@@ -226,7 +273,44 @@ impl PianoRoll {
             .flex_col()
             .gap(px(6.))
             .py(px(6.))
-            .child(actions)
+            .when(self.input_clipped() || editor.output_clipped(), |panel| {
+                let lang = ui_language();
+                panel.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(Key::LintNameClipping.get(lang))
+                                .child(super::mixer::clear_clips_button(
+                                    "transport-clear-clips",
+                                    cx,
+                                )),
+                        )
+                        .children(
+                            self.input_clipped()
+                                .then(|| Key::MobileInputLevel.get(lang)),
+                        )
+                        .children(editor.master_clipped().then(|| Key::Master.get(lang)))
+                        .children(
+                            editor
+                                .clipped_tracks()
+                                .map(|(number, name)| format!("{number}   {name}")),
+                        ),
+                )
+            })
+            .child(super::timing::transport_timing(
+                editor,
+                self.playhead.unwrap_or_else(|| editor.initial_cue()),
+                cx,
+            ))
+            .child(actions.child(grid_button("transport-grid", editor.project().grid, cx)))
             .child(
                 div()
                     .flex()

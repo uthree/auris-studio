@@ -229,7 +229,7 @@ impl Approval {
         let parsed: Command = serde_json::from_value(command.clone()).ok()?;
         let track_name = |id: u64| {
             editor.project().track(TrackId(id)).map_or_else(
-                || format!("track #{id}"),
+                || format!("{} #{id}", Key::Track.get(ui_language())),
                 |track| format!("“{}” (#{id})", track.name),
             )
         };
@@ -388,29 +388,9 @@ impl Approval {
                 });
                 ("measuring rhythmic modulation", parts.join(" · "))
             }
-            Command::LintProject {
-                audio,
-                start_bar,
-                bars,
-                ..
-            } => (
+            Command::LintProject { .. } => (
                 "checking problems",
-                format!(
-                    "{} · {}",
-                    if *audio {
-                        Key::ProblemsAnalyzeAudio
-                    } else {
-                        Key::ProblemsTab
-                    }
-                    .get(ui_language()),
-                    start_bar.map_or_else(
-                        || editor.session().project().name.clone(),
-                        |start| match bars {
-                            Some(count) => bar_range(start, *count),
-                            None => format!("bar {start}…"),
-                        }
-                    )
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::ApplyLintFixes { ids } => {
                 let report = editor.session().current_lint();
@@ -474,18 +454,13 @@ impl Approval {
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::ReportStatus { status, .. } => ("reporting progress", approval_value(status)),
-            Command::SearchInstrumentsBatch { .. } => (
-                "searching instruments",
+            Command::SearchDrums { .. } => (
+                "searching drum kits",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
-            Command::SearchInstruments { request, refresh } => (
+            Command::SearchInstrumentsBatch { .. } | Command::SearchInstruments { .. } => (
                 "searching instruments",
-                format!(
-                    "{} · {}{}",
-                    approval_value(&request.name),
-                    request.limit,
-                    if *refresh { " · refresh" } else { "" }
-                ),
+                agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
             Command::InstrumentDiagnostics { offset, limit } => (
                 "reading instrument diagnostics",
@@ -778,6 +753,12 @@ impl Approval {
                 "clip curve operation",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
             ),
+            Command::EditDynamics {
+                clip, operation, ..
+            } => (
+                "working with dynamic markings",
+                agent_modes::dynamics_details(*clip, operation, ui_language())?,
+            ),
             Command::EditGlissando { .. } => (
                 "glissando operation",
                 agent_approval::edit_details(editor.session(), &command, ui_language())?,
@@ -855,6 +836,7 @@ fn approval_value(value: &str) -> String {
 
 struct PendingAgentJob {
     document: auris_session::session::AgentDocument,
+    drum_control: Option<auris_session::TimbreMapControl>,
     progress: VocalProgress,
     lock: Option<auris_session::phase::Lock>,
     command: Value,
@@ -862,8 +844,26 @@ struct PendingAgentJob {
     receiver: mpsc::Receiver<Result<agent_analysis::Output, String>>,
 }
 
+impl PendingAgentJob {
+    fn progress_label(&self) -> Option<String> {
+        let language = ui_language();
+        if let Some(control) = &self.drum_control {
+            let summary = crate::sound_scan::Scan::Drums.summary(control, language);
+            return Some(if control.total() == 0 {
+                summary
+            } else {
+                format!("{} · {summary}", Key::DrumMapKits.get(language))
+            });
+        }
+        self.progress.label(language)
+    }
+}
+
 impl Drop for PendingAgentJob {
     fn drop(&mut self) {
+        if let Some(control) = &self.drum_control {
+            control.cancel();
+        }
         self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
@@ -925,6 +925,7 @@ pub(super) struct AgentPanel {
     preview_window: crate::agent_limits::TranscriptWindow,
     scroll: ScrollHandle,
     expanded_message: Vec<u64>,
+    history_list_scroll: ScrollHandle,
     preview_scroll: ScrollHandle,
     preview_expanded: Vec<u64>,
     resume_conversation: Option<String>,
@@ -1115,6 +1116,7 @@ impl AgentPanel {
             preview_window: Default::default(),
             scroll: ScrollHandle::new(),
             expanded_message: Vec::new(),
+            history_list_scroll: ScrollHandle::new(),
             preview_scroll: ScrollHandle::new(),
             preview_expanded: Vec::new(),
             resume_conversation: None,
@@ -1413,7 +1415,10 @@ impl AgentPanel {
         }
         if matches!(input, Input::Search) {
             self.history.close_menu();
-            self.history.search = value.to_owned();
+            if self.history.search != value {
+                self.history_list_scroll.set_offset(Default::default());
+                self.history.search = value.to_owned();
+            }
             return Ok(());
         }
         if matches!(input, Input::RelayToken) {
@@ -2030,6 +2035,7 @@ impl AgentPanel {
     fn generation_status(&self) -> Option<(String, bool)> {
         use crate::agent_stream::AgentPhase;
 
+        let mut progress = None;
         let stage = if self.stop_requested {
             Key::WorkshopStopping
         } else if self.review.is_some() {
@@ -2038,10 +2044,13 @@ impl AgentPanel {
             Key::AgentAwaitingApproval
         } else if self.compacting {
             Key::AgentCompacting
-        } else if self.busy && self.phase != AgentPhase::Idle {
-            self.phase.key()
         } else if self.busy {
-            Key::MobileGeneration
+            progress = self.job.as_ref().and_then(PendingAgentJob::progress_label);
+            if self.phase == AgentPhase::Idle {
+                Key::MobileGeneration
+            } else {
+                self.phase.key()
+            }
         } else if self.history.pending() && self.generation.active() {
             Key::MobileGenerationUpdatingConversation
         } else {
@@ -2049,7 +2058,7 @@ impl AgentPanel {
         };
         let lang = ui_language();
         let waiting = matches!(stage, Key::AgentAwaitingApproval);
-        let stage = stage.get(lang);
+        let stage = progress.as_deref().unwrap_or_else(|| stage.get(lang));
         let completed = self.tool_history.completed();
         Some((
             if completed > 0 {
@@ -2167,6 +2176,7 @@ impl AgentPanel {
         let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel = flag.clone();
         let progress = VocalProgress::default();
+        let drum_control = job.drum_control();
         let reporter = progress.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
@@ -2177,6 +2187,7 @@ impl AgentPanel {
             })
             .map_err(|e| e.to_string())?;
         self.job = Some(PendingAgentJob {
+            drum_control,
             document,
             progress,
             lock,
@@ -2476,6 +2487,7 @@ impl AgentPanel {
                                         &command,
                                         Command::InspectAudio { .. }
                                             | Command::Listen { .. }
+                                            | Command::SearchDrums { .. }
                                             | Command::SearchInstruments { .. }
                                             | Command::SearchInstrumentsBatch { .. }
                                             | Command::InstrumentDiagnostics { .. }
@@ -2593,6 +2605,14 @@ impl AgentPanel {
             _ => {}
         }
         Ok(())
+    }
+
+    fn select_history_tab(&mut self, archived: bool) {
+        self.history.close_menu();
+        if self.history.archived != archived {
+            self.history.archived = archived;
+            self.history_list_scroll.set_offset(Default::default());
+        }
     }
 
     fn poll_connection_input(&mut self) {
@@ -4235,7 +4255,7 @@ impl PianoRoll {
                 self.agent
                     .job
                     .as_ref()
-                    .and_then(|job| job.progress.label(ui_language())),
+                    .and_then(PendingAgentJob::progress_label),
             )
             .children(self.agent.status_text())
             .children(
