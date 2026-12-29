@@ -111,7 +111,7 @@ fn family(stage: &NoteTransform) -> Option<ResetStage> {
         NoteTransform::Arpeggiate { .. } => ResetStage::Arpeggiate,
         NoteTransform::NoteRepeat { .. } => ResetStage::NoteRepeat,
         NoteTransform::Expression { .. } => ResetStage::Expression,
-        NoteTransform::Pedal { .. } => ResetStage::Pedal,
+        NoteTransform::Legato { .. } => ResetStage::Legato,
         NoteTransform::Pitch { .. } => ResetStage::Pitch,
         NoteTransform::ForDrumVoice { .. } => return None,
     })
@@ -130,7 +130,7 @@ fn rank(stage: &NoteTransform) -> usize {
         NoteTransform::Strum { .. } => 8,
         NoteTransform::ForDrumVoice { .. } => 9,
         NoteTransform::Expression { .. } => 10,
-        NoteTransform::Pedal { .. } => 11,
+        NoteTransform::Legato { .. } => 11,
         NoteTransform::Pitch { .. } => 12,
     }
 }
@@ -399,8 +399,8 @@ impl Session {
                     Some(NoteTransform::Gate { amount }) => *amount,
                     _ => 1.0
                 },
-                "pedal": match scalar(ResetStage::Pedal) {
-                    Some(NoteTransform::Pedal { amount }) => *amount,
+                "legato": match scalar(ResetStage::Legato) {
+                    Some(NoteTransform::Legato { amount }) => *amount,
                     _ => 0.0
                 },
                 "shape": ShapeParts::of(&stack).peak(),
@@ -771,11 +771,11 @@ impl Session {
                 (amount < 1.0).then_some(NoteTransform::Gate { amount }),
             );
         }
-        if let Some(amount) = patch.pedal {
+        if let Some(amount) = patch.legato {
             replace(
                 &mut stack,
-                ResetStage::Pedal,
-                (amount > 0.0).then_some(NoteTransform::Pedal { amount }),
+                ResetStage::Legato,
+                (amount > 0.0).then_some(NoteTransform::Legato { amount }),
             );
         }
         if patch.contour.is_some()
@@ -1001,9 +1001,9 @@ pub struct PerformancePatch {
     /// Held fraction of written note lengths, 0.05..1.
     #[schemars(range(min = 0.05, max = 1))]
     pub gate: Option<f32>,
-    /// Harmonic pedal strength, 0..1; 0 removes it. Writes CC64 and holds notes until harmony changes.
+    /// Legato strength, 0..1; 0 removes it. Extends each note toward the next onset, filling gaps and rests.
     #[schemars(range(min = 0, max = 1))]
-    pub pedal: Option<f32>,
+    pub legato: Option<f32>,
     /// Melodic contour strength, 0..1 (part of Interpretation).
     #[schemars(range(min = 0, max = 1))]
     pub contour: Option<f32>,
@@ -1267,8 +1267,8 @@ pub enum ResetStage {
     NoteRepeat,
     /// Remove expression (wander, swell, accent, shared motion, delay).
     Expression,
-    /// Remove harmonic pedal.
-    Pedal,
+    /// Remove legato.
+    Legato,
     /// Remove pitch and brightness gestures.
     Pitch,
 }
@@ -1291,7 +1291,7 @@ impl ResetStage {
         Self::Ghost,
         Self::Strum,
         Self::Expression,
-        Self::Pedal,
+        Self::Legato,
         Self::Pitch,
     ];
 }
@@ -1347,7 +1347,7 @@ impl PerformancePatch {
             ("PerformancePatch.contour", self.contour),
             ("PerformancePatch.voicing", self.voicing),
             ("PerformancePatch.articulation", self.articulation),
-            ("PerformancePatch.pedal", self.pedal),
+            ("PerformancePatch.legato", self.legato),
         ] {
             if let Some(value) = value {
                 bounded(name, value as f64, 0.0, 1.0)?;

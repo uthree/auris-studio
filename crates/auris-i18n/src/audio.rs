@@ -1845,8 +1845,8 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "すべての音の長さを一定の割合で短くし、歯切れのよい演奏にします。",
     ),
     (
-        "Sustains notes across each harmony and lifts the damper pedal (CC64) when the harmony changes.",
-        "和音ごとに音を伸ばし、コードが変わるタイミングでサステインペダル（CC64）を踏み替えます。",
+        "Extends each note toward the next onset, filling gaps and rests without shortening already overlapping notes.",
+        "各音を次の発音タイミングまで伸ばして隙間や休符を埋めます。すでに重なっている音は短くしません。",
     ),
     (
         "Reads the written score deterministically to add melodic contour, chord voicing balance, pitch-register tilt, and contextual articulation.",
@@ -1898,8 +1898,8 @@ const PARAMETER_DESCRIPTIONS: &[(&str, &str)] = &[
         "元の音価に対して音を伸ばす割合です。下げるほど短く歯切れのよいスタッカートになります。",
     ),
     (
-        "How far releases are carried toward the next harmony change, alongside sustain pedal (CC64) messages.",
-        "次の和音変化まで音をどれだけ伸ばすかを設定します。サステインペダル（CC64）も同時に生成します。",
+        "Fraction of the gap to the next note onset that is filled. 100% connects notes seamlessly.",
+        "次の発音までの隙間のうち何割を埋めるかを設定します。100%で次の音までぴったり繋ぎます。",
     ),
     (
         "Random micro-timing wander around the written beat, giving the part a looser human feel.",

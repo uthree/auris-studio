@@ -261,7 +261,7 @@ pub mod search_documentation {
         Document {
             topic: "performance",
             path: "docs/performance.md",
-            summary: "Non-destructive performance stages (swing, gate, pedal, interpretation, expression, strum, ghost notes, melodic pitch gestures) and presets.",
+            summary: "Non-destructive performance stages (swing, gate, legato, interpretation, expression, strum, ghost notes, melodic pitch gestures) and presets.",
             text: include_str!("../../../docs/performance.md"),
             is_guide: true,
         },

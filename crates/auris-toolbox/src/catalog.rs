@@ -445,7 +445,7 @@ pub mod tool_help {
                 {"project":project,"edits":[{"track":1,"param":"technique","value":"Pizzicato"},{"track":2,"param":"finger_noise","value":0}]}
             ]),
             "set_performance" => serde_json::json!([
-                {"project":project,"edits":[{"track":1,"preset":"funk_cutting_guitar","settings":{"strum":{"clock":"sixteenths","up_notes":3,"up_velocity":0.7}}},{"track":2,"preset":"piano_ballad","settings":{"pedal":0.8,"voicing":0.6}}]}
+                {"project":project,"edits":[{"track":1,"preset":"funk_cutting_guitar","settings":{"strum":{"clock":"sixteenths","up_notes":3,"up_velocity":0.7}}},{"track":2,"preset":"piano_ballad","settings":{"legato":0.8,"voicing":0.6}}]}
             ]),
             "edit_clip_curve" => serde_json::json!([
                 {"project":project,"clip":2,"curve":{"kind":"bend"},"operation":{"kind":"read"}},

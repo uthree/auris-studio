@@ -56,8 +56,8 @@ impl AurisApp {
         let mut rows = Vec::new();
         for technique in techniques_shown(family, stack, &added) {
             match technique {
-                Technique::Pedal => {
-                    rows.push(self.performance_slider(clip, PerformDial::Pedal, stack, cx))
+                Technique::Legato => {
+                    rows.push(self.performance_slider(clip, PerformDial::Legato, stack, cx))
                 }
                 Technique::Articulate => {
                     rows.push(self.performance_slider(clip, PerformDial::Articulate, stack, cx))
@@ -132,17 +132,19 @@ mod tests {
         let empty: &[NoteTransform] = &[];
         assert!(techniques_shown(PresetFamily::Keys, empty, &[]).is_empty());
         let to_add = techniques_to_add(PresetFamily::Keys, empty, &[]);
-        assert!(to_add.contains(&Technique::Pedal));
+        assert!(to_add.contains(&Technique::Legato));
         assert!(to_add.contains(&Technique::Strum));
         // A keyboard is not offered pitch bends.
         assert!(!to_add.contains(&Technique::Pitch));
 
-        let pedalled = [NoteTransform::Pedal { amount: 0.5 }];
+        let connected = [NoteTransform::Legato { amount: 0.5 }];
         assert_eq!(
-            techniques_shown(PresetFamily::Keys, &pedalled, &[]),
-            vec![Technique::Pedal]
+            techniques_shown(PresetFamily::Keys, &connected, &[]),
+            vec![Technique::Legato]
         );
-        assert!(!techniques_to_add(PresetFamily::Keys, &pedalled, &[]).contains(&Technique::Pedal));
+        assert!(
+            !techniques_to_add(PresetFamily::Keys, &connected, &[]).contains(&Technique::Legato)
+        );
     }
 
     #[test]
@@ -196,7 +198,7 @@ mod tests {
             cx,
             &MenuCommand::AddPerformanceSlot {
                 clip,
-                kind: PerformanceKind::Pedal,
+                kind: PerformanceKind::Legato,
             },
         );
         paint(&app, cx);
@@ -205,7 +207,7 @@ mod tests {
         app.update(cx, |this, _| {
             assert_eq!(
                 this.session.clip_transforms(clip).unwrap(),
-                vec![NoteTransform::Pedal { amount: 0.7 }]
+                vec![NoteTransform::Legato { amount: 1.0 }]
             );
             // Bypassing removes it from active playback while keeping the slot in the chain.
             this.toggle_performance_slot(clip, PerformanceSlotId(1));
