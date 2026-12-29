@@ -1938,12 +1938,8 @@ impl AurisApp {
             .round()
             .max(0.0) as usize;
         let custom = patch.custom_tables[osc].as_ref();
-        let pos = frame_idx as f32 / (FRAMES - 1) as f32;
-        let cycle = sample_cycle_preview(table_idx, pos, custom, 160);
-        let preview_data = custom
-            .cloned()
-            .unwrap_or_else(|| CustomWaveTableData::from_factory(table_idx));
-
+        let wave = super::prism_wave::Preview::new(table_idx, frame_idx, custom);
+        let amplitudes = wave.amplitudes;
         let stroke = theme.accent;
         let fill_c = Hsla { a: 0.16, ..stroke };
 
@@ -2015,24 +2011,27 @@ impl AurisApp {
                                 )
                                 .debug_selector(|| "prism-wt-import".into()),
                             )
-                            .child(
-                                button(
-                                    "prism-wt-from-factory",
-                                    self.t(Key::PrismEditFromFactory),
-                                    ButtonStyle::Normal,
-                                    false,
-                                    theme.accent_soft,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| {
-                                        let mut next = this.session.prism_patch(track);
-                                        next.custom_tables[osc] =
-                                            Some(CustomWaveTableData::from_factory(table_idx));
-                                        let _ = this.session.set_prism_patch(track, &next);
-                                        cx.notify();
-                                    }),
+                            .when(custom.is_none(), |row| {
+                                row.child(
+                                    button(
+                                        "prism-wt-from-factory",
+                                        self.t(Key::PrismEditFromFactory),
+                                        ButtonStyle::Normal,
+                                        false,
+                                        theme.accent_soft,
+                                        theme,
+                                        cx.listener(move |this, _, _, cx| {
+                                            let _ = this.session.replace_prism_wavetable(
+                                                track,
+                                                osc,
+                                                Some(CustomWaveTableData::from_factory(table_idx)),
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .debug_selector(|| "prism-wt-from-factory".into()),
                                 )
-                                .debug_selector(|| "prism-wt-from-factory".into()),
-                            )
+                            })
                             .children(custom.is_some().then(|| {
                                 button(
                                     "prism-wt-clear",
@@ -2090,29 +2089,7 @@ impl AurisApp {
                     .bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                let n = cycle.len().max(2);
-                                let mid = bounds.origin.y + bounds.size.height * 0.5;
-                                let amp = bounds.size.height * 0.42;
-                                let pts: Vec<Point<Pixels>> = cycle
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, &s)| {
-                                        let x = bounds.origin.x
-                                            + bounds.size.width * (i as f32 / (n - 1) as f32);
-                                        let y = mid - amp * s.clamp(-1.0, 1.0);
-                                        point(x, y)
-                                    })
-                                    .collect();
-                                area_under(window, &pts, mid, fill_c);
-                                polyline(window, &pts, px(2.0), stroke);
-                            },
-                        )
-                        .size_full(),
-                    ),
+                    .child(wave.canvas(stroke, fill_c)),
             )
             // 16-Partial Harmonic Bar Editor
             .child(SectionHeader::new(self.t(Key::PrismHarmonicsTitle)))
@@ -2127,8 +2104,7 @@ impl AurisApp {
                     .bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
-                    .children((0..16usize).map(|h| {
-                        let amp = preview_data.harmonic_at(frame_idx, h).abs().clamp(0.0, 1.0);
+                    .children(amplitudes.into_iter().enumerate().map(|(h, amp)| {
                         let id = SharedString::from(format!("prism-wt-harm-{h}"));
                         let sel = format!("prism-wt-harm-{h}");
                         div()
@@ -2145,22 +2121,9 @@ impl AurisApp {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
-                                    let mut next = this.session.prism_patch(track);
-                                    let data = next.custom_tables[osc].get_or_insert_with(|| {
-                                        CustomWaveTableData::from_factory(table_idx)
-                                    });
-                                    let current = data.harmonic_at(frame_idx, h).abs();
-                                    let stepped = if current < 0.15 {
-                                        0.35
-                                    } else if current < 0.55 {
-                                        0.75
-                                    } else if current < 0.9 {
-                                        1.0
-                                    } else {
-                                        0.0
-                                    };
-                                    data.set_harmonic(frame_idx, h, stepped);
-                                    let _ = this.session.set_prism_patch(track, &next);
+                                    let _ = this
+                                        .session
+                                        .step_prism_harmonic(track, osc, table_idx, frame_idx, h);
                                     cx.notify();
                                 }),
                             )
@@ -2565,6 +2528,30 @@ mod tests {
         // Wavetable tab + Japanese language render cleanly without panicking.
         click("prism-tab-wavetable", &mut utility);
         paint(&app, &mut utility);
+        click("prism-wt-from-factory", &mut utility);
+        paint(&app, &mut utility);
+        let before = app.read_with(&utility, |this, _| {
+            this.session.prism_patch(track).custom_tables[0]
+                .as_ref()
+                .unwrap()
+                .harmonic_at(0, 0)
+        });
+        click("prism-wt-harm-0", &mut utility);
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert_ne!(
+                this.session.prism_patch(track).custom_tables[0]
+                    .as_ref()
+                    .unwrap()
+                    .harmonic_at(0, 0),
+                before
+            );
+        });
+        click("prism-wt-clear", &mut utility);
+        paint(&app, &mut utility);
+        app.read_with(&utility, |this, _| {
+            assert!(this.session.prism_patch(track).custom_tables[0].is_none());
+        });
         click("prism-wt-from-factory", &mut utility);
         paint(&app, &mut utility);
         app.update(&mut utility, |this, _| {

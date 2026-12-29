@@ -217,18 +217,70 @@ impl Session {
                 "invalid oscillator index {osc_index}; expected 0..{SYNTH_OSC_COUNT}"
             )));
         }
-        let decoded = auris_io::decode_audio_file(path)?;
-        let mono = downmix_mono(&decoded.buffer);
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("Custom")
-            .to_string();
-        let table = CustomWaveTableData::from_pcm(name, &mono, frame_size);
-        let mut patch = self.prism_patch(track);
-        patch.custom_tables[osc_index] = Some(table.clone());
-        self.set_prism_patch(track, &patch)?;
+        let table = decode_wavetable(path, frame_size)?;
+        self.replace_prism_wavetable(track, osc_index, Some(table.clone()))?;
         Ok(table)
+    }
+
+    /// Apply a decoded table or restore the factory bank in one undoable edit.
+    pub fn replace_prism_wavetable(
+        &mut self,
+        track: TrackId,
+        osc_index: usize,
+        table: Option<CustomWaveTableData>,
+    ) -> Result<bool, SessionError> {
+        if osc_index >= SYNTH_OSC_COUNT {
+            return Err(SessionError::PluginState(format!(
+                "invalid oscillator index {osc_index}"
+            )));
+        }
+        if self
+            .project()
+            .track(track)
+            .and_then(|t| t.kind.as_instrument())
+            .is_none_or(|t| t.instrument_id != PRISM_ID)
+        {
+            return Ok(false);
+        }
+        let mut patch = self.prism_patch(track);
+        if table.is_none() && patch.custom_tables[osc_index].is_none() {
+            return Ok(false);
+        }
+        patch.custom_tables[osc_index] = table;
+        self.set_discrete_instrument_extra(track, patch.to_extra())
+    }
+
+    /// Cycle one harmonic, copying the selected factory table on the first edit.
+    pub fn step_prism_harmonic(
+        &mut self,
+        track: TrackId,
+        osc: usize,
+        factory: usize,
+        frame: usize,
+        harmonic: usize,
+    ) -> Result<bool, SessionError> {
+        if osc >= SYNTH_OSC_COUNT
+            || factory >= FACTORY_TABLE_COUNT
+            || frame >= FRAMES
+            || harmonic >= CUSTOM_MAX_HARMONICS
+        {
+            return Ok(false);
+        }
+        let mut data = self.prism_patch(track).custom_tables[osc]
+            .take()
+            .unwrap_or_else(|| CustomWaveTableData::from_factory(factory));
+        let current = data.harmonic_at(frame, harmonic).abs();
+        let stepped = if current < 0.15 {
+            0.35
+        } else if current < 0.55 {
+            0.75
+        } else if current < 0.9 {
+            1.0
+        } else {
+            0.0
+        };
+        data.set_harmonic(frame, harmonic, stepped);
+        self.replace_prism_wavetable(track, osc, Some(data))
     }
 
     /// Clears a custom wavetable from Prism oscillator `osc_index` (`0..3`), reverting to the
@@ -238,18 +290,23 @@ impl Session {
         track: TrackId,
         osc_index: usize,
     ) -> Result<bool, SessionError> {
-        if osc_index >= SYNTH_OSC_COUNT {
-            return Err(SessionError::PluginState(format!(
-                "invalid oscillator index {osc_index}; expected 0..{SYNTH_OSC_COUNT}"
-            )));
-        }
-        let mut patch = self.prism_patch(track);
-        if patch.custom_tables[osc_index].is_none() {
-            return Ok(false);
-        }
-        patch.custom_tables[osc_index] = None;
-        self.set_prism_patch(track, &patch)
+        self.replace_prism_wavetable(track, osc_index, None)
     }
+}
+
+/// Decode audio into an owned Prism table without holding the live session.
+pub fn decode_wavetable(
+    path: &Path,
+    frame_size: Option<usize>,
+) -> Result<CustomWaveTableData, SessionError> {
+    let decoded = auris_io::decode_audio_file(path)?;
+    let mono = downmix_mono(&decoded.buffer);
+    let name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Custom")
+        .to_string();
+    Ok(CustomWaveTableData::from_pcm(name, &mono, frame_size))
 }
 
 fn downmix_mono(buffer: &auris_core::AudioBuffer) -> Vec<f32> {

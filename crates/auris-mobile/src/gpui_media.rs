@@ -74,6 +74,65 @@ pub(super) async fn picked_file(
 }
 
 impl PianoRoll {
+    pub(super) fn start_wave_import(
+        &mut self,
+        track: auris_session::prelude::TrackId,
+        revision: u64,
+        osc: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        if self.document_transfer.is_some() {
+            return Ok(());
+        }
+        let editor = self
+            .editor
+            .as_mut()
+            .map_err(|_| super::open_project_first())?;
+        editor.prism_session(track, revision)?;
+        let document = editor.document().to_owned();
+        let staging = tempfile::tempdir()?;
+        let reply = gpui_document_picker::pick_import(
+            staging.path(),
+            auris_session::supported_audio_extensions(),
+            None,
+        )?;
+        self.document_transfer = Some(Key::MobileImportingAudio);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |view, cx| {
+            let completed: Result<Option<String>> = async {
+                let Some(path) = picked_file(&executor, reply).await? else {
+                    return Ok(None);
+                };
+                let data = executor
+                    .spawn(async move {
+                        let _staging = staging;
+                        auris_session::prism::decode_wavetable(&path, None)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await?;
+                view.update(cx, |view, _| -> Result<()> {
+                    let editor = view
+                        .editor
+                        .as_mut()
+                        .map_err(|_| super::open_project_first())?;
+                    if editor.document() != document {
+                        return Err(Key::BackgroundCommandChanged.get(ui_language()).into());
+                    }
+                    editor
+                        .prism_session(track, revision)?
+                        .replace_prism_wavetable(track, osc, Some(data))?;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())??;
+                Ok(None)
+            }
+            .await;
+            let _ = view.update(cx, |view, cx| view.finish_media_transfer(completed, cx));
+        })
+        .detach();
+        Ok(())
+    }
+
     fn start_clap_import(&mut self, cx: &mut Context<Self>) -> Result<()> {
         let staging = self.project_library()?.stage_clap_import()?;
         let reply = gpui_document_picker::pick_import(staging.path(), &["clap", "so"], None)?;

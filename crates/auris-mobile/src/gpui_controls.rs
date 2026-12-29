@@ -6,12 +6,15 @@ mod drum_map_label;
 mod prism_fx;
 #[path = "../../auris-gpui/src/ui/prism_matrix.rs"]
 mod prism_matrix;
+#[path = "gpui_wavetable.rs"]
+mod wavetable;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum PrismPage {
     Parameters,
     Matrix,
     Effects,
+    Wavetable,
 }
 #[path = "../../auris-gpui/src/track_sound.rs"]
 mod track_sound;
@@ -743,6 +746,10 @@ impl PianoRoll {
                                     PrismPage::Effects,
                                     format!("Prism · {}", Key::PrismTabEffects.get(ui_language())),
                                 ),
+                                (
+                                    PrismPage::Wavetable,
+                                    Key::PrismTabWavetable.get(ui_language()).to_string(),
+                                ),
                             ]
                             .into_iter()
                             .map(|(tab, label)| {
@@ -759,6 +766,14 @@ impl PianoRoll {
                 });
                 if page == PrismPage::Effects {
                     content.child(prism_rack(editor, &parameters, self.parameter_preview, cx))
+                } else if page == PrismPage::Wavetable {
+                    content.child(wavetable::panel(
+                        editor,
+                        &parameters,
+                        self.prism_osc,
+                        self.prism_frame,
+                        cx,
+                    ))
                 } else if page == PrismPage::Matrix {
                     content.child(matrix_panel(editor, &parameters, cx))
                 } else {

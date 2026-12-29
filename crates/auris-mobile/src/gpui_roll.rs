@@ -221,6 +221,8 @@ mod preview_player;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_timeline.rs"]
 mod preview_timeline;
+#[path = "../../auris-gpui/src/ui/prism_wave.rs"]
+mod prism_wave;
 #[path = "gpui_problems.rs"]
 mod problems;
 #[path = "../../auris-gpui/src/ui/problems_ui.rs"]
@@ -513,6 +515,8 @@ pub(super) struct PianoRoll {
     timbre_categories: timbre_finder::TimbreCategories,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
+    prism_osc: usize,
+    prism_frame: usize,
     prism_page: Option<(auris_session::prelude::TrackId, controls::PrismPage)>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
@@ -973,6 +977,8 @@ impl PianoRoll {
             split_clips_active: false,
             #[cfg(target_os = "android")]
             signal_flow: None,
+            prism_osc: 0,
+            prism_frame: 0,
             prism_page: None,
             master_mixer: false,
             effect_in_editor: None,

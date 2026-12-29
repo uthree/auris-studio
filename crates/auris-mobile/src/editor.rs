@@ -2790,6 +2790,17 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn prism_session(&mut self, track: TrackId, revision: u64) -> Result<&mut Session> {
+        if self.track() != track
+            || self.session.revision() != revision
+            || self.current_instrument() != Some(auris_session::prism::PRISM_ID)
+        {
+            return Err(editor_text(EditorKey::BackgroundCommandChanged).into());
+        }
+        Ok(&mut self.session)
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn monitor_prism(&mut self, visible: bool) {
         let watch = visible && self.current_instrument() == Some(auris_session::prism::PRISM_ID);
         self.session
@@ -8608,6 +8619,57 @@ mod tests {
         editor.undo();
         assert_eq!(editor.session.project(), &before);
         assert_eq!(cutoff(&mut editor).1, original);
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_wave_edits_only_the_selected_frame_and_oscillator() {
+        use auris_session::prism::{CustomWaveTableData, FRAMES, PRISM_ID};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument(PRISM_ID).unwrap();
+        let track = editor.track();
+        let rev = editor.session.revision();
+        let mut expected = CustomWaveTableData::from_factory(0);
+        expected.set_harmonic(FRAMES - 1, 15, 0.0);
+        editor
+            .prism_session(track, rev)
+            .unwrap()
+            .replace_prism_wavetable(track, 2, Some(expected.clone()))
+            .unwrap();
+        assert!(editor.prism_session(track, rev).is_err());
+        for amount in [0.35, 0.75, 1.0, 0.0] {
+            editor
+                .session
+                .step_prism_harmonic(track, 2, 0, FRAMES - 1, 15)
+                .unwrap();
+            expected.set_harmonic(FRAMES - 1, 15, amount);
+            let patch = editor.session.prism_patch(track);
+            assert!(patch.custom_tables[0].is_none() && patch.custom_tables[1].is_none());
+            assert_eq!(
+                patch.custom_tables[2].as_ref().unwrap().frames,
+                expected.frames
+            );
+        }
+        editor.undo();
+        assert_eq!(
+            editor.session.prism_patch(track).custom_tables[2]
+                .as_ref()
+                .unwrap()
+                .harmonic_at(FRAMES - 1, 15),
+            1.
+        );
+        editor.redo();
+        editor.save().unwrap();
+        let reopened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(
+            reopened.session.prism_patch(track).custom_tables[2]
+                .as_ref()
+                .unwrap()
+                .frames,
+            expected.frames
+        );
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
