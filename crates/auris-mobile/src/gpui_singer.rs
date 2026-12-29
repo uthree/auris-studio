@@ -2176,6 +2176,7 @@ impl PianoRoll {
         if self.singer.work.is_some() {
             return content.child(Key::MobileVoiceBusy.get(lang));
         }
+        let content = content.children(self.finder_rescan_button(cx));
         let content =
             content
                 .child(Key::VoicevoxConnectionHeading.get(lang))
