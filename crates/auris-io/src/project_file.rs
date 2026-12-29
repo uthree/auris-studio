@@ -343,7 +343,7 @@ pub fn stage_file_bytes(path: &Path, bytes: &[u8]) -> Result<StagedFile> {
 ///
 /// Every version bump must decide whether the version it replaces joins this range. Version 32
 /// forgot to, and a project saved the day before would not open at all.
-const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=45;
+const READABLE_OLDER: std::ops::RangeInclusive<u32> = 27..=46;
 
 /// Reads a project from `path`.
 ///
@@ -381,7 +381,7 @@ pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
         });
     }
 
-    let mut project: Project = if probe.format_version < PERFORMANCE_SLOTS {
+    let mut project: Project = if probe.format_version < PEDAL_REMOVED {
         let mut document: serde_json::Value = serde_json::from_slice(bytes)?;
         if probe.format_version < SENDS_FOLDED {
             fold_sends_into_outputs(&mut document);
@@ -395,7 +395,10 @@ pub fn parse_project(bytes: &[u8], source: &Path) -> Result<Project> {
         if probe.format_version < PERFORMANCE_SIMPLIFIED {
             migrate_performance_transforms(&mut document);
         }
-        wrap_performance_slots(&mut document);
+        if probe.format_version < PERFORMANCE_SLOTS {
+            wrap_performance_slots(&mut document);
+        }
+        strip_removed_pedal_slots(&mut document);
         serde_json::from_value(document)?
     } else {
         serde_json::from_slice(bytes)?
@@ -439,6 +442,42 @@ const PERFORMANCE_SIMPLIFIED: u32 = 42;
 
 /// The first format version in which clip transforms are wrapped in [`auris_core::PerformanceSlot`]s.
 const PERFORMANCE_SLOTS: u32 = 43;
+
+/// The first format version in which the harmonic `Pedal` performance stage was replaced by `Legato`.
+const PEDAL_REMOVED: u32 = 47;
+
+/// Drops removed `pedal` performance slots (and nested drum-voice `pedal` transforms) when
+/// loading pre-v47 projects so older documents open cleanly.
+fn strip_removed_pedal_slots(document: &mut serde_json::Value) {
+    use serde_json::Value;
+    match document {
+        Value::Array(items) => items.iter_mut().for_each(strip_removed_pedal_slots),
+        Value::Object(map) => {
+            if map.contains_key("notes")
+                && let Some(Value::Array(transforms)) = map.get_mut("transforms")
+            {
+                transforms.retain_mut(|slot| {
+                    let Some(transform) = slot.get_mut("transform") else {
+                        return true;
+                    };
+                    if transform.get("kind").and_then(Value::as_str) == Some("pedal") {
+                        return false;
+                    }
+                    if transform.get("kind").and_then(Value::as_str) == Some("for_drum_voice")
+                        && let Some(Value::Array(nested)) = transform.get_mut("transforms")
+                    {
+                        let _ = auris_core::migrate_transforms_json(nested);
+                    }
+                    true
+                });
+            }
+            for value in map.values_mut() {
+                strip_removed_pedal_slots(value);
+            }
+        }
+        _ => {}
+    }
+}
 
 /// Wraps pre-v43 clip `NoteTransform` arrays into enabled `PerformanceSlot` objects.
 fn wrap_performance_slots(document: &mut serde_json::Value) {
@@ -1817,5 +1856,38 @@ mod tests {
             document_in_folder(Path::new("/songs/Demos/RoughMix.auris")),
             PathBuf::from("/songs/Demos/RoughMix/RoughMix.auris")
         );
+    }
+
+    #[test]
+    fn loading_a_v46_project_drops_removed_pedal_slots_cleanly() {
+        let mut project = Project::new("LegacyPedal", 48_000.0);
+        let track = project.add_instrument_track("Piano", "auris.synth.pulse");
+        let clip = project
+            .add_midi_clip(track, "Part", Ticks::ZERO, Ticks::QUARTER * 4)
+            .unwrap();
+        project
+            .midi_clip_mut(clip)
+            .unwrap()
+            .set_transforms([auris_core::NoteTransform::Gate { amount: 0.8 }]);
+        let mut value = serde_json::to_value(&project).unwrap();
+        value["format_version"] = serde_json::json!(46);
+        value["tracks"][0]["kind"]["clips"][0]["transforms"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": 2,
+                "enabled": true,
+                "transform": { "kind": "pedal", "amount": 0.9 }
+            }));
+        let file = TempFile::new("legacy-pedal-v46.auris");
+        std::fs::write(file.path(), serde_json::to_vec(&value).unwrap()).unwrap();
+        let loaded = load_project(file.path()).unwrap();
+        assert_eq!(loaded.format_version, Project::FORMAT_VERSION);
+        let transforms = &loaded.midi_clip(clip).unwrap().1.transforms;
+        assert_eq!(transforms.len(), 1);
+        assert!(matches!(
+            transforms[0].transform,
+            auris_core::NoteTransform::Gate { amount } if (amount - 0.8).abs() < 1e-6
+        ));
     }
 }

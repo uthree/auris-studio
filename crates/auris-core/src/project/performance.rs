@@ -101,8 +101,8 @@ pub fn performed_note_slots(
             NoteTransform::NoteRepeat { settings } => {
                 suppressed.extend(super::repeat::note_repeat(&mut notes, settings, context))
             }
-            NoteTransform::Pedal { amount } => {
-                super::interpretation::pedal(&mut notes, *amount, context)
+            NoteTransform::Legato { amount } => {
+                super::interpretation::legato(&mut notes, *amount, context)
             }
             NoteTransform::ForDrumVoice { .. } => unreachable!(),
             local => {

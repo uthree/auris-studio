@@ -617,11 +617,16 @@ mod tests {
             empty,
             PerformDial::Pitch(crate::ui::pitch_performance::PitchDial::Vibrato)
         ));
-        assert!(offers_dial(PresetFamily::Keys, empty, PerformDial::Pedal));
-        assert!(!offers_dial(
+        assert!(offers_dial(PresetFamily::Keys, empty, PerformDial::Legato));
+        assert!(offers_dial(
             PresetFamily::Guitar,
             empty,
-            PerformDial::Pedal
+            PerformDial::Legato
+        ));
+        assert!(!offers_dial(
+            PresetFamily::Drums,
+            empty,
+            PerformDial::Legato
         ));
         assert!(offers_dial(
             PresetFamily::Guitar,
@@ -768,7 +773,7 @@ mod tests {
                 0.7,
                 serde_json::json!({"articulation":0.7}),
             ),
-            (PerformDial::Pedal, 0.8, serde_json::json!({"pedal":0.8})),
+            (PerformDial::Legato, 0.8, serde_json::json!({"legato":0.8})),
             (
                 PerformDial::Pitch(PitchDial::Brightness),
                 0.4,
@@ -1230,7 +1235,7 @@ mod tests {
         assert!(with_dial(&stack, PerformDial::Humanize, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Swing, 0.0, 7).is_empty());
         assert!(with_dial(&[], PerformDial::Gate, 1.0, 7).is_empty());
-        assert!(with_dial(&[], PerformDial::Pedal, 0.0, 7).is_empty());
+        assert!(with_dial(&[], PerformDial::Legato, 0.0, 7).is_empty());
     }
 
     #[test]

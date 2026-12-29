@@ -787,13 +787,13 @@ fn the_harmonic_pedal_and_the_players_touch_read_back_and_validate() {
         &mut session,
         clip,
         json!({
-            "pedal": 0.75,
+            "legato": 0.75,
             "pitch": {"brightness": 0.5, "vibrato_variation": 0.25, "intonation": 0.5}
         }),
         None,
     )
     .unwrap();
-    assert_eq!(result["settings"]["pedal"], 0.75);
+    assert_eq!(result["settings"]["legato"], 0.75);
     assert_eq!(result["settings"]["pitch"]["brightness"], 0.5);
     assert_eq!(result["settings"]["pitch"]["vibrato_variation"], 0.25);
     assert_eq!(result["settings"]["pitch"]["intonation"], 0.5);
@@ -804,7 +804,7 @@ fn the_harmonic_pedal_and_the_players_touch_read_back_and_validate() {
         "the curves are generated, not written"
     );
     for invalid in [
-        json!({"pedal": 1.5}),
+        json!({"legato": 1.5}),
         json!({"pitch": {"brightness": -0.1}}),
         json!({"pitch": {"intonation": 2}}),
     ] {
@@ -813,7 +813,7 @@ fn the_harmonic_pedal_and_the_players_touch_read_back_and_validate() {
             "{invalid}"
         );
     }
-    edit(&mut session, clip, json!({"reset":["pedal"]}), None).unwrap();
+    edit(&mut session, clip, json!({"reset":["legato"]}), None).unwrap();
     assert!(
         !session
             .project()
@@ -822,7 +822,7 @@ fn the_harmonic_pedal_and_the_players_touch_read_back_and_validate() {
             .1
             .transforms
             .iter()
-            .any(|slot| matches!(&slot.transform, NoteTransform::Pedal { .. }))
+            .any(|slot| matches!(&slot.transform, NoteTransform::Legato { .. }))
     );
 }
 
@@ -882,7 +882,7 @@ fn an_unsuited_technique_is_applied_with_a_warning_and_inspection_lists_what_sui
     .unwrap();
     assert_eq!(inspected["instrument_family"], "keys");
     let suited = inspected["suited_stages"].as_array().unwrap();
-    assert!(suited.contains(&json!("pedal")));
+    assert!(suited.contains(&json!("legato")));
     assert!(!suited.contains(&json!("pitch")));
 
     let pitched = edit(&mut session, clip, json!({"pitch":{"vibrato":0.3}}), None).unwrap();
@@ -894,8 +894,8 @@ fn an_unsuited_technique_is_applied_with_a_warning_and_inspection_lists_what_sui
     );
     let again = edit(&mut session, clip, json!({"pitch":{"vibrato":0.4}}), None).unwrap();
     assert!(again.get("instrument_warning").is_none(), "{again}");
-    let pedalled = edit(&mut session, clip, json!({"pedal":0.5}), None).unwrap();
-    assert!(pedalled.get("instrument_warning").is_none(), "{pedalled}");
+    let connected = edit(&mut session, clip, json!({"legato":0.5}), None).unwrap();
+    assert!(connected.get("instrument_warning").is_none(), "{connected}");
 }
 
 #[test]
@@ -936,7 +936,7 @@ fn set_performance_batches_presets_and_overrides_across_tracks_in_one_undo_step(
     let command: Command = serde_json::from_value(json!({
         "action": "set_performance",
         "edits": [
-            {"track": piano_track.0, "preset": "piano_pop_comp", "settings": {"pedal": 0.4}},
+            {"track": piano_track.0, "preset": "piano_pop_comp", "settings": {"legato": 0.4}},
             {"track": lead_track.0, "preset": "lead_guitar"}
         ]
     }))
@@ -950,14 +950,14 @@ fn set_performance_batches_presets_and_overrides_across_tracks_in_one_undo_step(
             .clip_transforms(piano_a)
             .unwrap()
             .iter()
-            .any(|s| matches!(s, NoteTransform::Pedal { amount } if (*amount - 0.4).abs() < 1e-6))
+            .any(|s| matches!(s, NoteTransform::Legato { amount } if (*amount - 0.4).abs() < 1e-6))
     );
     assert!(
         session
             .clip_transforms(piano_b)
             .unwrap()
             .iter()
-            .any(|s| matches!(s, NoteTransform::Pedal { amount } if (*amount - 0.4).abs() < 1e-6))
+            .any(|s| matches!(s, NoteTransform::Legato { amount } if (*amount - 0.4).abs() < 1e-6))
     );
     assert!(
         session

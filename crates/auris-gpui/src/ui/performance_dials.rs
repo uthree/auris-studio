@@ -71,8 +71,8 @@ pub enum PerformDial {
     Voicing,
     /// How strongly written-legato connections are played by what they connect to.
     Articulate,
-    /// How far each release is carried towards the next change of the clip's own harmony.
-    Pedal,
+    /// How much of the gap to the next onset is filled.
+    Legato,
 }
 
 /// The four dials every clip is played with, drawn first: how swung, how long, how loose and how
@@ -105,7 +105,7 @@ fn dial_stage(dial: PerformDial) -> Option<ResetStage> {
     Some(match dial {
         PerformDial::Swing => ResetStage::Swing,
         PerformDial::Gate => ResetStage::Gate,
-        PerformDial::Pedal => ResetStage::Pedal,
+        PerformDial::Legato => ResetStage::Legato,
         PerformDial::Articulate | PerformDial::Contour | PerformDial::Voicing => {
             ResetStage::Interpretation
         }
@@ -205,7 +205,7 @@ impl PerformDial {
             PerformDial::Shape => Key::PerformShape,
             PerformDial::Voicing => Key::PerformVoicing,
             PerformDial::Articulate => Key::PerformArticulate,
-            PerformDial::Pedal => Key::PerformPedal,
+            PerformDial::Legato => Key::PerformLegato,
         }
     }
 }
@@ -229,7 +229,7 @@ pub(super) fn rank(transform: &NoteTransform) -> usize {
         NoteTransform::Strum { .. } => 8,
         NoteTransform::ForDrumVoice { .. } => 9,
         NoteTransform::Expression { .. } => 10,
-        NoteTransform::Pedal { .. } => 11,
+        NoteTransform::Legato { .. } => 11,
         NoteTransform::Pitch { .. } => 12,
     }
 }
@@ -287,7 +287,7 @@ fn answers_to(transform: &NoteTransform, dial: PerformDial) -> bool {
                 NoteTransform::Interpretation { .. },
                 PerformDial::Articulate
             )
-            | (NoteTransform::Pedal { .. }, PerformDial::Pedal)
+            | (NoteTransform::Legato { .. }, PerformDial::Legato)
     )
 }
 
@@ -326,13 +326,13 @@ pub fn dial_fraction(stack: &[NoteTransform], dial: PerformDial) -> f32 {
         PerformDial::Contour => interpretation_settings(stack).contour.clamp(0.0, 1.0),
         PerformDial::Voicing => interpretation_settings(stack).voicing.clamp(0.0, 1.0),
         PerformDial::Articulate => interpretation_settings(stack).articulate.clamp(0.0, 1.0),
-        PerformDial::Stroke | PerformDial::GhostLevel | PerformDial::Pedal => stack
+        PerformDial::Stroke | PerformDial::GhostLevel | PerformDial::Legato => stack
             .iter()
             .find(|transform| answers_to(transform, dial))
             .map(|transform| match transform {
                 NoteTransform::Strum { settings } => settings.spread_ms.clamp(0.0, 100.0) / 100.0,
                 NoteTransform::Ghost { settings } => (settings.velocity / 0.3).clamp(0.0, 1.0),
-                NoteTransform::Pedal { amount } => amount.clamp(0.0, 1.0),
+                NoteTransform::Legato { amount } => amount.clamp(0.0, 1.0),
                 _ => 0.0,
             })
             .unwrap_or(0.0),
@@ -522,7 +522,9 @@ pub fn with_dial(
         | PerformDial::GhostDensity
         | PerformDial::GhostLength
         | PerformDial::GhostVariation => unreachable!(),
-        PerformDial::Pedal => (fraction > 0.0).then_some(NoteTransform::Pedal { amount: fraction }),
+        PerformDial::Legato => {
+            (fraction > 0.0).then_some(NoteTransform::Legato { amount: fraction })
+        }
         PerformDial::Swing => {
             let range = f32::from(SWING_MAX - SWING_MIN);
             let percent = SWING_MIN + (fraction * range).round() as u8;
@@ -622,7 +624,7 @@ pub fn dial_text(stack: &[NoteTransform], dial: PerformDial, straight: &str) -> 
         | PerformDial::Shape
         | PerformDial::Voicing
         | PerformDial::Articulate
-        | PerformDial::Pedal => format!("{:.0}%", dial_fraction(stack, dial) * 100.0),
+        | PerformDial::Legato => format!("{:.0}%", dial_fraction(stack, dial) * 100.0),
         PerformDial::Humanize => format!("{:.0}%", dial_fraction(stack, dial) * 100.0),
         PerformDial::Swing => match swing_percent(stack) {
             SWING_MIN => straight.to_string(),
@@ -657,7 +659,7 @@ pub(super) fn dial_element_key(dial: PerformDial) -> usize {
         PerformDial::Shape => 47,
         PerformDial::Voicing => 44,
         PerformDial::Articulate => 45,
-        PerformDial::Pedal => 46,
+        PerformDial::Legato => 46,
     }
 }
 

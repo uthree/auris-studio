@@ -273,7 +273,7 @@ pub(super) fn panel(
     let mut details = Vec::new();
     for technique in techniques_shown(family, stack, &added_for(added, clip)) {
         match technique {
-            Technique::Pedal => details.push(Pedal),
+            Technique::Legato => details.push(Legato),
             Technique::Articulate => details.push(Articulate),
             Technique::Voicing => details.push(Voicing),
             Technique::Ghost => {

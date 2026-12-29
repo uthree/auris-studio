@@ -2075,14 +2075,18 @@ mod tests {
         // A note of A ringing under B leaves the choice to somebody.
         project.midi_clip_mut(first).unwrap().notes = vec![Note::new(60, Ticks(1200), Ticks(480))];
         assert!(overlaps(&project)[0].fix.is_none());
-        // So does one that ends in time as written and is held on under B by its performance.
+        // So does one that ends in time as written and is pushed under B by its performance.
         let held = project.midi_clip_mut(first).unwrap();
-        held.notes = vec![Note::new(60, Ticks(0), Ticks(960))];
+        held.notes = vec![Note::new(60, Ticks(960), Ticks(480))];
         assert!(overlaps(&project)[0].fix.is_some());
-        project
-            .midi_clip_mut(first)
-            .unwrap()
-            .set_transforms([auris_core::project::NoteTransform::Pedal { amount: 1.0 }]);
+        project.midi_clip_mut(first).unwrap().set_transforms([
+            auris_core::project::NoteTransform::Expression {
+                settings: auris_core::project::Expression {
+                    delay_ms: 50.0,
+                    ..auris_core::project::Expression::default()
+                },
+            },
+        ]);
         assert!(overlaps(&project)[0].fix.is_none());
         project.midi_clip_mut(first).unwrap().transforms.clear();
 
