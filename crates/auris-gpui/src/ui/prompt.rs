@@ -917,6 +917,16 @@ impl Prompt {
         self.vocabulary = Some(chord_vocabulary(key));
         self.chord_key = Some(key);
     }
+
+    /// Replaces the entire field text programmatically (e.g., from MIDI chord detection).
+    pub(crate) fn replace_text(&mut self, text: &str) {
+        if let PromptBody::Text { field, .. } = &mut self.body {
+            let all = 0..field.content().len();
+            field.replace(all, text);
+            self.completing = None;
+            self.error = None;
+        }
+    }
 }
 
 /// User-facing project name for one recovery entry, with a useful damaged-metadata fallback.
@@ -955,6 +965,8 @@ impl AurisApp {
             let at = self.session.snap_harmony(at);
             prompt.set_chord_vocabulary(self.session.project().harmony.key_at(at));
         }
+        self.midi_chord_latch
+            .reset_with_held(self.midi_live_notes.len());
         self.menu = None;
         self.menu_bar = None;
         self.prompt = Some(prompt);
@@ -3620,6 +3632,119 @@ mod window_tests {
                 CLIP_LENGTH
             );
             assert!(this.session.is_dirty());
+        });
+    }
+
+    #[gpui::test]
+    fn midi_live_chord_readout_appears_in_status_bar_while_holding_a_chord(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx) = open(cx);
+        paint(&app, cx);
+        assert!(
+            cx.debug_bounds("midi-chord-readout").is_none(),
+            "no MIDI chord readout when nothing is held"
+        );
+
+        app.update(cx, |this, cx| {
+            this.update_midi_live_notes(vec![60, 64, 67, 71]);
+            cx.notify();
+        });
+        paint(&app, cx);
+        let bounds = cx
+            .debug_bounds("midi-chord-readout")
+            .expect("status bar shows the live MIDI chord readout");
+        assert!(bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0));
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.live_midi_chord().map(|(_, name)| name).as_deref(),
+                Some("Cmaj7")
+            );
+        });
+
+        app.update(cx, |this, cx| {
+            this.update_midi_live_notes(Vec::new());
+            cx.notify();
+        });
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert!(this.live_midi_chord().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn chord_prompt_accepts_simultaneous_midi_chord_and_latches_through_release(
+        cx: &mut TestAppContext,
+    ) {
+        let (app, cx) = open(cx);
+        let at = Ticks::ZERO;
+        app.update(cx, |this, cx| {
+            this.open_prompt(Prompt::new("Chord", PromptTarget::Chord(at), ""));
+            cx.notify();
+        });
+        paint(&app, cx);
+
+        // Hold Cmaj7 on the MIDI keyboard -> fills the prompt.
+        app.update(cx, |this, cx| {
+            this.update_midi_live_notes(vec![60, 64, 67, 71]);
+            cx.notify();
+        });
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.prompt
+                    .as_ref()
+                    .and_then(|p| p.field())
+                    .map(|f| f.content()),
+                Some("Cmaj7")
+            );
+        });
+
+        // Partially releasing a key must NOT clobber Cmaj7 with Em.
+        app.update(cx, |this, cx| {
+            this.update_midi_live_notes(vec![64, 67, 71]);
+            cx.notify();
+        });
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.prompt
+                    .as_ref()
+                    .and_then(|p| p.field())
+                    .map(|f| f.content()),
+                Some("Cmaj7")
+            );
+        });
+
+        // Full release resets the latch; pressing a new chord (G7b9) replaces the text.
+        app.update(cx, |this, cx| {
+            this.update_midi_live_notes(Vec::new());
+            this.update_midi_live_notes(vec![55, 59, 62, 65, 68]);
+            cx.notify();
+        });
+        paint(&app, cx);
+        app.read_with(cx, |this, _| {
+            assert_eq!(
+                this.prompt
+                    .as_ref()
+                    .and_then(|p| p.field())
+                    .map(|f| f.content()),
+                Some("G7b9")
+            );
+        });
+
+        // Pressing Enter commits G7b9 to the chord lane.
+        cx.simulate_keystrokes("enter");
+        app.read_with(cx, |this, _| {
+            assert!(this.prompt.is_none(), "prompt closed after Enter");
+            let key = this.session.project().harmony.keys.key_at(at);
+            let written = this
+                .session
+                .project()
+                .harmony
+                .chords
+                .numeral_at(at)
+                .map(|n| n.name_in(key));
+            assert_eq!(written.as_deref(), Some("G7b9"));
         });
     }
 }

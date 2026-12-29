@@ -50,12 +50,12 @@ fn tone_priority(interval: i32, intervals: &[i32]) -> u8 {
 /// zero, the most telling of them when it asks for fewer, and the root, the fifth and the third
 /// doubled in turn when it asks for more.
 fn chord_tones(chord: Chord, voices: usize) -> Vec<PitchClass> {
-    let intervals = chord.quality.intervals();
+    let intervals = chord.intervals();
     let wanted = if voices == 0 { intervals.len() } else { voices };
-    let mut kept: Vec<i32> = intervals.to_vec();
-    kept.sort_by_key(|interval| (tone_priority(*interval, intervals), *interval));
+    let mut kept: Vec<i32> = intervals.clone();
+    kept.sort_by_key(|interval| (tone_priority(*interval, &intervals), *interval));
     kept.truncate(wanted.max(1));
-    let mut doubling: Vec<i32> = intervals.to_vec();
+    let mut doubling: Vec<i32> = intervals;
     doubling.sort_by_key(|interval| match interval {
         0 => (0, 0),
         7 => (1, 0),
@@ -250,11 +250,7 @@ pub(super) fn voiced(
     let tones = chord_tones(chord, voices);
     // Intervals past the octave are the tensions; a plain seventh chord keeps the spacings it
     // had, a major seventh's root struck against its seventh among them.
-    let tense = chord
-        .quality
-        .intervals()
-        .iter()
-        .any(|interval| *interval > OCTAVE);
+    let tense = chord.intervals().iter().any(|interval| *interval > OCTAVE);
     chosen(
         &tones,
         voicings(&tones, range),
