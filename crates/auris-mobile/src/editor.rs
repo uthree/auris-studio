@@ -8623,6 +8623,52 @@ mod tests {
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     #[test]
+    fn prism_lfo_edits_persist_and_undo_individually() {
+        use auris_session::prism::{LfoEdit, MsegPreset, MsegShape, PRISM_ID};
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor.set_instrument(PRISM_ID).unwrap();
+        let track = editor.track();
+        let before = editor.session.prism_patch(track);
+        let mut expected = before.lfo_shapes;
+        expected[3] = MsegShape::preset(MsegPreset::Triangle);
+        editor
+            .session
+            .edit_prism_lfo(track, 3, LfoEdit::Preset(MsegPreset::Triangle))
+            .unwrap();
+        for remove in [false, true] {
+            assert!(
+                editor
+                    .session
+                    .edit_prism_lfo(
+                        track,
+                        3,
+                        LfoEdit::Point {
+                            x: 0.25,
+                            y: 0.85,
+                            remove
+                        }
+                    )
+                    .unwrap()
+            );
+        }
+        assert_eq!(editor.session.prism_patch(track).lfo_shapes, expected);
+        editor.undo();
+        let edited = editor.session.prism_patch(track);
+        assert_eq!(edited.lfo_shapes[3].points.len(), 4);
+        assert_eq!(edited.lfo_shapes[3].points[1].y, 0.85);
+        assert_eq!(edited.fx_order, before.fx_order);
+        editor.save().unwrap();
+        let opened = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        assert_eq!(
+            opened.session.prism_patch(track).lfo_shapes,
+            edited.lfo_shapes
+        );
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
     fn prism_wave_edits_only_the_selected_frame_and_oscillator() {
         use auris_session::prism::{CustomWaveTableData, FRAMES, PRISM_ID};
         let temp = tempfile::tempdir().unwrap();

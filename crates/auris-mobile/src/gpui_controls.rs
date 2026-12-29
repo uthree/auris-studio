@@ -15,6 +15,7 @@ pub(super) enum PrismPage {
     Matrix,
     Effects,
     Wavetable,
+    Lfo,
 }
 #[path = "../../auris-gpui/src/track_sound.rs"]
 mod track_sound;
@@ -750,6 +751,10 @@ impl PianoRoll {
                                     PrismPage::Wavetable,
                                     Key::PrismTabWavetable.get(ui_language()).to_string(),
                                 ),
+                                (
+                                    PrismPage::Lfo,
+                                    Key::PrismLfos.get(ui_language()).to_string(),
+                                ),
                             ]
                             .into_iter()
                             .map(|(tab, label)| {
@@ -764,7 +769,30 @@ impl PianoRoll {
                         ),
                     )
                 });
-                if page == PrismPage::Effects {
+                let content = content.when(prism, |d| {
+                    let frame = editor.session().synth_telemetry(track);
+                    d.child(
+                        div()
+                            .w_full()
+                            .h(px(48.))
+                            .flex_none()
+                            .bg(rgb(palette().surface))
+                            .rounded_md()
+                            .child(super::prism_lfo::scope(
+                                frame.as_ref(),
+                                rgb(palette().accent).into(),
+                            )),
+                    )
+                });
+                if page == PrismPage::Lfo {
+                    content.child(super::lfo::panel(
+                        editor,
+                        &parameters,
+                        self.parameter_preview,
+                        &self.prism_lfo,
+                        cx,
+                    ))
+                } else if page == PrismPage::Effects {
                     content.child(prism_rack(editor, &parameters, self.parameter_preview, cx))
                 } else if page == PrismPage::Wavetable {
                     content.child(wavetable::panel(

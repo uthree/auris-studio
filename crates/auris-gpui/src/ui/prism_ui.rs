@@ -22,8 +22,8 @@ use std::sync::Arc;
 use atelier::{Badge, Card, Label, SectionHeader, TextColor, TextSize};
 use auris_i18n::{Key, audio};
 use auris_session::prism::{
-    CustomWaveTableData, FRAMES, FX_SLOT_COUNT, MAX_MOD_ROUTES, MAX_MSEG_POINTS, ModRoute,
-    ModSource, MsegPoint, MsegPreset, MsegShape, PRISM_ID, PrismPatch, sample_cycle_preview,
+    CustomWaveTableData, FRAMES, FX_SLOT_COUNT, LfoEdit, MAX_MOD_ROUTES, ModRoute, ModSource,
+    PRISM_ID, PrismPatch, sample_cycle_preview,
 };
 use auris_session::{
     SYNTH_ENV_COUNT, SYNTH_LFO_COUNT, SYNTH_OSC_COUNT, SoundPreset, SynthFrame,
@@ -35,7 +35,7 @@ use gpui::{
 };
 
 use super::context_menu::{ContextMenu, MenuCommand};
-use super::graph_paint::{area_under, polyline, unit_of};
+use super::graph_paint::{area_under, polyline};
 use super::plugin_editor::{KNOB_CELL_WIDTH, param_knob};
 use super::plugin_window::PluginSubject;
 use super::widgets::{ButtonStyle, button, menu_picker};
@@ -101,45 +101,13 @@ impl Default for PrismView {
     }
 }
 
-/// All 8 MSEG LFO factory presets with short display labels.
-const MSEG_PRESETS: [(MsegPreset, &str); 8] = [
-    (MsegPreset::Triangle, "Tri"),
-    (MsegPreset::Sine, "Sine"),
-    (MsegPreset::RampDown, "Saw Dn"),
-    (MsegPreset::RampUp, "Saw Up"),
-    (MsegPreset::Pluck, "Pluck"),
-    (MsegPreset::Wobble, "Wobble"),
-    (MsegPreset::StepGate, "Gate"),
-    (MsegPreset::Pump, "Pump"),
-];
+use super::prism_lfo::{self, MSEG_PRESETS};
 
 #[path = "prism_matrix.rs"]
 mod prism_matrix;
 
 #[path = "prism_fx.rs"]
 mod prism_fx;
-
-/// Evaluates an [`MsegShape`] at normalised phase `phase` (`0..=1`) for UI curve painting.
-pub(crate) fn eval_mseg_preview(shape: &MsegShape, phase: f32) -> f32 {
-    if shape.points.is_empty() {
-        return 0.0;
-    }
-    if shape.points.len() == 1 {
-        return shape.points[0].y.clamp(0.0, 1.0);
-    }
-    let p = phase.clamp(0.0, 1.0);
-    for pair in shape.points.windows(2) {
-        let a = pair[0];
-        let b = pair[1];
-        if p <= b.x || (b.x - a.x).abs() < 1e-6 {
-            let span = (b.x - a.x).max(1e-6);
-            let t = ((p - a.x) / span).clamp(0.0, 1.0);
-            let shaped = shape_curve_preview(t, a.curve);
-            return (a.y + (b.y - a.y) * shaped).clamp(0.0, 1.0);
-        }
-    }
-    shape.points.last().map_or(0.0, |pt| pt.y.clamp(0.0, 1.0))
-}
 
 fn shape_curve_preview(t: f32, curve: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -196,70 +164,6 @@ fn mod_summary(
         live.clamp(-1.0, 1.0),
         count,
     )
-}
-
-/// Inserts or removes an MSEG node on canvas click / double-click.
-pub(crate) fn edit_mseg_on_click(
-    shape: &mut MsegShape,
-    x: f32,
-    y: f32,
-    double_click: bool,
-) -> bool {
-    let x = x.clamp(0.0, 1.0);
-    let y = y.clamp(0.0, 1.0);
-    // Double-click near an interior node removes it.
-    if double_click {
-        if shape.points.len() <= 2 {
-            return false;
-        }
-        let hit = shape
-            .points
-            .iter()
-            .enumerate()
-            .skip(1)
-            .take(shape.points.len().saturating_sub(2))
-            .min_by(|(_, a), (_, b)| {
-                let da = (a.x - x).hypot(a.y - y);
-                let db = (b.x - x).hypot(b.y - y);
-                da.total_cmp(&db)
-            })
-            .filter(|(_, pt)| (pt.x - x).hypot(pt.y - y) < 0.09)
-            .map(|(i, _)| i);
-        if let Some(index) = hit {
-            shape.points.remove(index);
-            return true;
-        }
-        return false;
-    }
-
-    // Single click near an existing point moves its vertical value (and x if interior).
-    if let Some((idx, _)) = shape
-        .points
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (a.x - x)
-                .hypot(a.y - y)
-                .total_cmp(&(b.x - x).hypot(b.y - y))
-        })
-        .filter(|(_, pt)| (pt.x - x).hypot(pt.y - y) < 0.06)
-    {
-        let last = shape.points.len() - 1;
-        if idx > 0 && idx < last {
-            let min_x = shape.points[idx - 1].x + 0.01;
-            let max_x = shape.points[idx + 1].x - 0.01;
-            shape.points[idx].x = x.clamp(min_x, max_x);
-        }
-        shape.points[idx].y = y;
-        return true;
-    }
-
-    if shape.points.len() >= MAX_MSEG_POINTS {
-        return false;
-    }
-    shape.points.push(MsegPoint::new(x, y, 0.0));
-    shape.points.sort_by(|a, b| a.x.total_cmp(&b.x));
-    true
 }
 
 impl AurisApp {
@@ -573,9 +477,6 @@ impl AurisApp {
 
     /// Small live oscilloscope displaying the audio thread's latest `SynthFrame::wave_preview`.
     fn prism_mini_scope(&self, frame: Option<&SynthFrame>, theme: &Theme) -> Option<AnyElement> {
-        let samples: Vec<f32> = frame
-            .map(|f| f.wave_preview.to_vec())
-            .unwrap_or_else(|| vec![0.0; 32]);
         let stroke = theme.accent;
         let bg = theme.surface;
         let border = theme.border;
@@ -587,28 +488,7 @@ impl AurisApp {
                 .bg(bg)
                 .border_1()
                 .border_color(border)
-                .child(
-                    canvas(
-                        |_, _, _| (),
-                        move |bounds, (), window, _| {
-                            let n = samples.len().max(2);
-                            let mid = bounds.origin.y + bounds.size.height * 0.5;
-                            let amp = bounds.size.height * 0.42;
-                            let pts: Vec<Point<Pixels>> = samples
-                                .iter()
-                                .enumerate()
-                                .map(|(i, &s)| {
-                                    let x = bounds.origin.x
-                                        + bounds.size.width * (i as f32 / (n - 1) as f32);
-                                    let y = mid - amp * s.clamp(-1.0, 1.0);
-                                    point(x, y)
-                                })
-                                .collect();
-                            polyline(window, &pts, px(1.5), stroke);
-                        },
-                    )
-                    .size_full(),
-                )
+                .child(prism_lfo::scope(frame, stroke))
                 .into_any_element(),
         )
     }
@@ -1438,12 +1318,6 @@ impl AurisApp {
         let lfo = self.prism_view.selected_lfo.min(SYNTH_LFO_COUNT - 1);
         let l = |suffix: &str| format!("lfo{}_{suffix}", lfo + 1);
         let shape = patch.lfo_shapes[lfo].clone();
-        let live_phase = frame.map_or(0.0, |f| f.lfo_phase[lfo]);
-        let live_val = frame.map_or(0.0, |f| f.lfo_value[lfo]);
-        let has_voices = frame.is_some_and(|f| f.active_voices > 0);
-        let stroke = theme.accent;
-        let fill_c = Hsla { a: 0.16, ..stroke };
-        let node_color = theme.text;
         let bounds_cell = Rc::clone(&self.prism_view.mseg_bounds);
 
         Card::new()
@@ -1497,69 +1371,27 @@ impl AurisApp {
                             let Some(bounds) = this.prism_view.mseg_bounds.get() else {
                                 return;
                             };
-                            let (ux, uy) = unit_of(bounds, event.position);
-                            let mut next = this.session.prism_patch(track);
-                            if edit_mseg_on_click(
-                                &mut next.lfo_shapes[lfo],
-                                ux,
-                                uy,
-                                event.click_count >= 2,
-                            ) {
-                                let _ = this.session.set_prism_patch(track, &next);
-                                cx.notify();
-                            }
+                            let (x, y) = prism_lfo::position(bounds, event.position);
+                            let _ = this.session.edit_prism_lfo(
+                                track,
+                                lfo,
+                                LfoEdit::Point {
+                                    x,
+                                    y,
+                                    remove: event.click_count >= 2,
+                                },
+                            );
+                            cx.notify();
                         }),
                     )
-                    .child(
-                        canvas(
-                            move |bounds, _, _| {
-                                bounds_cell.set(Some(bounds));
-                            },
-                            move |bounds, (), window, _| {
-                                let n = 80usize;
-                                let pts: Vec<Point<Pixels>> = (0..n)
-                                    .map(|i| {
-                                        let u = i as f32 / (n - 1) as f32;
-                                        let v = eval_mseg_preview(&shape, u);
-                                        point(
-                                            bounds.origin.x + bounds.size.width * u,
-                                            bounds.origin.y
-                                                + bounds.size.height * (1.0 - v * 0.88 - 0.06),
-                                        )
-                                    })
-                                    .collect();
-                                area_under(window, &pts, bounds.bottom(), fill_c);
-                                polyline(window, &pts, px(1.6), stroke);
-                                for pt in &shape.points {
-                                    let cx_pt = bounds.origin.x + bounds.size.width * pt.x;
-                                    let cy_pt = bounds.origin.y
-                                        + bounds.size.height * (1.0 - pt.y * 0.88 - 0.06);
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            point(cx_pt - px(3.0), cy_pt - px(3.0)),
-                                            size(px(6.0), px(6.0)),
-                                        ),
-                                        node_color,
-                                    ));
-                                }
-                                if has_voices {
-                                    let px_live = bounds.origin.x
-                                        + bounds.size.width * live_phase.clamp(0.0, 1.0);
-                                    let py_live = bounds.origin.y
-                                        + bounds.size.height
-                                            * (1.0 - live_val.clamp(0.0, 1.0) * 0.88 - 0.06);
-                                    window.paint_quad(fill(
-                                        Bounds::new(
-                                            point(px_live - px(3.5), py_live - px(3.5)),
-                                            size(px(7.0), px(7.0)),
-                                        ),
-                                        stroke,
-                                    ));
-                                }
-                            },
-                        )
-                        .size_full(),
-                    ),
+                    .child(prism_lfo::curve(
+                        shape,
+                        lfo,
+                        frame,
+                        bounds_cell,
+                        theme.accent,
+                        theme.text,
+                    )),
             )
             // MSEG Presets row
             .child(
@@ -1578,9 +1410,11 @@ impl AurisApp {
                                 theme.accent_soft,
                                 theme,
                                 cx.listener(move |this, _, _, cx| {
-                                    let mut next = this.session.prism_patch(track);
-                                    next.lfo_shapes[lfo] = MsegShape::preset(preset);
-                                    let _ = this.session.set_prism_patch(track, &next);
+                                    let _ = this.session.edit_prism_lfo(
+                                        track,
+                                        lfo,
+                                        LfoEdit::Preset(preset),
+                                    );
                                     cx.notify();
                                 }),
                             )
@@ -2407,17 +2241,8 @@ mod tests {
     use crate::auxiliary_window::Surface;
     use crate::harness::{choose, click, paint, resize, with_a_clip};
     use auris_i18n::Language;
+    use auris_session::prism::{MsegPreset, MsegShape};
     use gpui::{TestAppContext, VisualTestContext};
-
-    #[test]
-    fn mseg_click_adds_moves_and_double_click_removes_points() {
-        let mut shape = MsegShape::preset(MsegPreset::Triangle);
-        assert_eq!(shape.points.len(), 3);
-        assert!(edit_mseg_on_click(&mut shape, 0.25, 0.8, false));
-        assert_eq!(shape.points.len(), 4);
-        assert!(edit_mseg_on_click(&mut shape, 0.25, 0.8, true));
-        assert_eq!(shape.points.len(), 3);
-    }
 
     #[gpui::test]
     fn prism_editor_renders_all_tabs_and_edits_matrix_fx_order_and_mseg(cx: &mut TestAppContext) {

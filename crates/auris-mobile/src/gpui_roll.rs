@@ -209,6 +209,8 @@ mod harmony;
 mod history;
 #[path = "../../auris-gpui/src/ui/history_ui.rs"]
 pub(crate) mod history_ui;
+#[path = "gpui_lfo.rs"]
+mod lfo;
 #[path = "../../auris-gpui/src/ui/effect_view/motion.rs"]
 mod motion;
 #[path = "gpui_motion.rs"]
@@ -221,6 +223,8 @@ mod preview_player;
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/preview_timeline.rs"]
 mod preview_timeline;
+#[path = "../../auris-gpui/src/ui/prism_lfo.rs"]
+mod prism_lfo;
 #[path = "../../auris-gpui/src/ui/prism_wave.rs"]
 mod prism_wave;
 #[path = "gpui_problems.rs"]
@@ -515,6 +519,7 @@ pub(super) struct PianoRoll {
     timbre_categories: timbre_finder::TimbreCategories,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
+    prism_lfo: lfo::View,
     prism_osc: usize,
     prism_frame: usize,
     prism_page: Option<(auris_session::prelude::TrackId, controls::PrismPage)>,
@@ -977,6 +982,7 @@ impl PianoRoll {
             split_clips_active: false,
             #[cfg(target_os = "android")]
             signal_flow: None,
+            prism_lfo: Default::default(),
             prism_osc: 0,
             prism_frame: 0,
             prism_page: None,
@@ -1302,11 +1308,7 @@ impl Render for PianoRoll {
                 self.effect_in_editor
                     .filter(|_| visible && self.panel == Panel::EffectParameters),
             );
-            editor.monitor_prism(
-                visible
-                    && self.panel == Panel::Parameters
-                    && self.prism_page == Some((editor.track(), controls::PrismPage::Matrix)),
-            );
+            editor.monitor_prism(visible && self.panel == Panel::Parameters);
         }
         #[cfg(target_os = "android")]
         self.schedule_auto_sing(cx);

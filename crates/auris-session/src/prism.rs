@@ -140,7 +140,118 @@ impl MatrixEdit {
     }
 }
 
+/// An edit to one of Prism's LFO shapes.
+#[derive(Clone, Copy)]
+pub enum LfoEdit {
+    /// Replace the curve with a factory shape.
+    Preset(MsegPreset),
+    /// Insert or move a point, or remove a nearby interior point.
+    Point {
+        /// Normalised phase.
+        x: f32,
+        /// Normalised value.
+        y: f32,
+        /// Delete instead of inserting or moving.
+        remove: bool,
+    },
+}
+
+/// Inserts or removes an MSEG node on canvas click / double-click.
+fn edit_mseg_on_click(shape: &mut MsegShape, x: f32, y: f32, double_click: bool) -> bool {
+    if !x.is_finite() || !y.is_finite() {
+        return false;
+    }
+    let x = x.clamp(0.0, 1.0);
+    let y = y.clamp(0.0, 1.0);
+    // Double-click near an interior node removes it.
+    if double_click {
+        if shape.points.len() <= 2 {
+            return false;
+        }
+        let hit = shape
+            .points
+            .iter()
+            .enumerate()
+            .skip(1)
+            .take(shape.points.len().saturating_sub(2))
+            .min_by(|(_, a), (_, b)| {
+                let da = (a.x - x).hypot(a.y - y);
+                let db = (b.x - x).hypot(b.y - y);
+                da.total_cmp(&db)
+            })
+            .filter(|(_, pt)| (pt.x - x).hypot(pt.y - y) < 0.09)
+            .map(|(i, _)| i);
+        if let Some(index) = hit {
+            shape.points.remove(index);
+            return true;
+        }
+        return false;
+    }
+
+    // Single click near an existing point moves its vertical value (and x if interior).
+    if let Some((idx, _)) = shape
+        .points
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| {
+            (a.x - x)
+                .hypot(a.y - y)
+                .total_cmp(&(b.x - x).hypot(b.y - y))
+        })
+        .filter(|(_, pt)| (pt.x - x).hypot(pt.y - y) < 0.06)
+    {
+        let last = shape.points.len() - 1;
+        if idx > 0 && idx < last {
+            let min_x = shape.points[idx - 1].x + 0.01;
+            let max_x = shape.points[idx + 1].x - 0.01;
+            // Vertical steps can have equal or very close neighbours.
+            if min_x <= max_x {
+                shape.points[idx].x = x.clamp(min_x, max_x);
+            }
+        }
+        shape.points[idx].y = y;
+        return true;
+    }
+
+    if shape.points.len() >= MAX_MSEG_POINTS {
+        return false;
+    }
+    shape.points.push(MsegPoint::new(x, y, 0.0));
+    shape.points.sort_by(|a, b| a.x.total_cmp(&b.x));
+    true
+}
+
 impl Session {
+    /// Change one Prism LFO without rebuilding the graph. Each gesture has its own undo step.
+    pub fn edit_prism_lfo(
+        &mut self,
+        track: TrackId,
+        lfo: usize,
+        edit: LfoEdit,
+    ) -> Result<bool, SessionError> {
+        if self
+            .project()
+            .track(track)
+            .and_then(|t| t.kind.as_instrument())
+            .is_none_or(|t| t.instrument_id != PRISM_ID)
+        {
+            return Ok(false);
+        }
+        let mut patch = self.prism_patch(track);
+        let Some(shape) = patch.lfo_shapes.get_mut(lfo) else {
+            return Ok(false);
+        };
+        match edit {
+            LfoEdit::Preset(preset) => *shape = MsegShape::preset(preset),
+            LfoEdit::Point { x, y, remove } => {
+                if !edit_mseg_on_click(shape, x, y, remove) {
+                    return Ok(false);
+                }
+            }
+        }
+        self.set_discrete_instrument_extra(track, patch.to_extra())
+    }
+
     /// Apply one matrix action to the rendered revision, keeping unrelated patch data.
     pub fn edit_prism_matrix(
         &mut self,
@@ -329,6 +440,29 @@ fn downmix_mono(buffer: &auris_core::AudioBuffer) -> Vec<f32> {
 mod tests {
     use super::*;
     use crate::{Edit, SessionOptions};
+
+    #[test]
+    fn mseg_click_adds_moves_and_double_click_removes_points() {
+        let mut shape = MsegShape::preset(MsegPreset::Triangle);
+        assert_eq!(shape.points.len(), 3);
+        assert!(edit_mseg_on_click(&mut shape, 0.25, 0.8, false));
+        assert_eq!(shape.points.len(), 4);
+        assert!(edit_mseg_on_click(&mut shape, 0.25, 0.8, true));
+        assert_eq!(shape.points.len(), 3);
+    }
+
+    #[test]
+    fn closely_spaced_steps_keep_their_phase_when_edited() {
+        let mut shape = MsegShape::preset(MsegPreset::Triangle);
+        shape.points = vec![
+            MsegPoint::new(0.5, 0., 0.),
+            MsegPoint::new(0.501, 0.5, 0.),
+            MsegPoint::new(0.502, 1., 0.),
+        ];
+        assert!(edit_mseg_on_click(&mut shape, 0.501, 0.51, false));
+        assert_eq!(shape.points[1].x, 0.501);
+        assert_eq!(shape.points[1].y, 0.51);
+    }
 
     #[test]
     fn importing_a_wav_wavetable_updates_prism_live_and_undoes_cleanly() {
