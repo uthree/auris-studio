@@ -129,6 +129,17 @@ impl Projection {
         ]
     }
 
+    /// Keep the chosen point at the center as the touch camera rotates.
+    pub(crate) fn focused(mut self, focus: Option<[f32; 3]>) -> Self {
+        if let Some(at) = focus {
+            let [x, y, _] = self.view(at);
+            self.scale *= 3.;
+            self.origin[0] -= x * self.scale;
+            self.origin[1] += y * self.scale;
+        }
+        self
+    }
+
     pub(crate) fn project(&self, at: [f32; 3]) -> [f32; 3] {
         let [x, y, depth] = self.view(at);
         [
@@ -144,6 +155,26 @@ mod tests {
     use super::*;
     use atelier::plot::{Plot3d, ViewPreset};
     use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn zoom_centers_the_selected_sound_and_preserves_depth() {
+        let mut view = TimbreView::default();
+        let anchor = [0.45, -0.38, 0.15];
+        for preset in 0..VIEW_LABELS.len() {
+            view.set_view(preset);
+            let base = Projection::new(view, 1.1, 360., 300.);
+            let before = base.project(anchor);
+            let near = base.project([0.48, -0.35, 0.18]);
+            let zoom = base.focused(Some(anchor));
+            let at = zoom.project(anchor);
+            let next = zoom.project([0.48, -0.35, 0.18]);
+            assert!((at[0] - 180.).abs() < 0.001 && (at[1] - 150.).abs() < 0.001);
+            assert_eq!(before[2], at[2]);
+            for axis in 0..2 {
+                assert!((next[axis] - at[axis] - 3. * (near[axis] - before[axis])).abs() < 0.001);
+            }
+        }
+    }
 
     #[test]
     fn turn_buttons_leave_presets_and_respect_the_camera_limits() {

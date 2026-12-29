@@ -9,9 +9,23 @@ use crate::{
 
 use super::{
     Panel, PianoRoll, button,
-    soundfont_picker::{PERCUSSION_BANK, by_bank},
+    soundfont_picker::{bank_label, by_bank},
     ui_language,
 };
+
+/// An unnamed preset can still play. Keep its saved address visible.
+pub(super) fn preset_label(editor: &Editor) -> Option<String> {
+    let preset = editor.selected_preset()?;
+    Some(editor.selected_preset_name().unwrap_or_else(|| {
+        let lang = ui_language();
+        format!(
+            "{} · {} {}",
+            bank_label(preset.bank, lang),
+            Key::PartPreset.get(lang),
+            preset.patch
+        )
+    }))
+}
 
 #[derive(Default)]
 pub(super) struct SoundFontBrowser {
@@ -170,11 +184,7 @@ impl SoundFontBrowser {
                             )
                             .children(banks.into_iter().map(|(bank, presets)| {
                                 let open = open_bank == Some(bank);
-                                let label = if bank == PERCUSSION_BANK {
-                                    Key::BrowserPercussionBank.get(lang).to_owned()
-                                } else {
-                                    format!("{} {bank}", Key::BrowserBank.get(lang))
-                                };
+                                let label = bank_label(bank, lang);
                                 div()
                                     .flex()
                                     .flex_col()

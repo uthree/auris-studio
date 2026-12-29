@@ -1141,10 +1141,7 @@ impl AurisApp {
             .into_iter()
             .fold(menu, |menu, which| {
                 let shown = self.panels.curve_lane(which);
-                let label = match carried.contains(&which) {
-                    true => format!("{} •", curve_label(which, language)),
-                    false => curve_label(which, language),
-                };
+                let label = curve_ui::curve_menu_label(which, &carried, language);
                 menu.toggle(
                     label,
                     MenuCommand::ShowCurveLane {
@@ -2499,23 +2496,11 @@ const CURVE_SCALE_TEXT: f32 = 9.0;
 mod curve_ui;
 #[cfg(test)]
 use curve_ui::curve_lane_choices;
-use curve_ui::curve_line;
 pub use curve_ui::{
     curve_label, curve_lane_choices_for, curve_of_row, curve_point_at, curve_row, curve_scale,
     curve_tag,
 };
-
-/// A number that tells one strip's elements from another's.
-///
-/// gpui needs an id per interactive element, and two strips sharing one would share their scroll
-/// state and their hover. The bend is 128 because that is the one number no controller can be.
-fn lane_id(which: ClipCurve) -> usize {
-    match which {
-        ClipCurve::Bend => usize::from(CONTROLLER_MAX) + 1,
-        ClipCurve::Tension => usize::from(CONTROLLER_MAX) + 2,
-        ClipCurve::Controller(number) => usize::from(number),
-    }
-}
+use curve_ui::{curve_line, lane_id};
 
 /// `CURVE_GRAB` as a duration, so the zone is the same handful of pixels at any zoom.
 ///

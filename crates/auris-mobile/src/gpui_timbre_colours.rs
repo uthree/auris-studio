@@ -201,16 +201,7 @@ impl PianoRoll {
 
     pub(super) fn timbre_scan_progress(&self, cx: &Context<Self>) -> Option<Div> {
         let control = self.timbre_colours.control.as_ref()?;
-        let progress = if control.total() == 0 {
-            Key::TimbreMapListing.get(ui_language()).to_owned()
-        } else {
-            format!(
-                "{} {}/{}",
-                Key::AnalysisRunning.get(ui_language()),
-                control.completed(),
-                control.total()
-            )
-        };
+        let progress = crate::sound_scan::Scan::Instruments.summary(control, ui_language());
         Some(
             div()
                 .flex()

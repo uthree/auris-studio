@@ -11,6 +11,40 @@ use auris_session::voice_timbres::{
 };
 use gpui::{AnyElement, IntoElement, Pixels, SharedString, div, prelude::*};
 
+/// Keep catalog discovery distinct from a scan with a known speaker count.
+pub(crate) fn scan_summary(lang: Language, done: usize, total: usize) -> String {
+    if total == 0 {
+        Key::VoiceMapListing.get(lang).to_owned()
+    } else {
+        format!("{} {done}/{total}", Key::AnalysisRunning.get(lang))
+    }
+}
+
+/// Include skipped speakers even when the remaining voices form a usable map.
+pub(crate) fn map_summary(lang: Language, map: &VoiceMap) -> String {
+    let skipped = format!(
+        "{}: {}",
+        Key::TimbreMapSkipped.get(lang),
+        map.failures().len()
+    );
+    if map.limited() {
+        format!("{skipped} · {}", Key::VoiceMapLimited.get(lang))
+    } else {
+        skipped
+    }
+}
+
+#[test]
+fn scan_summary_waits_for_the_speaker_count() {
+    for lang in [Language::English, Language::Japanese] {
+        assert_eq!(scan_summary(lang, 0, 0), Key::VoiceMapListing.get(lang));
+        assert_eq!(
+            scan_summary(lang, 2, 7),
+            format!("{} 2/7", Key::AnalysisRunning.get(lang))
+        );
+    }
+}
+
 /// Highlight the best five matches only when a timbre or range filter ranks the list.
 pub(crate) fn highlighted_voices(
     rows: &[(usize, Option<f64>)],
@@ -454,10 +488,53 @@ pub(crate) struct RangeControls<'a> {
     pub(crate) track_span: Option<(u8, u8)>,
     /// The range measurement currently in progress.
     pub(crate) scan: Option<&'a VoiceMapControl>,
+    /// The host renders progress and cancellation in its fixed toolbar.
+    pub(crate) progress_in_header: bool,
     /// Results from the last range measurement.
     pub(crate) report: Option<&'a RangeScanReport>,
     /// Range fits of the mapped voices, if filtering the list.
     pub(crate) fits: Option<&'a RangeFits>,
+}
+
+/// Keep cancellation accessible when the finder body scrolls independently.
+pub(crate) fn render_range_progress(
+    controls: &impl VoiceFinderControls,
+    language: Language,
+    control: &VoiceMapControl,
+    gap: Pixels,
+) -> AnyElement {
+    let t = |key: Key| key.get(language);
+    let muted = |text: String| controls.text(text, VoiceFinderText::Caption);
+    let completed = control.completed();
+    let total = control.total();
+    if control.is_cancelled() {
+        return muted(format!("{} {completed}/{total}", t(Key::ExportCancelling)));
+    }
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(gap)
+        .child(
+            div()
+                .w(gpui::rems(6.))
+                .child(controls.progress(completed as f32 / total.max(1) as f32)),
+        )
+        .child(muted(format!(
+            "{} {completed}/{total}",
+            t(Key::VoiceRangeMeasuring)
+        )))
+        .child(controls.button(
+            button(
+                "voice-range-cancel",
+                t(Key::Cancel),
+                VoiceFinderButtonKind::Ghost,
+                true,
+                None,
+            ),
+            VoiceFinderAction::CancelRangeScan,
+        ))
+        .into_any_element()
 }
 
 /// The melody source, manual pitch controls and range scan status.
@@ -533,35 +610,10 @@ pub(crate) fn render_range(
         _ => {}
     }
     if let Some(control) = range.scan {
-        let completed = control.completed();
-        let total = control.total();
         column = column
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(gap)
-                    .child(
-                        div()
-                            .w(gpui::rems(6.))
-                            .child(controls.progress(completed as f32 / total.max(1) as f32)),
-                    )
-                    .child(muted(format!(
-                        "{} {completed}/{total}",
-                        t(Key::VoiceRangeMeasuring)
-                    )))
-                    .child(controls.button(
-                        button(
-                            "voice-range-cancel",
-                            t(Key::Cancel),
-                            VoiceFinderButtonKind::Ghost,
-                            true,
-                            None,
-                        ),
-                        VoiceFinderAction::CancelRangeScan,
-                    )),
-            )
+            .when(!range.progress_in_header, |row| {
+                row.child(render_range_progress(controls, language, control, gap))
+            })
             .child(muted(t(Key::VoiceRangeSlow).to_owned()));
     } else if let Some(fits) = range.fits {
         let unmeasured = fits
@@ -587,6 +639,9 @@ pub(crate) fn render_range(
         }
     }
     if let Some(report) = range.report {
+        if report.cancelled {
+            column = column.child(muted(t(Key::AnalysisCancelled).to_owned()));
+        }
         if let Some(error) = &report.unsaved {
             column = column.child(controls.text(format!("! {error}"), VoiceFinderText::Danger));
         }

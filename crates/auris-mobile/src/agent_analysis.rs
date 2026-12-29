@@ -94,6 +94,13 @@ impl PreviewArchive {
 
 pub(crate) enum Job {
     ArchivePreview(Box<PreviewArchive>),
+    Drums(
+        Box<(
+            auris_session::DrumMapJob,
+            Command,
+            auris_session::TimbreMapControl,
+        )>,
+    ),
     Library(Box<(auris_session::SoundLibraryJob, Command)>),
     Edit(AgentJob),
     Listen(Box<ListeningJob>),
@@ -159,6 +166,13 @@ impl Job {
     }
 
     pub(crate) fn begin(editor: &mut Editor, command: Command) -> Result<Self, String> {
+        if matches!(command, Command::SearchDrums { .. }) {
+            return Ok(Self::Drums(Box::new((
+                editor.session.portable_drum_map_job(),
+                command,
+                Default::default(),
+            ))));
+        }
         if matches!(
             command,
             Command::SearchInstruments { .. }
@@ -178,6 +192,13 @@ impl Job {
             Ok(Self::Inspection(Box::new(job)))
         } else {
             editor.begin_agent_job(command).map(Self::Edit)
+        }
+    }
+
+    pub(crate) fn drum_control(&self) -> Option<auris_session::TimbreMapControl> {
+        match self {
+            Self::Drums(job) => Some(job.2.clone()),
+            _ => None,
         }
     }
 
@@ -205,6 +226,37 @@ impl Job {
                     report: job.report,
                     local,
                 }))
+            }
+            Self::Drums(job) => {
+                let (scan, command, control) = *job;
+                if cancel.load(Ordering::Relaxed) {
+                    control.cancel();
+                }
+                let Command::SearchDrums {
+                    name,
+                    like,
+                    targets,
+                    source,
+                    library,
+                    limit,
+                    refresh,
+                } = command
+                else {
+                    unreachable!("only drum requests run on the drum worker")
+                };
+                scan.search(
+                    auris_session::DrumSearchQuery {
+                        name: name.as_deref(),
+                        like: like.as_deref(),
+                        targets,
+                        source,
+                        library: library.as_deref(),
+                        limit,
+                        refresh,
+                    },
+                    &control,
+                )
+                .map(Output::Library)
             }
             Self::Library(job) => {
                 let (library, command) = *job;
@@ -1222,6 +1274,51 @@ mod tests {
         )
         .unwrap();
         assert!(job.run(&AtomicBool::new(true)).is_err());
+    }
+
+    #[test]
+    fn portable_drum_search_is_cancellable_and_returns_selectable_kits() {
+        use auris_session::agent_policy::{Decision, Operation, Policy};
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(root.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(true).unwrap();
+        let args = json!({"source":"builtin","limit":1,"targets":{"brightness":0.5}});
+        let request = || {
+            auris_toolbox::live_agent::command("search_drums", &args)
+                .unwrap()
+                .unwrap()
+        };
+        let op = Operation::parse("edit_project", &json!({"command":request()})).unwrap();
+        assert!(!op.mutating);
+        assert!(crate::agent_modes::visible_rule(&op.name));
+        let mut policy = Policy::default();
+        policy.set_rule(&op.name, Some(false)).unwrap();
+        assert!(matches!(policy.decide(&op), Decision::Deny(_)));
+        let flag = AtomicBool::new(false);
+        let stopped = Job::begin(&mut editor, request()).unwrap();
+        stopped.drum_control().unwrap().cancel();
+        assert!(stopped.run(&flag).is_err());
+        let result = Job::begin(&mut editor, request())
+            .unwrap()
+            .run(&flag)
+            .unwrap();
+        let Reply::Text(text) = result.finish(&mut editor, None, &flag).unwrap() else {
+            panic!()
+        };
+        let report: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["results"].as_array().unwrap().len(), 1);
+        let kit = &report["results"][0];
+        assert_eq!(kit["source"], "builtin");
+        assert!(kit["distance"].is_number());
+        editor
+            .agent_command(
+                Command::SetInstrument {
+                    track: editor.track().0,
+                    instrument: kit["id"].as_str().unwrap().into(),
+                },
+                None,
+            )
+            .unwrap();
     }
 
     #[test]

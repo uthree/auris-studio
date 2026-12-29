@@ -204,6 +204,10 @@ pub(super) fn track_meter(editor: &Editor, track: TrackId, active: bool) -> Div 
     } else {
         MeterReading::default()
     };
+    vertical_meter(reading, clipped)
+}
+
+pub(super) fn vertical_meter(reading: MeterReading, clipped: bool) -> Div {
     div()
         .w(px(7.))
         .flex_shrink_0()
@@ -263,7 +267,7 @@ pub(super) fn track_faders(
                     descriptor,
                     value,
                     readout,
-                    px(40.),
+                    super::controls::SliderSize::Fixed(px(40.)),
                     cx,
                 ))
             }
@@ -282,17 +286,25 @@ fn meter(
     } else {
         MeterReading::default()
     };
-    level_meter(label(Key::MixerSignalLevel), reading, clipped).children(clipped.then(|| {
-        button("clear-clips", label(Key::ClearClipping))
-            .bg(rgb(0xe47472))
-            .text_color(rgb(0x17_1b_24))
-            .on_click(cx.listener(|view, _, _, cx| {
-                if let Ok(editor) = &mut view.editor {
-                    editor.clear_meter_clips();
-                    cx.notify();
-                }
-            }))
-    }))
+    level_meter(label(Key::MixerSignalLevel), reading, clipped)
+        .children(clipped.then(|| clear_clips_button("mixer-clear-clips", cx)))
+}
+
+pub(super) fn clear_clips_button(id: &'static str, cx: &Context<PianoRoll>) -> Stateful<Div> {
+    button(id, label(Key::ClearClipping))
+        .bg(rgb(0xe47472))
+        .text_color(rgb(0x17_1b_24))
+        .on_click(cx.listener(|view, _, _, cx| {
+            #[cfg(target_os = "android")]
+            {
+                view.recording.meters.clear_clipping();
+                view.last_clipped = false;
+            }
+            if let Ok(editor) = &mut view.editor {
+                editor.clear_meter_clips();
+            }
+            cx.notify();
+        }))
 }
 
 pub(super) fn level_meter(title: &'static str, reading: MeterReading, clipped: bool) -> Div {
@@ -322,8 +334,8 @@ pub(super) fn scaled_level_meter(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(title)
-                .child(label),
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(div().flex_shrink_0().child(label)),
         )
         .child(div().h(px(14. * scale)).child(channel_meter(
             reading,

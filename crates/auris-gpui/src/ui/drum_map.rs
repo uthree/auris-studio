@@ -14,13 +14,11 @@ use atelier::{
 };
 use auris_i18n::Key;
 use auris_session::prelude::*;
-use auris_session::{DrumKitMap, DrumPreviewKind, TimbreMapControl};
+use auris_session::{DrumKitMap, DrumPreviewKind, DrumTargets, TimbreMapControl};
 use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
 
 use crate::app::AurisApp;
-use crate::ui::drum_search::{drum_scoped_rows, drum_target, drum_targets};
 use crate::ui::drums::role_key;
-use crate::ui::map_tabs::MapTab;
 use crate::ui::timbre_map::plot::{TURNS, TimbreView, VIEW_LABELS, plot_data};
 
 /// State for the Find Drums auxiliary window.
@@ -86,10 +84,13 @@ fn pick_source_index(series: &[Vec<usize>], point: Option<PlotPoint>) -> Option<
     series.get(point.series)?.get(point.index).copied()
 }
 
+use super::drum_search::drum_targets;
+
 impl AurisApp {
-    /// The drum track Find Drums would apply a kit to.
+    /// The drum track Find Drums would apply a kit to: the selected track if it is a drum track,
+    /// otherwise the sole drum track in the project.
     pub(crate) fn drum_target(&self) -> Option<TrackId> {
-        drum_target(self.project(), self.selected_track)
+        super::drum_search::target(self.project(), self.selected_track)
     }
 
     /// Opens Find Drums, scanning the library the first time in this run.
@@ -260,14 +261,15 @@ impl AurisApp {
     }
 
     fn drum_group_name(&self, map: &DrumKitMap, group: usize) -> String {
-        let representative = map
-            .cluster_summaries()
-            .iter()
-            .find(|summary| summary.id == group)
-            .and_then(|summary| map.points().get(summary.representative))
-            .map(|point| point.sound.name.as_str())
-            .unwrap_or("—");
-        crate::ui::drum_search::group_label(self.language(), representative)
+        super::drum_search::group_name(map, group, self.language())
+    }
+
+    fn drum_scoped_rows(
+        &self,
+        map: &DrumKitMap,
+        targets: &DrumTargets,
+    ) -> Vec<(usize, Option<f64>)> {
+        super::drum_search::rows(map, targets, self.drum_map.similar_to, self.drum_map.group)
     }
 
     fn render_drum_figure(
@@ -476,10 +478,11 @@ impl AurisApp {
     ) -> gpui::Stateful<gpui::Div> {
         let theme = &self.theme.atelier;
         let spacing = theme.spacing;
+        let axis_controls = super::drum_search::AXES.map(|(axis, id, label, choices)| {
+            (axis, id, self.t(label), choices.map(|key| self.t(key)))
+        });
         let mut target_rows = div().flex().flex_col().gap(spacing.xs);
-        for (axis, (id, label, choices)) in crate::ui::drum_search::AXES.into_iter().enumerate() {
-            let label = self.t(label);
-            let choices = choices.map(|key| self.t(key));
+        for (axis, id, label, choices) in axis_controls {
             target_rows = target_rows.child(
                 div()
                     .flex()
@@ -501,6 +504,7 @@ impl AurisApp {
                         .on_select(cx.listener(
                             move |this, choice: &usize, _, cx| {
                                 this.drum_map.targets[axis] = *choice;
+                                this.drum_map.similar_to = None;
                                 cx.notify();
                             },
                         )),
@@ -598,9 +602,7 @@ impl AurisApp {
         let spacing = self.theme.atelier.spacing;
         let shown = self.drum_map.selected.filter(|i| *i < map.points().len());
         let point = shown.map(|i| &map.points()[i]);
-        let target = self
-            .drum_target()
-            .and_then(|track| self.project().track(track));
+        let target = self.drum_target();
         let mut inspector = div()
             .id("drum-inspector")
             .debug_selector(|| "drum-inspector".into())
@@ -697,10 +699,7 @@ impl AurisApp {
                     })),
             )
             .child(pad_grid);
-        let target_hint = match target {
-            Some(track) => format!("→ {}", track.name),
-            None => self.t(Key::ErrorNoDrumTrack).to_owned(),
-        };
+        let target_hint = super::drum_search::target_hint(self.project(), target, self.language());
         inspector
             .child(audition)
             .child(
@@ -756,8 +755,7 @@ impl AurisApp {
                     content.child(EmptyState::new(IconName::Music, self.t(Key::DrumMapEmpty)));
             } else {
                 let targets = drum_targets(self.drum_map.targets);
-                let rows =
-                    drum_scoped_rows(map, &targets, self.drum_map.similar_to, self.drum_map.group);
+                let rows = self.drum_scoped_rows(map, &targets);
                 let ranked = !targets.is_empty() || self.drum_map.similar_to.is_some();
                 let figure = self.render_drum_figure(map, &rows, ranked, cx);
                 let finder = self.render_drum_finder(map, &rows, cx);
@@ -814,13 +812,7 @@ impl AurisApp {
             content = content.child(EmptyState::new(IconName::Music, self.t(Key::DrumMapReady)));
         }
         let summary = match (&self.drum_map.control, &self.drum_map.map) {
-            (Some(control), _) if control.total() == 0 => self.t(Key::DrumMapListing).to_owned(),
-            (Some(control), _) => format!(
-                "{} {}/{}",
-                self.t(Key::AnalysisRunning),
-                control.completed(),
-                control.total()
-            ),
+            (Some(control), _) => super::sound_scan::Scan::Drums.summary(control, self.language()),
             (None, Some(map)) => {
                 let mut line = format!("{}: {}", self.t(Key::TimbreMapSkipped), map.skipped.len());
                 if map.limited {
@@ -856,7 +848,7 @@ impl AurisApp {
                         .flex_shrink_0()
                         .border_b_1()
                         .border_color(theme.colors.separator)
-                        .child(self.render_sound_map_tabs(MapTab::Drums, cx))
+                        .child(self.render_sound_map_tabs(super::map_tabs::MapTab::Drums, cx))
                         .child(
                             div()
                                 .flex()

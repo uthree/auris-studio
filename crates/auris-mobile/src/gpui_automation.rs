@@ -155,18 +155,22 @@ impl AutomationPlot {
     pub(super) fn label(&self, cx: &Context<PianoRoll>) -> Div {
         let target = self.target;
         div().h(ROW_HEIGHT).flex_shrink_0().w_full().child(
-            button(
-                (
-                    "automation-lane-parameter",
-                    target.track().map_or(0, |id| id.0),
-                ),
-                audio::parameter(&self.parameter.name, ui_language()).to_owned(),
-            )
+            super::button_frame((
+                "automation-lane-parameter",
+                target.track().map_or(0, |id| id.0),
+            ))
+            .min_h_0()
             .h_full()
             .w_full()
             .overflow_hidden()
-            .text_size(px(11.))
+            .text_size(crate::gpui::rems(11. / 16.))
             .px(px(4.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(audio::parameter(&self.parameter.name, ui_language()).to_owned()),
+            )
             .on_click(cx.listener(move |view, _, _, cx| {
                 let Some(track) = target.track() else { return };
                 view.show_automation_choices(track, cx);

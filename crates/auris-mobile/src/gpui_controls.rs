@@ -20,7 +20,8 @@ use super::{
     PianoRoll, button,
     mixer::{effect_catalog, effect_chain, effect_editor, mixer_controls},
     param_widget::{
-        self, ParamAction, ParamControl, SliderLook, control_for, slider_face, slider_fill_for,
+        self, ParamAction, ParamControl, SliderLook, control_for, slider_face_with_scale,
+        slider_fill_for,
     },
     picker_label::bounded_picker_label,
     pointer_input::{Pointer, pointer_input},
@@ -320,6 +321,15 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
 }
 
 impl PianoRoll {
+    #[cfg(target_os = "android")]
+    pub(super) fn close_active_finder(&mut self) {
+        match self.panel {
+            Panel::Sound => self.close_voice_finder(),
+            Panel::TimbreMap => self.close_timbre_finder(),
+            _ => {}
+        }
+    }
+
     pub(super) fn show_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.arrangement.progression_at = None;
         self.arrangement.tuning_open = false;
@@ -366,12 +376,7 @@ impl PianoRoll {
                 if self.panel == Panel::TrackColor {
                     self.timbre_colours.cancel();
                 }
-                if self.panel == Panel::Sound {
-                    self.close_voice_finder();
-                }
-                if self.panel == Panel::TimbreMap {
-                    self.close_timbre_finder();
-                }
+                self.close_active_finder();
                 self.curve_lane.cancel_drag();
                 self.arrangement.cancel_structure_interaction();
             }
@@ -464,10 +469,18 @@ impl PianoRoll {
         }
         #[cfg(target_os = "android")]
         let content = content.when(self.panel == Panel::Sound, |content| {
-            content.child(
-                button("show-timbre-finder", Panel::TimbreMap.label())
-                    .on_click(cx.listener(|view, _, _, cx| view.open_timbre_finder(cx))),
-            )
+            content
+                .child(
+                    button(
+                        "show-drum-finder",
+                        auris_i18n::Key::DrumMap.get(ui_language()),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| view.open_drum_finder(cx))),
+                )
+                .child(
+                    button("show-timbre-finder", Panel::TimbreMap.label())
+                        .on_click(cx.listener(|view, _, _, cx| view.open_sound_map(cx))),
+                )
         });
         let default_mixer_back = match self.panel {
             Panel::EffectCatalog | Panel::EffectParameters => Panel::Effects,
@@ -522,6 +535,9 @@ impl PianoRoll {
         let content = content.when(self.panel == Panel::Sound, |content| {
             content.children(self.singer.active_job(editor, cx))
         });
+        if self.panel == Panel::Tracks {
+            editor.refresh_tuning_warnings();
+        }
         let content = match self.panel {
             #[cfg(target_os = "android")]
             Panel::TimbreMap => unreachable!("the finder renders before borrowing the editor"),
@@ -543,6 +559,7 @@ impl PianoRoll {
                                 cx,
                                 #[cfg(target_os = "android")]
                                 self.singer.header_badge(editor, track.id),
+                                None,
                             ));
                     if track.selected {
                         row.child(track_actions(
@@ -600,11 +617,7 @@ impl PianoRoll {
                         )
                         .on_click(cx.listener(|view, _, _, cx| view.show_soundfonts(cx))),
                     )
-                    .children(editor.selected_preset().map(|_| {
-                        editor
-                            .selected_preset_name()
-                            .unwrap_or_else(|| "SoundFont preset unavailable".into())
-                    }));
+                    .children(super::soundfonts::preset_label(editor));
                 content.children(editor.instruments().into_iter().enumerate().map(
                     |(index, (id, name))| {
                         let selected = current == Some(id.as_str());
@@ -929,6 +942,16 @@ pub(super) fn track_toolbar(editor: &Editor, list: bool, cx: &Context<PianoRoll>
         .children(midi_panel_button(cx))
 }
 
+pub(super) fn tuning_badge(track: &crate::editor::TrackRow<'_>) -> Option<Div> {
+    track.untuned.then(|| {
+        div()
+            .flex_shrink_0()
+            .text_xs()
+            .text_color(rgb(palette().warning))
+            .child(Key::TrackUntunedBadge.get(ui_language()))
+    })
+}
+
 pub(super) fn track_header(
     editor: &Editor,
     track: &crate::editor::TrackRow<'_>,
@@ -936,6 +959,7 @@ pub(super) fn track_header(
     index: usize,
     cx: &Context<PianoRoll>,
     #[cfg(target_os = "android")] badge: Option<Div>,
+    grip: Option<crate::gpui::AnyElement>,
 ) -> Div {
     let session = editor.session();
     let id = track.id;
@@ -1003,6 +1027,8 @@ pub(super) fn track_header(
                 .child(
                     div()
                         .id(("track", index))
+                        .relative()
+                        .children(grip)
                         .when(compact, |title| title.w_full())
                         .flex_1()
                         .min_w_0()
@@ -1012,8 +1038,15 @@ pub(super) fn track_header(
                         .min_h(px(48.))
                         .child(
                             div()
-                                .truncate()
-                                .child(format!("{}   {}", index + 1, track.name)),
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(div().flex_1().min_w_0().truncate().child(format!(
+                                    "{}   {}",
+                                    index + 1,
+                                    track.name
+                                )))
+                                .children(tuning_badge(track)),
                         )
                         .child(
                             div()
@@ -1853,7 +1886,7 @@ fn drum_controls(
                             button(("lane-roll", key), Key::MenuEditInPianoRoll.get(lang))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.show_panel(Panel::Roll, cx);
-                                    view.event_list.open = false;
+                                    view.event_list.suspended = true;
                                     if let Ok(editor) = &mut view.editor {
                                         editor.drum_mode = crate::editor::DrumRowsMode::Map;
                                     }
@@ -2406,7 +2439,15 @@ fn value_bar(
         ParamTarget::TrackPan(_) | ParamTarget::MasterPan => ("pan", 0),
         _ => ("slider", descriptor.id.index()),
     };
-    slider_bar(key, target, descriptor, value, readout, px(32.), cx)
+    slider_bar(
+        key,
+        target,
+        descriptor,
+        value,
+        readout,
+        SliderSize::Fixed(px(32.)),
+        cx,
+    )
 }
 
 pub(super) fn slider_look() -> SliderLook {
@@ -2420,26 +2461,36 @@ pub(super) fn slider_look() -> SliderLook {
     }
 }
 
+pub(super) enum SliderSize {
+    Fixed(Pixels),
+    Graph(f32),
+}
+
 pub(super) fn slider_bar(
     id: impl Into<ElementId>,
     target: ParamTarget,
     descriptor: ParamDescriptor,
     value: f32,
     readout: String,
-    height: Pixels,
+    size: SliderSize,
     cx: &Context<PianoRoll>,
 ) -> Stateful<Div> {
+    let (height, scale) = match size {
+        SliderSize::Fixed(height) => (height, None),
+        SliderSize::Graph(zoom) => (px(24. * zoom), Some(zoom)),
+    };
     let widget = div()
         .id(id)
         .relative()
         .flex()
         .w_full()
         .h(height)
-        .child(slider_face(
+        .child(slider_face_with_scale(
             descriptor.normalize(value),
             slider_fill_for(&descriptor),
             readout.into(),
             slider_look(),
+            scale,
         ));
     pointer_input(widget, cx, move |view, area, phase, position, cx| {
         if area.size.width <= px(0.) {

@@ -464,10 +464,133 @@ pub(crate) fn production_permission(args: &serde_json::Value) -> Option<Operatio
     Operation::parse("production_record", args).ok()
 }
 
+/// Show the exact song position and stable IDs before granting a dynamics edit.
+pub(crate) fn dynamics_details(
+    clip: u64,
+    operation: &auris_session::live_agent::dynamics::Operation,
+    language: auris_i18n::Language,
+) -> Option<String> {
+    use auris_i18n::Key;
+    use auris_session::live_agent::dynamics::{MarkKind, Operation};
+    let t = |key: Key| key.get(language);
+    let position = |bar: u32, beat: f64| {
+        format!(
+            "{} / {beat}",
+            t(Key::HistoryBar).replace("{bar}", &bar.to_string())
+        )
+    };
+    let action = match *operation {
+        Operation::Read => t(Key::AgentReadOnly).to_owned(),
+        Operation::Remove { mark } => format!("{} #{mark}", t(Key::HistoryRemoved)),
+        Operation::Write {
+            mark,
+            bar,
+            beat,
+            mark_kind,
+            level,
+            end_bar,
+            end_beat,
+            target,
+        } => {
+            let change = mark.map_or_else(
+                || t(Key::HistoryAdded).to_owned(),
+                |id| format!("{} #{id}", t(Key::HistoryChanged)),
+            );
+            let symbol = match mark_kind {
+                MarkKind::Level => level?.label().to_owned(),
+                MarkKind::Sforzando => "sfz".to_owned(),
+                MarkKind::FortePiano => "fp".to_owned(),
+                MarkKind::Crescendo | MarkKind::Decrescendo => {
+                    let sign = if matches!(mark_kind, MarkKind::Crescendo) {
+                        "<"
+                    } else {
+                        ">"
+                    };
+                    let end = position(end_bar?, end_beat.unwrap_or(1.0));
+                    let goal = target.map_or(String::new(), |value| format!(" {}", value.label()));
+                    format!("{sign} {end}{goal}")
+                }
+            };
+            format!("{change} · {} {symbol}", position(bar, beat))
+        }
+    };
+    Some(format!(
+        "{} #{clip} · {} · {action}",
+        t(Key::InspectorClip),
+        t(Key::DynamicsStripLabel)
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn dynamics_cards_follow_edits_and_reject_stale_revisions() {
+        use auris_session::live_agent::Command;
+        use auris_toolbox::live_agent;
+        assert!(available("edit_dynamics", false, false));
+        assert!(
+            live_agent::definitions()
+                .iter()
+                .any(|d| d.name == "edit_dynamics")
+        );
+        let root = tempfile::tempdir().unwrap();
+        let mut editor = crate::editor::Editor::open(
+            root.path(),
+            auris_session::prelude::SessionOptions::headless(),
+        )
+        .unwrap();
+        editor.toggle(0, 60).unwrap();
+        let id = editor.roll_clip().unwrap().0;
+        let request = |args: serde_json::Value| {
+            let mut args = args;
+            args["clip"] = json!(id);
+            let command = live_agent::command("edit_dynamics", &args)
+                .unwrap()
+                .unwrap();
+            let Command::EditDynamics {
+                clip, operation, ..
+            } = &command
+            else {
+                panic!()
+            };
+            let details =
+                dynamics_details(*clip, operation, auris_i18n::Language::Japanese).unwrap();
+            assert!(details.contains(&format!("クリップ #{id}")));
+            (command, details)
+        };
+        let run = |editor: &mut crate::editor::Editor, command| -> serde_json::Value {
+            serde_json::from_str(&editor.agent_command(command, None).unwrap()).unwrap()
+        };
+        let read = || request(json!({"operation":{"kind":"read"}})).0;
+        let initial = run(&mut editor, read());
+        let write = json!({"expected_revision":initial["revision"],"operation":{"kind":"write","bar":1,"beat":1.5,"mark_kind":"crescendo","end_bar":1,"end_beat":3,"target":"ff"}});
+        let (cmd, card) = request(write.clone());
+        assert!(card.contains("1小節 / 1.5 < 1小節 / 3 ff"));
+        let added = run(&mut editor, cmd);
+        assert!(
+            editor
+                .agent_command(request(write).0, None)
+                .unwrap_err()
+                .contains("Stale")
+        );
+        let mark = &added["mark"]["mark"];
+        let (cmd, card) = request(
+            json!({"expected_revision":added["revision"],"operation":{"kind":"write","mark":mark,"bar":1,"mark_kind":"level","level":"mp"}}),
+        );
+        assert!(card.contains("変更") && card.ends_with("mp"));
+        let updated = run(&mut editor, cmd);
+        let (cmd, card) = request(
+            json!({"expected_revision":updated["revision"],"operation":{"kind":"remove","mark":mark}}),
+        );
+        assert!(card.contains("削除"));
+        run(&mut editor, cmd);
+        assert_eq!(run(&mut editor, read())["marks"], json!([]));
+        editor.undo();
+        assert_eq!(run(&mut editor, read())["marks"][0]["level"], "mp");
+    }
 
     #[test]
     fn edit_permissions_are_single_use_and_recheck_revocation_and_revision() {
@@ -482,6 +605,7 @@ mod tests {
             json!({"action":"inspect_performance","clip":1}),
             json!({"action":"set_performance","clip":1,"settings":{"swing_percent":60}}),
             json!({"action":"set_loop","start_bar":1,"bars":4}),
+            json!({"action":"edit_dynamics","clip":1,"operation":{"kind":"remove","mark":1},"expected_revision":"rev"}),
         ] {
             let operation = Operation::parse("edit_project", &json!({"command":command})).unwrap();
             let mut policy = Policy::default();

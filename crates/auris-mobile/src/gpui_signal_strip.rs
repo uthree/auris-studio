@@ -177,7 +177,7 @@ impl PianoRoll {
             );
         }
         card = card.child(scaled_level_meter(
-            "Level",
+            Key::MixerSignalLevel.get(ui_language()),
             MeterReading { peaks, stereo },
             clipped,
             scale,
@@ -368,7 +368,7 @@ fn mixer_slider(
                 descriptor,
                 value,
                 readout,
-                px(24. * scale),
+                crate::gpui_roll::controls::SliderSize::Graph(scale),
                 cx,
             )),
     )
@@ -376,14 +376,16 @@ fn mixer_slider(
 
 fn card_button(id: &'static str, label: impl Into<SharedString>, scale: f32) -> Stateful<Div> {
     button(id, "")
+        .min_h_0()
         .px(px(5. * scale))
         .h(px(24. * scale))
         .child(div().truncate().child(label.into()))
 }
 
 fn menu_button(id: &'static str, scale: f32) -> Stateful<Div> {
-    let size = px((24. * scale).clamp(22., 42.));
+    let size = px((24. * scale).min(42.));
     button(id, "⋯")
+        .min_h_0()
         .px_0()
         .w(size)
         .h(size)

@@ -48,6 +48,10 @@ mod leap_bank;
 mod preview_gate;
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod queued_selection;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod range_worker;
+#[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
+mod voice_catalog;
 
 #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
 mod agent_markdown;
@@ -83,6 +87,12 @@ mod agent_errors;
 mod attachment_feedback;
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 mod gpui_agent;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/ui/map_tabs.rs"]
+mod map_tabs;
+#[cfg(all(target_os = "android", feature = "gpui-experiment"))]
+#[path = "../../auris-gpui/src/ui/sound_scan.rs"]
+mod sound_scan;
 
 #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
 #[path = "../../auris-gpui/src/glass_palette.rs"]

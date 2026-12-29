@@ -2,6 +2,7 @@
 
 use crate::gpui_roll::palette;
 use crate::gpui_roll::ui_language;
+use crate::map_tabs::MapTab;
 use auris_i18n::Key;
 use auris_session::{SoundEnvelope, TimbreMap, TimbreMapControl, TimbreSound};
 
@@ -27,16 +28,10 @@ mod search;
 #[path = "gpui_timbre_plot.rs"]
 pub(super) mod surface;
 
-#[path = "../../auris-gpui/src/ui/drum_search.rs"]
-mod drum_search;
 #[path = "gpui_kit_finder.rs"]
-mod kits;
-#[path = "../../auris-gpui/src/ui/map_tabs.rs"]
-mod map_tabs;
+mod drums;
 use envelope::{EnvelopeFilter, Stage};
-use map_tabs::MapTab;
 pub(super) use metadata::TimbreCategories;
-use plot::TimbreView;
 
 const PAGE_SIZE: usize = 16;
 
@@ -54,11 +49,10 @@ enum Pane {
 
 #[derive(Default)]
 pub(super) struct TimbreFinder {
-    tab: Option<MapTab>,
-    pub(super) drums: kits::Kits,
+    drums: Option<drums::Finder>,
+    cached_drums: Option<drums::Finder>,
     pane: Pane,
-    camera: TimbreView,
-    orbit: Option<surface::Orbit>,
+    plot: surface::PlotState,
     selected: Option<usize>,
     similar_to: Option<usize>,
     query: String,
@@ -72,10 +66,15 @@ pub(super) struct TimbreFinder {
 
 impl TimbreFinder {
     pub(super) fn pane_index(&self) -> usize {
-        self.tab.unwrap_or(MapTab::Sounds).index() * 3 + self.pane as usize
+        if self.drums.is_some() {
+            3
+        } else {
+            self.pane as usize
+        }
     }
 
     pub(super) fn clear_selection(&mut self) {
+        self.plot.zoomed = false;
         self.cancel_preview();
         self.metadata.reset_names();
         self.metadata.editing_category = false;
@@ -96,31 +95,70 @@ impl TimbreFinder {
 impl Drop for TimbreFinder {
     fn drop(&mut self) {
         self.cancel_preview();
-        self.drums.cancel();
     }
 }
 
 impl PianoRoll {
-    pub(super) fn open_timbre_finder(&mut self, cx: &mut Context<Self>) {
-        let tab = MapTab::for_track(
-            self.editor
-                .as_ref()
-                .ok()
-                .and_then(|e| e.project().track(e.track()))
-                .map(|track| &track.kind),
-        );
-        self.switch_library(tab, cx);
+    pub(super) fn library_tabs(&self, cx: &Context<Self>) -> Div {
+        let current = if self.timbre_finder.drums.is_some() {
+            MapTab::Drums
+        } else {
+            MapTab::Sounds
+        };
+        div()
+            .flex()
+            .flex_none()
+            .gap(px(5.))
+            .child(
+                button("map-back", t(Key::WorkshopBack))
+                    .on_click(cx.listener(|v, _, _, cx| v.show_panel(Panel::Sound, cx))),
+            )
+            .child(self.sound_map_tabs(current, cx).flex_1().min_w_0())
     }
-    fn switch_library(&mut self, tab: MapTab, cx: &mut Context<Self>) {
-        self.close_timbre_finder();
-        self.show_panel(Panel::TimbreMap, cx);
-        self.timbre_finder.tab = Some(tab);
-        cx.notify();
-        match tab {
-            MapTab::Voices => return self.open_voice_map_tab(cx),
-            MapTab::Drums => return self.scan_kits(false, cx),
-            MapTab::Sounds => {}
+
+    pub(super) fn sound_map_tabs(&self, current: MapTab, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .gap(px(5.))
+            .flex_shrink_0()
+            .children(MapTab::ALL.into_iter().map(|tab| {
+                let i = tab.index();
+                let item = button(("sound-map-tab", i), t(tab.label()))
+                    .flex_1()
+                    .min_h(px(44.))
+                    .justify_center();
+                if tab == current {
+                    return item.bg(rgb(palette().selected));
+                }
+                item.on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(next) = MapTab::from_index(i) {
+                        view.switch_sound_map(next, cx);
+                    }
+                }))
+            }))
+    }
+
+    pub(super) fn open_sound_map(&mut self, cx: &mut Context<Self>) {
+        let Ok(editor) = &self.editor else { return };
+        let tab = MapTab::for_track(editor.project().track(editor.track()).map(|t| &t.kind));
+        self.switch_sound_map(tab, cx);
+    }
+
+    fn switch_sound_map(&mut self, tab: MapTab, cx: &mut Context<Self>) {
+        // Instruments and drums share one panel. Changing the tab alone does
+        // not trigger the normal panel cleanup of its active scan and preview.
+        if self.panel == Panel::TimbreMap && tab != MapTab::Voices {
+            self.close_timbre_finder();
         }
+        match tab {
+            MapTab::Voices => self.browse_voice_map(cx),
+            MapTab::Drums => self.open_drum_finder(cx),
+            MapTab::Sounds => self.open_timbre_finder(cx),
+        }
+    }
+
+    pub(super) fn open_timbre_finder(&mut self, cx: &mut Context<Self>) {
+        self.show_panel(Panel::TimbreMap, cx);
         let ready = self
             .editor
             .as_ref()
@@ -132,10 +170,12 @@ impl PianoRoll {
     }
 
     pub(super) fn close_timbre_finder(&mut self) {
-        self.close_voice_finder();
-        self.timbre_finder.drums.cancel();
+        if let Some(state) = self.timbre_finder.drums.take() {
+            self.timbre_finder.cached_drums = state.completed();
+        }
         self.timbre_colours.cancel();
-        self.timbre_finder.orbit = None;
+        self.timbre_finder.plot.zoomed = false;
+        self.timbre_finder.plot.orbit = None;
         self.timbre_finder.metadata.cancel_naming();
         self.stop_timbre_preview();
     }
@@ -172,16 +212,30 @@ impl PianoRoll {
                 return;
             }
         };
+        self.timbre_finder.pitch = Some(pitch);
+        self.start_sound_preview(move |worker| job.run(worker), cx);
+    }
+
+    fn start_sound_preview(
+        &mut self,
+        render: impl FnOnce(
+            &TimbreMapControl,
+        ) -> Result<
+            std::sync::Arc<auris_session::prelude::AudioBuffer>,
+            auris_session::SessionError,
+        > + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let control = TimbreMapControl::default();
         self.timbre_finder.preview = Some(control.clone());
-        self.timbre_finder.pitch = Some(pitch);
         self.message = None;
         cx.notify();
         cx.spawn(async move |view, cx| {
             let worker = control.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { job.run(&worker) })
+                .spawn(async move { render(&worker) })
                 .await;
             let _ = view.update(cx, |view, cx| {
                 if view.panel != Panel::TimbreMap
@@ -246,37 +300,10 @@ impl PianoRoll {
         );
     }
 
-    pub(super) fn library_tabs(&self, cx: &Context<Self>) -> Div {
-        let active = self.timbre_finder.tab.unwrap_or(MapTab::Sounds);
-        div()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .gap(px(6.))
-            .child(
-                button("map-back", t(Key::WorkshopBack))
-                    .on_click(cx.listener(|v, _, _, cx| v.show_panel(Panel::Sound, cx))),
-            )
-            .children(MapTab::ALL.into_iter().map(|tab| {
-                let index = tab.index();
-                button(("map-tab", index), t(tab.label()))
-                    .when(tab == active, |b| b.bg(rgb(palette().selected)))
-                    .on_click(cx.listener(move |v, _, _, cx| {
-                        if let Some(next) = MapTab::from_index(index)
-                            && (next != active
-                                || next == MapTab::Voices && !v.voice_finder_active())
-                        {
-                            v.switch_library(next, cx);
-                        }
-                    }))
-            }))
-    }
     pub(super) fn render_timbre_finder(&self, window: &Window, cx: &Context<Self>) -> Div {
         let rows = div().flex().flex_col().gap(px(6.));
-        match self.timbre_finder.tab {
-            Some(MapTab::Drums) => return self.render_kits(window, cx),
-            Some(MapTab::Voices) => return rows.child(t(Key::VoiceMapReady)),
-            _ => {}
+        if let Some(finder) = &self.timbre_finder.drums {
+            return self.drum_finder_rows(rows, finder, window, cx);
         }
         if let Some(progress) = self.timbre_scan_progress(cx) {
             return rows.child(progress);

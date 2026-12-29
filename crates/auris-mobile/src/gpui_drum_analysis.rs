@@ -29,7 +29,7 @@ use state::{CHECK_INTERVAL, DrumAnalysisState, Outcome};
 
 pub(super) struct DrumAnalysis {
     state: DrumAnalysisState,
-    book_path: Option<PathBuf>,
+    pub(super) book_path: Option<PathBuf>,
     pub(super) picker: Option<DrumMapBook>,
 }
 

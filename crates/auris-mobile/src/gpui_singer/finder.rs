@@ -1,14 +1,14 @@
-//! The desktop voice finder in a scrolling touch inspector.
+//! The desktop voice finder in a single scrolling singer inspector.
 use super::*;
 use crate::gpui_roll::palette;
-use crate::gpui_roll::{timbre_finder::plot::TimbreView, voice_finder::*};
+use crate::gpui_roll::{timbre_finder::surface::PlotState, voice_finder::*};
 use auris_session::{
     voice_ranges::RangeScanReport,
     voice_timbres::{PREVIEW_PITCH, VoiceMap, VoiceMapControl},
 };
 use gpui::{SharedString, rgb};
 #[path = "plot.rs"]
-pub(in crate::gpui_roll) mod plot;
+mod plot;
 
 pub(super) struct Finder {
     pub(super) track: TrackId,
@@ -16,14 +16,14 @@ pub(super) struct Finder {
     scan: Option<Arc<VoiceMapControl>>,
     measuring: Option<Arc<VoiceMapControl>>,
     report: Option<RangeScanReport>,
+    scroll: gpui::ScrollHandle,
     selected: Option<usize>,
     similar: Option<usize>,
     group: Option<usize>,
     targets: [usize; 3],
     source: usize,
     manual: (u8, u8),
-    map_orbit: Option<plot::Orbit>,
-    camera: TimbreView,
+    plot: PlotState,
     pending: Option<Arc<AtomicBool>>,
     playing: Option<auris_session::OutputPreviewStatus>,
     pitch: Option<u8>,
@@ -59,8 +59,22 @@ impl Drop for Finder {
 }
 
 impl PianoRoll {
+    fn stop_voice_scan(&mut self) {
+        if let Menu::Finder(finder) = &mut self.singer.menu
+            && let Some(control) = finder.scan.take()
+        {
+            // Detach first so an already queued completion cannot replace the next scan.
+            if let Ok(editor) = &mut self.editor {
+                editor.singer_session().cancel_voice_map_scan(&control);
+            } else {
+                control.cancel();
+            }
+        }
+    }
+
     pub(in crate::gpui_roll) fn close_voice_finder(&mut self) {
         if matches!(self.singer.menu, Menu::Finder(_)) {
+            self.stop_voice_scan();
             self.singer.menu = Menu::Hidden;
         }
     }
@@ -70,15 +84,16 @@ impl PianoRoll {
             return None;
         };
         let editor = self.editor.as_ref().ok()?;
-        (editor.track() == finder.track
-            && (self.panel == crate::gpui_roll::Panel::TimbreMap || editor.is_singer()))
-        .then_some(finder)
+        (editor.track() == finder.track && editor.is_singer()).then_some(finder)
     }
 
-    pub(in crate::gpui_roll) fn open_voice_map_tab(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::gpui_roll) fn browse_voice_map(&mut self, cx: &mut Context<Self>) {
         let Ok(editor) = &self.editor else { return };
+        if self.singer.busy() || editor.session().is_recording() {
+            return;
+        }
         let track = editor.track();
-        self.show_panel(crate::gpui_roll::Panel::TimbreMap, cx);
+        self.show_panel(crate::gpui_roll::Panel::Sound, cx);
         self.open_voice_finder(track, false, cx);
     }
 
@@ -96,10 +111,7 @@ impl PianoRoll {
             .ok()
             .map(|library| library.voices_directory());
         let Ok(editor) = &mut self.editor else { return };
-        if editor.track() != track
-            || (self.panel != crate::gpui_roll::Panel::TimbreMap && !editor.is_singer())
-            || editor.session().is_recording()
-        {
+        if editor.track() != track || !editor.is_singer() || editor.session().is_recording() {
             return;
         }
         let voices = editor.available_voices(shelf.as_deref());
@@ -113,14 +125,14 @@ impl PianoRoll {
             scan: Some(control.clone()),
             measuring: None,
             report: None,
+            scroll: gpui::ScrollHandle::new(),
             selected: None,
             similar: None,
             group: None,
             targets: [0; 3],
             source: 0,
             manual: (0, 0),
-            map_orbit: None,
-            camera: Default::default(),
+            plot: Default::default(),
             pending: None,
             playing: None,
             pitch: None,
@@ -179,10 +191,10 @@ impl PianoRoll {
     }
 
     fn measure_mapped_ranges(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = self.finder() else { return };
-        if f.measuring.is_some() {
+        if self.singer.range_worker.active().is_some() {
             return;
         }
+        let Some(f) = self.finder() else { return };
         let Some(map) = f.map.clone() else { return };
         f.stop();
         let Ok(editor) = &mut self.editor else { return };
@@ -193,8 +205,12 @@ impl PianoRoll {
         if job.speakers() == 0 {
             return;
         }
-        let control = Arc::new(VoiceMapControl::default());
-        let Some(f) = self.finder() else { return };
+        let Menu::Finder(f) = &mut self.singer.menu else {
+            return;
+        };
+        let Some(control) = self.singer.range_worker.begin() else {
+            return;
+        };
         f.measuring = Some(control.clone());
         f.report = None;
         self.watch_voice_scan(control.clone(), cx);
@@ -205,14 +221,18 @@ impl PianoRoll {
                 .spawn(async move { job.run(&worker) })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                if !view.finder().is_some_and(|f| f.owns(&control)) {
-                    return;
-                }
+                // The session owns the measurements. Only the original picker owns the report.
                 let Ok(editor) = &mut view.editor else { return };
-                let report = editor.singer_session().finish_voice_range_scan(result);
-                if let Some(f) = view.finder() {
+                let Some(report) = view.singer.range_worker.finish(&control, || {
+                    editor.singer_session().finish_voice_range_scan(result)
+                }) else {
+                    return;
+                };
+                if let Some(f) = view.finder().filter(|f| f.owns(&control)) {
                     f.measuring = None;
                     f.report = Some(report);
+                } else if let Some(error) = report.unsaved {
+                    log::warn!("Could not save partial voice ranges: {error}");
                 }
                 cx.notify();
             });
@@ -227,15 +247,9 @@ impl PianoRoll {
             return;
         }
         f.selected = Some(index);
+        f.scroll.set_offset(Default::default());
         self.audition_mapped_voice(PREVIEW_PITCH, cx);
         cx.notify();
-    }
-
-    fn map_camera(&mut self, camera: TimbreView, cx: &mut Context<Self>) {
-        if let Some(f) = self.finder() {
-            f.camera = camera;
-            cx.notify();
-        }
     }
 
     fn play_mapped_voice(
@@ -255,11 +269,11 @@ impl PianoRoll {
     }
 
     fn audition_mapped_voice(&mut self, pitch: u8, cx: &mut Context<Self>) {
-        let Some(f) = self.finder() else { return };
-        f.stop();
-        if f.measuring.is_some() {
+        if self.singer.range_worker.active().is_some() {
             return;
         }
+        let Some(f) = self.finder() else { return };
+        f.stop();
         let Some((map, index)) = f.map.clone().zip(f.selected) else {
             return;
         };
@@ -323,22 +337,17 @@ impl PianoRoll {
     }
 
     fn use_mapped_voice(&mut self, cx: &mut Context<Self>) {
-        if !self.editor.as_ref().is_ok_and(|editor| editor.is_singer()) {
+        if self.singer.range_worker.active().is_some() {
             return;
         }
         let Some(f) = self.finder() else { return };
-        if f.measuring.is_some() {
-            return;
-        }
+
         let Some(point) = f.map.as_ref().and_then(|map| map.points().get(f.selected?)) else {
             return;
         };
         let action = Action::Choose(point.entry.voice.clone(), Some(point.entry.speaker.clone()));
         let track = f.track;
         self.close_voice_finder();
-        if self.panel == crate::gpui_roll::Panel::TimbreMap {
-            self.show_panel(crate::gpui_roll::Panel::Sound, cx);
-        }
         self.run_singer_action(track, action, cx);
     }
 }
@@ -511,86 +520,89 @@ impl PianoRoll {
         }
         cx.notify();
     }
-    pub(in crate::gpui_roll) fn voice_finder_active(&mut self) -> bool {
-        self.finder().is_some()
-    }
-
     pub(in crate::gpui_roll) fn render_voice_finder(
         &self,
-        window: &crate::gpui::Window,
+        window: &gpui::Window,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let Menu::Finder(f) = &self.singer.menu else {
             return None;
         };
         let editor = self.editor.as_ref().ok()?;
-        let in_map = self.panel == crate::gpui_roll::Panel::TimbreMap;
-        let singer = editor.is_singer();
-        if editor.track() != f.track || (!in_map && !singer) {
+        if editor.track() != f.track || !editor.is_singer() {
             return None;
         }
         let session = editor.session();
         let track = f.track;
-        let singer_track = singer.then(|| session.project().track(track)).flatten();
+        let range_scan = self.singer.range_worker.active();
         let lang = ui_language();
         let t = |k: Key| k.get(lang);
         let c = Touch(cx);
         let gap = px(8.);
+        let header = div()
+            .flex()
+            .flex_wrap()
+            .gap(gap)
+            .flex_shrink_0()
+            .child(
+                button("vf-back", t(Key::WorkshopBack)).on_click(cx.listener(|v, _, _, cx| {
+                    if let Some(target) = v.singer_back_target() {
+                        v.dismiss_singer(target);
+                    }
+                    cx.notify();
+                })),
+            )
+            .when(f.scan.is_some(), |d| {
+                d.child(
+                    button("vf-cancel", t(Key::Cancel)).on_click(cx.listener(|v, _, _, cx| {
+                        v.stop_voice_scan();
+                        cx.notify();
+                    })),
+                )
+            })
+            .when(f.scan.is_none() && range_scan.is_none(), |d| {
+                let refresh = f.map.is_some();
+                d.child(button("vf-refresh", t(Key::VoiceMapRescan)).on_click(
+                    cx.listener(move |v, _, _, cx| v.open_voice_finder(track, refresh, cx)),
+                ))
+            })
+            .when_some(range_scan, |bar, scan| {
+                bar.child(render_range_progress(&c, lang, scan, gap))
+            });
         let mut page = div()
-            .id(("voice-finder-touch", f.selected.map_or(0, |i| i + 1)))
+            .id("voice-finder-touch")
+            .track_scroll(&f.scroll)
             .flex()
             .flex_col()
             .gap(gap)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(gap)
-                    .flex_shrink_0()
-                    .when(!in_map, |d| {
-                        d.child(
-                            button("vf-back", t(Key::WorkshopBack)).on_click(cx.listener(
-                                |v, _, _, cx| {
-                                    if let Some(target) = v.singer_back_target() {
-                                        v.dismiss_singer(target);
-                                    }
-                                    cx.notify();
-                                },
-                            )),
-                        )
-                    })
-                    .when(f.scan.is_none() && f.measuring.is_none(), |d| {
-                        d.child(button("vf-refresh", t(Key::VoiceMapRescan)).on_click(
-                            cx.listener(move |v, _, _, cx| v.open_voice_finder(track, true, cx)),
-                        ))
-                    }),
-            )
             .children(f.error.clone().map(|e| c.text(e, VoiceFinderText::Danger)));
         if let Some(scan) = &f.scan {
-            page = page.child(if scan.total() == 0 {
-                t(Key::VoiceMapListing).to_owned()
-            } else {
-                format!("{} / {}", scan.completed(), scan.total())
-            });
+            let total = scan.total();
+            let done = scan.completed();
+            page = page.child(scan_summary(lang, done, total));
+            if total > 0 {
+                page = page.child(c.progress(done as f32 / total as f32));
+            }
             if scan.singing() > 0 {
                 page = page
                     .child(t(Key::VoiceMapSlow).replace("{count}", &scan.singing().to_string()));
             }
         }
+        if f.scan.is_none() && f.map.is_none() && f.error.is_none() {
+            page = page.child(t(Key::AnalysisCancelled));
+        }
         if let Some(map) = &f.map {
-            if map.limited() {
-                page = page.child(t(Key::VoiceMapLimited));
-            }
+            page = page.child(c.text(map_summary(lang, map), VoiceFinderText::Caption));
             if map.points().is_empty() {
                 page = page.child(t(Key::VoiceMapEmpty));
                 if f.scan.is_none() && f.measuring.is_none() {
                     page = page.child(setup_button(&c, lang));
                 }
             } else {
-                let track_span = singer.then(|| session.singer_melody_span(track)).flatten();
+                let track_span = session.singer_melody_span(track);
                 let targets = voice_targets(f.targets);
                 let mut rows = scoped_rows(map, f.similar, f.group, &targets);
                 let fits = range_span(f.source, track_span, f.manual)
@@ -605,17 +617,25 @@ impl PianoRoll {
                     page = page
                         .child(p.name().to_owned())
                         .children(render_selected_details(&c, session, lang, map, index))
-                        .child(c.text(
-                            target_hint(lang, singer_track.map(|track| track.name.as_str())),
-                            VoiceFinderText::Caption,
-                        ))
+                        .child(
+                            c.text(
+                                target_hint(
+                                    lang,
+                                    editor
+                                        .project()
+                                        .track(track)
+                                        .map(|track| track.name.as_str()),
+                                ),
+                                VoiceFinderText::Caption,
+                            ),
+                        )
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .flex_shrink_0()
                                 .gap(gap)
-                                .when(singer && f.measuring.is_none(), |d| {
+                                .when(range_scan.is_none(), |d| {
                                     d.child(button("vf-use", t(Key::VoiceMapUse)).on_click(
                                         cx.listener(|v, _, _, cx| v.use_mapped_voice(cx)),
                                     ))
@@ -634,7 +654,7 @@ impl PianoRoll {
                             &c,
                             lang,
                             &KeyboardControls {
-                                enabled: f.measuring.is_none(),
+                                enabled: range_scan.is_none(),
                                 pressed: f.pitch,
                                 singing: f.pending.is_some(),
                             },
@@ -644,13 +664,8 @@ impl PianoRoll {
                     page = page.child(t(Key::VoiceMapSelect));
                 }
                 page = page
-                    .child(crate::gpui_roll::timbre_finder::surface::view_buttons("voice-view", f.camera,cx, |v| {
-                        let f = v.finder()?;
-                        f.map_orbit = None;
-                        Some(&mut f.camera)
-                    }))
                     .child(section(
-                        crate::gpui_roll::timbre_finder::surface::plot_frame(window,plot::render(map, f.selected, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), f.camera, cx)).into_any_element(),
+                        plot::render(window, map, f, highlighted_voices(&rows,!targets.is_empty()||fits.is_some()).collect(), cx).into_any_element(),
                     ))
                     .child(c.text(t(Key::VoiceMapGeometry).to_owned(),VoiceFinderText::Caption))
                     .child(div().flex().flex_wrap().flex_shrink_0().gap(gap).children(map.cluster_summaries().iter().map(|group| {
@@ -666,11 +681,12 @@ impl PianoRoll {
                         &c,
                         lang,
                         &RangeControls {
+                            progress_in_header: true,
                             source: f.source,
                             manual: f.manual,
-                            track: singer_track.map(|track| track.name.as_str()),
+                            track: session.project().track(track).map(|tr| tr.name.as_str()),
                             track_span,
-                            scan: f.measuring.as_deref(),
+                            scan: range_scan,
                             report: f.report.as_ref(),
                             fits: fits.as_deref(),
                         },
@@ -696,6 +712,17 @@ impl PianoRoll {
                 page = page.child(format!("{}: {}", failure.voice, failure.reason));
             }
         }
-        Some(page.into_any_element())
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(gap)
+                .child(header)
+                .child(self.sound_map_tabs(crate::map_tabs::MapTab::Voices, cx))
+                .child(page)
+                .into_any_element(),
+        )
     }
 }

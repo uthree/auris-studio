@@ -1949,13 +1949,9 @@ impl AurisApp {
         // Everything the window reports, on the one line made for it: the scan's progress while
         // it runs, then what the map keeps and leaves out.
         let summary = match (&self.timbre_map.control, &self.timbre_map.map) {
-            (Some(control), _) if control.total() == 0 => self.t(Key::TimbreMapListing).to_owned(),
-            (Some(control), _) => format!(
-                "{} {}/{}",
-                self.t(Key::AnalysisRunning),
-                control.completed(),
-                control.total()
-            ),
+            (Some(control), _) => {
+                super::sound_scan::Scan::Instruments.summary(control, self.language())
+            }
             (None, Some(map)) if map.limited => format!(
                 "{}: {} · {}",
                 self.t(Key::TimbreMapSkipped),

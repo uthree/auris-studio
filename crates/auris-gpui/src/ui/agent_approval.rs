@@ -1005,6 +1005,22 @@ pub(crate) fn edit_details(
 ) -> Option<String> {
     let t = |key: Key| key.get(language);
     match command["action"].as_str()? {
+        "lint_project" => {
+            // Bar filters apply to findings, even when the audio pass is cached.
+            let scope = match (command["start_bar"].as_u64(), command["bars"].as_u64()) {
+                (None, None) => t(Key::MobileWholeSong).to_owned(),
+                (Some(first), Some(count)) => approval_bars(first, count, language)?,
+                (Some(first), None) => format!("{}…", approval_bars(first, 1, language)?),
+                (None, Some(_)) => return None,
+            };
+            let check = if command["audio"] == true {
+                t(Key::AgentLintAudioScope)
+            } else {
+                t(Key::ProblemsTab)
+            };
+            let findings = t(Key::AgentLintFindings).replace("{range}", &scope);
+            Some(format!("{check} · {findings}"))
+        }
         "automation" | "edit_timeline" | "edit_clip" | "edit_clip_curve" | "edit_glissando"
         | "mixer_graph" | "edit_recipe" | "accompaniment" | "suggest_harmony" => {
             super::agent_arguments::details(command, language)
@@ -1968,6 +1984,27 @@ pub(crate) fn approval_description(id: u64, text: String) -> gpui::Stateful<Div>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn lint_cards_distinguish_the_audio_pass_from_the_report_filter() {
+        use auris_i18n::Language::{English, Japanese};
+        let session =
+            auris_session::Session::new(auris_session::SessionOptions::headless()).unwrap();
+        let mut cmd = json!({"action":"lint_project", "audio":true, "start_bar":3, "bars":2});
+        let text = edit_details(&session, &cmd, English).unwrap();
+        assert!(text.contains("whole song") && text.contains("bars 3–4"));
+        cmd["bars"] = json!(null);
+        let text = edit_details(&session, &cmd, Japanese).unwrap();
+        assert!(text.contains("曲全体") && text.contains("3小節…"));
+        cmd["audio"] = json!(false);
+        assert!(
+            !edit_details(&session, &cmd, Japanese)
+                .unwrap()
+                .contains("音声解析")
+        );
+        cmd["bars"] = json!(0);
+        assert!(edit_details(&session, &cmd, English).is_none());
+    }
 
     #[test]
     fn configured_rules_keep_stable_ids_and_respect_one_time_operations() {
