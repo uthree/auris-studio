@@ -22,8 +22,8 @@ use std::sync::Arc;
 use atelier::{Badge, Card, Label, SectionHeader, TextColor, TextSize};
 use auris_i18n::{Key, audio};
 use auris_session::prism::{
-    CustomWaveTableData, FRAMES, FX_SLOT_COUNT, LfoEdit, MAX_MOD_ROUTES, ModRoute, ModSource,
-    PRISM_ID, PrismPatch,
+    CustomWaveTableData, FRAMES, FX_SLOT_COUNT, LfoEdit, MAX_MOD_ROUTES, ModSource, PRISM_ID,
+    PrismPatch,
 };
 use auris_session::{
     SYNTH_ENV_COUNT, SYNTH_LFO_COUNT, SYNTH_OSC_COUNT, SoundPreset, SynthFrame,
@@ -188,20 +188,9 @@ impl AurisApp {
 
     /// Binds a modulation source to `param_key` in `track`'s `PrismPatch` live without rebuild.
     fn bind_prism_modulation(&mut self, track: TrackId, source: ModSource, param_key: &str) {
-        let mut patch = self.session.prism_patch(track);
-        if let Some(existing) = patch
-            .modulations
-            .iter_mut()
-            .find(|r| r.source == source && r.target == param_key)
-        {
-            existing.bypass = false;
-            existing.amount = (existing.amount + 0.25).clamp(-1.0, 1.0);
-        } else if patch.modulations.len() < MAX_MOD_ROUTES {
-            patch
-                .modulations
-                .push(ModRoute::new(source, param_key.to_string(), 0.35));
-        }
-        let _ = self.session.set_prism_patch(track, &patch);
+        let _ =
+            self.session
+                .bind_prism_modulation(track, self.session.revision(), source, param_key);
         self.prism_view.armed_source = None;
         self.prism_view.dragging_source = None;
     }

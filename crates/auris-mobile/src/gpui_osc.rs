@@ -1,7 +1,7 @@
 //! Touch navigation for the shared Prism source displays.
 use super::{
     PianoRoll, button,
-    controls::{history_controls, parameter_row},
+    controls::{Binding, binding_row, history_controls},
     palette, prism_graphs, ui_language,
 };
 use crate::{
@@ -47,6 +47,7 @@ pub(super) fn panel(
     editor: &Editor,
     parameters: &[(ParamDescriptor, f32)],
     preview: Option<(ParamTarget, f32)>,
+    binding: Option<Binding>,
     section: Section,
     cx: &Context<PianoRoll>,
 ) -> Div {
@@ -141,12 +142,36 @@ pub(super) fn panel(
                     .child(g),
             )
         })
+        .when(section == Section::Macros, |d| {
+            let revision = editor.session().revision();
+            d.child(
+                div().flex().flex_wrap().flex_none().gap(px(5.)).children(
+                    auris_session::prism::ModSource::ALL
+                        .into_iter()
+                        .map(|source| {
+                            let selected = binding.is_some_and(|b| b.source == source);
+                            button(("prism-source", source.index()), source.short_label())
+                                .min_h(px(44.))
+                                .min_w(px(44.))
+                                .when(selected, |b| b.bg(rgb(palette().selected)))
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    v.prism_binding = (!selected).then_some(Binding {
+                                        track,
+                                        revision,
+                                        source,
+                                    });
+                                    cx.notify();
+                                }))
+                        }),
+                ),
+            )
+        })
         .child(history_controls(cx))
         .children(
             parameters
                 .iter()
                 .filter(|(d, _)| section.includes(&prefix, &d.key))
-                .map(|(d, v)| parameter_row(target(d), d.clone(), *v, preview, cx)),
+                .map(|(d, v)| binding_row(target(d), d.clone(), *v, preview, binding, cx)),
         )
 }
 

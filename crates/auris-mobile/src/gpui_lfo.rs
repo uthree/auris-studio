@@ -1,7 +1,7 @@
 //! Touch editing for Prism's four multi-segment LFOs.
 use super::{
     PianoRoll, button,
-    controls::{history_controls, parameter_row},
+    controls::{Binding, binding_row, history_controls},
     palette, prism_lfo, ui_language,
 };
 use crate::{
@@ -51,6 +51,7 @@ pub(super) fn panel(
     editor: &Editor,
     parameters: &[(ParamDescriptor, f32)],
     preview: Option<(ParamTarget, f32)>,
+    binding: Option<Binding>,
     state: &View,
     cx: &Context<PianoRoll>,
 ) -> Div {
@@ -178,11 +179,12 @@ pub(super) fn panel(
                 .filter_map(|suffix| {
                     let key = format!("lfo{}_{suffix}", lfo + 1);
                     let (d, value) = parameters.iter().find(|(d, _)| d.key == key)?;
-                    Some(parameter_row(
+                    Some(binding_row(
                         ParamTarget::Instrument { track, param: d.id },
                         d.clone(),
                         *value,
                         preview,
+                        binding,
                         cx,
                     ))
                 }),

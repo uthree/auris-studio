@@ -276,6 +276,44 @@ impl Session {
         self.set_discrete_instrument_extra(track, patch.to_extra())
     }
 
+    /// Assign a source to a parameter, or deepen and enable the existing route.
+    /// Each assignment is a discrete undo step, including consecutive taps.
+    pub fn bind_prism_modulation(
+        &mut self,
+        track: TrackId,
+        revision: u64,
+        source: ModSource,
+        key: &str,
+    ) -> Result<bool, SessionError> {
+        if revision != self.revision()
+            || self
+                .project()
+                .track(track)
+                .and_then(|t| t.kind.as_instrument())
+                .is_none_or(|t| t.instrument_id != PRISM_ID)
+            || !self
+                .instrument_controls(track)
+                .iter()
+                .any(|d| d.key == key && !d.read_only)
+        {
+            return Ok(false);
+        }
+        let mut patch = self.prism_patch(track);
+        let routes = &mut patch.modulations;
+        if let Some(route) = routes
+            .iter_mut()
+            .find(|r| r.source == source && r.target == key)
+        {
+            route.bypass = false;
+            route.amount = (route.amount + 0.25).clamp(-1., 1.);
+        } else if routes.len() < MAX_MOD_ROUTES {
+            routes.push(ModRoute::new(source, key.to_owned(), 0.35));
+        } else {
+            return Ok(false);
+        }
+        self.set_discrete_instrument_extra(track, patch.to_extra())
+    }
+
     /// Returns the decoded [`PrismPatch`] for `track`, falling back to defaults if none is stored.
     pub fn prism_patch(&self, track: TrackId) -> PrismPatch {
         self.instrument_extra(track)
@@ -441,6 +479,43 @@ fn downmix_mono(buffer: &auris_core::AudioBuffer) -> Vec<f32> {
 mod tests {
     use super::*;
     use crate::{Edit, SessionOptions};
+
+    #[test]
+    fn prism_direct_binding_rejects_stale_taps_and_undoes_each_step() {
+        let mut session = Session::new(SessionOptions::headless()).unwrap();
+        let track = session.add_instrument_track("Prism", PRISM_ID).unwrap();
+        let start = session.revision();
+        let source = ModSource::Macro4;
+        let key = "osc3_position";
+        let count = session.prism_patch(track).modulations.len();
+        assert!(
+            !session
+                .bind_prism_modulation(track, start, source, "invalid")
+                .unwrap()
+        );
+        assert!(
+            session
+                .bind_prism_modulation(track, start, source, key)
+                .unwrap()
+        );
+        assert!(
+            !session
+                .bind_prism_modulation(track, start, source, key)
+                .unwrap()
+        );
+        assert!(
+            session
+                .bind_prism_modulation(track, session.revision(), source, key)
+                .unwrap()
+        );
+        let patch = session.prism_patch(track);
+        assert_eq!(patch.modulations.len(), count + 1);
+        assert!((patch.modulations[count].amount - 0.60).abs() < 1e-5);
+        session.undo().unwrap();
+        assert_eq!(session.prism_patch(track).modulations[count].amount, 0.35);
+        session.undo().unwrap();
+        assert_eq!(session.prism_patch(track).modulations.len(), count);
+    }
 
     #[test]
     fn mseg_click_adds_moves_and_double_click_removes_points() {

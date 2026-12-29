@@ -412,6 +412,9 @@ impl PianoRoll {
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
+        if panel != Panel::Parameters {
+            self.prism_binding = None;
+        }
         self.panel = panel;
         self.message = None;
         #[cfg(target_os = "android")]
@@ -730,6 +733,9 @@ impl PianoRoll {
                 ));
                 let parameters = editor.instrument_parameters();
                 let prism = editor.current_instrument() == Some(auris_session::prism::PRISM_ID);
+                let binding = self.prism_binding.filter(|b| {
+                    prism && b.track == track && b.revision == editor.session().revision()
+                });
                 let page = self
                     .prism_page
                     .filter(|(id, _)| prism && *id == track)
@@ -793,11 +799,31 @@ impl PianoRoll {
                             )),
                     )
                 });
+                let content = content.when_some(binding, |d, b| {
+                    d.child(
+                        button(
+                            "prism-disarm",
+                            format!(
+                                "{} → {}   × {}",
+                                b.source.short_label(),
+                                Key::PrismModTarget.get(ui_language()),
+                                Key::Cancel.get(ui_language())
+                            ),
+                        )
+                        .min_h(px(44.))
+                        .bg(rgb(palette().selected))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.prism_binding = None;
+                            cx.notify();
+                        })),
+                    )
+                });
                 if page == PrismPage::Main {
                     content.child(super::osc::panel(
                         editor,
                         &parameters,
                         self.parameter_preview,
+                        binding,
                         self.prism_section,
                         cx,
                     ))
@@ -806,11 +832,18 @@ impl PianoRoll {
                         editor,
                         &parameters,
                         self.parameter_preview,
+                        binding,
                         &self.prism_lfo,
                         cx,
                     ))
                 } else if page == PrismPage::Effects {
-                    content.child(prism_rack(editor, &parameters, self.parameter_preview, cx))
+                    content.child(prism_rack(
+                        editor,
+                        &parameters,
+                        self.parameter_preview,
+                        binding,
+                        cx,
+                    ))
                 } else if page == PrismPage::Wavetable {
                     content.child(wavetable::panel(
                         editor,
@@ -837,7 +870,14 @@ impl PianoRoll {
                                 track,
                                 param: descriptor.id,
                             };
-                            parameter_row(target, descriptor, value, self.parameter_preview, cx)
+                            binding_row(
+                                target,
+                                descriptor,
+                                value,
+                                self.parameter_preview,
+                                binding,
+                                cx,
+                            )
                         }))
                     }
                 }
@@ -2192,6 +2232,7 @@ fn prism_rack(
     editor: &Editor,
     parameters: &[(ParamDescriptor, f32)],
     preview: Option<(ParamTarget, f32)>,
+    binding: Option<Binding>,
     cx: &Context<PianoRoll>,
 ) -> Div {
     let track = editor.track();
@@ -2239,7 +2280,7 @@ fn prism_rack(
                         .filter_map(|key| {
                             let (descriptor, value) =
                                 parameters.iter().find(|(p, _)| p.key == key)?;
-                            Some(parameter_row(
+                            Some(binding_row(
                                 ParamTarget::Instrument {
                                     track,
                                     param: descriptor.id,
@@ -2247,11 +2288,68 @@ fn prism_rack(
                                 descriptor.clone(),
                                 *value,
                                 preview,
+                                binding,
                                 cx,
                             ))
                         }),
                 )
         }))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Binding {
+    pub(super) track: auris_session::prelude::TrackId,
+    pub(super) revision: u64,
+    pub(super) source: auris_session::prism::ModSource,
+}
+
+/// Armed rows replace the slider so a binding tap cannot also change its value.
+pub(super) fn binding_row(
+    target: ParamTarget,
+    descriptor: ParamDescriptor,
+    stored: f32,
+    preview: Option<(ParamTarget, f32)>,
+    binding: Option<Binding>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    if let Some(b) = binding
+        && !descriptor.read_only
+        && !matches!(
+            control_for(&descriptor),
+            ParamControl::Toggle | ParamControl::Choice
+        )
+    {
+        let label = auris_i18n::audio::parameter(&descriptor.name, ui_language()).to_owned();
+        return div().flex_none().child(
+            button(
+                ("prism-bind", descriptor.id.index()),
+                format!("{} → {}", b.source.short_label(), label),
+            )
+            .w_full()
+            .min_h(px(44.))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if view.prism_binding != Some(b) {
+                    return;
+                }
+                view.prism_binding = None;
+                view.edit(
+                    |editor| {
+                        editor
+                            .prism_session(b.track, b.revision)?
+                            .bind_prism_modulation(
+                                b.track,
+                                b.revision,
+                                b.source,
+                                &descriptor.key,
+                            )?;
+                        Ok(())
+                    },
+                    cx,
+                )
+            })),
+        );
+    }
+    parameter_row(target, descriptor, stored, preview, cx)
 }
 
 pub(super) fn parameter_row(
