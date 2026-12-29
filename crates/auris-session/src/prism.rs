@@ -44,6 +44,29 @@ impl Session {
         self.set_instrument_extra(track, patch.to_extra())
     }
 
+    /// Swaps adjacent effects in a Prism rack as one undoable live edit.
+    /// Invalid slots and stale requests for a different instrument are ignored.
+    pub fn move_prism_fx(
+        &mut self,
+        track: TrackId,
+        from: usize,
+        to: usize,
+    ) -> Result<bool, SessionError> {
+        if from.max(to) >= FX_SLOT_COUNT
+            || from.abs_diff(to) != 1
+            || self
+                .project()
+                .track(track)
+                .and_then(|t| t.kind.as_instrument())
+                .is_none_or(|t| t.instrument_id != PRISM_ID)
+        {
+            return Ok(false);
+        }
+        let mut patch = self.prism_patch(track);
+        patch.fx_order.swap(from, to);
+        self.set_prism_patch(track, &patch)
+    }
+
     /// Decodes an audio file (WAV, FLAC, MP3, etc.) into a band-limited custom wavetable and
     /// assigns it to Prism oscillator `osc_index` (`0..3`) with one undo step and zero graph rebuild.
     pub fn import_prism_wavetable(

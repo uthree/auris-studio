@@ -513,6 +513,7 @@ pub(super) struct PianoRoll {
     timbre_categories: timbre_finder::TimbreCategories,
     #[cfg(target_os = "android")]
     signal_flow: Option<signal_flow::SignalFlow>,
+    prism_fx_track: Option<auris_session::prelude::TrackId>,
     master_mixer: bool,
     effect_in_editor: Option<(Option<TrackId>, EffectSlotId)>,
     #[cfg(target_os = "android")]
@@ -972,6 +973,7 @@ impl PianoRoll {
             split_clips_active: false,
             #[cfg(target_os = "android")]
             signal_flow: None,
+            prism_fx_track: None,
             master_mixer: false,
             effect_in_editor: None,
             #[cfg(target_os = "android")]

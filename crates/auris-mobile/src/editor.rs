@@ -2790,6 +2790,20 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn move_prism_fx(
+        &mut self,
+        track: TrackId,
+        revision: u64,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        if self.track() == track && self.session.revision() == revision {
+            self.session.move_prism_fx(track, from, to)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn design_sfx(
         &mut self,
         track: TrackId,
@@ -8574,6 +8588,29 @@ mod tests {
         editor.undo();
         assert_eq!(editor.session.project(), &before);
         assert_eq!(cutoff(&mut editor).1, original);
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    #[test]
+    fn prism_rack_swaps_once_and_ignores_stale_taps() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_track(false).unwrap();
+        editor
+            .set_instrument(auris_session::prism::PRISM_ID)
+            .unwrap();
+        let track = editor.track();
+        let revision = editor.session.revision();
+        let original = editor.session.prism_patch(track).fx_order;
+        let mut expected = original;
+        expected.swap(0, 1);
+        editor.move_prism_fx(track, revision, 0, 1).unwrap();
+        editor.move_prism_fx(track, revision, 0, 1).unwrap();
+        assert_eq!(editor.session.prism_patch(track).fx_order, expected);
+        editor.undo();
+        assert_eq!(editor.session.prism_patch(track).fx_order, original);
+        editor.redo();
+        assert_eq!(editor.session.prism_patch(track).fx_order, expected);
     }
 
     #[test]

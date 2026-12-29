@@ -22,7 +22,7 @@ use std::sync::Arc;
 use atelier::{Badge, Card, Label, SectionHeader, TextColor, TextSize};
 use auris_i18n::{Key, audio};
 use auris_session::prism::{
-    CustomWaveTableData, FRAMES, FX_SLOT_COUNT, FxKind, MAX_MOD_ROUTES, MAX_MSEG_POINTS, ModRoute,
+    CustomWaveTableData, FRAMES, FX_SLOT_COUNT, MAX_MOD_ROUTES, MAX_MSEG_POINTS, ModRoute,
     ModSource, MsegPoint, MsegPreset, MsegShape, PRISM_ID, PrismPatch, sample_cycle_preview,
 };
 use auris_session::{
@@ -153,65 +153,8 @@ const COMMON_MOD_TARGETS: &[&str] = &[
     "level",
 ];
 
-fn fx_label(kind: FxKind) -> &'static str {
-    match kind {
-        FxKind::Distortion => "Distortion",
-        FxKind::Dimension => "Hyper / Dim",
-        FxKind::Phaser => "Phaser",
-        FxKind::Flanger => "Flanger",
-        FxKind::Chorus => "Chorus",
-        FxKind::Delay => "Delay",
-        FxKind::Reverb => "Reverb",
-        FxKind::Multiband => "Multiband OTT",
-    }
-}
-
-fn fx_enable_key(kind: FxKind) -> &'static str {
-    match kind {
-        FxKind::Distortion => "fx_dist_enable",
-        FxKind::Dimension => "fx_dim_enable",
-        FxKind::Phaser => "fx_phaser_enable",
-        FxKind::Flanger => "fx_flanger_enable",
-        FxKind::Chorus => "fx_chorus_enable",
-        FxKind::Delay => "fx_delay_enable",
-        FxKind::Reverb => "fx_reverb_enable",
-        FxKind::Multiband => "fx_ott_enable",
-    }
-}
-
-fn fx_param_keys(kind: FxKind) -> &'static [&'static str] {
-    match kind {
-        FxKind::Distortion => &["fx_dist_mode", "fx_dist_drive", "fx_dist_mix"],
-        FxKind::Dimension => &[
-            "fx_dim_detune",
-            "fx_dim_hyper_mix",
-            "fx_dim_size",
-            "fx_dim_mix",
-        ],
-        FxKind::Phaser => &[
-            "fx_phaser_rate",
-            "fx_phaser_depth",
-            "fx_phaser_center",
-            "fx_phaser_feedback",
-            "fx_phaser_mix",
-        ],
-        FxKind::Flanger => &[
-            "fx_flanger_rate",
-            "fx_flanger_depth",
-            "fx_flanger_feedback",
-            "fx_flanger_mix",
-        ],
-        FxKind::Chorus => &["fx_chorus_rate", "fx_chorus_depth", "fx_chorus_mix"],
-        FxKind::Delay => &["fx_delay_time", "fx_delay_feedback", "fx_delay_mix"],
-        FxKind::Reverb => &["fx_reverb_size", "fx_reverb_damping", "fx_reverb_mix"],
-        FxKind::Multiband => &[
-            "fx_ott_depth",
-            "fx_ott_upward",
-            "fx_ott_downward",
-            "fx_ott_time",
-        ],
-    }
-}
+#[path = "prism_fx.rs"]
+mod prism_fx;
 
 /// Evaluates an [`MsegShape`] at normalised phase `phase` (`0..=1`) for UI curve painting.
 pub(crate) fn eval_mseg_preview(shape: &MsegShape, phase: f32) -> f32 {
@@ -422,12 +365,7 @@ impl AurisApp {
 
     /// Swaps two adjacent slots in Prism's internal FX rack order live.
     fn move_prism_fx(&mut self, track: TrackId, from: usize, to: usize) {
-        if from >= FX_SLOT_COUNT || to >= FX_SLOT_COUNT || from == to {
-            return;
-        }
-        let mut patch = self.session.prism_patch(track);
-        patch.fx_order.swap(from, to);
-        if self.session.set_prism_patch(track, &patch).is_ok() {
+        if matches!(self.session.move_prism_fx(track, from, to), Ok(true)) {
             self.prism_view.selected_fx_pos = to;
         }
     }
@@ -2028,8 +1966,9 @@ impl AurisApp {
                             .color(TextColor::Muted),
                     )
                     .child(div().flex().flex_wrap().gap_1p5().children(
-                        patch.fx_order.iter().enumerate().map(|(pos, &kind)| {
-                            let enabled = self.prism_val(track, by_key, fx_enable_key(kind)) >= 0.5;
+                        prism_fx::slots(&patch.fx_order).map(|slot| {
+                            let pos = slot.position;
+                            let enabled = self.prism_val(track, by_key, slot.enable) >= 0.5;
                             let selected = pos == selected_pos;
                             div()
                                 .flex()
@@ -2044,7 +1983,7 @@ impl AurisApp {
                                 })
                                 .border_1()
                                 .border_color(if selected { theme.accent } else { theme.border })
-                                .children((pos > 0).then(|| {
+                                .children(slot.previous.map(|to| {
                                     let id = SharedString::from(format!("prism-fx-left-{pos}"));
                                     let sel = format!("prism-fx-left-{pos}");
                                     button(
@@ -2055,7 +1994,7 @@ impl AurisApp {
                                         theme.accent_soft,
                                         theme,
                                         cx.listener(move |this, _, _, cx| {
-                                            this.move_prism_fx(track, pos, pos - 1);
+                                            this.move_prism_fx(track, pos, to);
                                             cx.notify();
                                         }),
                                     )
@@ -2064,7 +2003,7 @@ impl AurisApp {
                                 .child(
                                     button(
                                         SharedString::from(format!("prism-fx-slot-{pos}")),
-                                        format!("{}. {}", pos + 1, fx_label(kind)),
+                                        slot.label,
                                         if enabled {
                                             ButtonStyle::Primary
                                         } else {
@@ -2083,11 +2022,11 @@ impl AurisApp {
                                 .children(self.prism_toggle_chip(
                                     track,
                                     by_key,
-                                    fx_enable_key(kind),
+                                    slot.enable,
                                     theme,
                                     cx,
                                 ))
-                                .children((pos + 1 < FX_SLOT_COUNT).then(|| {
+                                .children(slot.next.map(|to| {
                                     let id = SharedString::from(format!("prism-fx-right-{pos}"));
                                     let sel = format!("prism-fx-right-{pos}");
                                     button(
@@ -2098,7 +2037,7 @@ impl AurisApp {
                                         theme.accent_soft,
                                         theme,
                                         cx.listener(move |this, _, _, cx| {
-                                            this.move_prism_fx(track, pos, pos + 1);
+                                            this.move_prism_fx(track, pos, to);
                                             cx.notify();
                                         }),
                                     )
@@ -2108,52 +2047,53 @@ impl AurisApp {
                     )),
             )
             // Render all 8 FX module cards in current live signal order
-            .child(div().flex().flex_wrap().gap_2().children(
-                patch.fx_order.iter().enumerate().map(|(pos, &kind)| {
-                    let enabled = self.prism_val(track, by_key, fx_enable_key(kind)) >= 0.5;
-                    Card::new()
-                        .w(px(330.0))
-                        .flex()
-                        .flex_col()
-                        .gap_1p5()
-                        .p_2()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    Label::new(format!("{}. {}", pos + 1, fx_label(kind)))
-                                        .size(TextSize::Small),
-                                )
-                                .children(self.prism_toggle_chip(
-                                    track,
-                                    by_key,
-                                    fx_enable_key(kind),
-                                    theme,
-                                    cx,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_1()
-                                .opacity(if enabled { 1.0 } else { 0.55 })
-                                .children(fx_param_keys(kind).iter().filter_map(|&key| {
-                                    let desc = by_key.get(key)?;
-                                    if desc.unit == ParamUnit::Choice {
-                                        self.prism_compact_choice(track, by_key, key, theme, cx)
-                                    } else {
-                                        self.prism_knob_by_key(
-                                            track, by_key, key, patch, frame, theme, cx,
-                                        )
-                                    }
-                                })),
-                        )
-                }),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .children(prism_fx::slots(&patch.fx_order).map(|slot| {
+                        let enabled = self.prism_val(track, by_key, slot.enable) >= 0.5;
+                        Card::new()
+                            .w(px(330.0))
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .p_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(Label::new(slot.label).size(TextSize::Small))
+                                    .children(self.prism_toggle_chip(
+                                        track,
+                                        by_key,
+                                        slot.enable,
+                                        theme,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_1()
+                                    .opacity(if enabled { 1.0 } else { 0.55 })
+                                    .children(slot.parameters.iter().filter_map(|&key| {
+                                        let desc = by_key.get(key)?;
+                                        if desc.unit == ParamUnit::Choice {
+                                            self.prism_compact_choice(track, by_key, key, theme, cx)
+                                        } else {
+                                            self.prism_knob_by_key(
+                                                track, by_key, key, patch, frame, theme, cx,
+                                            )
+                                        }
+                                    })),
+                            )
+                    })),
+            )
             .into_any_element()
     }
 

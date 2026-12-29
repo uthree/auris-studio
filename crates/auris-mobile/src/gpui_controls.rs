@@ -2,6 +2,8 @@ use crate::gpui_roll::{palette, ui_language};
 #[cfg(target_os = "android")]
 #[path = "../../auris-gpui/src/ui/drum_map_label.rs"]
 mod drum_map_label;
+#[path = "../../auris-gpui/src/ui/prism_fx.rs"]
+mod prism_fx;
 #[path = "../../auris-gpui/src/track_sound.rs"]
 mod track_sound;
 use auris_i18n::{Key, messages};
@@ -713,23 +715,52 @@ impl PianoRoll {
                     cx,
                 ));
                 let parameters = editor.instrument_parameters();
-                let content = content.children(super::envelope::graph(
-                    &parameters,
-                    |param| ParamTarget::Instrument { track, param },
-                    editor.session().revision(),
-                    self.envelope_drag,
-                    cx,
-                ));
-                if parameters.is_empty() {
-                    content.child(auris_i18n::Key::MobileNoParameters.get(ui_language()))
+                let prism = editor.current_instrument() == Some(auris_session::prism::PRISM_ID);
+                let rack = prism && self.prism_fx_track == Some(track);
+                let content = content.when(prism, |list| {
+                    list.child(
+                        div().flex().flex_wrap().gap(px(6.)).children(
+                            [
+                                (false, Panel::Parameters.label().to_string()),
+                                (
+                                    true,
+                                    format!("Prism · {}", Key::PrismTabEffects.get(ui_language())),
+                                ),
+                            ]
+                            .into_iter()
+                            .map(|(effects, label)| {
+                                button(("prism-page", effects as usize), label)
+                                    .min_h(px(44.))
+                                    .when(effects == rack, |b| b.bg(rgb(palette().selected)))
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.prism_fx_track = effects.then_some(track);
+                                        cx.notify();
+                                    }))
+                            }),
+                        ),
+                    )
+                });
+                if rack {
+                    content.child(prism_rack(editor, &parameters, self.parameter_preview, cx))
                 } else {
-                    content.children(parameters.into_iter().map(|(descriptor, value)| {
-                        let target = ParamTarget::Instrument {
-                            track,
-                            param: descriptor.id,
-                        };
-                        parameter_row(target, descriptor, value, self.parameter_preview, cx)
-                    }))
+                    let content = content.children(super::envelope::graph(
+                        &parameters,
+                        |param| ParamTarget::Instrument { track, param },
+                        editor.session().revision(),
+                        self.envelope_drag,
+                        cx,
+                    ));
+                    if parameters.is_empty() {
+                        content.child(auris_i18n::Key::MobileNoParameters.get(ui_language()))
+                    } else {
+                        content.children(parameters.into_iter().map(|(descriptor, value)| {
+                            let target = ParamTarget::Instrument {
+                                track,
+                                param: descriptor.id,
+                            };
+                            parameter_row(target, descriptor, value, self.parameter_preview, cx)
+                        }))
+                    }
                 }
             }
             Panel::Mixer => content.child(mixer_controls(
@@ -1978,6 +2009,72 @@ pub(super) fn parameter_help(text: String) -> Div {
         .whitespace_normal()
         .text_color(rgb(palette().muted))
         .child(text)
+}
+
+fn prism_rack(
+    editor: &Editor,
+    parameters: &[(ParamDescriptor, f32)],
+    preview: Option<(ParamTarget, f32)>,
+    cx: &Context<PianoRoll>,
+) -> Div {
+    let track = editor.track();
+    let revision = editor.session().revision();
+    let order = editor.session().prism_patch(track).fx_order;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .flex_none()
+        .child(Key::PrismFxOrderHint.get(ui_language()))
+        .child(history_controls(cx))
+        .children(prism_fx::slots(&order).map(|slot| {
+            let pos = slot.position;
+            let arrow = |to: usize| {
+                let (id, label) = if to < pos {
+                    ("prism-fx-left", "←")
+                } else {
+                    ("prism-fx-right", "→")
+                };
+                button((id, pos), label)
+                    .min_w(px(44.))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.edit(|editor| editor.move_prism_fx(track, revision, pos, to), cx)
+                    }))
+            };
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .children(slot.previous.map(arrow))
+                        .child(slot.label)
+                        .children(slot.next.map(arrow)),
+                )
+                .children(
+                    std::iter::once(slot.enable)
+                        .chain(slot.parameters.iter().copied())
+                        .filter_map(|key| {
+                            let (descriptor, value) =
+                                parameters.iter().find(|(p, _)| p.key == key)?;
+                            Some(parameter_row(
+                                ParamTarget::Instrument {
+                                    track,
+                                    param: descriptor.id,
+                                },
+                                descriptor.clone(),
+                                *value,
+                                preview,
+                                cx,
+                            ))
+                        }),
+                )
+        }))
 }
 
 pub(super) fn parameter_row(
