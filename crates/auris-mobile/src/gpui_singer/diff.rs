@@ -5,7 +5,7 @@ use auris_session::voice_setup::{read_diffsinger_setup, write_portable_diffsinge
 use diffsinger_form::Fields;
 
 pub(super) struct Form {
-    pub(super) track: TrackId,
+    pub(super) track: Option<TrackId>,
     staging: Arc<tempfile::TempDir>,
     shelf: PathBuf,
     fields: Fields<String>,
@@ -17,7 +17,7 @@ type Input = fn(&mut Fields<String>) -> &mut String;
 
 impl Form {
     pub(super) fn open(
-        track: TrackId,
+        track: Option<TrackId>,
         staging: tempfile::TempDir,
         shelf: PathBuf,
     ) -> std::result::Result<Self, String> {
@@ -104,7 +104,7 @@ impl Form {
                         .py_1()
                         .when(active, |b| b.bg(gpui::rgb(palette().selected)))
                         .on_click(cx.listener(move |view, _, _, cx| {
-                            if let Menu::Diff(form) = &mut view.singer.menu
+                            if let Menu::Diff(form) = view.singer.bank_menu_mut()
                                 && !form.saving
                             {
                                 form.fields.toggle(index);
@@ -124,7 +124,7 @@ impl Form {
 
 impl PianoRoll {
     fn edit_diff_field(&mut self, label: Key, input: Input, cx: &mut Context<Self>) {
-        let Menu::Diff(form) = &mut self.singer.menu else {
+        let Menu::Diff(form) = self.singer.bank_menu_mut() else {
             return;
         };
         let staging = Arc::clone(&form.staging);
@@ -133,7 +133,7 @@ impl PianoRoll {
             label,
             &initial,
             move |view, text, cx| {
-                if let Menu::Diff(form) = &mut view.singer.menu
+                if let Menu::Diff(form) = view.singer.bank_menu_mut()
                     && !form.saving
                     && Arc::ptr_eq(&staging, &form.staging)
                 {
@@ -148,7 +148,7 @@ impl PianoRoll {
     }
 
     fn register_diff(&mut self, cx: &mut Context<Self>) {
-        let Menu::Diff(form) = &mut self.singer.menu else {
+        let Menu::Diff(form) = self.singer.bank_menu_mut() else {
             return;
         };
         if form.saving || self.document_transfer.is_some() {
@@ -180,14 +180,14 @@ impl PianoRoll {
             let _ = view.update(cx, |v, cx| {
                 v.document_transfer = None;
                 cx.notify();
-                let Menu::Diff(form) = &mut v.singer.menu else {
+                let Menu::Diff(form) = v.singer.bank_menu_mut() else {
                     return;
                 };
                 if !Arc::ptr_eq(&form.staging, &staging) {
                     return;
                 }
                 match result {
-                    Ok(()) => v.singer.menu = Menu::Voices(v.voice_choices()),
+                    Ok(()) => v.finish_bank_setup(true),
                     Err(error) => {
                         form.saving = false;
                         form.error = Some(error);
