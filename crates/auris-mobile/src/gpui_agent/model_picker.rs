@@ -16,13 +16,23 @@ pub(super) struct Picker {
     error: Option<String>,
 }
 
+enum Discovery {
+    Open,
+    Refresh,
+    Check,
+}
+
 impl Picker {
-    pub(super) fn fetch(&mut self, agent: &mut AgentPanel, refresh: bool) {
+    fn fetch(&mut self, agent: &mut AgentPanel, discovery: Discovery) {
         let settings = &agent.settings;
         let credential = match settings.provider {
             Provider::ChatGpt => {
                 self.awaiting_catalog = true;
-                agent.read_chat_session(if refresh { "refresh" } else { "status" });
+                agent.read_chat_session(if matches!(discovery, Discovery::Open) {
+                    "status"
+                } else {
+                    "refresh"
+                });
                 if let Some(session) = &agent.chat_session {
                     self.accept_chat_catalog(session);
                 }
@@ -31,9 +41,10 @@ impl Picker {
             Provider::Ollama => Ok(None),
             Provider::Relay => settings.credential(),
         };
-        match credential
-            .and_then(|token| auris_agent::list_selected_models(agent.preferences(), token))
-        {
+        match credential.and_then(|token| match discovery {
+            Discovery::Check => auris_agent::check_selected_provider(agent.preferences(), token),
+            _ => auris_agent::list_selected_models(agent.preferences(), token),
+        }) {
             Ok(receiver) => self.pending = Some(receiver),
             Err(error) => self.error = Some(error),
         }
@@ -117,11 +128,14 @@ impl AgentPanel {
         if !query.trim().is_empty() {
             picker.command_connection = Some(self.settings.clone());
         }
-        picker.fetch(self, false);
+        picker.fetch(self, Discovery::Open);
         self.models = Some(picker);
     }
 
     pub(super) fn finish_model_command(&mut self) {
+        if self.pending_model_restore && !self.busy && !self.chat_waiting() {
+            self.restore_conversation_model();
+        }
         let Some(picker) = &mut self.models else {
             return;
         };
@@ -174,6 +188,50 @@ impl AgentPanel {
 }
 
 impl PianoRoll {
+    pub(super) fn provider_check_row(&self, cx: &Context<Self>) -> impl IntoElement {
+        use crate::agent_provider_ui::{connected, model_count};
+        let lang = ui_language();
+        let provider = self.agent.settings.provider;
+        let check = self.agent.provider_check.as_ref();
+        let mut row = div().flex().flex_col().flex_shrink_0().gap(px(4.)).child(
+            div().flex().flex_wrap().items_center().gap(px(6.)).child(
+                button("agent-check-provider", Key::AgentProviderCheck.get(lang))
+                    .min_h(px(44.))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        let agent = &mut view.agent;
+                        if agent.settings.provider != provider
+                            || agent.busy
+                            || agent.chat_waiting()
+                            || agent.provider_check.as_ref().is_some_and(Picker::loading)
+                        {
+                            return;
+                        }
+                        let mut check = Picker::default();
+                        check.fetch(agent, Discovery::Check);
+                        agent.provider_check = Some(check);
+                        view.watch_agent_if_needed(cx);
+                        cx.notify();
+                    })),
+            ),
+        );
+        if let Some(check) = check {
+            let message = if check.loading() {
+                Key::AgentProviderChecking.get(lang).to_owned()
+            } else if check.error.is_some() {
+                Key::AgentProviderUnavailable.get(lang).to_owned()
+            } else {
+                let n = check.models.len();
+                if n == 0 {
+                    connected(n).get(lang).to_owned()
+                } else {
+                    format!("{} · {}", connected(n).get(lang), model_count(n, lang))
+                }
+            };
+            row = row.child(div().text_sm().child(message));
+        }
+        row
+    }
+
     pub(super) fn fetch_models(&mut self, cx: &mut Context<Self>) {
         if !self.agent.can_switch_conversation() {
             return;
@@ -183,7 +241,14 @@ impl PianoRoll {
         if let Some(old) = self.agent.models.take() {
             picker.query = old.query;
         }
-        picker.fetch(&mut self.agent, refresh);
+        picker.fetch(
+            &mut self.agent,
+            if refresh {
+                Discovery::Refresh
+            } else {
+                Discovery::Open
+            },
+        );
         self.agent.models = Some(picker);
         self.agent.choosing_provider = false;
         self.agent.choosing_mode = false;
@@ -192,9 +257,8 @@ impl PianoRoll {
         cx.notify();
     }
 
-    pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn model_results(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
         let lang = ui_language();
-        let settings = &self.agent.settings;
         let mut list = div()
             .id("agent-model-list")
             .track_scroll(&picker.list_scroll)
@@ -219,6 +283,25 @@ impl PianoRoll {
             );
         }
         let selected = self.agent.preferences();
+        // Keep the saved choice until the user explicitly accepts another model.
+        let suggested =
+            if picker.error.is_none() && !picker.loading() && picker.query.trim().is_empty() {
+                model_search::fallback_model(&picker.models, &selected)
+            } else {
+                None
+            };
+        if suggested.is_some() {
+            list = list.child(
+                div()
+                    .flex_shrink_0()
+                    .text_color(rgb(palette().warning))
+                    .child(format!(
+                        "{} · {}",
+                        Key::AgentModelNotListed.get(lang),
+                        selected.model
+                    )),
+            );
+        }
         for &index in &picker.matches {
             let model = &picker.models[index];
             let name = model.name.clone();
@@ -227,16 +310,14 @@ impl PianoRoll {
             if model.label() != name {
                 label = format!("{label} · {name}");
             }
+            if suggested == Some(index) {
+                label = format!("{} · {label}", Key::AgentModelSuggested.get(lang));
+            }
             if let Some(tokens) = model.context_length {
                 label.push_str(&format!(" · {tokens}"));
             }
             list = list.child(
-                button(("agent-model-choice", index), label)
-                    .min_h(px(44.))
-                    .h_auto()
-                    .block()
-                    .py_2()
-                    .flex_shrink_0()
+                model_row(("agent-model-choice", index), label)
                     .when(active, |b| b.bg(rgb(palette().selected)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.agent.choose_listed_model(index, &name);
@@ -244,25 +325,37 @@ impl PianoRoll {
                     })),
             );
         }
-        div()
+        list
+    }
+
+    pub(super) fn model_picker(&self, picker: &Picker, cx: &Context<Self>) -> impl IntoElement {
+        let lang = ui_language();
+        let settings = &self.agent.settings;
+        let controls = div()
             .flex()
             .flex_col()
-            .min_h_0()
-            .flex_1()
+            .flex_shrink_0()
             .gap(px(6.))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(
-                        button("model-back", Key::AgentBackToConversation.get(lang)).on_click(
-                            cx.listener(|view, _, _, cx| {
-                                view.agent.models = None;
-                                cx.notify();
-                            }),
-                        ),
-                    )
+                    .children((!self.in_agent_settings()).then(|| {
+                        button(
+                            "model-back",
+                            if self.agent.showing_rules {
+                                Key::WorkshopBack
+                            } else {
+                                Key::AgentBackToConversation
+                            }
+                            .get(lang),
+                        )
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.agent.models = None;
+                            cx.notify();
+                        }))
+                    }))
                     .child(
                         button("model-refresh", Key::AgentModelsFetch.get(lang)).on_click(
                             cx.listener(|view, _, _, cx| {
@@ -289,7 +382,24 @@ impl PianoRoll {
                 Input::ModelSearch,
                 cx,
             ))
-            .children(self.agent.status_text())
-            .child(list)
+            .children(self.agent.status_text());
+
+        // Wrapped actions and connection messages must leave room for the catalog
+        // in landscape and split windows, including at large system font sizes.
+        div()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .flex_1()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("model-controls")
+                    .max_h(crate::gpui::relative(0.55))
+                    .flex_shrink_0()
+                    .overflow_y_scroll()
+                    .child(controls),
+            )
+            .child(self.model_results(picker, cx))
     }
 }

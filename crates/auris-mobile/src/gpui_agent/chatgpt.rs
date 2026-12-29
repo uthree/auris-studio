@@ -35,7 +35,23 @@ impl AgentPanel {
         if let Some(picker) = &mut self.models {
             picker.accept_chat_catalog(&next);
         }
+        if self.settings.provider == Provider::ChatGpt
+            && let Some(check) = &mut self.provider_check
+        {
+            if check.loading() {
+                check.accept_chat_catalog(&next);
+            } else if self.chat_session.as_ref().is_some_and(|old| {
+                old.account != next.account
+                    || old.status != next.status
+                    || old.models != next.models
+            }) {
+                self.provider_check = None;
+            }
+        }
         self.chat_session = Some(next);
+        if self.pending_model_restore && !self.chat_waiting() {
+            self.restore_conversation_model();
+        }
     }
 }
 
@@ -81,14 +97,21 @@ impl PianoRoll {
             .min_h_0()
             .overflow_y_scroll()
             .gap(px(10.))
-            .child(
-                button("chatgpt-back", Key::AgentBackToConversation.get(lang)).on_click(
-                    cx.listener(|view, _, _, cx| {
-                        view.agent.chat_account_open = false;
-                        cx.notify();
-                    }),
-                ),
-            )
+            .children((!self.in_agent_settings()).then(|| {
+                button(
+                    "chatgpt-back",
+                    if self.agent.showing_rules {
+                        Key::WorkshopBack
+                    } else {
+                        Key::AgentBackToConversation
+                    }
+                    .get(lang),
+                )
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.agent.chat_account_open = false;
+                    cx.notify();
+                }))
+            }))
             .child(Key::ChatGptAccount.get(lang))
             .child(div().text_sm().child(Key::ChatGptUsage.get(lang)))
             .child(session.message.clone());
@@ -106,6 +129,17 @@ impl PianoRoll {
                 );
         }
         if session.status == "ready" {
+            panel = panel.child(
+                button("chatgpt-usage", Key::ChatGptManageUsage.get(lang)).on_click(cx.listener(
+                    |view, _, _, cx| {
+                        if crate::gpui_android::show_chatgpt_plan().is_err() {
+                            view.agent.status =
+                                Some(Key::AgentActionFailed.get(ui_language()).to_owned());
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
             panel = panel.child(
                 button("chatgpt-model", Key::AgentChooseModel.get(lang)).on_click(cx.listener(
                     |view, _, _, cx| {

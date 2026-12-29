@@ -392,16 +392,6 @@ impl PianoRoll {
 
     pub(super) fn render_conversation_browser(&self, cx: &Context<Self>) -> Div {
         let history = &self.agent.history;
-        let search = super::agent_transcript::ConversationFilter::new(
-            &history.search,
-            history.archived,
-            ui_language(),
-        );
-        let rows = history
-            .rows
-            .iter()
-            .filter(|row| search.matches(row))
-            .collect::<Vec<_>>();
         let actions = self.conversation_actions(cx);
         div()
             .flex()
@@ -442,6 +432,34 @@ impl PianoRoll {
                 Input::Search,
                 cx,
             ))
+            .child(self.conversation_results(cx))
+            .children(
+                self.agent
+                    .can_switch_conversation()
+                    .then_some(actions)
+                    .flatten(),
+            )
+            .children(self.agent.status_text())
+    }
+
+    pub(super) fn conversation_results(&self, cx: &Context<Self>) -> Div {
+        let history = &self.agent.history;
+        let search = super::agent_transcript::ConversationFilter::new(
+            &history.search,
+            history.archived,
+            ui_language(),
+        );
+        let rows = history
+            .rows
+            .iter()
+            .filter(|row| search.matches(row))
+            .collect::<Vec<_>>();
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
             .child(
                 div()
                     .id("agent-conversation-list")
@@ -540,13 +558,6 @@ impl PianoRoll {
                             }))
                     })),
             )
-            .children(
-                self.agent
-                    .can_switch_conversation()
-                    .then_some(actions)
-                    .flatten(),
-            )
-            .children(self.agent.status_text())
     }
 
     pub(super) fn render_conversation_preview(&self, preview: &Preview, cx: &Context<Self>) -> Div {

@@ -168,6 +168,11 @@ impl Session {
         self.midi.inputs.sounding()
     }
 
+    /// The chord formed by the notes currently held on a MIDI keyboard, if identifiable.
+    pub fn midi_sounding_chord(&self) -> Option<auris_core::theory::chord::Chord> {
+        auris_core::theory::chord::Chord::identify(&self.midi_sounding())
+    }
+
     /// The MIDI inputs opened since the last call, for a frontend to say a keyboard is ready.
     pub fn take_opened_midi_inputs(&mut self) -> Vec<String> {
         std::mem::take(&mut self.midi.opened)

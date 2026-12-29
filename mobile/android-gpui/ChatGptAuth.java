@@ -1,11 +1,6 @@
 package org.auris.studio.gpui;
 
-import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
-import android.net.Uri;
 import android.os.SystemClock;
 import java.util.List;
 import java.util.Arrays;
@@ -21,7 +16,7 @@ import org.json.JSONObject;
 /** Shares a serialized, account-specific ChatGPT session across activity recreations. */
 final class ChatGptAuth {
     private static final long REFRESH_MARGIN_MS = 60000;
-    private static final String USAGE = "https://chatgpt.com/settings/usage";
+    static final String USAGE = "https://chatgpt.com/settings/usage";
     private static final ChatGptAuth INSTANCE = new ChatGptAuth();
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -114,11 +109,11 @@ final class ChatGptAuth {
 
     private ChatGptAuth() {}
 
-    static String run(Activity activity, String action) {
+    static String run(SketchActivity activity, String action) {
         return INSTANCE.dispatch(activity, action);
     }
 
-    private synchronized String dispatch(Activity activity, String action) {
+    private synchronized String dispatch(SketchActivity activity, String action) {
         if (action == null) action = "status";
         if ("cancel".equals(action) && attempt != null) attempt.cancel();
         if ("logout".equals(action) && busy && !logoutQueued) {
@@ -139,7 +134,7 @@ final class ChatGptAuth {
             final ChatGptOAuth.Attempt auth = login ? new ChatGptOAuth.Attempt(stage -> {
                 // Never log the redirect, browser request, OAuth parameters or account.
                 android.util.Log.i("Auris", "ChatGPT sign-in: " + stage);
-                ((SketchActivity) activity).signInStatus(message(stage, isJapanese(activity)));
+                activity.signInStatus(message(stage, isJapanese(activity)));
             }) : null;
             attempt = auth;
             busy = true;
@@ -149,7 +144,7 @@ final class ChatGptAuth {
                 try {
                     execute(activity, task, auth);
                 } finally {
-                    if (auth != null) ((SketchActivity) activity).signInStatus(null);
+                    if (auth != null) activity.signInStatus(null);
                 }
             });
             return new View("busy", "", view.account, view.models, view.labels, view.efforts, view.windows, view.accounts, null).json(false);
@@ -161,7 +156,7 @@ final class ChatGptAuth {
         return view.json("token".equals(action));
     }
 
-    private void execute(Activity activity, String action, ChatGptOAuth.Attempt auth) {
+    private void execute(SketchActivity activity, String action, ChatGptOAuth.Attempt auth) {
         Context context = activity.getApplicationContext();
         boolean japanese = isJapanese(activity);
         String failure = "";
@@ -239,7 +234,7 @@ final class ChatGptAuth {
             .put("accounts", records).toString());
     }
 
-    private void signIn(Activity activity, Context context, String action, ChatGptOAuth.Attempt auth)
+    private void signIn(SketchActivity activity, Context context, String action, ChatGptOAuth.Attempt auth)
             throws Exception {
         Account selected = null;
         if (action.startsWith("login:")) {
@@ -274,7 +269,7 @@ final class ChatGptAuth {
         save(context);
         if (permitsUsage(account.tokens)) {
             auth.report("catalog");
-            showWelcome(activity);
+            activity.showChatGptPlan(true);
             readModels(context, account);
         }
     }
@@ -451,32 +446,8 @@ final class ChatGptAuth {
         return tokens != null && tokens.optLong("expires_at") > System.currentTimeMillis() + margin;
     }
 
-    private static boolean isJapanese(Activity activity) {
+    private static boolean isJapanese(SketchActivity activity) {
         return "ja".equals(activity.getResources().getConfiguration().getLocales().get(0).getLanguage());
-    }
-
-    private static void showWelcome(Activity activity) {
-        activity.runOnUiThread(() -> {
-            if (activity.isFinishing() || activity.isDestroyed()) return;
-            SharedPreferences preferences = activity.getSharedPreferences("chatgpt-ui", Context.MODE_PRIVATE);
-            if (preferences.getBoolean("welcome_shown", false)) return;
-            boolean ja = isJapanese(activity);
-            AlertDialog welcome = SketchActivity.systemDialog(activity)
-                .setTitle(ja ? "ChatGPT プランをご利用いただけます" : "You’re using your ChatGPT plan")
-                .setMessage(ja ? "対象の AI リクエストには、お使いの ChatGPT プランが適用されます。使用量は ChatGPT の設定で確認・管理できます。"
-                    : "Eligible AI requests use your ChatGPT plan. You can review and manage usage in ChatGPT settings.")
-                .setNegativeButton(ja ? "了解" : "Got it", null)
-                .setPositiveButton(ja ? "使用量を管理" : "Manage usage", (dialog, which) -> {
-                    try {
-                        activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(USAGE)));
-                    } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
-                        android.widget.Toast.makeText(activity, message("browser", ja),
-                            android.widget.Toast.LENGTH_SHORT).show();
-                    }
-                }).create();
-            welcome.setOnShowListener(dialog -> preferences.edit().putBoolean("welcome_shown", true).apply());
-            welcome.show();
-        });
     }
 
     private static String message(String failure, boolean ja) {

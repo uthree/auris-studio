@@ -54,10 +54,9 @@ pub(super) struct ArchiveReview {
 
 impl ArchiveReview {
     fn can_include_models(&self) -> bool {
-        crate::projects::all_voice_terms_checked(
-            &self.checked_terms,
-            self.job.voice_bank_entries().len(),
-        )
+        self.job
+            .reviewed_voice_bank_entries(&self.checked_terms)
+            .contains(&true)
     }
 }
 
@@ -358,6 +357,10 @@ impl PianoRoll {
             .child(Key::MobileZipVoices.get(lang))
             .child(div().text_sm().child(Key::MobileZipVoiceHelp.get(lang)));
         let mut seen = std::collections::HashSet::new();
+        let approved = review
+            .job
+            .reviewed_voice_bank_entries(&review.checked_terms);
+        let all = crate::projects::all_voice_terms_checked(&approved, banks.len());
         for (slot, (track, voice, path)) in banks.into_iter().enumerate() {
             let entry = path.resolve(Some(Path::new(""))).unwrap_or_default();
             body = body.child(
@@ -416,8 +419,10 @@ impl PianoRoll {
                 }
             }
             let checked = review.checked_terms[slot];
-            let key = if checked {
+            let key = if approved[slot] {
                 Key::MobileZipReviewed
+            } else if checked {
+                Key::MobileZipSharedPending
             } else {
                 Key::MobileZipReview
             };
@@ -428,7 +433,9 @@ impl PianoRoll {
                     .min_h(px(44.))
                     .py_2()
                     .flex_shrink_0()
-                    .when(checked, |row| row.bg(crate::gpui::rgb(palette().selected)))
+                    .when(approved[slot], |row| {
+                        row.bg(crate::gpui::rgb(palette().selected))
+                    })
                     .on_click(cx.listener(move |v, _, _, cx| {
                         if let Some(flag) = v
                             .project_browser
@@ -446,12 +453,18 @@ impl PianoRoll {
             action("zip-references", Key::MobileZipReferences)
                 .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(false, cx))),
         );
-        if review.can_include_models() {
+        if approved.contains(&true) {
+            let label = if all {
+                Key::MobileZipInclude
+            } else {
+                Key::MobileZipSelected
+            };
             body = body.child(
-                action("zip-include", Key::MobileZipInclude)
+                action("zip-include", label)
                     .on_click(cx.listener(|v, _, _, cx| v.finish_archive_review(true, cx))),
             );
-        } else {
+        }
+        if !all {
             let remaining = review.checked_terms.iter().filter(|flag| !**flag).count();
             body = body.child(
                 div().text_sm().flex_shrink_0().child(
@@ -492,6 +505,7 @@ impl PianoRoll {
             job,
             connections,
             include_workspace,
+            checked_terms,
             ..
         } = review;
         let copy = ReviewedCopy {
@@ -499,7 +513,7 @@ impl PianoRoll {
             options: crate::projects::CopyOptions {
                 workspace: include_workspace,
                 connections,
-                models: include,
+                model_terms: if include { checked_terms } else { Vec::new() },
             },
         };
         match destination {

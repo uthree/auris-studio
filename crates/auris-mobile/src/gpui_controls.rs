@@ -166,14 +166,28 @@ impl Panel {
     }
 }
 
+fn preset_button(
+    id: impl Into<ElementId>,
+    label: impl Into<crate::gpui::SharedString>,
+) -> Stateful<Div> {
+    let label: crate::gpui::SharedString = label.into();
+    super::button_frame(id)
+        .w_full()
+        .h_auto()
+        .min_h(px(44.))
+        .flex_shrink_0()
+        .rounded_lg()
+        .py(px(6.))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(label))
+}
+
 #[cfg(target_os = "android")]
 fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) -> Div {
     use auris_i18n::Key;
     use auris_session::prelude::PresetFamily;
     let lang = ui_language();
     let mut menu = div().flex().flex_col().gap_2().child(
-        button("manage-presets-back", Panel::PerformancePresets.label())
-            .flex_shrink_0()
+        preset_button("manage-presets-back", Panel::PerformancePresets.label())
             .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::PerformancePresets, cx))),
     );
     if panel == Panel::DeletePerformance {
@@ -187,11 +201,10 @@ fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
         {
             let name = item.preset.name;
             menu = menu.child(
-                button(
+                preset_button(
                     ("forget-performance", index),
                     format!("{} · {name}", Key::MenuDelete.get(lang)),
                 )
-                .flex_shrink_0()
                 .on_click(cx.listener(move |view, _, _, cx| {
                     view.edit(|editor| editor.forget_performance(&name), cx);
                     if view.message.is_none() {
@@ -206,13 +219,14 @@ fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
         return menu;
     };
     menu = menu.child(Key::PerformPresetSaveFamily.get(lang));
+    let suggested = super::preset_picker::suggested_family(editor.session(), clip);
     for (index, family) in PresetFamily::ALL.into_iter().enumerate() {
         menu = menu.child(
-            button(
+            preset_button(
                 ("keep-performance", index),
                 super::preset_picker::family_key(family).get(lang),
             )
-            .flex_shrink_0()
+            .when(family == suggested, |row| row.bg(rgb(palette().selected)))
             .on_click(cx.listener(move |view, _, _, cx| {
                 let Ok(editor) = &view.editor else { return };
                 let document = editor.document().to_owned();
@@ -244,22 +258,16 @@ fn manage_performance(editor: &Editor, panel: Panel, cx: &Context<PianoRoll>) ->
 
 fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
     use super::preset_picker::{family_key, label, matching};
-    use auris_session::{performance_presets::family_hint, prelude::PresetFamily};
+    use auris_session::prelude::PresetFamily;
     let mut menu = div().flex().flex_col().gap_2().child(
-        button("presets-back", Panel::Parameters.label())
+        preset_button("presets-back", Panel::Parameters.label())
             .on_click(cx.listener(|view, _, _, cx| view.show_panel(Panel::Parameters, cx))),
     );
     let Some(clip) = editor.roll_clip() else {
         return menu;
     };
     let session = editor.session();
-    let Some((track, _)) = session.project().midi_clip(clip) else {
-        return menu;
-    };
-    let suggested = session
-        .project()
-        .track(track)
-        .map_or(PresetFamily::Other, family_hint);
+    let suggested = super::preset_picker::suggested_family(session, clip);
     let stack = session.clip_transforms(clip).unwrap_or_default();
     let current = matching(session, clip, &stack);
     let presets = session.performance_presets();
@@ -267,20 +275,16 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
     {
         if !stack.is_empty() {
             menu = menu.child(
-                button("save-performance", Panel::SavePerformance.label())
-                    .flex_shrink_0()
-                    .on_click(
-                        cx.listener(|view, _, _, cx| view.show_panel(Panel::SavePerformance, cx)),
-                    ),
+                preset_button("save-performance", Panel::SavePerformance.label()).on_click(
+                    cx.listener(|view, _, _, cx| view.show_panel(Panel::SavePerformance, cx)),
+                ),
             );
         }
         if presets.iter().any(|item| !item.builtin) {
             menu = menu.child(
-                button("delete-performance", Panel::DeletePerformance.label())
-                    .flex_shrink_0()
-                    .on_click(
-                        cx.listener(|view, _, _, cx| view.show_panel(Panel::DeletePerformance, cx)),
-                    ),
+                preset_button("delete-performance", Panel::DeletePerformance.label()).on_click(
+                    cx.listener(|view, _, _, cx| view.show_panel(Panel::DeletePerformance, cx)),
+                ),
             );
         }
     }
@@ -302,8 +306,7 @@ fn performance_presets(editor: &Editor, cx: &Context<PianoRoll>) -> Div {
                 .as_ref()
                 .is_some_and(|held| held.preset.name == name);
             menu = menu.child(
-                button(("performance-preset", index), label(item, ui_language()))
-                    .flex_shrink_0()
+                preset_button(("performance-preset", index), label(item, ui_language()))
                     .when(active, |row| row.bg(rgb(palette().selected)))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.edit(|editor| editor.apply_preset(clip, &name), cx);
@@ -394,6 +397,7 @@ impl PianoRoll {
             self.layer_drag = None;
             self.parameter_preview = None;
             self.performance_preview = None;
+            self.chain = Default::default();
             self.parameter_choice = None;
             self.part = super::part::PartState::default();
         }
@@ -660,35 +664,28 @@ impl PianoRoll {
                 editor,
                 &self.performance_added,
                 self.performance_preview,
+                &self.chain,
                 cx,
             )),
             Panel::PerformancePresets => content.child(performance_presets(editor, cx)),
             Panel::Parameters => {
-                let content =
-                    content.children(editor.roll_clip().map(|clip| {
-                        use auris_i18n::Key;
-                        let session = editor.session();
-                        let stack = session.clip_transforms(clip).unwrap_or_default();
-                        let label = super::preset_picker::matching(session, clip, &stack)
-                            .map(|listed| super::preset_picker::label(&listed, ui_language()))
-                            .unwrap_or_else(|| {
-                                if stack.is_empty() {
-                                    Key::PerformPresetNone
-                                } else {
-                                    Key::PerformPresetCustom
-                                }
-                                .get(ui_language())
-                                .to_owned()
-                            });
-                        button(
-                            "perform-preset",
-                            format!("{} · {label}", Key::PerformPresetMenu.get(ui_language())),
-                        )
-                        .flex_shrink_0()
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            view.show_panel(Panel::PerformancePresets, cx)
-                        }))
-                    }));
+                let content = content.children(editor.roll_clip().map(|clip| {
+                    use auris_i18n::Key;
+                    let session = editor.session();
+                    let stack = session.clip_transforms(clip).unwrap_or_default();
+                    let label =
+                        super::preset_picker::current_label(session, clip, &stack, ui_language());
+                    preset_button(
+                        "perform-preset",
+                        format!("{} · {label}", Key::PerformPreset.get(ui_language())),
+                    )
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        if let Ok(editor) = &mut view.editor {
+                            editor.reload_performance_presets();
+                        }
+                        view.show_panel(Panel::PerformancePresets, cx)
+                    }))
+                }));
                 let content = content.when(editor.roll_clip().is_some(), |list| {
                     list.child(
                         button("perform-open", Panel::Performance.label())
@@ -2544,6 +2541,7 @@ fn slider_scroll_capture(cx: &Context<PianoRoll>) -> impl IntoElement {
         }
         if view.slider_axis.is_none()
             && view.performance_preview.is_none()
+            && !view.chain.dragging()
             && view.parameter_preview.is_none()
         {
             return;
@@ -2559,6 +2557,7 @@ fn slider_scroll_capture(cx: &Context<PianoRoll>) -> impl IntoElement {
         };
         if let Some(SliderAxis::Scroll(start)) = axis {
             view.performance_preview = None;
+            view.chain.cancel_drag();
             view.parameter_preview = None;
             offset.y = (start + delta.y).clamp(-view.parameter_scroll.max_offset().y, px(0.));
             view.parameter_scroll.set_offset(offset);

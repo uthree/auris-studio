@@ -645,6 +645,7 @@ pub struct Session {
     /// The live loudness of whatever the visualizer follows, fed every sample its scope publishes.
     visualizer_loudness: visualizer::LoudnessTap,
     motion_monitors: HashMap<TrackId, Arc<auris_core::motion::MotionMonitor>>,
+    synth_monitors: HashMap<TrackId, Arc<auris_core::synth_monitor::SynthMonitor>>,
     /// Readers for the effects that are bodies of some kind, by slot; see [`resonance`].
     resonance_monitors:
         HashMap<auris_core::EffectSlotId, Arc<auris_core::resonance::ResonanceMonitor>>,
@@ -657,6 +658,7 @@ pub struct Session {
     signal_meters: Arc<auris_engine::SignalMeters>,
     mixer_signals_watched: bool,
     motion_track: Option<TrackId>,
+    synth_track: Option<TrackId>,
     /// Turns the window the engine publishes into a spectrum.
     ///
     /// Here rather than in a frontend because a frontend may not name `auris-dsp` — and because
@@ -998,6 +1000,7 @@ impl Session {
             )),
             visualizer_loudness: visualizer::LoudnessTap::default(),
             motion_monitors: HashMap::new(),
+            synth_monitors: HashMap::new(),
             resonance_monitors: HashMap::new(),
             resonance_slot: None,
             tuned_harmony: None,
@@ -1006,6 +1009,7 @@ impl Session {
             signal_meters: Arc::new(auris_engine::SignalMeters::default()),
             mixer_signals_watched: false,
             motion_track: None,
+            synth_track: None,
             analyzer: auris_dsp::SpectrumAnalyzer::new(auris_engine::SCOPE_WINDOW),
             visualizer_analyzer: auris_dsp::SpectrumAnalyzer::new(visualizer::VISUALIZER_FFT),
             visualizer_chroma_analyzer: auris_dsp::SpectrumAnalyzer::new(
@@ -1544,6 +1548,28 @@ impl Session {
     /// Reads the audio-owned model's coherent frame without waiting for the producer.
     pub fn instrument_motion(&self, track: TrackId) -> Option<crate::MotionFrame> {
         self.motion_monitors.get(&track)?.read()
+    }
+
+    /// Selects the track whose synthesiser modulation telemetry is being watched.
+    pub fn watch_synth_telemetry(&mut self, track: Option<TrackId>) {
+        self.synth_track = track;
+        self.refresh_synth_watches();
+    }
+
+    fn refresh_synth_watches(&self) {
+        for (id, monitor) in &self.synth_monitors {
+            monitor.watch(Some(*id) == self.synth_track);
+        }
+    }
+
+    /// Whether a live track instrument exposes synthesiser modulation telemetry.
+    pub fn has_synth_telemetry(&self, track: TrackId) -> bool {
+        self.synth_monitors.contains_key(&track)
+    }
+
+    /// Reads the latest lock-free synthesiser telemetry frame, if watched and available.
+    pub fn synth_telemetry(&self, track: TrackId) -> Option<crate::SynthFrame> {
+        self.synth_monitors.get(&track)?.read()
     }
 
     /// Lock-free level meters.
@@ -2105,6 +2131,15 @@ impl Session {
             .filter_map(|track| Some((track.id, track.motion_monitor()?)))
             .collect();
         self.refresh_motion_watches();
+        for monitor in self.synth_monitors.values() {
+            monitor.watch(false);
+        }
+        self.synth_monitors = graph
+            .tracks()
+            .iter()
+            .filter_map(|track| Some((track.id, track.synth_monitor()?)))
+            .collect();
+        self.refresh_synth_watches();
         self.collect_resonance_monitors(&graph);
         // Fresh readers prevent a replaced instrument from inheriting the previous signal.
         for scope in self.overview_scopes.values() {

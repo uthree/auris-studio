@@ -167,7 +167,8 @@ impl PianoRoll {
                 .as_mut()
                 .map_err(|_| crate::gpui_roll::open_project_first())?;
             if dialog.silent.is_none() {
-                let silent = editor.silent_tracks();
+                let silent = super::audio_export_ui::AudioExportTarget::Mix
+                    .silent_tracks(editor.session(), None);
                 if !silent.is_empty() {
                     dialog.silent = Some(silent);
                     return Ok(());
@@ -206,7 +207,12 @@ impl PianoRoll {
         });
     }
 
-    pub(super) fn render_video_dialog(&self, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn render_video_dialog(
+        &self,
+        height: crate::gpui::Pixels,
+        rem: crate::gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let dialog = self.video_export.dialog.as_ref()?;
         let empty = dialog.score.notes.is_empty();
         let (title, confirm, contents) = if let Some(silent) = &dialog.silent {
@@ -234,6 +240,11 @@ impl PianoRoll {
                     .children(self.audio_export.credit_status.clone()),
             )
         };
+        // Keep the preview pinned only if the title, actions and a few rows
+        // of settings still fit. A long error must also be scrollable.
+        let compact = height < px(220.) + rem * 12. || dialog.error.is_some();
+        let show_preview = !empty && dialog.silent.is_none();
+        let preview = || preview_panel(dialog.preview.clone(), 140.);
         Some(
             div()
                 .w_full()
@@ -246,22 +257,21 @@ impl PianoRoll {
                 .p(px(14.))
                 .bg(rgb(palette().background))
                 .child(div().text_lg().flex_none().child(title.get(ui_language())))
-                .children(dialog.error.as_ref().map(|error| {
-                    div()
-                        .flex_none()
-                        .text_sm()
-                        .text_color(rgb(palette().warning))
-                        .child(error.clone())
-                }))
-                .when(!empty && dialog.silent.is_none(), |panel| {
-                    panel.child(preview_panel(dialog.preview.clone(), 140.))
-                })
+                .when(show_preview && !compact, |panel| panel.child(preview()))
                 .child(
                     div()
                         .id("video-settings")
                         .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&dialog.scroll)
+                        .children(dialog.error.as_ref().map(|error| {
+                            div()
+                                .text_sm()
+                                .text_color(rgb(palette().warning))
+                                .child(error.clone())
+                        }))
+                        .when(show_preview && compact, |body| body.child(preview()))
+                        .when(show_preview, |body| body.child(hint(Key::VideoPreviewHint)))
                         .child(contents),
                 )
                 .child(
@@ -374,58 +384,22 @@ impl PianoRoll {
                             .map(|control| style_step(control, style, cx)),
                     ),
             )
-            .child(
-                section(Key::VideoVisualizerSection)
-                    .child(video_switch("video-spectrum", common::SPECTRUM, style, cx))
-                    .child(video_switch(
-                        "video-stereogram",
-                        common::STEREOGRAM,
-                        style,
-                        cx,
-                    ))
-                    .children(self.video_caption_colour(
-                        VideoColourSlot::Visualizer,
-                        Key::VideoVisualizerColour,
-                        cx,
-                    )),
-            )
-            .child(
-                section(Key::VideoChordSection)
-                    .child(video_switch("video-chords", common::CHORDS, style, cx))
-                    .children(self.video_caption_colour(
-                        VideoColourSlot::Chords,
-                        Key::VideoChordColour,
-                        cx,
-                    )),
-            )
-            .child(
-                section(Key::VideoLyricSection)
-                    .child(video_switch("video-lyrics", common::LYRICS, style, cx))
-                    .children(self.video_caption_colour(
-                        VideoColourSlot::Lyrics,
-                        Key::VideoLyricColour,
-                        cx,
-                    )),
-            )
-            .child(
-                section(Key::VideoMeterSection)
-                    .child(video_switch("video-tempo", common::TEMPO, style, cx))
-                    .child(video_switch(
-                        "video-beat-counter",
-                        common::BEAT_COUNTER,
-                        style,
-                        cx,
-                    ))
-                    .children(self.video_caption_colour(
-                        VideoColourSlot::Meter,
-                        Key::VideoChordColour,
-                        cx,
-                    )),
-            )
+            .children(common::OVERLAYS.map(|overlay| {
+                section(overlay.title)
+                    .children(
+                        overlay
+                            .switches
+                            .iter()
+                            .map(|&(id, control)| video_switch(id, control, style, cx)),
+                    )
+                    .children(self.video_caption_colour(overlay.slot, overlay.colour, cx))
+                    .child(hint(overlay.hint))
+            }))
             .child(
                 section(Key::VideoPadding)
                     .child(style_step(common::LEAD_IN, style, cx))
-                    .child(style_step(common::TAIL, style, cx)),
+                    .child(style_step(common::TAIL, style, cx))
+                    .child(hint(Key::VideoPaddingHint)),
             )
     }
 
@@ -438,6 +412,7 @@ impl PianoRoll {
                     .children(slots.clone().filter_map(|slot| self.video_swatch(slot, cx)));
                 div()
                     .child(row)
+                    .child(hint(Key::VideoPaletteHint))
                     .children(slots.find_map(|slot| self.render_colour_picker(slot, &VIVID, cx)))
             }
             NoteColoring::Single => div()
@@ -540,6 +515,13 @@ impl PianoRoll {
 fn write_style(library: &ProjectLibrary, style: &NoteRollStyle) -> std::io::Result<()> {
     let data = serde_json::to_vec(style).map_err(std::io::Error::other)?;
     write_config_bytes(&library.video_settings_path(), &data)
+}
+
+fn hint(key: Key) -> Div {
+    div()
+        .text_sm()
+        .text_color(rgb(palette().muted))
+        .child(key.get(ui_language()))
 }
 
 fn section(title: Key) -> Div {

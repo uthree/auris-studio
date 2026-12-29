@@ -114,6 +114,15 @@ fn reseeded(
     match &mut stage {
         NoteTransform::Expression { settings } => settings.seed = seed,
         NoteTransform::Ghost { settings } => settings.seed = seed,
+        NoteTransform::Arpeggiate { settings } if pitched => settings.seed = seed,
+        NoteTransform::Arpeggiate { .. } if !pitched => {
+            skipped.push("arpeggiate");
+            return None;
+        }
+        NoteTransform::Harmonize { .. } if !pitched => {
+            skipped.push("harmonize");
+            return None;
+        }
         NoteTransform::Pitch { .. } if !pitched => {
             skipped.push("pitch");
             return None;
@@ -216,12 +225,11 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "piano_ballad",
             Keys,
-            "Pedalled piano: singing top voice, harmonic pedal changes, slight chord roll and breathing phrase.",
+            "Ballad piano: singing top voice, slight chord roll and breathing phrase.",
             vec![
                 interp(0.5, 0.6, 0.0),
                 roll(6.0, StrokeDirection::Alternate),
                 expression(0.25, 0.30, 0.14, 0.04, 0.5),
-                T::Pedal { amount: 0.9 },
             ],
         ),
         preset(
@@ -238,11 +246,10 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "electric_piano_soul",
             Keys,
-            "Soul or city-pop electric piano: soft roll, gentle harmonic pedal and laid-back offbeat lilt.",
+            "Soul or city-pop electric piano: soft roll and laid-back offbeat lilt.",
             vec![
                 roll(7.0, StrokeDirection::LowToHigh),
                 expression(0.25, 0.30, 0.08, -0.08, 0.55),
-                T::Pedal { amount: 0.5 },
             ],
         ),
         preset(
@@ -340,11 +347,11 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "string_legato",
             Strings,
-            "Legato strings: overlapping steps, breathing leaps, melodic contour and uneven vibrato.",
+            "Legato strings: connected notes, overlapping steps, breathing leaps, melodic contour and uneven vibrato.",
             vec![
                 interp(0.6, 0.0, 0.7),
                 expression(0.20, 0.20, 0.18, 0.0, 0.8),
-                T::Pedal { amount: 0.25 },
+                T::Legato { amount: 1.0 },
                 played(pitch(0.03, 0.08, 0.0, 0.0), 0.6, 0.5, 0.5),
             ],
         ),
@@ -381,10 +388,10 @@ pub fn builtin_performance_presets() -> Vec<PerformancePreset> {
         preset(
             "synth_pad",
             Synth,
-            "Synth pad: chords blend across harmony changes and swell gently across phrases.",
+            "Synth pad: chords connect smoothly across changes and swell gently across phrases.",
             vec![
                 expression(0.0, 0.05, 0.18, 0.0, 0.65),
-                T::Pedal { amount: 0.75 },
+                T::Legato { amount: 1.0 },
             ],
         ),
         preset(

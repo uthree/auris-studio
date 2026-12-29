@@ -42,7 +42,7 @@ use crate::dock::Panel;
 use crate::external_agent::{cli_effort_choices, is_cli_available};
 use crate::settings_window::SettingsTab;
 use crate::ui::context_menu::{ContextMenu, MenuCommand, MenuEntry};
-use crate::ui::model_search::{ModelOption, cloud_notice, parse_model_list};
+use crate::ui::model_search::{ModelOption, cloud_notice, fallback_model, parse_model_list};
 use crate::ui::preview_player::PlayerState;
 use crate::ui::text_input::MirroredInput;
 
@@ -85,25 +85,6 @@ fn matching_api_model<'a>(
                     && (choice.provider.is_empty() || choice.provider == route.provider)
             })
     })
-}
-
-/// Picks a live fallback model when the remembered model is no longer served by its provider.
-fn fallback_model(models: &[ModelOption], prefs: &AgentPreferences) -> Option<usize> {
-    if prefs.model.trim().is_empty()
-        || models.is_empty()
-        || models.iter().any(|model| model.matches(prefs))
-    {
-        return None;
-    }
-    models
-        .iter()
-        .position(|model| {
-            model
-                .connection
-                .as_ref()
-                .is_some_and(|route| route.matches(prefs))
-        })
-        .or(Some(0))
 }
 
 /// One live candidate subagent owned by the desktop AI Workshop.

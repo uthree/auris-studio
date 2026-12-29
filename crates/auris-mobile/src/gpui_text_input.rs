@@ -62,33 +62,7 @@ enum Entry {
     Advancing { has_next: bool },
 }
 
-/// A prompt translated against the same selection for every supported locale.
-#[derive(Clone)]
-pub(super) struct DialogTitle(String);
-
-impl DialogTitle {
-    pub(super) fn new(render: impl Fn(Language) -> String) -> Self {
-        let labels: serde_json::Map<_, _> = Language::ALL
-            .into_iter()
-            .map(|lang| {
-                (
-                    lang.code().to_owned(),
-                    serde_json::Value::from(render(lang)),
-                )
-            })
-            .collect();
-        Self(
-            serde_json::json!({"labels": labels, "fallback": Language::default().code()})
-                .to_string(),
-        )
-    }
-}
-
-impl From<Key> for DialogTitle {
-    fn from(key: Key) -> Self {
-        Self::new(|lang| key.get(lang).to_owned())
-    }
-}
+pub(super) use crate::dialog_title::DialogTitle;
 
 pub(super) fn request_text(
     title: impl Into<DialogTitle>,
@@ -205,6 +179,20 @@ pub(super) fn show_brief_result(id: i64, suffix: Option<&str>) {
 
 use auris_i18n::{Key, Language};
 
+// The dialog can advance without replacing its EditText or dismissing the IME.
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_auris_studio_gpui_SketchActivity_nextFieldLabel<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    tag: JString<'local>,
+) -> jni::sys::jstring {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let lang = Language::from_locale(&tag.try_to_string(env)?).unwrap_or_default();
+        Ok(env.new_string(Key::MobileNext.get(lang))?.into_raw())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 // Keep translations tied to the original actions. A locale change must not
 // replace the draft, reset the IME or reinterpret a queued send as a new turn.
 fn composer_labels(
@@ -220,6 +208,7 @@ fn composer_labels(
             serde_json::json!({
                 "hint": hint.get(lang),
                 "action": action.get(lang),
+                "keepDraft": Key::MobileComposerKeepDraft.get(lang),
                 "suggest": suggest.map_or("", |key| key.get(lang)),
                 "confirm": Key::MobileBriefConfirm.get(lang),
                 "cancelSuggestion": Key::MobileBriefCancel.get(lang),

@@ -105,6 +105,7 @@ impl AurisApp {
             return;
         }
         self.close_physical_view();
+        self.close_prism_view();
         self.parameter_list = Default::default();
         self.plugin_window = Some(PluginWindow { subject });
         self.raise_auxiliary = Some(crate::auxiliary_window::Surface::Plugin);
@@ -113,6 +114,7 @@ impl AurisApp {
     /// Closes the editor, reporting whether one was open.
     pub(crate) fn close_plugin_window(&mut self) -> bool {
         self.close_physical_view();
+        self.close_prism_view();
         let session = &self.session;
         close_after(&mut self.plugin_window, || session.stop_watching())
     }
@@ -294,6 +296,7 @@ impl AurisApp {
             // gone now too, so the analysis it kept alive must end on the same transition.
             self.session.stop_watching();
             self.close_physical_view();
+            self.close_prism_view();
             return None;
         };
         self.plugin_window = Some(window);
@@ -366,15 +369,27 @@ impl AurisApp {
             }
             _ => None,
         };
+        // Prism gets its own dedicated multi-tab wavetable/modulation/FX editor.
+        let prism_track = match subject {
+            PluginSubject::Instrument(track) if plugin_id == auris_session::prism::PRISM_ID => {
+                Some(track)
+            }
+            _ => None,
+        };
         let wide = host_window.viewport_size().width >= host_window.rem_size() * 48.;
         // A resonating effect is drawn the way a physical instrument is: its body beside its
         // parameters.
-        let physical = self
-            .physical_model_display(cx)
-            .or_else(|| self.resonance_display(subject, cx));
+        let physical = if prism_track.is_some() {
+            None
+        } else {
+            self.physical_model_display(cx)
+                .or_else(|| self.resonance_display(subject, cx))
+        };
         // The native editor leaves this window open behind it. Building thousands of hidden
         // controls on every meter tick otherwise starves the same UI thread that drives it.
-        let body = if let Some(physical) = physical {
+        let body = if let Some(track) = prism_track {
+            self.render_prism_editor(track, host_window, cx)
+        } else if let Some(physical) = physical {
             let spacing = theme.atelier.spacing;
             div()
                 .id("pw-body")

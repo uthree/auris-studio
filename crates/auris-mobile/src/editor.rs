@@ -4,6 +4,39 @@ mod drum_rows;
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 pub(super) use drum_rows::DrumRowsMode;
 
+use auris_i18n::Key as EditorKey;
+#[cfg(any(
+    test,
+    not(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))
+))]
+use auris_i18n::Language as EditorLanguage;
+
+// Resolve the language when reporting an error so an open project follows locale changes.
+#[cfg(all(
+    not(test),
+    any(feature = "gpui-experiment", feature = "gpui-desktop-probe")
+))]
+use crate::gpui_roll::ui_language as editor_language;
+
+#[cfg(all(
+    not(test),
+    not(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))
+))]
+fn editor_language() -> EditorLanguage {
+    EditorLanguage::English
+}
+
+#[cfg(test)]
+thread_local! {static TEST_LANGUAGE:std::cell::Cell<EditorLanguage>=const{std::cell::Cell::new(EditorLanguage::English)};}
+#[cfg(test)]
+fn editor_language() -> EditorLanguage {
+    TEST_LANGUAGE.get()
+}
+
+fn editor_text(key: EditorKey) -> &'static str {
+    key.get(editor_language())
+}
+
 use std::{
     error::Error,
     path::{Path, PathBuf},
@@ -231,6 +264,29 @@ pub(super) enum ClipAction {
     Delete,
 }
 
+#[cfg(any(
+    feature = "gpui-desktop-probe",
+    all(target_os = "android", feature = "gpui-experiment")
+))]
+pub(crate) struct VibrationView {
+    pub(super) gain: f32,
+    pub(super) orbit: (f32, f32),
+    pub(super) last: Option<(f32, f32)>,
+}
+#[cfg(any(
+    feature = "gpui-desktop-probe",
+    all(target_os = "android", feature = "gpui-experiment")
+))]
+impl Default for VibrationView {
+    fn default() -> Self {
+        Self {
+            gain: 24.,
+            orbit: (-32., 34.),
+            last: None,
+        }
+    }
+}
+
 #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
 struct ClipDraft {
     revision: u64,
@@ -250,6 +306,13 @@ pub(super) struct Editor {
     untuned: untuned::UntunedTracks,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     problems: Option<auris_session::lint::LintReport>,
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) effect_monitor: effect_monitor::EffectMonitor,
+    #[cfg(any(
+        feature = "gpui-desktop-probe",
+        all(target_os = "android", feature = "gpui-experiment")
+    ))]
+    pub(super) vibration: VibrationView,
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     audio_check: audio_check::State,
     selected: TrackId,
@@ -279,7 +342,7 @@ impl Editor {
                     .iter()
                     .any(|track| track.kind.as_instrument().is_none())
             {
-                return Err("The sketch needs one or more instrument tracks".into());
+                return Err(editor_text(EditorKey::MobileEditorInstrumentRequired).into());
             }
             if tracks
                 .iter()
@@ -287,16 +350,14 @@ impl Editor {
                 .flatten()
                 .any(|clip| clip.start < Ticks::ZERO || clip.length <= Ticks::ZERO)
             {
-                return Err(
-                    "Clips must have a positive length and start inside the timeline".into(),
-                );
+                return Err(editor_text(EditorKey::MobileEditorClipBounds).into());
             }
             if editor
                 .missing_assets
                 .iter()
                 .any(|asset| asset.kind == auris_session::MissingAssetKind::Audio)
             {
-                return Err("The sketch has missing audio files".into());
+                return Err(editor_text(EditorKey::MobileEditorMissingAudio).into());
             }
             return Ok(editor);
         }
@@ -359,7 +420,13 @@ impl Editor {
         // so no selection, diagnostics or draft survives from the previous song.
         let session = match fresh {
             Some(session) => session,
-            None => std::mem::replace(current, Err("No project is open".into()))?.session,
+            None => {
+                std::mem::replace(
+                    current,
+                    Err(editor_text(EditorKey::MobileProjectClosed).into()),
+                )?
+                .session
+            }
         };
         let selected = session
             .project()
@@ -375,6 +442,13 @@ impl Editor {
         Self {
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             problems: None,
+            #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+            effect_monitor: Default::default(),
+            #[cfg(any(
+                feature = "gpui-desktop-probe",
+                all(target_os = "android", feature = "gpui-experiment")
+            ))]
+            vibration: Default::default(),
             #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
             audio_check: audio_check::State::new(session.revision()),
             session,
@@ -443,7 +517,7 @@ impl Editor {
             || samples.is_empty()
             || (target.is_some() && samples.len() != 1)
         {
-            return Err("Invalid drum pad selection".into());
+            return Err(editor_text(EditorKey::MobileEditorPadInvalid).into());
         }
         self.session.begin_transaction(Edit::LoadSample);
         let result: Result<()> = samples.into_iter().try_for_each(|(file, audio)| {
@@ -452,7 +526,7 @@ impl Editor {
                 None => (
                     self.session
                         .free_drum_pad_key(track)
-                        .ok_or("No free drum pads")?,
+                        .ok_or_else(|| editor_text(EditorKey::MobileEditorPadsFull))?,
                     false,
                 ),
             };
@@ -466,7 +540,7 @@ impl Editor {
                 .get(&id)
                 .is_some_and(|source| source.path.is_inside())
             {
-                return Err("Could not collect the drum sample".into());
+                return Err(editor_text(EditorKey::MobileEditorDrumSampleCopy).into());
             }
             Ok(())
         });
@@ -481,7 +555,7 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn pad_session(&mut self, track: TrackId, revision: u64) -> Result<&mut Session> {
         if self.track() != track || self.session.revision() != revision || !self.is_drum() {
-            return Err("The drum kit changed".into());
+            return Err(editor_text(EditorKey::MobileEditorKitChanged).into());
         }
         Ok(&mut self.session)
     }
@@ -495,7 +569,7 @@ impl Editor {
         replace: bool,
     ) -> Result<()> {
         if self.track() != track || self.is_drum() || self.current_instrument().is_none() {
-            return Err("Select a melodic instrument track first".into());
+            return Err(editor_text(EditorKey::MobileEditorMelodyRequired).into());
         }
         self.session.begin_transaction(Edit::LoadSample);
         let result = self
@@ -512,7 +586,7 @@ impl Editor {
                 }) {
                     Ok(())
                 } else {
-                    Err("Could not copy the recording into the project folder".into())
+                    Err(editor_text(EditorKey::MobileEditorRecordingCopy).into())
                 }
             });
         if result.is_ok() {
@@ -530,7 +604,7 @@ impl Editor {
             || self.current_instrument() != Some(auris_session::prelude::SAMPLER_ID)
             || !self.session.track_plays_recordings(track)
         {
-            return Err("The sample map changed".into());
+            return Err(editor_text(EditorKey::MobileEditorMapChanged).into());
         }
         Ok(&mut self.session)
     }
@@ -555,7 +629,7 @@ impl Editor {
                     .and_then(|clip| project.audio_sources.get(&clip.source))
                     .is_some_and(|source| source.path.is_inside());
                 if !copied {
-                    return Err("Could not copy the audio into the project folder".into());
+                    return Err(editor_text(EditorKey::MobileEditorAudioCopy).into());
                 }
                 self.select_clip(clip)
             });
@@ -580,7 +654,7 @@ impl Editor {
         Ok(self
             .session
             .continue_midi_export(result, &std::sync::atomic::AtomicBool::new(false))?
-            .ok_or("The project changed during export")?)
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorExportChanged))?)
     }
 
     #[cfg(any(test, feature = "gpui-experiment"))]
@@ -591,7 +665,7 @@ impl Editor {
         let name = self
             .document
             .file_name()
-            .ok_or("The project has no file name")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorFileNameMissing))?;
         Ok(self.session.begin_save_as(&directory.join(name))?)
     }
 
@@ -671,7 +745,9 @@ impl Editor {
         &self,
         directory: &std::path::Path,
     ) -> std::result::Result<std::path::PathBuf, String> {
-        let clip = self.agent_clip().ok_or("Select a non-empty MIDI clip")?;
+        let clip = self
+            .agent_clip()
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorNotesRequired))?;
         let project = self.session.project();
         auris_session::midi_reference::MidiReference::from_clip(
             clip,
@@ -906,7 +982,7 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn edit_roll_note(&mut self, note: RollNote, edit: RollEdit) -> Result<()> {
         if self.roll_notes().nth(note.index) != Some(note) {
-            return Err("The selected note has changed".into());
+            return Err(editor_text(EditorKey::MobileEditorNoteChanged).into());
         }
         let next = edit.preview(note, self.length());
         match edit {
@@ -993,18 +1069,21 @@ impl Editor {
         let indices: Vec<_> = notes.iter().map(|note| note.index).collect();
         self.session
             .note_selection_preview(clip, &indices)
-            .ok_or_else(|| "Select notes to preview".into())
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorPreviewNotes).into())
     }
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     fn roll_selection_clip(&self, notes: &[RollNote]) -> Result<ClipId> {
-        let clip = notes.first().ok_or("Select at least one note")?.clip;
+        let clip = notes
+            .first()
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorSelectNote))?
+            .clip;
         let active: Vec<_> = self.roll_notes().collect();
         if notes
             .iter()
             .any(|note| active.get(note.index) != Some(note))
         {
-            return Err("The selected notes have changed".into());
+            return Err(editor_text(EditorKey::MobileEditorNotesChanged).into());
         }
         Ok(clip)
     }
@@ -1066,7 +1145,10 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn paste_roll_notes(&mut self, at: Ticks) -> Result<Vec<RollNote>> {
-        let clip = self.clip().ok_or("Select a MIDI clip first")?.id;
+        let clip = self
+            .clip()
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorMidiRequired))?
+            .id;
         self.add_roll_notes(Edit::PasteNotes, |session| session.paste_notes(clip, at))
     }
 
@@ -1098,9 +1180,11 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn edit_bar(&mut self, bar: u32, operation: BarEdit) -> Result<()> {
         if !self.roll_bars().is_some_and(|bars| bars.contains(&bar)) {
-            return Err("Choose a bar inside the clip".into());
+            return Err(editor_text(EditorKey::MobileEditorClipBar).into());
         }
-        let clip = self.clip().ok_or("Select a MIDI clip first")?;
+        let clip = self
+            .clip()
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorMidiRequired))?;
         let id = clip.id;
         let signatures = self.signatures();
         let start = signatures.bar_start(bar);
@@ -1169,7 +1253,7 @@ impl Editor {
         if let Some(from) = from {
             self.session
                 .move_curve_point(clip, which, from, point.at, point.value)
-                .ok_or("The curve point is no longer available")?;
+                .ok_or_else(|| editor_text(EditorKey::MobileEditorCurvePoint))?;
         } else {
             self.session
                 .set_curve_point(clip, which, point.at, point.value);
@@ -1206,7 +1290,7 @@ impl Editor {
         if self.clip().map(|c| c.id) != Some(clip)
             || self.session.glissando(clip, line.id) != Some(line)
         {
-            return Err("The glissando changed".into());
+            return Err(editor_text(EditorKey::MobileEditorGlissandoChanged).into());
         }
         self.session.bake_glissando(clip, line.id)?;
         Ok(())
@@ -1221,7 +1305,7 @@ impl Editor {
         step: Ticks,
     ) -> Result<bool> {
         if self.roll_clip() != Some(clip) || !self.is_drum() {
-            return Err("Select a drum clip".into());
+            return Err(editor_text(EditorKey::MobileEditorDrumClip).into());
         }
         let rows = self.drum_roll_rows();
         let length = self.length();
@@ -1238,7 +1322,7 @@ impl Editor {
                     || !rows.iter().any(|row| row.pitch == *pitch)
             })
         {
-            return Err("The drum lanes or clip length changed".into());
+            return Err(editor_text(EditorKey::MobileEditorDrumLanesChanged).into());
         }
         self.session.begin_transaction(Edit::AddNote);
         for (pitch, start) in pending {
@@ -1263,11 +1347,11 @@ impl Editor {
         after: Option<auris_session::prelude::Glissando>,
     ) -> Result<()> {
         if self.clip().map(|c| c.id) != Some(clip) {
-            return Err("The selected clip changed".into());
+            return Err(editor_text(EditorKey::MobileEditorClipChanged).into());
         }
         if let Some(old) = before {
             if self.session.glissando(clip, old.id) != Some(old) {
-                return Err("The glissando changed".into());
+                return Err(editor_text(EditorKey::MobileEditorGlissandoChanged).into());
             }
             match after {
                 Some(line) if line != *old => self.session.set_glissando(clip, line)?,
@@ -1276,7 +1360,7 @@ impl Editor {
             }
         } else if let Some(line) = after {
             let [a, b] = line.path.as_slice() else {
-                return Err("Expected two endpoints".into());
+                return Err(editor_text(EditorKey::MobileEditorEndpoints).into());
             };
             self.session
                 .add_glissando(clip, (a.at, a.value), (b.at, b.value), line.steps)?;
@@ -1333,7 +1417,7 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn set_harmony_key(&mut self, at: Ticks, text: &str) -> Result<()> {
         let key = auris_session::prelude::MusicalKey::parse(text)
-            .ok_or("Enter a key such as C major or F# minor")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorKeyExample))?;
         self.session.set_key(at, key);
         Ok(())
     }
@@ -1343,7 +1427,7 @@ impl Editor {
         if self.session.set_chord_from_text(at, text) {
             Ok(())
         } else {
-            Err("Enter a chord such as V7 or G7".into())
+            Err(editor_text(EditorKey::MobileEditorChordExample).into())
         }
     }
 
@@ -1358,7 +1442,7 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn stamp_harmony(&mut self, at: Ticks, text: &str) -> Result<()> {
         let chart = auris_session::prelude::Chart::parse(text)
-            .ok_or("Enter a progression such as | I | IV V |")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorProgressionExample))?;
         let at = self.session.snap_harmony(at);
         let chart = chart.spelled_in(self.session.harmony().key_at(at));
         self.session
@@ -1458,7 +1542,7 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn set_roll_loop(&mut self, start: Ticks, end: Ticks) -> Result<()> {
         if start < Ticks::ZERO || end > self.timeline_end() || end <= start {
-            return Err("Choose a loop inside the sketch".into());
+            return Err(editor_text(EditorKey::MobileEditorLoopBounds).into());
         }
         if self.loop_region() != Some((start, end)) {
             self.session.set_loop_region(start, end);
@@ -1470,7 +1554,7 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn edit_punch(&mut self, edit: impl FnOnce(&mut Session)) -> Result<()> {
         if self.session.is_recording() {
-            return Err("Stop recording before changing the punch region".into());
+            return Err(editor_text(EditorKey::MobileEditorPunchRecording).into());
         }
         edit(&mut self.session);
         Ok(())
@@ -1498,7 +1582,7 @@ impl Editor {
         let pitch = u8::try_from(pitch)
             .ok()
             .filter(|pitch| self.rows().iter().any(|row| row.pitch == *pitch))
-            .ok_or("Note lies outside the piano roll")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorNoteBounds))?;
         self.toggle_pitch(
             Ticks(i64::from(step) * STEP_TICKS),
             Ticks(STEP_TICKS),
@@ -1517,7 +1601,7 @@ impl Editor {
         if pitch > 127
             || (self.is_drum() && !self.drum_roll_rows().iter().any(|row| row.pitch == pitch))
         {
-            return Err("Note lies outside the piano roll".into());
+            return Err(editor_text(EditorKey::MobileEditorNoteBounds).into());
         }
         self.toggle_pitch(start, duration, pitch)
     }
@@ -1525,9 +1609,11 @@ impl Editor {
     fn toggle_pitch(&mut self, start: Ticks, duration: Ticks, pitch: u8) -> Result<bool> {
         let length = self.length();
         if start < Ticks::ZERO || start >= length || duration <= Ticks::ZERO {
-            return Err("Note lies outside the piano roll".into());
+            return Err(editor_text(EditorKey::MobileEditorNoteBounds).into());
         }
-        let clip = self.clip().ok_or("Select a MIDI clip first")?;
+        let clip = self
+            .clip()
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorMidiRequired))?;
         let existing = clip
             .notes
             .iter()
@@ -1645,7 +1731,7 @@ impl Editor {
             .session
             .project()
             .track_of_clip(id)
-            .ok_or("The clip is no longer present")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorClipMissing))?;
         self.selected_clip = Some(id);
         Ok(())
     }
@@ -1658,13 +1744,13 @@ impl Editor {
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn add_clip(&mut self, track: TrackId, start: Ticks, end: Ticks) -> Result<()> {
         if start < Ticks::ZERO || end <= start {
-            return Err("Choose a positive clip length inside the timeline".into());
+            return Err(editor_text(EditorKey::MobileEditorClipLength).into());
         }
         let name = self
             .session
             .project()
             .track(track)
-            .ok_or("No such track")?
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorTrackMissing))?
             .name
             .clone();
         let follow = self.follow_timeline_loop();
@@ -1693,23 +1779,23 @@ impl Editor {
             .session
             .project()
             .track_of_clip(id)
-            .ok_or("The clip is no longer present")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorClipMissing))?;
         let old_start = self
             .session
             .clip_start(id)
-            .ok_or("The clip is no longer present")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorClipMissing))?;
         if old_start != origin {
-            return Err("The clip moved during this gesture".into());
+            return Err(editor_text(EditorKey::MobileEditorClipMoved).into());
         }
         let length = self
             .session
             .clip_sounding_length(id)
-            .ok_or("The clip is no longer present")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorClipMissing))?;
         if start < Ticks::ZERO || start.raw().checked_add(length.raw()).is_none() {
-            return Err("Choose a clip position inside the timeline".into());
+            return Err(editor_text(EditorKey::MobileEditorClipPosition).into());
         }
         if !self.clip_fits_track(id, track) {
-            return Err("Drop on a compatible track".into());
+            return Err(editor_text(EditorKey::MobileEditorDropTrack).into());
         }
         if start == origin && track == source {
             return Ok(0);
@@ -1741,7 +1827,7 @@ impl Editor {
         let project = self.session.project();
         let clip = project
             .audio_clip(id)
-            .ok_or("The audio clip is no longer present")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorAudioMissing))?;
         let content = project.audio_clip_length_ticks(clip);
         let sounding = project.audio_clip_sounding_ticks(clip);
         match edit {
@@ -1978,7 +2064,7 @@ impl Editor {
                 id,
                 self.session
                     .clip_start(id)
-                    .ok_or("The clip is no longer present")?,
+                    .ok_or_else(|| editor_text(EditorKey::MobileEditorClipMissing))?,
             ));
         }
         let delta = plan[0].2 - origins[0].1;
@@ -2046,14 +2132,14 @@ impl Editor {
             let length = self
                 .session
                 .clip_sounding_length(clip)
-                .ok_or("The clip is no longer present")?;
+                .ok_or_else(|| editor_text(EditorKey::MobileEditorClipMissing))?;
             if start
                 .raw()
                 .checked_add(shift.raw())
                 .and_then(|at| at.checked_add(length.raw()))
                 .is_none()
             {
-                return Err("Choose a clip position inside the timeline".into());
+                return Err(editor_text(EditorKey::MobileEditorClipPosition).into());
             }
         }
         let follow = self.follow_timeline_loop();
@@ -2137,7 +2223,7 @@ impl Editor {
         let partner = self
             .session
             .join_partner(id)
-            .ok_or("No neighbouring clip")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorNoNeighbour))?;
         self.clip_draft = Some(ClipDraft {
             revision: self.session.revision(),
             ids: vec![id, partner],
@@ -2268,7 +2354,9 @@ impl Editor {
 
     #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn extend_clip(&mut self) -> Result<()> {
-        let clip = self.clip().ok_or("Select a MIDI clip first")?;
+        let clip = self
+            .clip()
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorMidiRequired))?;
         let signatures = self.signatures();
         let end = signatures.bar_start(signatures.bar_of(clip.end()).saturating_add(1));
         let id = clip.id;
@@ -2372,7 +2460,7 @@ impl Editor {
         let current = self
             .session
             .clip_recipe(clip)
-            .ok_or("The clip has no recipe")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorNoRecipe))?;
         let next = change(current);
         if next != *current {
             self.session.set_clip_recipe(clip, next)?;
@@ -2406,7 +2494,7 @@ impl Editor {
         step: Option<usize>,
     ) -> Result<()> {
         if self.roll_clip() != Some(clip) {
-            return Err("The selected clip has changed".into());
+            return Err(editor_text(EditorKey::MobileEditorClipChanged).into());
         }
         match step {
             Some(index) => self.session.toggle_clip_rhythm_step(clip, voice, index)?,
@@ -2427,7 +2515,7 @@ impl Editor {
         let length = self.length();
         let timeline_end = self.timeline_end();
         if timeline_end + BAR > BAR * LEGACY_MAX_BARS {
-            return Err("The sketch is already 32 bars long".into());
+            return Err(editor_text(EditorKey::MobileEditorBarLimit).into());
         }
         let end = length + BAR;
         let clips: Vec<_> = self
@@ -2580,7 +2668,7 @@ impl Editor {
                     .session
                     .project()
                     .track(id)
-                    .ok_or("Missing source track")?;
+                    .ok_or_else(|| editor_text(EditorKey::MobileEditorSourceMissing))?;
                 let name = auris_i18n::messages::layer_track_name(ui_language(), &track.name);
                 self.session.add_default_layer_track(id, name)?
             }
@@ -2615,7 +2703,7 @@ impl Editor {
     pub(super) fn remove_track(&mut self) -> Result<()> {
         let tracks = &self.session.project().tracks;
         if tracks.len() <= 1 {
-            return Err("The sketch needs at least one track".into());
+            return Err(editor_text(EditorKey::MobileEditorTrackRequired).into());
         }
         let track = self.track();
         let index = tracks.iter().position(|t| t.id == track).unwrap_or(0);
@@ -2634,7 +2722,7 @@ impl Editor {
         let track = usize::try_from(index)
             .ok()
             .and_then(|index| self.session.project().tracks.get(index))
-            .ok_or("No such track")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorTrackMissing))?;
         if track.id != self.track() {
             self.selected_clip = None;
         }
@@ -2689,7 +2777,7 @@ impl Editor {
     pub(super) fn rename_track(&mut self, track: TrackId, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("Enter a track name".into());
+            return Err(editor_text(EditorKey::MobileEditorTrackName).into());
         }
         if self
             .session
@@ -2772,7 +2860,7 @@ impl Editor {
         let mut pending = Vec::new();
         for &(target, value) in changes {
             if !value.is_finite() {
-                return Err("The parameter value must be finite".into());
+                return Err(editor_text(EditorKey::MobileEditorFiniteValue).into());
             }
             if let ParamTarget::Effect { track, slot, .. } = target {
                 self.insert(track, slot)?;
@@ -2780,16 +2868,16 @@ impl Editor {
             if let ParamTarget::TrackGain(track) | ParamTarget::TrackPan(track) = target
                 && self.strip(Some(track)).is_none()
             {
-                return Err("The track is no longer present".into());
+                return Err(editor_text(EditorKey::MobileEditorTrackMissing).into());
             }
             let descriptor = match target {
                 ParamTarget::Output { .. } => self.session.automatable(target),
                 _ => self.session.descriptor_for(target),
             }
             .filter(|descriptor| !descriptor.read_only)
-            .ok_or("That parameter is unavailable")?;
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorParameterMissing))?;
             if self.session.is_automated(target) {
-                return Err("This parameter is controlled by automation".into());
+                return Err(editor_text(EditorKey::MobileEditorAutomated).into());
             }
             let value = descriptor.clamp(value);
             if self.session.param_value(target, &descriptor) != value {
@@ -2885,7 +2973,7 @@ impl Editor {
         if let Some(from) = from {
             self.session
                 .move_automation_point(target, from, to, value)
-                .ok_or("That automation point is unavailable")?;
+                .ok_or_else(|| editor_text(EditorKey::MobileEditorAutomationPoint))?;
         } else {
             self.session.set_automation_point(target, to, value);
         }
@@ -2954,7 +3042,7 @@ impl Editor {
 
     pub(super) fn set_instrument(&mut self, id: &str) -> Result<()> {
         if !self.instruments().iter().any(|(known, _)| known == id) {
-            return Err("That instrument does not fit this track".into());
+            return Err(editor_text(EditorKey::MobileEditorWrongInstrument).into());
         }
         if id.starts_with("clap:") {
             self.session.set_bundled_clap_instrument(self.track(), id)?;
@@ -3114,7 +3202,7 @@ impl Editor {
         input: auris_session::source_material::PreparedInput,
     ) -> Result<u64> {
         if !document.matches(&self.session) {
-            return Err("Project changed while loading a reference".into());
+            return Err(editor_text(EditorKey::MobileEditorReferenceChanged).into());
         }
         Ok(self.session.attach_input_project(input)?)
     }
@@ -3158,13 +3246,13 @@ impl Editor {
                 | auris_session::live_agent::Command::MixBalance { .. }
                 | auris_session::live_agent::Command::ModulationSpectrum { .. }
         ) {
-            return Err("Unsupported Android worker operation".into());
+            return Err(editor_text(EditorKey::MobileEditorUnsupportedJob).into());
         }
         if !crate::agent_modes::workspace_allowed(&command) {
             return Err(crate::agent_modes::WORKSPACE_ONLY.into());
         }
         if self.session.is_recording() && command.is_mutating() {
-            return Err("Stop recording before editing the project".into());
+            return Err(editor_text(EditorKey::MobileEditorEditRecording).into());
         }
         if matches!(
             &command,
@@ -3200,7 +3288,7 @@ impl Editor {
                 | auris_session::live_agent::AgentResult::AudioAssets(_)
         );
         if (file || history) && self.session.is_recording() {
-            return Err("Agent file operation interrupted by recording.".into());
+            return Err(editor_text(EditorKey::MobileEditorFileRecording).into());
         }
         let before = self.session.revision();
         let measurement = matches!(
@@ -3215,13 +3303,13 @@ impl Editor {
             _ => None,
         };
         if measured_revision.is_some_and(|revision| revision != self.session.revision()) {
-            return Err("The project changed during modulation analysis. Measure it again.".into());
+            return Err(editor_text(EditorKey::MobileEditorAnalysisChanged).into());
         }
         let auris_session::live_agent::AgentStep::Done(reply) = self
             .session
             .continue_agent_job_locked(result, lock, cancel)?
         else {
-            return Err("Unexpected additional worker stage".into());
+            return Err(editor_text(EditorKey::MobileEditorUnexpectedStage).into());
         };
         if history && self.session.revision() != before {
             self.selected_clip = None;
@@ -3243,7 +3331,7 @@ impl Editor {
     #[cfg(any(test, all(target_os = "android", feature = "gpui-experiment")))]
     fn prepare_history_restore(&mut self) -> std::result::Result<(), String> {
         if self.session.is_recording() {
-            return Err("Stop recording before restoring history".into());
+            return Err(editor_text(EditorKey::MobileEditorRestoreRecording).into());
         }
         #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
         self.end_version_audition();
@@ -3304,9 +3392,14 @@ impl Editor {
     }
 
     fn set_mixer(&mut self, target: ParamTarget, value: f32) -> Result<()> {
-        let descriptor = Session::mixer_descriptor(target).ok_or("Unknown mixer control")?;
+        let descriptor = Session::mixer_descriptor(target)
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorMixerControl))?;
         if !(descriptor.min..=descriptor.max).contains(&value) {
-            return Err(format!("{} lies outside its range", descriptor.name).into());
+            return Err(auris_i18n::messages::mobile_editor_out_of_range(
+                editor_language(),
+                &descriptor.name,
+            )
+            .into());
         }
         self.session.set_param(target, value);
         Ok(())
@@ -3398,7 +3491,11 @@ impl Editor {
 
     pub(super) fn add_effect(&mut self, id: &str) -> Result<()> {
         if self.chain().len() >= MAX_EFFECTS {
-            return Err(format!("A track holds at most {MAX_EFFECTS} effects").into());
+            return Err(auris_i18n::messages::mobile_editor_effect_limit(
+                editor_language(),
+                MAX_EFFECTS,
+            )
+            .into());
         }
         self.add_insert(Some(self.track()), id)
     }
@@ -3414,10 +3511,22 @@ impl Editor {
         Ok(())
     }
 
-    fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
+    #[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn monitor_effect(&mut self, insert: Option<(Option<TrackId>, EffectSlotId)>) {
+        let effect = insert.and_then(|(owner, slot)| {
+            let effect = self.insert(owner, slot).ok()?;
+            let id = effect.effect_id.as_str();
+            crate::effect_picture::EffectPicture::of(id)
+                .is_some()
+                .then_some((slot, effect.enabled))
+        });
+        self.effect_monitor.poll(&mut self.session, effect, false);
+    }
+
+    pub(super) fn insert(&self, owner: Option<TrackId>, slot: EffectSlotId) -> Result<&EffectSlot> {
         self.strip(owner)
             .and_then(|strip| strip.effects.iter().find(|effect| effect.id == slot))
-            .ok_or_else(|| "That effect is no longer on this strip".into())
+            .ok_or_else(|| editor_text(EditorKey::MobileEditorEffectMissing).into())
     }
 
     pub(super) fn remove_insert(
@@ -3509,10 +3618,10 @@ impl Editor {
 
     fn validate_tempo(bpm: f64) -> Result<()> {
         if !(TempoMap::MIN_BPM..=TempoMap::MAX_BPM).contains(&bpm) {
-            return Err(format!(
-                "Tempo must be {} to {} BPM",
+            return Err(auris_i18n::messages::mobile_editor_tempo_range(
+                editor_language(),
                 TempoMap::MIN_BPM,
-                TempoMap::MAX_BPM
+                TempoMap::MAX_BPM,
             )
             .into());
         }
@@ -3568,7 +3677,7 @@ impl Editor {
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn listen_to_version(&mut self, reference: &str) -> Result<usize> {
         if self.session.is_recording() {
-            return Err("Stop recording before auditioning a version".into());
+            return Err(editor_text(EditorKey::MobileEditorAuditionRecording).into());
         }
         Ok(self.session.audition_version(reference)?)
     }
@@ -3577,7 +3686,7 @@ impl Editor {
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn restore_history(&mut self, target: HistoryTarget<'_>) -> Result<usize> {
         if self.session.is_recording() {
-            return Err("Stop recording before restoring history".into());
+            return Err(editor_text(EditorKey::MobileEditorRestoreRecording).into());
         }
         self.end_version_audition();
         match target {
@@ -3586,7 +3695,7 @@ impl Editor {
             }
             HistoryTarget::Branch(id) => {
                 if !self.session.restore_undo_branch(id) {
-                    return Err("This branch cannot be restored".into());
+                    return Err(editor_text(EditorKey::MobileEditorBranchUnavailable).into());
                 }
                 self.missing_assets.clear();
             }
@@ -3745,6 +3854,11 @@ impl Editor {
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn performance_session(&mut self) -> &mut Session {
+        &mut self.session
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     pub(super) fn update_performance(
         &mut self,
         clip: ClipId,
@@ -3753,7 +3867,7 @@ impl Editor {
         // A touch drag previews locally and commits once on release.
         self.session
             .begin_transaction(auris_session::Edit::SetClipTransforms(clip));
-        let result = self.session.set_clip_transforms(clip, stack);
+        let result = self.session.edit_active_transforms(clip, stack);
         self.session.end_transaction();
         result?;
         Ok(())
@@ -3763,6 +3877,11 @@ impl Editor {
     pub(super) fn freeze_performance(&mut self, clip: ClipId) -> Result<()> {
         self.session.freeze_clip_transforms(clip)?;
         Ok(())
+    }
+
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+    pub(super) fn reload_performance_presets(&mut self) {
+        self.session.reload_performance_presets();
     }
 
     #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
@@ -3983,7 +4102,7 @@ impl Editor {
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
     pub(super) fn start_midi_recording(&mut self, cue: Option<Ticks>) -> Result<()> {
         if !self.can_record_midi() {
-            return Err("Connect a MIDI keyboard and select an instrument or drum track".into());
+            return Err(editor_text(EditorKey::MobileEditorMidiInput).into());
         }
         self.begin_take(cue, false)
     }
@@ -4056,11 +4175,11 @@ impl Editor {
         let selected = Some(self.track());
         let targets = self.session.record_targets(selected);
         if targets.is_empty() {
-            return Err("Select or add an audio track to record".into());
+            return Err(editor_text(EditorKey::MobileEditorAudioTrack).into());
         }
         let channels = self.input_channels();
         if targets.iter().any(|arm| arm.input.end() > channels) {
-            return Err("An armed track uses channels unavailable on this input".into());
+            return Err(editor_text(EditorKey::MobileEditorInputChannels).into());
         }
         self.begin_take(cue, false)
     }
@@ -4151,11 +4270,6 @@ impl Editor {
             &mut Default::default(),
         )?;
         Ok(())
-    }
-
-    #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
-    pub(super) fn silent_tracks(&self) -> Vec<auris_session::prelude::SilentTrack> {
-        self.session.silent_tracks()
     }
 
     #[cfg(all(target_os = "android", feature = "gpui-experiment"))]
@@ -4275,7 +4389,7 @@ impl Editor {
         options: auris_session::OutputPreviewOptions,
     ) -> Result<auris_session::OutputPreviewStatus> {
         if self.session.is_recording() {
-            return Err("Finish recording before playing an attachment preview.".into());
+            return Err(editor_text(EditorKey::MobileEditorAttachmentRecording).into());
         }
         let opened_output = !self.session.audio_status().running;
         self.start_audio()?;
@@ -7439,7 +7553,7 @@ mod tests {
         assert_eq!(editor.session.layer_source(layer), Some(source));
     }
 
-    #[cfg(feature = "gpui-desktop-probe")]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     #[test]
     fn track_menu_duplicates_layers_and_round_trips_an_empty_project() {
         use crate::gpui_roll::track_edits::TrackEdit;
@@ -7488,7 +7602,7 @@ mod tests {
         assert!(reopened.roll_clip().is_some());
     }
 
-    #[cfg(feature = "gpui-desktop-probe")]
+    #[cfg(any(feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
     #[test]
     fn accompany_keeps_the_melody_selected_and_undoes_all_three_parts() {
         let dir = tempfile::tempdir().unwrap();
@@ -8702,6 +8816,45 @@ mod tests {
     }
 
     #[test]
+    fn shaper_previews_cover_every_monitored_shaper() {
+        for (id, picture) in crate::effect_picture::EffectPicture::ALL {
+            assert_eq!(
+                shaper_kind(id).is_some(),
+                picture.kind() == auris_session::ResonanceKind::Shaper,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn effect_monitor_follows_only_supported_inserts() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        editor.add_insert(None, "auris.fx.filter").unwrap();
+        editor.add_insert(None, "auris.fx.gain").unwrap();
+        let filter = editor.strip(None).unwrap().effects[0].id;
+        let gain = editor.strip(None).unwrap().effects[1].id;
+        editor.monitor_effect(Some((None, filter)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(Some((None, gain)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(Some((Some(editor.track()), gain)));
+        assert!(!editor.effect_monitor.watching());
+        editor.add_insert(None, "auris.fx.compressor").unwrap();
+        let compressor = editor.strip(None).unwrap().effects[2].id;
+        let revision = editor.session().revision();
+        assert!(matches!(
+            dynamics_kind("auris.fx.compressor"),
+            Some(Dynamics::Level(transfer::Transfer::Compressor))
+        ));
+        editor.monitor_effect(Some((None, compressor)));
+        assert!(editor.effect_monitor.watching());
+        editor.monitor_effect(None);
+        assert!(!editor.effect_monitor.watching());
+        assert_eq!(editor.session().revision(), revision);
+    }
+
+    #[test]
     fn master_insert_parameters_keep_their_slot_when_reordered_and_saved() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -8785,6 +8938,31 @@ mod tests {
     }
 
     #[test]
+    fn editor_errors_follow_language_switches_without_editing_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
+        let revision = editor.session().revision();
+        let track = editor.track();
+        let error = |editor: &mut Editor| editor.rename_track(track, "  ").unwrap_err().to_string();
+        assert_eq!(error(&mut editor), "Enter a track name");
+        TEST_LANGUAGE.set(EditorLanguage::Japanese);
+        let name = error(&mut editor);
+        let tempo = Editor::validate_tempo(-1.).unwrap_err().to_string();
+        TEST_LANGUAGE.set(EditorLanguage::English);
+        assert_eq!(name, "トラック名を入力してください");
+        assert_eq!(
+            tempo,
+            format!(
+                "テンポは{}～{} BPMで指定してください",
+                TempoMap::MIN_BPM,
+                TempoMap::MAX_BPM
+            )
+        );
+        assert_eq!(error(&mut editor), "Enter a track name");
+        assert_eq!(editor.session().revision(), revision);
+    }
+
+    #[test]
     fn mixer_controls_change_the_render_and_undo() {
         let temp = tempfile::tempdir().unwrap();
         let mut editor = Editor::open(temp.path(), SessionOptions::headless()).unwrap();
@@ -8850,5 +9028,46 @@ mod tests {
             editor.add_effect("auris.fx.gain").unwrap();
         }
         assert!(editor.add_effect("auris.fx.gain").is_err());
+    }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_monitor.rs"]
+mod effect_monitor;
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_view/transfer.rs"]
+pub(crate) mod transfer;
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[derive(Clone, Copy)]
+pub(crate) enum Dynamics {
+    Level(transfer::Transfer),
+    Pattern,
+    Transient,
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn dynamics_kind(id: &str) -> Option<Dynamics> {
+    use transfer::Transfer::*;
+    match id {
+        "auris.fx.compressor" => Some(Dynamics::Level(Compressor)),
+        "auris.fx.limiter" => Some(Dynamics::Level(Limiter)),
+        "auris.fx.gate" => Some(Dynamics::Level(Gate)),
+        "auris.fx.trance_gate" => Some(Dynamics::Pattern),
+        "auris.fx.transient" => Some(Dynamics::Transient),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+#[path = "../../auris-gpui/src/ui/effect_view/shaper.rs"]
+pub(crate) mod shaper;
+#[cfg(any(test, feature = "gpui-experiment", feature = "gpui-desktop-probe"))]
+pub(crate) fn shaper_kind(id: &str) -> Option<shaper::Shaper> {
+    match id {
+        "auris.fx.distortion" => Some(shaper::Shaper::Distortion),
+        "auris.fx.guitar_amp" => Some(shaper::Shaper::Amp),
+        _ => None,
     }
 }

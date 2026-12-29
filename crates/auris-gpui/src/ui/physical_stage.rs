@@ -14,14 +14,18 @@
 //! has to be to show, what an exciter's trace is measured against — is a free function here,
 //! because the view cannot be asserted on and those can.
 
-use std::f32::consts::PI;
+#[cfg(test)]
+use super::resonant_shapes::plate_modes;
+pub(crate) use super::resonant_shapes::{PLATE, body_surface};
+#[cfg(test)]
+use auris_session::MOTION_BODY;
 
 use atelier::plot::{LinePlot, Plot3d, Series, Shading};
 use atelier::{
     Card, ControlSize, Label, SectionHeader, Segment, SegmentedControl, TextColor, TextSize,
 };
 use auris_i18n::Key;
-use auris_session::{MOTION_BODY, MOTION_PARTIALS, MOTION_SCOPE, MotionFrame, MotionVoice};
+use auris_session::{MOTION_PARTIALS, MOTION_SCOPE, MotionFrame, MotionVoice};
 use gpui::{AnyElement, Context, div, prelude::*};
 
 use super::physical_model::{Choice, lane_voices, voice_color};
@@ -37,8 +41,6 @@ pub(crate) enum Resonance {
     Decay,
 }
 
-/// Columns and rows of the grid a body is drawn on.
-pub(crate) const PLATE: (usize, usize) = (28, 18);
 /// Frames the decay picture looks back over: a second and a third at thirty a second.
 pub(crate) const DECAY_FRAMES: usize = 40;
 /// The quietest a partial is drawn, in decibels under the loudest in the picture.
@@ -62,65 +64,6 @@ pub(crate) fn body_plate(id: &str) -> Option<f32> {
         "auris.physical.sitar" => Some(1.5),
         _ => None,
     }
-}
-
-/// The half-waves along and across a plate in each of its modes, lowest mode first, for a
-/// plate `aspect` times as long as it is deep and held at its edges.
-///
-/// A soundboard is not that plate: it is ribbed, bridged and cut to a harp's shape. But its
-/// modes come in the same order for the same reason — the lowest moves the whole board as one
-/// piece, the next split it along its length, and each one up adds a line that stays still —
-/// and that order is what the picture needs.
-pub(crate) fn plate_modes(aspect: f32) -> [(u8, u8); MOTION_BODY] {
-    let aspect = aspect.max(0.1);
-    let mut all: Vec<(f32, u8, u8)> = (1..=8_u8)
-        .flat_map(|along| {
-            (1..=8_u8).map(move |across| {
-                let pitch = (f32::from(along) / aspect).powi(2) + f32::from(across).powi(2);
-                (pitch, along, across)
-            })
-        })
-        .collect();
-    all.sort_by(|a, b| a.0.total_cmp(&b.0));
-    std::array::from_fn(|index| (all[index].1, all[index].2))
-}
-
-/// A value as it is drawn, from -1 to 1, at the display's `gain`.
-fn displayed(value: f32, gain: f32) -> f32 {
-    if value.is_finite() {
-        (value * gain).clamp(-1., 1.)
-    } else {
-        0.
-    }
-}
-
-/// The height of a body's surface over [`PLATE`], row by row from the near edge, from where
-/// each of its modes is in its swing.
-pub(crate) fn body_surface(body: &[f32; MOTION_BODY], aspect: f32, gain: f32) -> Vec<f32> {
-    let (columns, rows) = PLATE;
-    let modes = plate_modes(aspect);
-    // A half-wave count's shape along one edge, worked out once for every row or column.
-    let shape = |count: usize| -> Vec<[f32; 8]> {
-        (0..count)
-            .map(|index| {
-                let at = index as f32 / (count - 1).max(1) as f32;
-                std::array::from_fn(|waves| (PI * (waves + 1) as f32 * at).sin())
-            })
-            .collect()
-    };
-    let (along, across) = (shape(columns), shape(rows));
-    let mut values = Vec::with_capacity(columns * rows);
-    for row in &across {
-        for column in &along {
-            let height: f32 = body
-                .iter()
-                .zip(modes)
-                .map(|(swing, (m, n))| swing * column[usize::from(m) - 1] * row[usize::from(n) - 1])
-                .sum();
-            values.push(displayed(height, gain));
-        }
-    }
-    values
 }
 
 /// A partial's size as a height from zero at the floor to one at `loudest`, in decibels.

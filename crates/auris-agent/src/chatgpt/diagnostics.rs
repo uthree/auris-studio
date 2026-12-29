@@ -178,16 +178,24 @@ fn parameter(raw: &str) -> String {
     if path.is_empty() { "none".into() } else { path }
 }
 
-fn hint(message: &str) -> &'static str {
+pub(super) fn hint(message: &str) -> &'static str {
     let lower = message
         .chars()
         .take(2048)
         .collect::<String>()
         .to_ascii_lowercase();
     let has = |s: &str| lower.contains(s);
-    if has("no tool output") || has("missing tool output") || has("did not have a response") {
+    if has("no tool output")
+        || has("missing tool output")
+        || has("did not have a response")
+        || has("without a tool output")
+    {
         "missing_output"
-    } else if has("no tool call") || has("no matching tool") || has("no function call") {
+    } else if has("no tool call")
+        || has("no matching tool")
+        || has("no function call")
+        || has("no matching function call")
+    {
         "missing_call"
     } else if has("duplicate") || has("already exists") || has("already been used") {
         "duplicate"
@@ -198,6 +206,8 @@ fn hint(message: &str) -> &'static str {
         "size"
     } else if has("encrypted") {
         "encrypted"
+    } else if has("required subsequent") || has("followed by") || has("preceded by") {
+        "item_order"
     } else if has("reasoning") {
         "reasoning"
     } else if has("schema") {
@@ -299,6 +309,15 @@ mod tests {
         );
         assert_eq!(hint("Item with id abc is a duplicate"), "duplicate");
         assert_eq!(parameter("private"), "other");
+        assert_eq!(
+            hint("function call without a tool output"),
+            "missing_output"
+        );
+        assert_eq!(hint("no matching function call"), "missing_call");
+        assert_eq!(
+            hint("reasoning item must be followed by another item"),
+            "item_order"
+        );
         assert_eq!(hint("private"), "unknown");
     }
 }

@@ -213,20 +213,24 @@ pub struct PlayedClips<'a> {
     pub clips: &'a [MidiClip],
     /// The layer's shape; `None` for a track playing its own notes.
     pub shape: Option<&'a LayerShape>,
+    /// The project's harmony timeline, read by harmonic performance stages.
+    pub harmony: &'a crate::harmony::Harmony,
 }
 
 impl PlayedClips<'_> {
     /// The notes `clip` sounds on this track, positions relative to the clip.
     ///
     /// The one answer the renderer and the MIDI writer share, for the reason
-    /// [`MidiClip::sounding_notes_with_meter`] gives.
+    /// [`MidiClip::sounding_notes_with_harmony`] gives.
     pub fn sounding_notes(
         &self,
         clip: &MidiClip,
         bpm: f64,
         signatures: crate::time::SignatureMap,
     ) -> Vec<Note> {
-        let notes = clip.sounding_notes_with_meter(bpm, signatures).collect();
+        let notes = clip
+            .sounding_notes_with_harmony(bpm, signatures, Some(self.harmony.clone()))
+            .collect();
         match self.shape {
             Some(shape) => shape.apply(notes),
             None => notes,
@@ -251,11 +255,13 @@ impl Project {
                 Some(PlayedClips {
                     clips,
                     shape: Some(&source.shape),
+                    harmony: &self.harmony,
                 })
             }
             None => track.kind.note_clips().map(|clips| PlayedClips {
                 clips: clips.as_slice(),
                 shape: None,
+                harmony: &self.harmony,
             }),
         }
     }

@@ -32,8 +32,10 @@
 //! `remove_track` in `track`, `solo_resolution` in `routing`. They are all still `impl Project`,
 //! so nothing a caller writes changes.
 
+mod arpeggiate;
 mod clip;
 mod comment;
+pub use arpeggiate::{ArpPattern, ArpReset, Arpeggiate, StepRate};
 pub use comment::{Comment, CommentId, Comments};
 mod curve;
 /// Stored drum sound assignments, separate from acoustic measurements.
@@ -50,12 +52,16 @@ pub use excerpt::{
 mod expression;
 mod ghost;
 mod glissando;
+mod harmonize;
 mod interpretation;
 mod layer;
 mod lint_suppression;
 pub use expression::Expression;
+pub use harmonize::{HARMONIZE_INTERVALS, Harmonize, HarmonizeMode};
 pub use interpretation::Interpretation;
 pub use lint_suppression::{LintScope, LintSuppression};
+mod repeat;
+pub use repeat::{NoteRepeat, RepeatCurve, RepeatMinLength};
 mod strum;
 pub use strum::{MAX_STRING_MS, Strum, StrumClock};
 mod ornament;
@@ -339,6 +345,13 @@ impl Default for Project {
 
 impl Project {
     /// Schema version written into saved files and required when opening them.
+    /// Version 48 adds altered, extended, omitted-tone, quartal, and polychord notation to stored
+    /// harmony, and fixes secondary-dominant slash basses and bare thirteenth numeral extensions.
+    /// Version 47 replaces the harmonic `Pedal` performance stage with `Legato` (note-length
+    /// extension without generating CC64); an older build cannot deserialise
+    /// [`NoteTransform::Legato`].
+    /// Version 46 adds the `Harmonize`, `Arpeggiate`, and `NoteRepeat` performance stages;
+    /// an older build cannot deserialise those [`NoteTransform`] variants.
     /// Version 45 adds the clips a generated part makes room for, the figure it plays, and
     /// trailing break beats ([`ClipRecipe::foreground_clips`], [`ClipRecipe::figure`],
     /// [`ClipRecipe::break_beats`]), plus new built-in groove names; an older build would drop
@@ -371,7 +384,7 @@ impl Project {
     /// Version 31 adds power, added-tone, 6/9 and thirteenth chord qualities to stored harmony.
     /// Version 30 adds eleventh chord qualities to stored harmony.
     /// Version 29 adds ordered, named manual drum lanes beside generation-role assignments.
-    pub const FORMAT_VERSION: u32 = 45;
+    pub const FORMAT_VERSION: u32 = 48;
 
     /// The name a document carries until somebody — a person or the agent — gives it one.
     pub const UNTITLED: &'static str = "Untitled";

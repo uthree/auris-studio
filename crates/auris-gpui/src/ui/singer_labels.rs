@@ -134,12 +134,116 @@ impl TakeStatus {
     }
 }
 
-pub(crate) fn phoneme_hint(capabilities: &auris_session::VoiceCapabilities) -> Option<Key> {
-    (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
-        .then_some(Key::VoicevoxPhonemesHint)
+/// Check the whole track because one take can cover multiple clips.
+fn tension_hint(
+    session: &auris_session::Session,
+    track: auris_session::prelude::TrackId,
+    capabilities: &auris_session::VoiceCapabilities,
+) -> Option<Key> {
+    let clips = session.project().track(track)?.kind.note_clips()?;
+    clips
+        .iter()
+        .any(|clip| !clip.tension.is_empty())
+        .then_some(if capabilities.tension {
+            Key::SingerTensionConditional
+        } else {
+            Key::SingerTensionUnsupported
+        })
+}
+
+#[test]
+fn tension_hint_follows_the_tracks_clips_and_voice() {
+    use auris_session::prelude::*;
+    let mut session = Session::new(SessionOptions::headless()).unwrap();
+    let singer = session.add_singer_track("Voice");
+    let other = session.add_singer_track("Other");
+    session
+        .add_midi_clip(singer, "Verse", Ticks::ZERO, Ticks::QUARTER)
+        .unwrap();
+    let clip = session
+        .add_midi_clip(singer, "Chorus", Ticks::QUARTER, Ticks::QUARTER)
+        .unwrap();
+    let voicevox = BackendKind::Voicevox.capabilities();
+    assert!(tension_hint(&session, singer, &voicevox).is_none());
+    assert!(session.set_curve_point(clip, ClipCurve::Tension, Ticks::ZERO, 0.5));
+    assert!(tension_hint(&session, other, &voicevox).is_none());
+    assert!(matches!(
+        tension_hint(&session, singer, &voicevox),
+        Some(Key::SingerTensionConditional)
+    ));
+    assert!(matches!(
+        tension_hint(&session, singer, &BackendKind::LeapSinger.capabilities()),
+        Some(Key::SingerTensionUnsupported)
+    ));
+    session.remove_clips(&[clip]).unwrap();
+    assert!(tension_hint(&session, singer, &voicevox).is_none());
+}
+
+/// Keep the two inspectors in sync while inheriting each panel's type and colour.
+pub(crate) fn capability_rows(
+    session: &auris_session::Session,
+    track: auris_session::prelude::TrackId,
+    capabilities: &auris_session::VoiceCapabilities,
+    lang: auris_i18n::Language,
+) -> impl Iterator<Item = gpui::Div> + use<> {
+    use gpui::prelude::*;
+    let phonemes = (!capabilities.manual_phonemes || !capabilities.phoneme_timing)
+        .then_some(Key::VoicevoxPhonemesHint);
+    [
+        (
+            "singer-tension-limits",
+            tension_hint(session, track, capabilities),
+        ),
+        ("singer-phoneme-limits", phonemes),
+    ]
+    .into_iter()
+    .filter_map(move |(selector, hint)| {
+        Some(
+            gpui::div()
+                .debug_selector(|| selector.into())
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .child(hint?.get(lang)),
+        )
+    })
 }
 
 use auris_session::{LeapSingerManifest, LeapSingerVariant};
+
+/// Both frontends supply themed labels and buttons for the same model fields.
+pub(crate) fn leap_fields(
+    field: impl Fn(Key) -> gpui::Div,
+    variants: gpui::Div,
+    hops: gpui::Div,
+    speakers: String,
+    note: impl gpui::IntoElement,
+) -> [gpui::Div; 3] {
+    use gpui::prelude::*;
+    [
+        field(Key::VoiceSetupModelFormat).child(variants),
+        field(Key::VoiceSetupHopSize).child(hops),
+        field(Key::VoiceSetupSpeakers)
+            .child(gpui::div().min_w_0().child(speakers))
+            .child(note),
+    ]
+}
+
+/// Keep the exported speaker order in both setup forms.
+pub(crate) fn leap_speakers(
+    speakers: &[auris_session::LeapSingerSpeaker],
+    language: auris_i18n::Language,
+) -> String {
+    if speakers.is_empty() {
+        Key::VoiceSetupBakedSpeaker.get(language).to_owned()
+    } else {
+        speakers
+            .iter()
+            .map(|speaker| speaker.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" / ")
+    }
+}
 
 pub(crate) const LEAP_VARIANTS: [(LeapSingerVariant, Key); 2] = [
     (LeapSingerVariant::Full, Key::VoiceSetupLeapFull),

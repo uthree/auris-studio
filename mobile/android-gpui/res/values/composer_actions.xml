@@ -1,0 +1,4 @@
+<resources>
+    <item type="id" name="composer_submit" />
+    <item type="id" name="composer_keep_draft" />
+</resources>

@@ -7,10 +7,116 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use super::chord::{Chord, Quality};
+use super::chord::{Chord, ChordModifiers, Quality, UpperChord};
 use super::key::Key;
 use super::pitch::{OCTAVE, PitchClass};
 use super::scale::ScaleId;
+
+/// The upper chord of a polychord written as a roman numeral, such as the `II` in `II//I`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UpperNumeral {
+    /// One-based scale degree, as written: `1` for I, `5` for V.
+    pub degree: u8,
+    /// Semitone alteration of the degree, from a leading `b` or `#`.
+    pub accidental: i32,
+    /// `true` when the numeral was written in lower case.
+    pub minor_case: bool,
+    /// The quality written after the numeral, if any.
+    pub quality: Option<Quality>,
+    /// A bare arabic extension, as in `7`, `9`, `11`, `13`.
+    pub extension: Option<u8>,
+    /// Arbitrary alterations, added tensions, or omissions on the upper chord.
+    pub modifiers: ChordModifiers,
+}
+
+impl UpperNumeral {
+    /// Parses an upper numeral (no secondary target or slash bass).
+    pub fn parse(text: &str) -> Option<Self> {
+        let numeral = Numeral::parse(text)?;
+        if numeral.secondary_of.is_some()
+            || numeral.bass_degree.is_some()
+            || numeral.upper.is_some()
+        {
+            return None;
+        }
+        Some(Self {
+            degree: numeral.degree,
+            accidental: numeral.accidental,
+            minor_case: numeral.minor_case,
+            quality: numeral.quality,
+            extension: numeral.extension,
+            modifiers: numeral.modifiers,
+        })
+    }
+
+    /// Views this upper numeral as a standalone [`Numeral`].
+    fn as_numeral(self) -> Numeral {
+        Numeral {
+            degree: self.degree,
+            accidental: self.accidental,
+            minor_case: self.minor_case,
+            quality: self.quality,
+            extension: self.extension,
+            modifiers: self.modifiers,
+            secondary_of: None,
+            bass_degree: None,
+            upper: None,
+        }
+    }
+
+    /// Resolves this upper numeral against `key`.
+    pub fn upper_chord_in(self, key: Key) -> UpperChord {
+        let chord = self.as_numeral().chord_in(key);
+        UpperChord {
+            root: chord.root,
+            quality: chord.quality,
+            modifiers: chord.modifiers,
+        }
+    }
+
+    /// Names an absolute [`UpperChord`] as an upper numeral in `key`.
+    pub fn from_upper_chord_in(upper: UpperChord, key: Key) -> Self {
+        let numeral = Numeral::from_chord_in(
+            Chord::new(upper.root, upper.quality).with_modifiers(upper.modifiers),
+            key,
+        );
+        Self {
+            degree: numeral.degree,
+            accidental: numeral.accidental,
+            minor_case: numeral.minor_case,
+            quality: numeral.quality,
+            extension: numeral.extension,
+            modifiers: numeral.modifiers,
+        }
+    }
+
+    /// Respells this upper numeral from `from` into `to`.
+    pub fn respelled_in(self, from: Key, to: Key) -> Self {
+        let respelled = self.as_numeral().respelled_in(from, to);
+        Self {
+            degree: respelled.degree,
+            accidental: respelled.accidental,
+            minor_case: respelled.minor_case,
+            quality: respelled.quality,
+            extension: respelled.extension,
+            modifiers: respelled.modifiers,
+        }
+    }
+
+    /// The upper chord's name in `key`.
+    pub fn name_in(self, key: Key) -> String {
+        self.as_numeral().name_in(key)
+    }
+
+    /// Writes this upper numeral using `suffix`.
+    fn write_symbol<W: fmt::Write>(
+        &self,
+        out: &mut W,
+        suffix: fn(Quality) -> &'static str,
+    ) -> fmt::Result {
+        self.as_numeral().write_symbol(out, suffix)
+    }
+}
 
 /// A chord named by scale degree.
 ///
@@ -38,6 +144,8 @@ pub struct Numeral {
     /// what triad it sits on, is the key's business. Collapsing it at parse time turned `vii7`
     /// into a minor seventh and quietly threw away the diminished fifth.
     pub extension: Option<u8>,
+    /// Arbitrary alterations, added tensions, or omissions applied on top of the chord.
+    pub modifiers: ChordModifiers,
     /// The degree this chord is applied to, and that degree's accidental, from a `/V` suffix.
     ///
     /// The rest of the numeral is then read in the key that degree would be the tonic of, which is
@@ -50,6 +158,8 @@ pub struct Numeral {
     /// and that G is the key's seventh *lowered* — writing it as a plain seventh would put a G
     /// sharp under the chord, a semitone from its own third.
     pub bass_degree: Option<(u8, i32)>,
+    /// An upper structure stacked above this chord as a polychord, from `II//I`.
+    pub upper: Option<UpperNumeral>,
 }
 
 impl Numeral {
@@ -61,8 +171,10 @@ impl Numeral {
             minor_case,
             quality: None,
             extension: None,
+            modifiers: ChordModifiers::EMPTY,
             secondary_of: None,
             bass_degree: None,
+            upper: None,
         }
     }
 
@@ -71,7 +183,11 @@ impl Numeral {
     /// A chord the user spelled out is never rewritten; that is what keeps a quoted progression
     /// sounding like the song it came from.
     pub fn is_colourable(self) -> bool {
-        self.quality.is_none() && self.extension.is_none() && self.secondary_of.is_none()
+        self.quality.is_none()
+            && self.extension.is_none()
+            && self.modifiers.is_empty()
+            && self.secondary_of.is_none()
+            && self.upper.is_none()
     }
 
     /// The same numeral with `quality` written on it.
@@ -80,6 +196,11 @@ impl Numeral {
             quality: Some(quality),
             ..self
         }
+    }
+
+    /// The same numeral with `modifiers` applied.
+    pub fn with_modifiers(self, modifiers: ChordModifiers) -> Self {
+        Self { modifiers, ..self }
     }
 
     /// The same numeral, cased as `key` itself builds that degree.
@@ -125,6 +246,10 @@ impl Numeral {
         out: &mut W,
         suffix: fn(Quality) -> &'static str,
     ) -> fmt::Result {
+        if let Some(upper) = self.upper {
+            upper.write_symbol(out, suffix)?;
+            out.write_str("//")?;
+        }
         for _ in 0..self.accidental.abs() {
             out.write_str(if self.accidental < 0 { "b" } else { "#" })?;
         }
@@ -139,6 +264,7 @@ impl Numeral {
         } else if let Some(quality) = self.quality {
             out.write_str(suffix(quality))?;
         }
+        self.modifiers.write_to(out)?;
         if let Some((target, alteration)) = self.secondary_of {
             out.write_str("/")?;
             for _ in 0..alteration.abs() {
@@ -156,74 +282,115 @@ impl Numeral {
         Ok(())
     }
 
-    /// Reads a numeral: `I`, `vi`, `bVII`, `V7`, `V11`, `IVmaj7`, `V7/V`, `ii/V`, `IV/5`, `v/b7`.
+    /// Reads a numeral: `I`, `vi`, `bVII`, `V7`, `V11`, `ii13`, `IVmaj7`, `V7(b9,#11)`, `V7/V`,
+    /// `V7/V/3`, `ii/V`, `IV/5`, `v/b7`, or a polychord such as `II//I`.
     pub fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         if text.is_empty() {
             return None;
         }
 
-        // A trailing `/x` is either a secondary target (a numeral) or a bass degree (a digit).
-        // Either kind may be altered — `V/bVI` is the dominant of the flat sixth, `v/b7` sits on
-        // the flat seventh — so the accidentals come off first and what is left of the tail is
-        // what says which of the two was written.
-        let (head, tail) = match text.rsplit_once('/') {
-            // `6/9` is a quality suffix, not a ninth scale degree in the bass. A slash bass may
-            // still follow it (`I6/9/3`), because `rsplit_once` leaves the quality in `head`.
-            Some((head, "9")) if head.ends_with('6') => (text, None),
-            Some((head, tail)) => (head, Some(tail)),
-            None => (text, None),
+        // Polychord: `upper//lower` (also accepting `upper|lower` when parsed standalone).
+        let (upper, lower_text) = if let Some((upper_text, lower_text)) = text.split_once("//") {
+            (Some(UpperNumeral::parse(upper_text)?), lower_text.trim())
+        } else if let Some((upper_text, lower_text)) = text.split_once('|') {
+            (Some(UpperNumeral::parse(upper_text)?), lower_text.trim())
+        } else {
+            (None, text)
         };
-        let (secondary_of, bass_degree) = match tail {
-            None => (None, None),
-            Some(tail) => {
-                let mut target = tail.trim();
-                let mut alteration = 0;
-                while let Some(rest) = target.strip_prefix('b') {
-                    alteration -= 1;
-                    target = rest;
+        if lower_text.is_empty() {
+            return None;
+        }
+
+        // Trailing `/x` segments: a numeral may carry a secondary target (`/V`), a bass degree
+        // (`/3`), or both in that order (`V7/V/3`). `6/9` (and `m6/9`) is a quality suffix, not a
+        // slash bass, so `/9` immediately after `6` is left intact.
+        let mut head = lower_text;
+        let mut secondary_of = None;
+        let mut bass_degree = None;
+
+        if let Some((before, tail)) = split_slash_tail(head) {
+            match parse_slash_tail(tail)? {
+                SlashTail::Bass(bass) => {
+                    bass_degree = Some(bass);
+                    head = before;
+                    // A secondary target may precede the bass degree (`V7/V/3`).
+                    if let Some((before_sec, sec_tail)) = split_slash_tail(head) {
+                        match parse_slash_tail(sec_tail)? {
+                            SlashTail::Secondary(sec) => {
+                                secondary_of = Some(sec);
+                                head = before_sec;
+                            }
+                            SlashTail::Bass(_) => return None,
+                        }
+                    }
                 }
-                while let Some(rest) = target.strip_prefix('#') {
-                    alteration += 1;
-                    target = rest;
-                }
-                if target.chars().all(|c| c.is_ascii_digit()) {
-                    // Only a degree the scale has: `degree_class` clamps into 1..=7, so `I/8`
-                    // accepted here would come out as I over the *leading tone* — a stable wrong
-                    // chord, since the symbol round-trips through save and load unchanged.
-                    // Refused like a malformed roman target, and for the same reason.
-                    let degree = target.parse::<u8>().ok().filter(|d| (1..=7).contains(d))?;
-                    (None, Some((degree, alteration)))
-                } else {
-                    (Some((roman_degree(target)?, alteration)), None)
+                SlashTail::Secondary(sec) => {
+                    secondary_of = Some(sec);
+                    head = before;
                 }
             }
-        };
+        }
 
         let mut rest = head;
         let mut accidental = 0;
-        while let Some(stripped) = rest.strip_prefix('b') {
+        while let Some(stripped) = rest.strip_prefix('b').or_else(|| rest.strip_prefix('♭')) {
             accidental -= 1;
             rest = stripped;
         }
-        while let Some(stripped) = rest.strip_prefix('#') {
+        while let Some(stripped) = rest.strip_prefix('#').or_else(|| rest.strip_prefix('♯')) {
             accidental += 1;
             rest = stripped;
         }
 
-        // The numeral is the longest run of roman letters; whatever follows is the quality.
+        // The numeral is the longest run of roman letters; whatever follows is the quality
+        // (possibly with parenthesized or chained modifiers).
         let split = rest
             .find(|c: char| !matches!(c, 'i' | 'I' | 'v' | 'V'))
             .unwrap_or(rest.len());
-        let (numeral, quality_text) = rest.split_at(split);
+        let (numeral, raw_quality_text) = rest.split_at(split);
         let degree = roman_degree(numeral)?;
         let minor_case = numeral.chars().all(|c| c.is_lowercase());
+
+        // Peel trailing parenthesized modifier groups before checking bare arabic extensions, so
+        // `V7(b9,#11)` or `ii7(no5)` keeps its extension and modifiers cleanly.
+        let mut quality_text = raw_quality_text.trim();
+        let mut modifiers = ChordModifiers::EMPTY;
+        if Quality::parse(quality_text).is_none() {
+            let mut cursor = quality_text;
+            let mut peeled = ChordModifiers::EMPTY;
+            while let Some(stripped) = cursor.strip_suffix(')') {
+                let Some(open) = stripped.rfind('(') else {
+                    break;
+                };
+                let inside = &stripped[open + 1..];
+                let Some(parsed) = ChordModifiers::parse_group(inside) else {
+                    break;
+                };
+                peeled = peeled.union(parsed);
+                cursor = stripped[..open].trim_end();
+                if matches!(cursor, "" | "6" | "7" | "9" | "11" | "13")
+                    || Quality::parse(cursor).is_some()
+                {
+                    break;
+                }
+            }
+            if !peeled.is_empty() {
+                quality_text = cursor;
+                modifiers = peeled;
+            }
+        }
+
         // A bare arabic number is an *extension*, resolved against the key later. Everything
         // else is a quality the user spelled out, and is taken at face value.
         let (quality, extension) = match quality_text {
             "" => (None, None),
-            "6" | "7" | "9" | "11" => (None, Some(quality_text.parse::<u8>().ok()?)),
-            text => (Some(Quality::parse(text)?), None),
+            "6" | "7" | "9" | "11" | "13" => (None, Some(quality_text.parse::<u8>().ok()?)),
+            text => {
+                let (q, extra) = Quality::parse_with_modifiers(text)?;
+                modifiers = modifiers.union(extra);
+                (Some(q), None)
+            }
         };
 
         Some(Self {
@@ -232,8 +399,10 @@ impl Numeral {
             minor_case,
             quality,
             extension,
+            modifiers,
             secondary_of,
             bass_degree,
+            upper,
         })
     }
 
@@ -268,9 +437,14 @@ impl Numeral {
                 .expect("every pitch class has a roman-numeral spelling")
         };
         let (degree, accidental) = degree_of_pitch(chord.root);
-        let mut numeral = Self::new(degree, chord.quality.is_minor()).with_quality(chord.quality);
+        let mut numeral = Self::new(degree, chord.quality.is_minor())
+            .with_quality(chord.quality)
+            .with_modifiers(chord.modifiers);
         numeral.accidental = accidental;
         numeral.bass_degree = chord.bass.map(degree_of_pitch);
+        numeral.upper = chord
+            .upper
+            .map(|upper| UpperNumeral::from_upper_chord_in(upper, key));
         numeral
     }
 
@@ -292,6 +466,7 @@ impl Numeral {
         // resolve it back to the key's own seventh, a semitone above the note the chord was
         // written over.
         let bass_degree = chord.bass.map(|bass| degree_of(to, bass));
+        let upper = self.upper.map(|upper| upper.respelled_in(from, to));
         // A secondary dominant is dropped rather than carried: `/V` names a degree of the key it
         // was written for, and the chord it stands for is already in hand.
         let as_written = Self {
@@ -299,6 +474,7 @@ impl Numeral {
             accidental,
             bass_degree,
             secondary_of: None,
+            upper,
             ..self
         };
         if as_written.chord_in(to) == chord {
@@ -310,8 +486,12 @@ impl Numeral {
             minor_case: chord.quality.is_minor(),
             quality: Some(chord.quality),
             extension: None,
+            modifiers: chord.modifiers,
             secondary_of: None,
             bass_degree,
+            upper: chord
+                .upper
+                .map(|upper| UpperNumeral::from_upper_chord_in(upper, to)),
         }
     }
 
@@ -326,6 +506,8 @@ impl Numeral {
             let applied = Key::new(degree_class(key, target, alteration), ScaleId::Major);
             let head = Self {
                 secondary_of: None,
+                bass_degree: None,
+                upper: None,
                 // A bare `V/x` is the applied *seventh*: the whole point of the notation is the
                 // tritone that pulls into the target, and nobody writing `V/vi` means a plain
                 // triad. Anything the writer spelled out is left as it was written.
@@ -335,7 +517,15 @@ impl Numeral {
                 },
                 ..self
             };
-            return head.chord_in(applied);
+            let mut chord = head.chord_in(applied);
+            // Bass degree and upper structure belong to the home key, not the tonicised target.
+            if let Some((bass, bass_alt)) = self.bass_degree {
+                chord = chord.over(degree_class(key, bass, bass_alt));
+            }
+            if let Some(upper) = self.upper {
+                chord = chord.with_upper(upper.upper_chord_in(key));
+            }
+            return chord;
         }
 
         let root = degree_class(key, self.degree, self.accidental);
@@ -392,7 +582,9 @@ impl Numeral {
                 } else {
                     diatonic_seventh(key, self.degree).unwrap_or_else(|| triad.with_seventh())
                 };
-                if extension >= 11 {
+                if extension >= 13 {
+                    seventh.with_thirteenth()
+                } else if extension >= 11 {
                     seventh.with_ninth().with_eleventh()
                 } else if extension >= 9 {
                     seventh.with_ninth()
@@ -402,11 +594,14 @@ impl Numeral {
             }
         };
 
-        let chord = Chord::new(root, quality);
-        match self.bass_degree {
-            Some((bass, alteration)) => chord.over(degree_class(key, bass, alteration)),
-            None => chord,
+        let mut chord = Chord::new(root, quality).with_modifiers(self.modifiers);
+        if let Some((bass, alteration)) = self.bass_degree {
+            chord = chord.over(degree_class(key, bass, alteration));
         }
+        if let Some(upper) = self.upper {
+            chord = chord.with_upper(upper.upper_chord_in(key));
+        }
+        chord
     }
 
     /// The chord's name in `key`, with each root spelled by the degree it sits on.
@@ -432,7 +627,14 @@ impl Numeral {
             return chord.name_in(key);
         };
 
-        let mut name = format!("{root}{}", chord.quality.suffix());
+        let mut name = String::new();
+        if let Some(upper) = self.upper {
+            name.push_str(&upper.name_in(key));
+            name.push_str("//");
+        }
+        name.push_str(&root);
+        name.push_str(chord.quality.suffix());
+        let _ = chord.modifiers.write_to(&mut name);
         // The accidental is not consulted: `spell_on_degree` works out for itself what the letter
         // that degree demands needs in front of it to mean the note that is actually there.
         if let Some((bass, _)) = self.bass_degree {
@@ -443,6 +645,58 @@ impl Numeral {
             name.push_str(&spelled);
         }
         name
+    }
+}
+
+/// What a `/tail` segment at the end of a numeral stands for.
+enum SlashTail {
+    /// Applied chord target such as `/V` or `/bVI`.
+    Secondary((u8, i32)),
+    /// Bass scale degree such as `/3` or `/b7`.
+    Bass((u8, i32)),
+}
+
+/// Splits one trailing `/tail` segment unless it is the `/9` of a `6/9` quality suffix.
+fn split_slash_tail(text: &str) -> Option<(&str, &str)> {
+    let (head, tail) = text.rsplit_once('/')?;
+    if tail == "9" && head.ends_with('6') {
+        return None;
+    }
+    Some((head, tail))
+}
+
+/// Parses a `/tail` segment into either a bass degree or a secondary target.
+fn parse_slash_tail(tail: &str) -> Option<SlashTail> {
+    let mut target = tail.trim();
+    if target.is_empty() {
+        return None;
+    }
+    let mut alteration = 0;
+    while let Some(rest) = target
+        .strip_prefix('b')
+        .or_else(|| target.strip_prefix('♭'))
+    {
+        alteration -= 1;
+        target = rest;
+    }
+    while let Some(rest) = target
+        .strip_prefix('#')
+        .or_else(|| target.strip_prefix('♯'))
+    {
+        alteration += 1;
+        target = rest;
+    }
+    if target.is_empty() {
+        return None;
+    }
+    if target.chars().all(|c| c.is_ascii_digit()) {
+        // Only a degree the scale has: `degree_class` clamps into 1..=7, so `I/8` accepted here
+        // would come out as I over the *leading tone* — a stable wrong chord, since the symbol
+        // round-trips through save and load unchanged. Refused like a malformed roman target.
+        let degree = target.parse::<u8>().ok().filter(|d| (1..=7).contains(d))?;
+        Some(SlashTail::Bass((degree, alteration)))
+    } else {
+        Some(SlashTail::Secondary((roman_degree(target)?, alteration)))
     }
 }
 
@@ -1184,5 +1438,72 @@ mod tests {
             .map(|numeral| chord_of(numeral, "C major"))
             .collect();
         assert_eq!(chords, ["Fmaj7", "E7", "Am7", "C7"]);
+    }
+
+    #[test]
+    fn secondary_dominant_and_slash_bass_combine_and_round_trip() {
+        // V7/V in C major is D7; /3 is E (the third of C major, not of G).
+        let numeral = Numeral::parse("V7/V/3").unwrap();
+        assert_eq!(numeral.secondary_of, Some((5, 0)));
+        assert_eq!(numeral.bass_degree, Some((3, 0)));
+        assert_eq!(numeral.name_in(key("C major")), "D7/E");
+        assert_eq!(Numeral::parse(&numeral.to_text()), Some(numeral));
+
+        // Altered bass on a secondary dominant also round-trips.
+        let altered = Numeral::parse("V7/vi/b7").unwrap();
+        assert_eq!(altered.name_in(key("C major")), "E7/Bb");
+        assert_eq!(Numeral::parse(&altered.to_text()), Some(altered));
+    }
+
+    #[test]
+    fn bare_thirteenth_extension_follows_the_key_like_seventh_ninth_and_eleventh() {
+        assert_eq!(chord_of("ii13", "C major"), "Dm13");
+        assert_eq!(chord_of("V13", "C major"), "G13");
+        assert_eq!(chord_of("I13", "C major"), "C13");
+        assert_eq!(chord_of("vi13", "C major"), "Am13");
+
+        // Forced dominant 13th on ii must stay D13 across save/load.
+        let forced = Numeral::new(2, true).with_quality(Quality::Dominant13);
+        assert_eq!(forced.to_text(), "iidom13");
+        assert_eq!(Numeral::parse(&forced.to_text()), Some(forced));
+        assert_eq!(forced.name_in(key("C major")), "D13");
+    }
+
+    #[test]
+    fn numerals_support_modifiers_and_polychords_across_round_trip() {
+        let c_maj = key("C major");
+        for (input, expected) in [
+            ("V7(b9,#11)", "G7(b9,#11)"),
+            ("ii7(no5)", "Dm7(no5)"),
+            ("I(omit3)", "C(no3)"),
+            ("II//I", "D//C"),
+            ("bVI//I", "Ab//C"),
+            ("V7alt", "G7alt"),
+            ("V9sus4", "G9sus4"),
+            ("IVmaj7#11", "Fmaj7#11"),
+            ("im6/9", "Cm6/9"),
+        ] {
+            let numeral =
+                Numeral::parse(input).unwrap_or_else(|| panic!("failed to parse `{input}`"));
+            assert_eq!(numeral.name_in(c_maj), expected, "{input}");
+            let stored = numeral.to_text();
+            assert_eq!(
+                Numeral::parse(&stored),
+                Some(numeral),
+                "`{input}` stored as `{stored}` did not round-trip"
+            );
+        }
+
+        // Absolute polychord and modified chord convert through `parse_in_key` cleanly.
+        for abs in ["D//C", "G7(b9,#11)", "Am7(no5)", "Fmaj7#11", "G9sus4"] {
+            let chord = Chord::parse(abs).unwrap();
+            let numeral = Numeral::parse_in_key(abs, c_maj).unwrap();
+            assert_eq!(numeral.chord_in(c_maj), chord, "{abs}");
+            assert_eq!(
+                Numeral::parse(&numeral.to_text()).unwrap().chord_in(c_maj),
+                chord,
+                "{abs} did not survive storage"
+            );
+        }
     }
 }

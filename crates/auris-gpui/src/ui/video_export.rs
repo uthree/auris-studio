@@ -464,10 +464,10 @@ impl AurisApp {
             .child(self.video_color_section(&style, &theme, cx))
             .child(self.video_background_section(&style, &theme, cx))
             .child(self.video_motion_section(&style, &theme, cx))
-            .child(self.video_chords_section(&style, &theme, cx))
-            .child(self.video_lyrics_section(&style, &theme, cx))
-            .child(self.video_meter_section(&style, &theme, cx))
-            .child(self.video_visualizer_section(&style, &theme, cx))
+            .children(
+                presentation::OVERLAYS
+                    .map(|overlay| self.video_overlay_section(overlay, &style, &theme, cx)),
+            )
             .child(self.video_padding_section(&style, &theme, cx));
 
         let body = if stacked {
@@ -884,81 +884,35 @@ impl AurisApp {
             ))
     }
 
-    fn video_visualizer_section(
+    fn video_overlay_section(
         &self,
+        overlay: presentation::Overlay,
         style: &NoteRollStyle,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut section = self
-            .section(Key::VideoVisualizerSection, theme)
-            .child(self.style_switch("video-spectrum", presentation::SPECTRUM, style, cx))
-            .child(self.style_switch("video-stereogram", presentation::STEREOGRAM, style, cx));
-        if style.spectrum || style.stereogram {
+        let mut section = self.section(overlay.title, theme).children(
+            overlay
+                .switches
+                .iter()
+                .map(|&(id, control)| self.style_switch(id, control, style, cx)),
+        );
+        let slot = overlay.slot;
+        if slot.shown(style)
+            && let Some(color) = slot.get(style)
+        {
             section = section
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(self.picker_swatch(
-                            VideoColourSlot::Visualizer,
-                            style.visualizer_color,
-                            cx,
-                        ))
-                        .child(self.note(self.t(Key::VideoVisualizerColour), theme)),
+                        .child(self.picker_swatch(slot, color, cx))
+                        .child(self.note(self.t(overlay.colour), theme)),
                 )
-                .children(self.video_colour_picker(VideoColourSlot::Visualizer, &CAPTIONS, cx));
+                .children(self.video_colour_picker(slot, &CAPTIONS, cx));
         }
-        section.child(self.note(self.t(Key::VideoVisualizerHint), theme))
-    }
-
-    fn video_chords_section(
-        &self,
-        style: &NoteRollStyle,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let mut section = self
-            .section(Key::VideoChordSection, theme)
-            .child(self.style_switch("video-chords", presentation::CHORDS, style, cx));
-        if style.chords {
-            section = section
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.picker_swatch(VideoColourSlot::Chords, style.chord_color, cx))
-                        .child(self.note(self.t(Key::VideoChordColour), theme)),
-                )
-                .children(self.video_colour_picker(VideoColourSlot::Chords, &CAPTIONS, cx));
-        }
-        section.child(self.note(self.t(Key::VideoChordsHint), theme))
-    }
-
-    fn video_lyrics_section(
-        &self,
-        style: &NoteRollStyle,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let mut section = self
-            .section(Key::VideoLyricSection, theme)
-            .child(self.style_switch("video-lyrics", presentation::LYRICS, style, cx));
-        if style.lyrics {
-            section = section
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.picker_swatch(VideoColourSlot::Lyrics, style.lyric_color, cx))
-                        .child(self.note(self.t(Key::VideoLyricColour), theme)),
-                )
-                .children(self.video_colour_picker(VideoColourSlot::Lyrics, &CAPTIONS, cx));
-        }
-        section.child(self.note(self.t(Key::VideoLyricsHint), theme))
+        section.child(self.note(self.t(overlay.hint), theme))
     }
 
     /// The silence before the first beat and after the last sound, in half seconds.
@@ -972,33 +926,6 @@ impl AurisApp {
             .child(self.stepper(presentation::LEAD_IN, style, theme, cx))
             .child(self.stepper(presentation::TAIL, style, theme, cx))
             .child(self.note(self.t(Key::VideoPaddingHint), theme))
-    }
-
-    /// The tempo and the beat counter: two switches, since either is worth having alone, and
-    /// one colour for the corner they share.
-    fn video_meter_section(
-        &self,
-        style: &NoteRollStyle,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-        let mut section = self
-            .section(Key::VideoMeterSection, theme)
-            .child(self.style_switch("video-tempo", presentation::TEMPO, style, cx))
-            .child(self.style_switch("video-beat-counter", presentation::BEAT_COUNTER, style, cx));
-        if style.tempo || style.beat_counter {
-            section = section
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(self.picker_swatch(VideoColourSlot::Meter, style.meter_color, cx))
-                        .child(self.note(self.t(Key::VideoChordColour), theme)),
-                )
-                .children(self.video_colour_picker(VideoColourSlot::Meter, &CAPTIONS, cx));
-        }
-        section.child(self.note(self.t(Key::VideoMeterHint), theme))
     }
 
     fn video_background_section(

@@ -91,6 +91,7 @@ pub mod lint;
 pub mod mixer_graph;
 pub mod param;
 pub mod performance_presets;
+pub mod prism;
 pub mod progressions;
 pub mod registry;
 pub mod render;
@@ -144,6 +145,11 @@ pub use auris_core::resonance::{
 };
 /// A song's genre and usage, re-exported for the presentation crates that word their guidance.
 pub use auris_core::style;
+/// Synthesiser modulation telemetry exposed through the session boundary.
+pub use auris_core::synth_monitor::{
+    SYNTH_ENV_COUNT, SYNTH_FILTER_COUNT, SYNTH_LFO_COUNT, SYNTH_MOD_SLOTS, SYNTH_OSC_COUNT,
+    SYNTH_RANDOM_COUNT, SYNTH_WAVE_POINTS, SynthFrame,
+};
 /// PCM-derived drum measurements, exposed without a frontend DSP dependency.
 pub use auris_dsp::drum_analysis::{AcousticCharacter, DrumAcoustics, DrumSpectrum};
 /// Upper bound on populated groups in a refined library timbre map.
@@ -151,6 +157,8 @@ pub use auris_dsp::timbre::MAX_TIMBRE_CLUSTERS;
 /// Workspace-owned engine error variants exposed for frontend localisation.
 pub use auris_engine::EngineError;
 pub use auris_engine::MIDI_OCTAVE_LIMIT;
+#[cfg(target_os = "android")]
+pub use auris_engine::device::set_android_output_ducked;
 /// Completion status and cancellation of a queued or playing output audition.
 pub use auris_engine::{OutputPreviewOptions, OutputPreviewStatus};
 /// Workspace-owned file error variants exposed for frontend localisation.
@@ -359,9 +367,9 @@ pub mod prelude {
     pub use auris_core::theory::chart::{
         CatalogEntry, Chart, ChartMode, ChartOrigin, HarmonicEvent,
     };
-    pub use auris_core::theory::chord::{Chord, Quality};
+    pub use auris_core::theory::chord::{Chord, ChordModifiers, Quality, UpperChord};
     pub use auris_core::theory::key::Key as MusicalKey;
-    pub use auris_core::theory::numeral::Numeral;
+    pub use auris_core::theory::numeral::{Numeral, UpperNumeral};
     pub use auris_core::theory::pitch::{PitchClass, midi_name};
     pub use auris_core::theory::scale::ScaleId;
     pub use auris_core::time::{
@@ -397,9 +405,9 @@ pub mod prelude {
     /// curve on screen and the sound under it cannot come to disagree. While an effect *is*
     /// running it publishes the same curves in its [`ResonanceFrame`](crate::ResonanceFrame).
     pub use auris_dsp::{
-        DistortionMode, GranularMode, TelemetryCurve, TelemetryResponse, chorus_cycle,
-        chorus_detune_cents, compressor_curve_db, delay_time_ms, distortion_curve, echo_taps,
-        filter_response_db, gate_curve_db, grain_pitches, grain_rate, guitar_amp_curve,
+        DistortionMode, GranularMode, TelemetryCurve, TelemetryResponse, cartesian_to_spherical,
+        chorus_cycle, chorus_detune_cents, compressor_curve_db, delay_time_ms, distortion_curve,
+        echo_taps, filter_response_db, gate_curve_db, grain_pitches, grain_rate, guitar_amp_curve,
         guitar_amp_response_db, limiter_curve_db, pitch_shift_fade, reverb_combs_ms, reverb_decay,
         ring_mod_cycle, ring_mod_sidebands, stereo_matrix, trance_gate_cycle,
     };

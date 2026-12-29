@@ -3261,7 +3261,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_brightness_and_pedal_survive_midi_export() {
+    fn generated_brightness_and_legato_survive_midi_export() {
         let mut project = project_with(
             vec![
                 Note::new(60, Ticks::ZERO, Ticks(960)),
@@ -3271,7 +3271,7 @@ mod tests {
         );
         let clip = project.tracks[0].kind.as_instrument().unwrap().clips[0].id;
         project.midi_clip_mut(clip).unwrap().set_transforms([
-            auris_core::NoteTransform::Pedal { amount: 1.0 },
+            auris_core::NoteTransform::Legato { amount: 1.0 },
             auris_core::NoteTransform::Pitch {
                 settings: auris_core::PitchPerformance {
                     brightness: 0.8,
@@ -3281,8 +3281,9 @@ mod tests {
         ]);
         let imported = round_trip(&project);
         let track = &imported.tracks[0];
-        assert!(track.controllers[&64].iter().any(|p| p.value > 0.9));
+        assert!(!track.controllers.contains_key(&64));
         assert!(track.controllers[&74].iter().any(|p| p.value < 0.5));
+        assert_eq!(track.notes[0].length, Ticks(1920));
         assert_eq!(project.midi_clip(clip).unwrap().1.notes.len(), 2);
     }
 

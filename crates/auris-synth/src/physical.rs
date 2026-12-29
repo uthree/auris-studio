@@ -1367,6 +1367,10 @@ impl Physical {
             )
             .with_choices(Quality::CHOICES),
         );
+        // Keep the existing level, width and quality IDs stable for automation.
+        if model == Model::ElectricGuitar {
+            plucked::electric_controls(&mut descriptors);
+        }
         let params = ParamBank::new(descriptors);
         let mut engine = model.engine();
         engine.configure(&params);
@@ -1496,6 +1500,11 @@ impl Physical {
         }
         // Which keys are down is kept whether or not the line is slurred, so the footswitch
         // can go down over a key already held and slur from it.
+        if self.model == Model::ElectricGuitar && self.legato.held(key) {
+            for index in self.allocator.note_off(key) {
+                self.engine.silence(index);
+            }
+        }
         self.legato.note_on(key, pitch, velocity);
         match self.legato.voice.filter(|_| self.is_legato()) {
             Some(index) => self.carry_on(index, key, pitch, velocity),
@@ -1506,6 +1515,11 @@ impl Physical {
     fn note_off(&mut self, key: u8) {
         let key = key.min(127);
         let counted = self.legato.note_off(key);
+        // A repeated pick replaced the old voice. Its late release belongs
+        // to the old pick, even after its short fade has finished.
+        if self.model == Model::ElectricGuitar && self.legato.held(key) {
+            return;
+        }
         if self.is_legato() {
             if !counted {
                 return;
@@ -1629,7 +1643,7 @@ impl Parameterized for Physical {
         } else if id.0 == self.width_param {
             self.performance.width = self.params.at(self.width_param);
             self.engine.perform(&self.performance);
-        } else if id.0 < self.level_param {
+        } else if id.0 != self.quality_param {
             self.engine.configure(&self.params);
         }
     }
