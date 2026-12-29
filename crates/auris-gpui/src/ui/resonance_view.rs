@@ -1155,11 +1155,24 @@ mod tests {
         for effect in effects {
             let (slot, mut utility) = open_effect(&app, cx, effect);
             let Some(picture) = EffectPicture::of(effect) else {
-                // The equalizer's is the curve that is dragged about over the analyser.
-                assert_eq!(effect, EQUALIZER_ID);
-                app.read_with(&utility, |app, _| {
-                    assert!(app.canvas.analyser.get().is_some());
-                });
+                if effect == EQUALIZER_ID {
+                    // The equalizer's is the curve that is dragged about over the analyser.
+                    app.read_with(&utility, |app, _| {
+                        assert!(app.canvas.analyser.get().is_some());
+                    });
+                } else {
+                    // Effects added without a dedicated visualiser yet.
+                    assert!(
+                        matches!(
+                            effect,
+                            "auris.fx.dimension"
+                                | "auris.fx.flanger"
+                                | "auris.fx.multiband"
+                                | "auris.fx.phaser"
+                        ),
+                        "unexpected effect without a picture: {effect}"
+                    );
+                }
                 continue;
             };
             let (card, ..) = picture.card();
