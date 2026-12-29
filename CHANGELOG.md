@@ -7,6 +7,89 @@ a migration path. The version number is the promise, and `0` is the promise that
 The release workflow reads the section whose heading matches the tag, so the headings are the
 format rather than a convention: `## <version> — <date>`.
 
+## 0.32.0 — 2026-12-30
+
+**Prism wavetable/spectral synthesizer with a dedicated GPUI editor, five new studio DSP effects
+(including SADIE II HRTF 3D spatializer), Harmonizer/Arpeggiator/Note Repeat/Legato performance
+stages, expanded chord lane notation with live MIDI keyboard chord readout and entry, VOICEVOX
+0.27 singing tension curves, dry rock guitar presets, and major Android editor parity.** Auris
+Studio gains a flagship wavetable and spectral synthesizer with lock-free patch updates and a
+full visual modulation/wavetable editor; adds Multiband Comp (OTT), Hyper Dimension, Phaser,
+Flanger, and SADIE II HRTF binaural 3D spatialization; introduces four clip performance stages
+with clarified labels and bypassed-slot preservation; expands stored chord notation and adds live
+MIDI chord entry in the transport LCD; adds VOICEVOX 0.27 tension curves and relaxed DTM music
+linting; and brings 24 live mixer effect displays, ordered performance editing, and broad
+accessibility and singing setup improvements to Android.
+
+### New instruments, DSP effects, and guitar realism
+
+* **Prism wavetable/spectral synthesizer and dedicated GPUI editor**: adds `Prism`
+  (`auris.synth.prism`) with dual wavetable oscillators, warp modes, FFT spectral warp, dual
+  multi-mode filters, MSEG/LFO modulation matrix, an 8-slot built-in FX rack, custom WAV wavetable
+  import, 10 factory presets, lock-free runtime patch updates and realtime telemetry, agent
+  `plugin_state` support, and a dedicated GPUI editor (`#506`).
+* **Five new studio DSP effects**: adds `Multiband Comp (OTT)` (`auris.fx.multiband`),
+  `Hyper Dimension` (`auris.fx.dimension`), `Phaser` (`auris.fx.phaser`), and `Flanger`
+  (`auris.fx.flanger`) (`#506`) alongside the `SADIE II` HRTF binaural 3D spatializer
+  (`auris.fx.spatial3d`) (`#490`), all with complete Japanese translations in `auris-i18n`
+  (`#490`, `#502`).
+* **Dry rock guitar presets and tighter palm mutes**: models humbucker coil spacing and palm
+  pressure for three dry rock guitar presets, tightening palm mutes under amp distortion and
+  damping repicked strings (`#505`).
+
+### Performance stages and score expression
+
+* **Harmonizer, Arpeggiator, Note Repeat, and Legato**: adds three new clip performance stages —
+  `Harmonize`, `Arpeggiate`, and `NoteRepeat` — with desktop/Android UI, clarified Japanese and
+  English parameter labels, and agent tooling (`#502`), and replaces the harmonic `Pedal` stage
+  with `Legato` (note-length extension without generating CC64) while automatically stripping
+  removed `pedal` slots when opening pre-v47 files (`#520`).
+* **Bypassed slot preservation and inspector toggle fix**: preserves bypassed performance slots
+  and stable slot IDs when editing active stages on desktop and Android (`#495`), and stops
+  mouse-down propagation on inspector performance and effect slot toggle buttons so toggling
+  bypass no longer expands or collapses the detail panel (`#518`).
+
+### Expanded harmony notation and live MIDI chord entry
+
+* **Broader chord lane coverage and MIDI keyboard chord readout/entry**: expands stored harmony to
+  cover altered, extended, omitted-tone, quartal, and polychord notation, fixes secondary-dominant
+  slash basses and bare thirteenth numeral extensions, and adds live MIDI keyboard chord readout
+  in the transport LCD and chord entry (`#524`; `Project::FORMAT_VERSION` 45 → 48 across `#502`,
+  `#520`, and `#524`, backward compatible with versions `27..=47`).
+
+### Singing synthesis and music linter
+
+* **VOICEVOX 0.27 singing tension curves**: adds VOICEVOX 0.27 tension curve synthesis and editing
+  support on desktop and Android (`#475`), with clear guidance explaining when a singer can use
+  tension curves (`#485`).
+* **Relaxed music linter rules for real DTM arrangements**: relaxes overly strict music linter
+  rules for authentic DTM layering, doubling, and idioms (`#476`).
+
+### Desktop workflows and shared UI
+
+* **Atelier upgrade and Ctrl+click terminal links**: upgrades `atelier` and switches the embedded
+  terminal to `atelier::terminal` for Ctrl+click link support (`#469`).
+* **Shared desktop and Android workflows**: respects solo routing in silent-track export warnings
+  (`#491`), opens singing settings directly from an empty voice finder (`#509`), shares startup
+  keyboard navigation (`#501`), audio and video export options (`#488`, `#489`), performance preset
+  labels and family suggestions (`#494`), and bounded ChatGPT rejection hints (`#484`).
+
+### Android editor parity and mobile improvements
+
+* **Live mixer effect graphs, ordered performance editing, and singing setup**: brings 24 live
+  mixer effect graphs and cards (`#465`, `#470`) and ordered performance chain editing with shared
+  parameter labels (`#496`) to Android; streamlines VOICEVOX and LeapSinger voice setup, folder
+  picking, import validation, and optional ONNX Runtime emulator singing tests (`#474`, `#482`,
+  `#498`, `#504`, `#507`, `#510`).
+* **Accessibility, typography, audio focus, and agent workflows**: keeps playback running through
+  Android notification ducking (`#497`), scales chord, key, and lyrics lanes with system text size
+  (`#472`, `#492`), exposes localized composer actions to accessibility services (`#500`), wraps
+  long automation choices (`#493`), preserves project names on create, save as, and rename
+  (`#483`), restores agent conversation model and reasoning effort (`#487`), checks selected agent
+  connections from Settings (`#486`), suggests missing model replacements from Workshop ranking
+  (`#503`), and refines Android localization, rulers, dialogs, search bars, permission labels, and
+  host test coverage (`#466`–`#468`, `#471`, `#473`, `#477`–`#481`).
+
 ## 0.31.0 — 2026-12-27
 
 **Complete 128-program General MIDI physical and hybrid instruments, realtime visualization GUIs
