@@ -29,9 +29,45 @@ pub(super) struct MidiState {
     available: Vec<String>,
     connected: Vec<String>,
     sounding: Option<(TrackId, Vec<u8>)>,
+    chord: Option<(
+        i32,
+        auris_session::prelude::MusicalKey,
+        auris_session::midi_chord::MidiChordLatch,
+    )>,
 }
 
 impl MidiState {
+    pub(super) fn pitches(&self) -> &[u8] {
+        self.sounding
+            .as_ref()
+            .map_or(&[], |(_, pitches)| pitches.as_slice())
+    }
+
+    pub(super) fn begin_chord(&mut self, id: i32, key: auris_session::prelude::MusicalKey) {
+        let mut latch = auris_session::midi_chord::MidiChordLatch::default();
+        latch.reset_with_held(self.pitches().len());
+        self.chord = Some((id, key, latch));
+    }
+
+    fn feed_chord(&mut self) {
+        let Some((id, key, latch)) = self.chord.as_mut() else {
+            return;
+        };
+        if *id != crate::gpui_text_input::chord_dialog() {
+            self.chord = None;
+            return;
+        }
+        let pitches = self
+            .sounding
+            .as_ref()
+            .map_or(&[][..], |(_, pitches)| pitches.as_slice());
+        if let Some(name) = latch.update(pitches, *key)
+            && let Err(error) = crate::gpui_text_input::update_chord(*id, &name)
+        {
+            log::warn!("Could not update MIDI chord field: {error}");
+        }
+    }
+
     pub(super) fn new(path: Option<PathBuf>) -> Self {
         let mut preferences: MidiPreferences = path
             .as_deref()
@@ -54,6 +90,7 @@ impl MidiState {
             available: Vec::new(),
             connected: Vec::new(),
             sounding: None,
+            chord: None,
         }
     }
 
@@ -115,6 +152,7 @@ impl PianoRoll {
             }
             self.midi.connected.clear();
             self.midi.sounding = None;
+            self.midi.feed_chord();
             cx.notify();
         }
     }
@@ -146,6 +184,7 @@ impl PianoRoll {
             self.midi.available.clear();
             self.midi.connected.clear();
             self.midi.sounding = None;
+            self.midi.feed_chord();
             return;
         };
         if !editor.session().midi_input_enabled() {
@@ -173,6 +212,9 @@ impl PianoRoll {
         self.midi.available = available;
         self.midi.connected = connected;
         self.midi.sounding = sounding;
+        if changed {
+            self.midi.feed_chord();
+        }
         let error = editor.take_midi_error();
         // Drain even while idle, so short taps survive a poll but never a new learn request.
         let struck = editor.recording_session().take_midi_struck();

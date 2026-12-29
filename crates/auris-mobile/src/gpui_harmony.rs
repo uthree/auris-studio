@@ -503,6 +503,24 @@ impl PianoRoll {
             ),
             HarmonyKind::Progression => (TextKey::HintProgression, "| I | IV V |".to_owned()),
         };
+        if matches!(kind, HarmonyKind::Chord) {
+            use std::sync::atomic::{AtomicI32, Ordering};
+            static NEXT: AtomicI32 = AtomicI32::new(1);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let key = harmony.key_at(editor.session().snap_harmony(at));
+            let request = crate::gpui_text_input::request_chord(&initial, id);
+            if request.is_ok() {
+                self.midi.begin_chord(id, key);
+            }
+            self.await_text(
+                request,
+                move |view, text, cx| {
+                    view.edit(|editor| editor.set_harmony_chord(at, text), cx);
+                },
+                cx,
+            );
+            return;
+        }
         self.request_editor_text(
             title,
             &initial,

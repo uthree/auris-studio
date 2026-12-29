@@ -1480,32 +1480,7 @@ pub(crate) struct DiskWatchTaskState {
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Latch state for feeding an open chord prompt from a MIDI keyboard.
-///
-/// Tracks the highest simultaneous note count seen during the current press gesture so releasing
-/// keys one by one never overwrites a detected four-note chord with a partial triad or dyad.
-#[derive(Default, Debug, Clone)]
-pub(crate) struct MidiChordLatch {
-    /// Highest simultaneous note count seen in the current gesture.
-    pub(crate) peak_notes: usize,
-    /// Last chord symbol written into the open prompt.
-    pub(crate) last_written: Option<String>,
-}
-
-impl MidiChordLatch {
-    /// Clears the latch after all keys have been released.
-    pub(crate) fn reset(&mut self) {
-        self.peak_notes = 0;
-        self.last_written = None;
-    }
-
-    /// Resets the latch when a new prompt opens; if keys are already held, requires either
-    /// releasing them or adding another note before overwriting the initial text.
-    pub(crate) fn reset_with_held(&mut self, held_notes: usize) {
-        self.peak_notes = if held_notes > 0 { held_notes + 1 } else { 0 };
-        self.last_written = None;
-    }
-}
+use auris_session::midi_chord::MidiChordLatch;
 
 /// One project tab, its session and its editing state.
 pub struct AurisApp {
@@ -3092,25 +3067,12 @@ impl AurisApp {
         else {
             return;
         };
-        if self.midi_live_notes.is_empty() {
-            self.midi_chord_latch.reset();
-            return;
-        }
-        if self.midi_live_notes.len() < self.midi_chord_latch.peak_notes {
-            return;
-        }
-        let Some(chord) = Chord::identify(&self.midi_live_notes) else {
-            return;
-        };
         let snapped = self.session.snap_harmony(at);
         let key = self.project().harmony.keys.key_at(snapped);
-        let name = chord.name_in(key);
-        self.midi_chord_latch.peak_notes = self.midi_live_notes.len();
-        if self.midi_chord_latch.last_written.as_deref() != Some(name.as_str()) {
-            if let Some(prompt) = self.prompt.as_mut() {
-                prompt.replace_text(&name);
-            }
-            self.midi_chord_latch.last_written = Some(name);
+        if let Some(name) = self.midi_chord_latch.update(&self.midi_live_notes, key)
+            && let Some(prompt) = self.prompt.as_mut()
+        {
+            prompt.replace_text(&name);
         }
     }
 

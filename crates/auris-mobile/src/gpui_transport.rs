@@ -148,7 +148,12 @@ impl PianoRoll {
             |_| String::new(),
             |editor| {
                 let at = self.playhead.unwrap_or_else(|| editor.initial_cue());
-                format_position(at, editor.signatures())
+                let position = format_position(at, editor.signatures());
+                #[cfg(target_os = "android")]
+                if let Some(chord) = auris_session::prelude::Chord::identify(self.midi.pitches()) {
+                    return format!("{position}  {}", chord.name_in(editor.harmony().key_at(at)));
+                }
+                position
             },
         )
     }

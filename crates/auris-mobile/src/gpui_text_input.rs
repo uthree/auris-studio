@@ -38,6 +38,7 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
     accepted: jboolean,
     text: JString<'local>,
 ) {
+    CHORD_DIALOG.store(0, Ordering::Release);
     COMPOSER_HEIGHT.store(0, Ordering::Relaxed);
     mobile_jni::set_live_input_overlay(false);
     env.with_env(|env| -> jni::errors::Result<()> {
@@ -54,7 +55,42 @@ extern "system" fn Java_org_auris_studio_gpui_SketchActivity_finishTextInput<'lo
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+static CHORD_DIALOG: AtomicI32 = AtomicI32::new(0);
+
+pub(super) fn chord_dialog() -> i32 {
+    CHORD_DIALOG.load(Ordering::Acquire)
+}
+
+pub(super) fn request_chord(
+    value: &str,
+    id: i32,
+) -> Result<mpsc::Receiver<Option<String>>, String> {
+    request(
+        &DialogTitle::from(Key::SetChordTitle).0,
+        value,
+        false,
+        Entry::Chord(id),
+        None,
+    )
+}
+
+pub(super) fn update_chord(id: i32, name: &str) -> Result<(), String> {
+    mobile_jni::with_env(|env| {
+        let activity = mobile_jni::activity(env)?;
+        let value = env.new_string(name).map_err(|error| error.to_string())?;
+        env.call_method(
+            &activity,
+            jni_str!("updateMidiChord"),
+            jni_sig!("(ILjava/lang/String;)V"),
+            &[JValue::Int(id), JValue::Object(&value)],
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(())
+    })
+}
+
 enum Entry {
+    Chord(i32),
     Text,
     MidiNote,
     Secret,
@@ -296,6 +332,21 @@ fn request(
         let request = |env: &mut jni::Env<'_>| -> jni::errors::Result<()> {
             let title = env.new_string(title)?;
             let value = env.new_string(value)?;
+            if let Entry::Chord(id) = entry {
+                CHORD_DIALOG.store(id, Ordering::Release);
+                mobile_jni::set_live_input_overlay(true);
+                env.call_method(
+                    &activity,
+                    jni_str!("requestMidiChord"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;I)V"),
+                    &[
+                        JValue::Object(&title),
+                        JValue::Object(&value),
+                        JValue::Int(id),
+                    ],
+                )?;
+                return Ok(());
+            }
             if matches!(entry, Entry::MidiNote) {
                 let hint = env.new_string(&DialogTitle::from(Key::HintMidiNote).0)?;
                 env.call_method(
@@ -349,6 +400,7 @@ fn request(
         request(env).map_err(|error| error.to_string())
     });
     if let Err(error) = result {
+        CHORD_DIALOG.store(0, Ordering::Release);
         mobile_jni::set_live_input_overlay(false);
         PENDING
             .lock()
