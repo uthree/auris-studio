@@ -196,6 +196,8 @@ pub struct VoiceSetupWindow {
     active: Field,
     voicevox: VoicevoxFields,
     policy: crate::ui::voice_policy::Policy,
+    diff_documents: Option<crate::ui::voice_policy::BankDocuments>,
+    leap_documents: Option<crate::ui::voice_policy::BankDocuments>,
     catalog: Option<VoicevoxCatalog>,
     styles_selected: bool,
     advanced: bool,
@@ -243,6 +245,8 @@ impl VoiceSetupWindow {
             active: Field::first(tab),
             voicevox: VoicevoxFields::default(),
             policy: Default::default(),
+            diff_documents: None,
+            leap_documents: None,
             catalog: None,
             styles_selected: false,
             advanced: false,
@@ -906,6 +910,9 @@ impl VoiceSetupWindow {
                     }
                     match result {
                         Ok(setup) => {
+                            this.diff_documents = Some(
+                                crate::ui::voice_policy::BankDocuments::new(setup.folder.clone()),
+                            );
                             this.diffsinger = DiffSingerFields::new(setup, TextField::new);
                             this.status_failed = false;
                             this.status.clear();
@@ -987,6 +994,11 @@ impl VoiceSetupWindow {
         self.invalidate_request();
         match result {
             Ok(setup) => {
+                self.leap_documents = setup
+                    .path
+                    .parent()
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .map(|path| crate::ui::voice_policy::BankDocuments::new(path.to_owned()));
                 self.leapsinger = setup.into();
                 self.active = Field::LeapName;
                 self.refocus = true;
@@ -1467,6 +1479,41 @@ impl Render for VoiceSetupWindow {
                                             .min_w_0()
                                             .flex_shrink_0()
                                             .child(header)
+                                            .children(match self.tab {
+                                                VoiceSetupTab::DiffSinger => self
+                                                    .diff_documents
+                                                    .as_ref()
+                                                    .filter(|bank| {
+                                                        bank.matches(std::path::Path::new(
+                                                            self.diffsinger.folder.content().trim(),
+                                                        ))
+                                                    })
+                                                    .map(|bank| {
+                                                        bank.panel(
+                                                            self.language,
+                                                            |view| view.diff_documents.as_mut(),
+                                                            cx,
+                                                        )
+                                                    }),
+                                                VoiceSetupTab::LeapSinger => self
+                                                    .leap_documents
+                                                    .as_ref()
+                                                    .filter(|bank| {
+                                                        std::path::Path::new(
+                                                            self.leapsinger.entry.content().trim(),
+                                                        )
+                                                        .parent()
+                                                        .is_some_and(|folder| bank.matches(folder))
+                                                    })
+                                                    .map(|bank| {
+                                                        bank.panel(
+                                                            self.language,
+                                                            |view| view.leap_documents.as_mut(),
+                                                            cx,
+                                                        )
+                                                    }),
+                                                VoiceSetupTab::Voicevox => None,
+                                            })
                                             .child(body),
                                     ),
                             )

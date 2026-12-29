@@ -6,6 +6,7 @@ use diffsinger_form::Fields;
 
 pub(super) struct Form {
     pub(super) track: TrackId,
+    documents: super::super::voice_policy::BankDocuments,
     staging: Arc<tempfile::TempDir>,
     shelf: PathBuf,
     fields: Fields<String>,
@@ -25,6 +26,7 @@ impl Form {
         let setup = read_diffsinger_setup(&folder).map_err(|e| e.to_string())?;
         Ok(Self {
             track,
+            documents: super::super::voice_policy::BankDocuments::new(folder),
             staging: Arc::new(staging),
             shelf,
             fields: Fields::new(setup, std::convert::identity),
@@ -44,6 +46,14 @@ impl Form {
         if self.saving {
             return pane.child(Key::VoiceSetupRegisteringVoice.get(lang));
         }
+        pane = pane.child(self.documents.panel(
+            lang,
+            |v| match &mut v.singer.menu {
+                Menu::Diff(form) => Some(&mut form.documents),
+                _ => None,
+            },
+            cx,
+        ));
         let f = &self.fields;
         pane = pane
             .children(
