@@ -214,48 +214,48 @@ impl PianoRoll {
                         )
                     })
             },
-            |index, title, selection| {
+            |index, selection| {
                 let choice = selection.clone();
-
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_shrink_0()
-                    .text_sm()
-                    .child(title)
-                    .child(selection.context.clone())
-                    .when(idle, |d| {
-                        let original = selection.clone();
-                        d.child(
-                            button(("edit-choice", index), t(Key::PreferenceEdit))
-                                .min_h(px(44.))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.workshop.confirm_forget = false;
-                                    v.workshop.correction = Some(Correction {
-                                        target: Target::Choice(original.clone(), original.chosen),
-                                        text: original.context.clone(),
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            button(("forget-choice", index), t(Key::WorkshopForgetChoice))
-                                .min_h(px(44.))
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    v.workshop.confirm_forget = false;
-                                    if settings {
-                                        v.workshop.personalization.deleting =
-                                            Some(Deletion::One(choice.clone()));
-                                    } else {
-                                        v.workshop.send(Ok(Command::ForgetChoice(
-                                            choice.conversation.clone(),
-                                            choice.candidate,
-                                        )));
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
+                super::super::preference_form::history_row(
+                    selection,
+                    ui_language(),
+                    px(5.),
+                    div().text_sm(),
+                    div().text_sm().text_color(rgb(palette().muted)),
+                    div().text_sm().text_color(rgb(palette().muted)),
+                )
+                .when(idle, |d| {
+                    let original = selection.clone();
+                    d.child(
+                        button(("edit-choice", index), t(Key::PreferenceEdit))
+                            .min_h(px(44.))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.workshop.confirm_forget = false;
+                                v.workshop.correction = Some(Correction {
+                                    target: Target::Choice(original.clone(), original.chosen),
+                                    text: original.context.clone(),
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button(("forget-choice", index), t(Key::WorkshopForgetChoice))
+                            .min_h(px(44.))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                v.workshop.confirm_forget = false;
+                                if settings {
+                                    v.workshop.personalization.deleting =
+                                        Some(Deletion::One(choice.clone()));
+                                } else {
+                                    v.workshop.send(Ok(Command::ForgetChoice(
+                                        choice.conversation.clone(),
+                                        choice.candidate,
+                                    )));
+                                }
+                                cx.notify();
+                            })),
+                    )
+                })
             },
         )
     }

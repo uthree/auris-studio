@@ -394,91 +394,69 @@ impl SettingsWindow {
                 .into_any_element();
         }
         for (position, (index, selection)) in
-            preferences.selections.iter().enumerate().rev().enumerate()
+            crate::ui::preference_form::history(preferences).enumerate()
         {
-            let chosen = selection.alternatives.get(selection.chosen);
             let original = selection.clone();
             let remove = original.clone();
             if position > 0 {
                 group = group.child(Divider::horizontal());
             }
-            let title = chosen
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| self.t(Key::PreferenceUnavailable).to_owned());
-            let entry = div()
-                .id(("preference-row", index))
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .gap(spacing.xs)
-                .child(
-                    div()
-                        .text_size(typography.size_md)
-                        .font_weight(typography.label_weight)
-                        .text_color(theme.text)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_size(typography.size_sm)
-                        .text_color(theme.text_muted)
-                        .child(selection.context.trim().to_owned()),
-                )
-                .children(
-                    chosen
-                        .filter(|d| !d.description.trim().is_empty())
-                        .map(|d| {
-                            div()
-                                .text_size(typography.size_sm)
-                                .text_color(theme.text_faint)
-                                .child(d.description.trim().to_owned())
-                        }),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(spacing.xs)
-                        .pt(spacing.xxs)
-                        .child(
-                            Button::new(("preference-edit", index), self.t(Key::PreferenceEdit))
-                                .ghost()
-                                .size(ControlSize::Small)
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.agent.fields[agent::AgentSettings::PREFERENCE_FIELD] =
-                                        TextField::new(original.context.clone());
-                                    this.personalization.chosen = original.chosen;
-                                    this.personalization.original = Some(original.clone());
-                                    this.agent.active =
-                                        Some(agent::AgentSettings::PREFERENCE_FIELD);
-                                    this.editing_search = false;
-                                    this.personalization.viewport.borrow_mut().follow_caret();
-                                    window.focus(
-                                        &this.agent.focus[agent::AgentSettings::PREFERENCE_FIELD],
-                                    );
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(
-                                ("preference-remove", index),
-                                self.t(Key::WorkshopForgetChoice),
-                            )
+            let entry = crate::ui::preference_form::history_row(
+                selection,
+                self.language,
+                spacing.xs,
+                div()
+                    .text_size(typography.size_md)
+                    .font_weight(typography.label_weight)
+                    .text_color(theme.text),
+                div()
+                    .text_size(typography.size_sm)
+                    .text_color(theme.text_muted),
+                div()
+                    .text_size(typography.size_sm)
+                    .text_color(theme.text_faint),
+            )
+            .id(("preference-row", index))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(spacing.xs)
+                    .pt(spacing.xxs)
+                    .child(
+                        Button::new(("preference-edit", index), self.t(Key::PreferenceEdit))
                             .ghost()
                             .size(ControlSize::Small)
                             .disabled(busy)
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.confirm_delete_preference(
-                                        Some(remove.clone()),
-                                        window,
-                                        cx,
-                                    );
-                                },
-                            )),
-                        ),
-                );
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.agent.fields[agent::AgentSettings::PREFERENCE_FIELD] =
+                                    TextField::new(original.context.clone());
+                                this.personalization.chosen = original.chosen;
+                                this.personalization.original = Some(original.clone());
+                                this.agent.active = Some(agent::AgentSettings::PREFERENCE_FIELD);
+                                this.editing_search = false;
+                                this.personalization.viewport.borrow_mut().follow_caret();
+                                window.focus(
+                                    &this.agent.focus[agent::AgentSettings::PREFERENCE_FIELD],
+                                );
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(
+                            ("preference-remove", index),
+                            self.t(Key::WorkshopForgetChoice),
+                        )
+                        .ghost()
+                        .size(ControlSize::Small)
+                        .disabled(busy)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.confirm_delete_preference(Some(remove.clone()), window, cx);
+                            },
+                        )),
+                    ),
+            );
             group = group.child(entry);
         }
         group.into_any_element()
