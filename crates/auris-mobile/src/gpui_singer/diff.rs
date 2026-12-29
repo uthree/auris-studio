@@ -6,8 +6,8 @@ use diffsinger_form::Fields;
 
 pub(super) struct Form {
     pub(super) track: TrackId,
-    documents: super::super::voice_policy::BankDocuments,
     staging: Arc<tempfile::TempDir>,
+    documents: super::super::voice_policy::BankDocuments,
     shelf: PathBuf,
     fields: Fields<String>,
     pub(super) saving: bool,

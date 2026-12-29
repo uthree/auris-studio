@@ -14,8 +14,8 @@ enum Field {
 
 pub(super) struct Form {
     pub(super) track: TrackId,
-    documents: super::super::voice_policy::BankDocuments,
     staging: Arc<tempfile::TempDir>,
+    documents: super::super::voice_policy::BankDocuments,
     shelf: PathBuf,
     setup: Option<LeapSingerSetup>,
     entries: Vec<PathBuf>,
@@ -63,17 +63,19 @@ impl Form {
             .flex_shrink_0()
             .gap(px(6.))
             .child(Key::VoiceSetupLeapSinger.get(lang));
+        if self.pending.is_none() {
+            pane = pane.child(self.documents.panel(
+                lang,
+                |v| match &mut v.singer.menu {
+                    Menu::Leap(form) => Some(&mut form.documents),
+                    _ => None,
+                },
+                cx,
+            ));
+        }
         if let Some(key) = self.pending {
             return pane.child(key.get(lang));
         }
-        pane = pane.child(self.documents.panel(
-            lang,
-            |v| match &mut v.singer.menu {
-                Menu::Leap(form) => Some(&mut form.documents),
-                _ => None,
-            },
-            cx,
-        ));
         pane = pane.child(Key::VoiceSetupLeapSingerNote.get(lang)).child(
             button("leap-close", Key::Cancel.get(lang)).on_click(cx.listener(|v, _, _, cx| {
                 v.singer.menu = Menu::Voices(v.voice_choices());
