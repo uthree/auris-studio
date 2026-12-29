@@ -543,6 +543,7 @@ impl PianoRoll {
                                 cx,
                                 #[cfg(target_os = "android")]
                                 self.singer.header_badge(editor, track.id),
+                                None,
                             ));
                     if track.selected {
                         row.child(track_actions(
@@ -936,6 +937,7 @@ pub(super) fn track_header(
     index: usize,
     cx: &Context<PianoRoll>,
     #[cfg(target_os = "android")] badge: Option<Div>,
+    grip: Option<crate::gpui::AnyElement>,
 ) -> Div {
     let session = editor.session();
     let id = track.id;
@@ -1003,6 +1005,8 @@ pub(super) fn track_header(
                 .child(
                     div()
                         .id(("track", index))
+                        .relative()
+                        .children(grip)
                         .when(compact, |title| title.w_full())
                         .flex_1()
                         .min_w_0()
@@ -1853,7 +1857,7 @@ fn drum_controls(
                             button(("lane-roll", key), Key::MenuEditInPianoRoll.get(lang))
                                 .on_click(cx.listener(move |view, _, _, cx| {
                                     view.show_panel(Panel::Roll, cx);
-                                    view.event_list.open = false;
+                                    view.event_list.suspended = true;
                                     if let Ok(editor) = &mut view.editor {
                                         editor.drum_mode = crate::editor::DrumRowsMode::Map;
                                     }

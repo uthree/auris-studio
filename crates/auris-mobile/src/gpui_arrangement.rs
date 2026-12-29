@@ -60,11 +60,17 @@ pub(super) const RECORD_COLOR: u32 = 0xa53345;
 #[derive(Default)]
 pub(super) struct ArrangementState {
     pub(super) track_list: bool,
+    #[cfg(target_os = "android")]
+    reorder: Option<Reorder>,
     viewport: super::track_viewport::Viewport,
     #[cfg(target_os = "android")]
     pinch: Option<super::track_viewport::Pinch>,
     center_requested: bool,
     rows: crate::gpui::ScrollHandle,
+    // Split panes leave the view tree below the tablet breakpoint. Keep their
+    // offsets separate from the full-width Tracks and Roll layouts.
+    split_tracks: crate::gpui::ScrollHandle,
+    pub(super) split_roll_tools: crate::gpui::ScrollHandle,
     swipe: Option<(Point<Pixels>, Pixels, Range)>,
     #[cfg(target_os = "android")]
     pub(super) input_picker: Option<TrackId>,
@@ -115,6 +121,10 @@ impl ArrangementState {
 
     #[cfg(target_os = "android")]
     pub(super) fn busy(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.reorder.is_some() {
+            return true;
+        }
         self.clip_drag.is_some() || self.audio_drag.is_some()
     }
 
@@ -309,6 +319,11 @@ pub(super) struct Range {
 }
 
 impl Range {
+    // Keep song labels inside the shortest ruler (24 px), even with large system text.
+    fn song_font(self) -> Pixels {
+        (self.title_font + px(1.)).min(px(16.))
+    }
+
     // The canvas and the gesture hit test must agree on the top of the waveform.
     fn title_height(self) -> Pixels {
         self.title_font + px(6.)
@@ -348,6 +363,176 @@ impl Range {
 enum TrackLane {
     Clips(TrackId, Pixels),
     Automation(TrackId),
+}
+
+#[cfg(target_os = "android")]
+struct Reorder {
+    id: TrackId,
+    origin: Point<Pixels>,
+    y: Pixels,
+    last_frame: std::time::Instant,
+    revision: u64,
+    document: std::path::PathBuf,
+    target: Option<usize>,
+}
+
+#[cfg(target_os = "android")]
+struct HeaderLayout {
+    grips: std::cell::RefCell<Vec<(TrackId, Bounds<Pixels>)>>,
+    blocks: Vec<(TrackId, Pixels, Pixels)>,
+}
+
+#[cfg(target_os = "android")]
+impl HeaderLayout {
+    fn grip(self: &Rc<Self>, id: TrackId) -> gpui::AnyElement {
+        let layout = self.clone();
+        canvas(
+            move |area, window, _| {
+                let visible = area.intersect(&window.content_mask().bounds);
+                layout.grips.borrow_mut().push((id, visible));
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .into_any_element()
+    }
+
+    // Keep capture on the column: the originating title can scroll entirely out of view.
+    fn input(
+        self: Rc<Self>,
+        active: Option<(TrackId, Point<Pixels>)>,
+        cx: &Context<PianoRoll>,
+    ) -> gpui::AnyElement {
+        use gpui::{DispatchPhase, TouchDragEvent, TouchPhase};
+        let layout = self.clone();
+        let dispatch = cx.listener(
+            move |view, (id, event, top): &(TrackId, TouchDragEvent, Pixels), _, cx| {
+                let Ok(editor) = &view.editor else { return };
+                let state = &mut view.arrangement;
+                match event.phase {
+                    TouchPhase::Started => {
+                        state.reorder = Some(Reorder {
+                            id: *id,
+                            origin: event.start_position,
+                            y: event.position.y,
+                            last_frame: std::time::Instant::now(),
+                            revision: editor.session().revision(),
+                            document: editor.document().to_owned(),
+                            target: None,
+                        });
+                    }
+                    TouchPhase::Cancelled => state.reorder = None,
+                    TouchPhase::Moved | TouchPhase::Ended => {
+                        let Some(mut drag) = state.reorder.take() else {
+                            return;
+                        };
+                        if drag.origin == event.start_position
+                            && editor.session().revision() == drag.revision
+                            && editor.document() == drag.document
+                        {
+                            drag.y = event.position.y;
+                            drag.target = automation_geometry::reorder_target(
+                                &layout.blocks,
+                                drag.id,
+                                drag.y - *top,
+                            );
+                            if event.phase == TouchPhase::Moved {
+                                state.reorder = Some(drag);
+                            } else if let Some(to) = drag.target {
+                                view.edit(|editor| editor.move_track(drag.id, to), cx);
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
+        let layout = self.clone();
+        let scroll = cx.listener(move |view, top: &Pixels, _, cx| {
+            let state = &mut view.arrangement;
+            let Some(drag) = &mut state.reorder else {
+                return;
+            };
+            if view.panel != Panel::Tracks
+                || !view.editor.as_ref().is_ok_and(|editor| {
+                    editor.session().revision() == drag.revision
+                        && editor.document() == drag.document
+                })
+            {
+                state.reorder = None;
+                cx.notify();
+                return;
+            }
+            let now = std::time::Instant::now();
+            let elapsed = now.duration_since(drag.last_frame).as_secs_f32();
+            drag.last_frame = now;
+            let bounds = state.rows.bounds();
+            let offset = state.rows.offset();
+            let next = px(super::track_viewport::reorder_scroll(
+                (drag.y - bounds.origin.y).into(),
+                bounds.size.height.into(),
+                offset.y.into(),
+                state.rows.max_offset().y.into(),
+                elapsed,
+            ));
+            if next != offset.y {
+                state.rows.set_offset(point(offset.x, next));
+                drag.target = automation_geometry::reorder_target(
+                    &layout.blocks,
+                    drag.id,
+                    drag.y - *top - (next - offset.y),
+                );
+                cx.notify();
+            }
+        });
+        canvas(
+            |_, _, _| (),
+            move |area, _, window, _| {
+                let top = area.origin.y;
+                if active.is_some() {
+                    window.on_next_frame(move |window, cx| scroll(&top, window, cx));
+                }
+                let mut captured = active;
+                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+                    if event.phase == TouchPhase::Started {
+                        if phase != DispatchPhase::Bubble {
+                            return;
+                        }
+                        let Some((id, _)) = self
+                            .grips
+                            .borrow()
+                            .iter()
+                            .find(|(_, bounds)| bounds.contains(&event.start_position))
+                            .copied()
+                        else {
+                            return;
+                        };
+                        captured = Some((id, event.start_position));
+                        dispatch(&(id, event.clone(), top), window, cx);
+                    } else {
+                        let Some((id, origin)) = captured else { return };
+                        if phase != DispatchPhase::Capture || origin != event.start_position {
+                            return;
+                        }
+                        if matches!(event.phase, TouchPhase::Cancelled | TouchPhase::Ended) {
+                            captured = None;
+                        }
+                        dispatch(&(id, event.clone(), top), window, cx);
+                    }
+                    window.prevent_default();
+                    cx.stop_propagation();
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .top_0()
+        .left_0()
+        .into_any_element()
+    }
 }
 
 fn track_lane_bounds(
@@ -462,7 +647,9 @@ impl PianoRoll {
                                 },
                             ))
                             .px(px(4.))
-                            .when(compact, |b| b.text_size(px(12.)))
+                            .when(compact, |b| {
+                                b.text_size(range.song_font()).line_height(px(20.))
+                            })
                             .pt(px(if compact { 4. } else { 9. }))
                             .truncate()
                             .child(span.text)
@@ -575,7 +762,8 @@ impl PianoRoll {
                         .w(key_width)
                         .flex_shrink_0()
                         .pt(px(4.))
-                        .text_size(px(12.))
+                        .text_size(range.song_font())
+                        .line_height(px(20.))
                         .truncate()
                         .child(Key::CmdShowLyricsLane.get(lang)),
                 )
@@ -827,7 +1015,10 @@ impl PianoRoll {
                 || state.draft.is_some()
                 || state.automation.dragging().is_some();
             #[cfg(target_os = "android")]
-            let editing = editing || state.caption_drag.is_some() || state.structure.pressed();
+            let editing = editing
+                || state.reorder.is_some()
+                || state.caption_drag.is_some()
+                || state.structure.pressed();
             let head = if !editing && std::mem::take(&mut state.center_requested) {
                 Some(self.playhead.unwrap_or(Ticks::ZERO))
             } else if self.audio.playing && !editing {
@@ -1174,6 +1365,22 @@ impl PianoRoll {
                     .chain(plots.contains_key(&id).then_some(TrackLane::Automation(id)))
             })
             .collect();
+        #[cfg(target_os = "android")]
+        let layout = Rc::new(HeaderLayout {
+            grips: Default::default(),
+            blocks: tracks
+                .iter()
+                .scan(px(0.), |top, track| {
+                    let mut height = lane_height(track.id);
+                    if plots.contains_key(&track.id) {
+                        height += LANE_GAP + automation_geometry::ROW_HEIGHT;
+                    }
+                    let block = (track.id, *top, height);
+                    *top += height + LANE_GAP;
+                    Some(block)
+                })
+                .collect(),
+        });
         let labels = div()
             .w(key_width)
             .flex_shrink_0()
@@ -1184,6 +1391,10 @@ impl PianoRoll {
                 // track_rows follows project order, including collapsed headers.
                 let mixer = &project.tracks[index].mixer;
                 let dimmed = header_state::dimmed(has_solo, mixer.solo);
+                #[cfg(target_os = "android")]
+                let grip = track_view.then(|| layout.grip(track.id));
+                #[cfg(not(target_os = "android"))]
+                let grip: Option<gpui::AnyElement> = None;
                 if track_view && zoom >= 1. {
                     let header = super::controls::track_header(
                         editor,
@@ -1193,6 +1404,7 @@ impl PianoRoll {
                         cx,
                         #[cfg(target_os = "android")]
                         self.singer.header_badge(editor, track.id),
+                        grip,
                     );
                     #[cfg(target_os = "android")]
                     let header = if audio_track(track.id) {
@@ -1273,6 +1485,8 @@ impl PianoRoll {
                     .child(
                         div()
                             .id(("arrangement-select-track", index))
+                            .relative()
+                            .children(grip)
                             .flex()
                             .flex_col()
                             .justify_center()
@@ -1360,6 +1574,35 @@ impl PianoRoll {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        let labels = labels.relative().when(track_view, |labels| {
+            let marker = state.reorder.as_ref().and_then(|drag| {
+                let from = layout.blocks.iter().position(|b| b.0 == drag.id)?;
+                let to = drag.target?;
+                let (_, top, height) = *layout.blocks.get(to)?;
+                Some(if from < to {
+                    top + height - px(3.)
+                } else {
+                    top
+                })
+            });
+            labels
+                .child(layout.input(
+                    state.reorder.as_ref().map(|drag| (drag.id, drag.origin)),
+                    cx,
+                ))
+                .when_some(marker, |labels, y| {
+                    labels.child(
+                        div()
+                            .absolute()
+                            .top(y)
+                            .left_0()
+                            .w_full()
+                            .h(px(3.))
+                            .bg(rgb(palette().accent)),
+                    )
+                })
+        });
         let lanes = div()
             .id("arrangement-lanes")
             .relative()
@@ -1959,7 +2202,7 @@ impl PianoRoll {
         #[cfg(target_os = "android")]
         let extra = extra
             .child(super::music_analysis::analysis_button(cx))
-            .child(self.arrangement_spectrum_controls(editor.track(), cx));
+            .child(self.arrangement_spectrum_controls(editor.track(), pane_width, window, cx));
         let extra = extra
             .child(
                 button("harmony-panel", Key::MenuHarmony.get(ui_language())).on_click(cx.listener(
@@ -2008,6 +2251,7 @@ impl PianoRoll {
         let placing = false;
         let content = div()
             .id("arrangement-view")
+            .track_scroll(&state.split_tracks)
             .flex()
             .flex_col()
             .flex_1()
@@ -2168,8 +2412,10 @@ impl PianoRoll {
                 div()
                     .w(label_width)
                     .flex_shrink_0()
-                    .text_size(px(12.))
-                    .pt(px(3.))
+                    .text_size(range.song_font())
+                    .line_height(px(20.))
+                    .pt(px(2.))
+                    .truncate()
                     .child(Key::MenuPunchTitle.get(ui_language())),
             )
             .child(pointer_input(
@@ -2305,7 +2551,10 @@ impl PianoRoll {
                 .absolute()
                 .top(range.title_height() + CLIP_INSET)
                 .px(px(5.0))
-                .text_size(px(10.0))
+                .text_size(range.title_font)
+                .line_height(range.title_height())
+                .w_full()
+                .truncate()
                 .child(label)
         }));
         lane
@@ -2546,7 +2795,9 @@ fn clip_element(
                         .absolute()
                         .top(range.title_height())
                         .px(px(4.))
-                        .text_size(px(9.))
+                        .text_size(range.title_font)
+                        .line_height(range.title_height())
+                        .w_full()
                         .truncate()
                         .child(auris_i18n::Key::SpectrogramLoading.get(ui_language()))
                 });
@@ -2645,6 +2896,8 @@ mod grid_tests {
                 title_font: clip_title_font(px(rem)),
             };
             assert_eq!(range.title_font, px(font));
+            assert_eq!(range.song_font(), px((font + 1.).min(16.)));
+            assert!(range.song_font() + px(4.) <= px(20.));
             assert!(range.title_height() + CLIP_INSET * 2. + FADE_HANDLE_BAND < LANE_HEIGHT);
         }
     }

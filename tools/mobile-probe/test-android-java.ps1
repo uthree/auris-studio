@@ -10,8 +10,8 @@ $androidJar = Join-Path $Sdk 'platforms/android-34/android.jar'
 if (!(Test-Path -LiteralPath $androidJar)) { throw "Install Android SDK platform 34: $androidJar" }
 $classes = Join-Path $PSScriptRoot '../../target/mobile-probe/java-checks'
 $source = Join-Path $PSScriptRoot '../../mobile/android-gpui'
-$checks = @('CommandSuggestionsCheck', 'ProjectArchiveCheck', 'ChatGptOAuthCheck')
-$sources = @("$source/CommandSuggestions.java", "$source/ProjectArchive.java", "$source/ShareFiles.java", "$source/ChatGptOAuth.java")
+$checks = @('CommandSuggestionsCheck', 'BriefActionCheck', 'ProjectArchiveCheck', 'ChatGptOAuthCheck')
+$sources = @("$source/CommandSuggestions.java", "$source/BriefAction.java", "$source/ProjectArchive.java", "$source/ShareFiles.java", "$source/ChatGptOAuth.java")
 foreach ($check in $checks) { $sources += "$PSScriptRoot/$check.java" }
 & "$Jdk/bin/javac.exe" --release 11 -encoding UTF-8 -classpath $androidJar -d $classes @sources
 if ($LASTEXITCODE) { throw 'Android host test compilation failed.' }
